@@ -36,7 +36,8 @@
 // or inside a command substitution (`$(…)`, backticks) is not seen, and a
 // background `&` is read as a plain separator.
 //
-// Directories. A directory word resolves against the current one. `~` and
+// Directories. A directory word resolves against the current one. On Windows,
+// Git Bash spells a drive path like `C:\desk` as `/c/desk`. `~` and
 // `$HOME` (PowerShell also `$env:HOME`, `$env:USERPROFILE`) expand to `home`.
 // `$DESK` (PowerShell `$env:DESK`) becomes `DESK_MARKER`, a placeholder the
 // binder replaces with the desk root, since `$DESK` is by definition the
@@ -76,7 +77,7 @@ const VALUE_LONG = {
 
 const DIALECTS = {
   posix: {
-    path: path,
+    path: path.posix,
     escape: "\\",
     separators: new Set([";", "|", "&", "\n"]),
     cd: POSIX_CD,
@@ -98,6 +99,7 @@ const DIALECTS = {
     bareCdGoesHome: false,
   },
 }
+const GIT_BASH = { ...DIALECTS.posix, path: path.win32 }
 
 // ---------------------------------------------------------------------------
 // Tokenizing: a list of simple commands, each a list of words. A word is
@@ -299,6 +301,15 @@ function underDeskMarker(base, relative) {
   return isDeskMarked(joined) ? joined : null
 }
 
+// shellBinding groups adds and commits by exact cwd, so use one drive spelling
+// even when the starting folder and the command use different ones.
+function gitBashDrive(text, dialect) {
+  if (dialect !== GIT_BASH || typeof text !== "string") return null
+  const native = text.replace(/^\/([A-Za-z])\//u, "$1:/")
+  if (!/^[A-Za-z]:[/\\]/u.test(native)) return null
+  return path.win32.normalize(native[0].toUpperCase() + native.slice(1))
+}
+
 /** Moves `current` (a directory, the desk marker form, or null) by one directory word. */
 function applyStep(current, word, { dialect, home }) {
   const { text } = word
@@ -310,7 +321,7 @@ function applyStep(current, word, { dialect, home }) {
     return dialect.path.join(home, text.slice(homeMatch[0].length))
   }
   if (word.dynamic) return null
-  if (dialect.path.isAbsolute(text)) return dialect.path.normalize(text)
+  if (dialect.path.isAbsolute(text)) return gitBashDrive(text, dialect) ?? dialect.path.normalize(text)
   if (typeof current !== "string") return null
   if (isDeskMarked(current)) return underDeskMarker(current, text)
   return dialect.path.resolve(current, text)
@@ -421,7 +432,7 @@ function changeDirectory(args, current, options) {
 }
 
 /**
- * `shellEffects({ command, cwd, home, dialect }) -> { commits, adds, writes }`:
+ * `shellEffects({ command, cwd, home, dialect, platform }) -> { commits, adds, writes }`:
  * what one shell command does that the factory binds a session by, in order.
  * `commits` and `adds` hold one `{ cwd, paths }` per `git … commit` and
  * `git … add`: `cwd` as in `gitCommitCwds` (`null` when unknown) and `paths`
@@ -429,13 +440,14 @@ function changeDirectory(args, current, options) {
  * `writes` lists the absolute files that `>`, `>>` and `tee` write. It never
  * throws: a command it cannot read gives empty lists.
  */
-export function shellEffects({ command, cwd, home, dialect = "bash" }) {
+export function shellEffects({ command, cwd, home, dialect = "bash", platform = process.platform }) {
   const effects = { commits: [], adds: [], writes: [] }
   // Most shell calls never touch any of these; they are not tokenized at all.
   if (typeof command !== "string" || !/commit|add|tee|>/u.test(command)) return effects
-  const options = { dialect: DIALECTS[dialect] ?? DIALECTS.posix, home }
-  const { dialect: shell } = options
-  let current = typeof cwd === "string" ? cwd : null
+  const syntax = DIALECTS[dialect] ?? DIALECTS.posix
+  const shell = platform === "win32" && syntax === DIALECTS.posix ? GIT_BASH : syntax
+  const options = { dialect: shell, home: gitBashDrive(home, shell) ?? home }
+  let current = typeof cwd === "string" ? gitBashDrive(cwd, shell) ?? cwd : null
   // Once GIT_DIR or GIT_WORK_TREE is set for the rest of the command.
   let elsewhere = false
   const note = (target) => {

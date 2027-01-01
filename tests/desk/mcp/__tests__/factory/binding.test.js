@@ -11,6 +11,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { bindSession, jobId, normalizeRemote } from "../../../../../plugins/desk/mcp/src/factory/binding.js"
+import { shellBinding } from "../../../../../plugins/desk/mcp/src/factory/derive-common.js"
 import { DESK_MARKER } from "../../../../../plugins/desk/mcp/src/factory/shell-git.js"
 import { LIMITS, validateLocalFacts } from "../../../../../plugins/desk/mcp/src/factory/schema.js"
 import { deriveClaudeSession } from "../../../../../plugins/desk/mcp/src/factory/derive-claude.js"
@@ -229,6 +230,20 @@ test("a git commit call that names a path under a task folder alone binds that t
   const { jobs, calls } = bind({ shellGitCommits: [{ start: "2026-09-25T08:20:01.400Z", end: "2026-09-25T08:20:02.100Z", cwd: DESK, paths: [`${DESK}/${TRACK}/${SLUG}/notes.md`, `${DESK}/_meta/log.md`] }] })
   assert.deepEqual(calls.between, [], "a commit is the session's own by the paths it names, never by its time")
   assert.deepEqual(jobs.map(({ job, basis }) => ({ job, basis })), [{ job: expectedId(NORMALIZED, "", TRACK, SLUG), basis: ["desk_commit"] }])
+})
+
+test("a native git add and a Git Bash commit and write bind the same task", () => {
+  const deskRoot = process.platform === "win32" ? "C:\\work\\desk" : "/c/work/desk"
+  const { commits, writes } = shellBinding({
+    cwd: deskRoot,
+    command: `git add /c/work/desk/${TRACK}/${SLUG}/task.md && cd /c/work/desk && git commit -m x && echo x > /c/work/desk/${TRACK}/${SLUG}/log.md`,
+  })
+  const { jobs, ownActivity } = bind({
+    shellGitCommits: commits.map((commit) => ({ ...commit, start: minute(1), end: minute(2) })),
+    fileWrites: writes.map((path) => ({ at: minute(3), path })),
+  }, { deskRoot })
+  assert.deepEqual(jobs.map(({ job, basis }) => ({ job, basis })), [{ job: idOf(SLUG), basis: ["file_write", "desk_commit"] }])
+  assert.deepEqual(ownActivity, [[60000, 120000]])
 })
 
 test("a commit from the session's native refs alone binds the tasks it changed; one missing from the desk binds nothing", () => {

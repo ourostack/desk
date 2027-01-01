@@ -242,6 +242,41 @@ test("git add and git commit report the files they name, resolved against the cw
   assert.deepEqual(effects("git -C sub add x.md", { cwd: "/d" }).adds, [{ cwd: "/d/sub", paths: ["/d/sub/x.md"] }])
 })
 
+test("Git Bash and native drives name the same working folder, git paths and writes on Windows", () => {
+  const run = (root) => shellEffects({
+    platform: "win32",
+    command: `cd '${root}' && git add track/task/task.md && git commit -m x -- '${root}/track/task/task.md'`
+      + ` && echo x >> '${root}/log.md' && echo x | tee '${root}/notes.md'`,
+  })
+  const cwd = "C:\\Work Space\\desk"
+  const entry = { cwd, paths: [`${cwd}\\track\\task\\task.md`] }
+  const expected = { commits: [entry], adds: [entry], writes: [`${cwd}\\log.md`, `${cwd}\\notes.md`] }
+  for (const root of ["/c/Work Space/desk", "c:/Work Space/desk", cwd]) assert.deepEqual(run(root), expected, root)
+  const { commits, writes } = shellEffects({
+    platform: "win32", dialect: "posix", cwd: "/c/desk",
+    command: "git commit -- task.md; git -C /D/other -C ../desk commit -- a\\ b.md; echo x > out.md",
+  })
+  assert.deepEqual(commits, [
+    { cwd: "C:\\desk", paths: ["C:\\desk\\task.md"] },
+    { cwd: "D:\\desk", paths: ["D:\\desk\\a b.md"] },
+  ])
+  assert.deepEqual(writes, ["C:\\desk\\out.md"])
+})
+
+test("only literal single-letter Git Bash drive prefixes change, and only on Windows", () => {
+  const command = "git -C /c/desk commit -- /c/desk/a.md; echo x > /c/desk/b.md"
+  const posix = { commits: [{ cwd: "/c/desk", paths: ["/c/desk/a.md"] }], adds: [], writes: ["/c/desk/b.md"] }
+  assert.deepEqual(shellEffects({ command, platform: "linux" }), posix)
+  assert.deepEqual(shellEffects({ command, dialect: "powershell", platform: "win32" }), {
+    commits: [{ cwd: "\\c\\desk", paths: ["\\c\\desk\\a.md"] }], adds: [], writes: ["\\c\\desk\\b.md"],
+  })
+  const { commits } = shellEffects({
+    platform: "win32", command: "git -C /c/ commit; git -C /cc/desk commit; git -C //host/share/desk commit; git -C /c/$UNKNOWN commit",
+  })
+  assert.deepEqual(commits.map(({ cwd }) => cwd), ["C:\\", "\\cc\\desk", "\\\\host\\share\\desk", null])
+  assert.deepEqual(gitCommitCwds({ command }), [process.platform === "win32" ? "C:\\desk" : "/c/desk"])
+})
+
 test("whole-tree forms and a bare dot name no path", () => {
   for (const command of ["git add -A", "git add .", "git add --all", "git add -u", "git add --update", "git add -A t/s/task.md"]) {
     assert.deepEqual(effects(command).adds, [{ cwd: "/d", paths: [] }], command)
@@ -285,8 +320,8 @@ test("other git subcommands and unreadable git lines report nothing", () => {
 })
 
 test("> , >> and tee report literal targets only", () => {
-  assert.deepEqual(effects("cat >> /d/t/s/task.md <<'EOF'\nbody\nEOF").writes, ["/d/t/s/task.md"])
-  assert.deepEqual(effects("echo x | tee -a /d/t/s/log.md").writes, ["/d/t/s/log.md"])
+  assert.deepEqual(effects("cat >> /desk/t/s/task.md <<'EOF'\nbody\nEOF").writes, ["/desk/t/s/task.md"])
+  assert.deepEqual(effects("echo x | tee -a /desk/t/s/log.md").writes, ["/desk/t/s/log.md"])
   assert.deepEqual(effects("echo x > out.txt >| other.txt >> out.txt").writes, ["/d/out.txt", "/d/other.txt"])
   assert.deepEqual(effects("cd sub && echo x > out.txt && echo y | tee -- -dash.txt b.txt").writes, ["/d/sub/out.txt", "/d/sub/-dash.txt", "/d/sub/b.txt"])
   assert.deepEqual(effects("> only.txt").writes, ["/d/only.txt"])
