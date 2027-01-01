@@ -1346,6 +1346,7 @@ test("an older issue with saved work leads its group and the worker sees only br
   assert.doesNotMatch(reason, /merged|in-review|deleted/u)
   const manual = host("manual", { desks: [], agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
   assert.match(manual.work("run", id, "--reason", "Check the draft first").stdout, /Check the draft first.*topic\/one/u)
+  assert.match(manual.work("run", id).stdout, /Why you were opened:.*open issue.*topic\/one/u)
 
   github({ ...state, branches: { ...branches, "o/r#topic/one": { ahead: 0 }, "o/r#topic/two": { ahead: 2, open: 1 } } })
   assert.deepEqual((await lookAt({ ...options, read: false })).ready, first.ready)
@@ -1392,9 +1393,10 @@ test("another issue's branch link or missing comments don't change this issue's 
   const before = await look([])
   const shared = await look(["Branch: topic/b"])
   assert.equal(shared.prints.get(id), before.prints.get(id))
-  for (const noMore of [true, false]) {
+  for (const noMore of [true, false, "offline"]) {
     const partial = await look([null, ...Array(30).fill("Still looking.")], noMore)
     assert.match(partial.problems.join(" "), /earlier comments on o\/r#2/u)
+    if (noMore === "offline") assert.match(partial.problems.join(" "), /502/u)
     assert.deepEqual(partial.ready, before.ready)
   }
 })
@@ -1402,11 +1404,17 @@ test("another issue's branch link or missing comments don't change this issue's 
 test("one unreadable branch reports a problem without hiding another issue's saved work", { skip }, async () => {
   const saved = issue("o/r#1", { body: "Saved branch: `topic/a`" })
   const unsure = issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z", comments: ["https://github.com/o/r/tree/topic/b"] })
-  const { host } = world({ issues: [saved, unsure], refs: { "o/r#2": unsure }, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { unread: true } } })
+  const { host, github } = world({ issues: [saved, unsure], refs: { "o/r#2": unsure }, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { unread: true } } })
   const box = host("box", { desks: [], issues: "org:o" })
   const { ready, problems } = await lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
   assert.match(problems.join(" "), /Cannot read o\/r#topic\/b/u)
   assert.deepEqual(ids(ready), ["o/r#1", "o/r#2"])
+  assert.match((await judgeAgain({ issue: "o/r#2", env: box.env })).waits, /GitHub couldn't be read/u)
+  github({ issues: [saved, unsure], noBranches: "refused" })
+  const refused = await lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  assert.match(refused.problems.join(" "), /rate limit exceeded/u)
+  assert.deepEqual(ids(refused.ready), ["o/r#2", "o/r#1"])
+  github({ refs: { "o/r#2": unsure }, noBranches: "offline" })
   assert.match((await judgeAgain({ issue: "o/r#2", env: box.env })).waits, /GitHub couldn't be read/u)
 })
 

@@ -74,6 +74,7 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
 } else if (query.includes("comments(last:100,before:")) {
+  if (world.noMore === "offline") { console.error("502"); process.exit(1) }
   const data = {}
   for (const [, alias, id, cursor] of query.matchAll(/(a\\d+):node\\(id:"([^"]+)"\\).*?comments\\(last:100,before:"(\\d+)"/g)) {
     if (world.noMore) { data[alias] = null; continue }
@@ -107,6 +108,8 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify(pages))
 } else if (query.includes("associatedPullRequests(")) {
+  if (world.noBranches === "offline") { console.error("502"); process.exit(1) }
+  if (world.noBranches === "refused") { console.log(JSON.stringify({ message: "rate limit exceeded" })); process.exit(1) }
   const data = {}
   const errors = []
   for (const [, alias, owner, name, ref, head] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\).*?ref\\(qualifiedName:"refs\\/heads\\/([^"]+)"\\).*?defaultBranchRef\\{compare\\(headRef:"refs\\/heads\\/([^"]+)"/g)) {
@@ -117,7 +120,7 @@ if (query.includes("search(")) {
     if (!branch) errors.push({ type: "NOT_FOUND", path: [alias, "defaultBranchRef", "compare"] })
     if (branch?.unread) errors.push({ type: "FORBIDDEN", path: [alias, "ref"], message: "Cannot read " + key })
   }
-  console.log(JSON.stringify({ data, errors }))
+  console.log(JSON.stringify({ data, ...(errors.length && { errors }) }))
   if (errors.length) process.exitCode = 1
 } else if (query.includes("object(") || query.includes("comments(last:30)") && !query.includes("releases(")) {
   if (world.noClaims) { console.error("502"); process.exit(1) }
