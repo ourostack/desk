@@ -19,6 +19,7 @@ import { finishWaitingSaves, hasWaitingSaves, patientGit, savesStillWaiting } fr
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { callTool, logConflictFields, savesStillWaiting as savesFromServer, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
+import { createSaveReceipt } from "../../../../../plugins/desk/mcp/src/runtime/save-receipt.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
@@ -68,14 +69,14 @@ const writes = {
   task_update: { track: "tasks", slug: "ship", note: "new text" },
 }
 
-async function writeThroughMcp(root, name, input = writes[name]) {
-  const reply = await callTool({ deskRoot: root, name, input })
+async function writeThroughMcp(root, name, input = writes[name], extra = {}) {
+  const reply = await callTool({ deskRoot: root, name, input, ...extra })
   assert.ok(!reply.isError, reply.content[0].text)
   return JSON.parse(reply.content[0].text)
 }
 
 // Use the production private-index path. Supplying a different spawnGit to the tool selects ordinary `git commit`.
-async function interrupted(t, root, name, verb, input, times = 1) {
+async function interrupted(t, root, name, verb, input, times = 1, extra = {}) {
   const real = spawnSync
   let cuts = 0
   let built
@@ -92,7 +93,7 @@ async function interrupted(t, root, name, verb, input, times = 1) {
   })
   syncBuiltinESMExports()
   try {
-    const reply = await writeThroughMcp(root, name, input)
+    const reply = await writeThroughMcp(root, name, input, extra)
     assert.equal(cuts, times, JSON.stringify(reply))
     return reply
   } finally {
@@ -118,6 +119,31 @@ for (const name of Object.keys(writes)) {
     const status = await desk_status({ deskRoot: root })
     assert.doesNotMatch(compactStatus({ state: "ready", ...status }).notes.join(" "), /call desk_save/iu)
     await worker(root)
+    await worker(root)
+    assert.equal(git(root, ["rev-list", "--count", `${before}..HEAD`]).trim(), "1")
+    assert.equal(onMain(root, file).split("new text").length, 2)
+    assert.deepEqual(named(root), [])
+  })
+
+  for (const retried of [false, true]) test(`${name} sent again after its commit was queued ${retried ? "and landed" : "and still waits"} writes its text once`, async t => {
+    const { root } = await desk()
+    const before = git(root, ["rev-parse", "HEAD"]).trim()
+    const file = name === "task_update" ? CARD : "notes/shared.md"
+    const stateDir = await mkTempRoot("desk-queued-receipt-")
+    // One send of the same call through its save record, as a session makes it.
+    const sent = async (write) => {
+      const saveReceipt = createSaveReceipt({ tool: name, stateDir, input: writes[name] })
+      await saveReceipt.find({ deskRoot: root, person: null })
+      const reply = await write({ saveReceipt })
+      // The session ends a desk_save's record; a task_update ends its own.
+      if (name === "desk_save") saveReceipt.ended({ complete: !reply.status.startsWith("commit_") })
+      saveReceipt.heard(true)
+      return reply
+    }
+    assert.equal((await sent((extra) => interrupted(t, root, name, "commit-tree", undefined, 1, extra))).status, "commit_queued")
+    if (retried) await worker(root)
+    const again = await sent((extra) => writeThroughMcp(root, name, undefined, extra))
+    assert.doesNotMatch(again.status, /^(?:commit_|unfinished)/u, JSON.stringify(again))
     await worker(root)
     assert.equal(git(root, ["rev-list", "--count", `${before}..HEAD`]).trim(), "1")
     assert.equal(onMain(root, file).split("new text").length, 2)
