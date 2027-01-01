@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { overtakePushes, watchPushes } from "../../../../../plugins/desk/mcp/src/runtime/work-push.js"
 import { openDesk } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { removeTreeSync } from "../_remove_tree.js"
 import { card, read, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
@@ -181,7 +182,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const online = (args, options) => args[1] === "--get-url" ? { stdout: "https://example.invalid/a/desk.git\n" } : git(args, options)
   const local = spawnSync("git", ["-C", clone, "push", spare, "HEAD:refs/heads/test"], { encoding: "utf8", env: watchPushes({ seat: ID, worker: "my oak", desks, git: online, env }) })
   assert.equal(local.status, 0, `a push to a folder isn't checked when the desk isn't in one: ${local.stderr}`)
-  rmSync(spare, { recursive: true })
+  removeTreeSync(spare)
   const said = []
   const overtake = (check) => overtakePushes({ seat: ID, desks, git, env, say: (line) => said.push(line), check })
   assert.throws(() => overtake(() => { throw new Error("somebody else has the seat") }), /^Error: somebody else has the seat$/u)

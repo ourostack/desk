@@ -2,7 +2,7 @@
 // it notes the branch on the desk, as `refs/pushes/<seat>/<worker>/<branch>`, and only then looks whether the seat is still this worker's.
 // Whoever takes the seat puts an empty commit on every noted branch before its own agent starts. A push that looked before that is refused
 // by Git, because it names what the branch was when it began, and one that looks later is refused here.
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -47,7 +47,7 @@ export function overtakePushes({ seat, desks: [{ repo: desk }], git, env, say, c
     const note = JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout)
     try { handOver(note, { env, say, check }) } catch (error) {
       if (error.shape?.code !== "work-desk-unreadable") throw error
-      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `the worker before may still push to ${note.branch} in ${note.repo}, and an empty commit couldn't be put there: ${error.shape.problem}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${desk} :${name}` })
+      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `no empty commit could be put on ${note.branch} in ${note.repo}, which holds back a push that the worker before had on its way: ${error.shape.problem}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${desk} :${name}` })
     }
     git(["push", "-q", "--no-verify", `--force-with-lease=${name}:${sha}`, "origin", `:${name}`], { allowFailure: true })
   }
@@ -124,7 +124,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SCRIPT)) {
   else {
     // Git tells a hook where its repository is, which isn't where the desk's clone is.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOCATION_VARIABLES.includes(name)))
-    try { await beforePush(JSON.parse(said), url, linesOf(readFileSync(0, "utf8")), env) } catch (error) {
+    let lines = ""
+    for await (const chunk of process.stdin.setEncoding("utf8")) lines += chunk
+    try { await beforePush(JSON.parse(said), url, linesOf(lines), env) } catch (error) {
       console.error(error.message)
       process.exitCode = 1
     }
