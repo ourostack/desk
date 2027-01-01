@@ -1883,6 +1883,85 @@ test("a claim is read again before a look-again time found in the overlap carrie
   assert.deepEqual(wake.events.map(event => event.number), [9])
 })
 
+test("a refused token while reading what was left over stops the poll and keeps what was left", async () => {
+  const w = await deltaWorld([issue(1, T(0))])
+  await w.poll()
+  w.comments = async () => { throw new Error("offline") }
+  w.delta = async () => ({ issues: [{ ...issue(1, T(5)), comments: 1 }] })
+  await w.poll(NOW + 60_000)
+  w.delta = async () => ({ notModified: true })
+  w.api.get = async () => { throw Object.assign(new Error("Set GH_TOKEN."), { code: "drains_gh_token_refused" }) }
+  const refused = await w.poll(NOW + 120_000)
+  assert.equal(refused.errors[0].code, "drains_gh_token_refused")
+  assert.deepEqual(w.state().leftovers, [1])
+})
+
+test("a part-read edit history is dropped once its issue no longer needs it", async () => {
+  const w = await editsWorld([issue(1, T(0), "Health", "health: 0"), issue(2, T(0))])
+  await w.poll()
+  w.hist[1] = history(400)
+  w.change(1, NOW + 60_000, personEdit("human", iso(NOW + 60_000)))
+  w.delta = async (_, since) => ({ issues: w.issues.filter(row => row.updated_at >= since) })
+  const run = slowReads(w, 16_000)
+  await run(NOW + 60_000)
+  assert.ok(w.state().scans["1"])
+  w.issues[0] = { ...w.issues[0], title: "Health is failing", updated_at: iso(NOW + 900_000) }
+  const offered = (await run(NOW + 960_000)).wakes.flatMap(wake => wake.events.map(event => event.number))
+  w.issues[1] = issue(2, iso(NOW + 1_800_000), "Renamed")
+  await run(NOW + 1_860_000)
+  assert.deepEqual(offered, [1], "a new title is news without its history")
+  assert.equal(w.state().scans?.["1"], undefined)
+  assert.equal(w.state().leftovers, undefined)
+})
+
+test("a release found before a listing paused is read again before it's offered", async () => {
+  const row = number => ({ ...issue(number, T(0)), comments: 0, state: "open", labels: [], assignees: [] })
+  const w = await deltaWorld([row(7), row(8)])
+  await w.poll()
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(2) })
+  let reads = 0
+  w.comments = async (_, number) => {
+    if (number !== 7) return []
+    reads++
+    return [claimPost(70, "peer", T(1)), releasePost(71, "peer", T(2))]
+  }
+  w.api.claimChecks = async () => new Map()
+  let paused = true
+  w.api.openIssuePage = async (_, page) => {
+    if (page === 2 && paused) throw new Error("GitHub answered HTTP 502")
+    return { body: [w.issues[page - 1]], next: page === 1 }
+  }
+  for (const wake of (await w.poll(NOW + HOUR)).wakes) {
+    assert.ok(wake.events.every(event => !event.released), "nothing is offered as free from half a listing")
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + HOUR })
+  }
+  assert.equal(w.state().seen[7].released.id, 71)
+  const before = reads
+  paused = false
+  w.delta = async () => ({ notModified: true })
+  const offered = []
+  for (let turn = 1; turn <= 2 && !offered.length; turn++) {
+    offered.push(...(await w.poll(NOW + HOUR + turn * 60_000)).wakes.flatMap(wake => wake.events).filter(event => event.released))
+  }
+  assert.deepEqual(offered.map(event => event.released.id), [71])
+  assert.ok(reads > before, "the release is read again first")
+})
+
+test("a change made while a listing is paused doesn't move the next delta past the listing's start", async () => {
+  const w = await deltaWorld([issue(1, T(0)), issue(2, T(0))])
+  await w.poll()
+  let paused = true
+  w.api.openIssuePage = async (_, page) => {
+    if (page === 2 && paused) throw new Error("GitHub answered HTTP 502")
+    return { body: [w.issues[page - 1]], next: page === 1 }
+  }
+  await w.poll(NOW + HOUR)
+  paused = false
+  w.issues[1] = issue(2, iso(NOW + HOUR + 30_000), "Renamed")
+  await w.poll(NOW + HOUR + 60_000)
+  assert.equal(w.state().cursor, iso(NOW + HOUR), "what changed on page one meanwhile is still to be read")
+})
+
 test("an issue moved to another repository while it was left over stops being left", async () => {
   const w = await deltaWorld([issue(1, T(0))])
   await w.poll()
