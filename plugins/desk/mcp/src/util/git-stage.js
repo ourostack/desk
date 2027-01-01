@@ -766,14 +766,18 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   if (operation) return failed(operation.reason, false)
   // Like a move, hold the non-checkout Desk lock only across the ref update.
   // A check alone would let a repair start while Git prepares that update.
+  let lockNote
   const withIndexLock = update => {
     const lock = indexLockPath(root, step)
     const blocked = saveIndexRefusal(root, step, lock)
     if (blocked) return { state: "held", blocked }
     const taken = lockIndex(indexOf(lock), "archiving in this checkout")
     if (taken !== "locked") return { state: "held", blocked: { reason: `Desk could not take '${lock}' for the branch update (${taken}). Nothing was committed.` } }
-    try { return update() }
-    finally { removeWithRetry(lock, { force: true }) }
+    try { return update() } finally {
+      try { removeWithRetry(lock, { force: true }) } catch (error) {
+        lockNote = `Desk could not remove '${lock}' (${error.code}). Leave the lock in place and restart Desk before the next save.`
+      }
+    }
   }
   const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit, since: base, withIndexLock: checkIndex ? withIndexLock : undefined })
   // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
@@ -792,7 +796,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   if (first !== null) return first
   let answer = attempt()
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
-  for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
+  for (let again = 0; !lockNote && answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
     if (now === null || now === before) break
     const stop = qualify(now)
@@ -801,10 +805,10 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
-    return { ok: true, stderr: "", commit: answer.commit }
+    return { ok: true, stderr: "", commit: answer.commit, ...(lockNote ? { lockNote } : {}) }
   }
   if (answer.blocked) return { ok: false, readback: "absent", stderr: answer.blocked.reason, blocked: answer.blocked }
-  return failed(answer.reason, answer.commit !== undefined)
+  return failed(lockNote ? `${answer.reason} ${lockNote}` : answer.reason, answer.commit !== undefined)
 }
 
 /**

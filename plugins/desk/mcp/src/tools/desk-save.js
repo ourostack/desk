@@ -391,7 +391,10 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
 function callersChanges({ root, prefix, base, listing, waiting, staged, spawnGit }) {
   const fromRoot = (file) => path.posix.relative(prefix, file)
   const names = (changes) => changes.map((change) => change.path)
-  const gone = (file) => entryOnDisk(path.join(root, fromRoot(file))) === undefined
+  const gone = (file) => {
+    const entry = entryOnDisk(path.join(root, fromRoot(file)))
+    return entry === undefined || entry.isDirectory()
+  }
   const all = [...waiting, ...names(staged)]
   const missing = all.filter(gone)
   const onDisk = (file) => {
@@ -581,7 +584,13 @@ function checkStaging({ deskRoot, prefix, paths, message, tidy, caller, read, le
     const reason = `Another Git process unstaged ${lost.join(", ")} while Desk was saving. Nothing was committed.`
     return lost.every(caller.kept) ? retrySave(deskRoot, paths, message, reason, { tidy }) : refused(reason)
   }
-  if (!caller.sure || read.against !== undefined) return null
+  if (waiting.length) {
+    const still = stagedEntries(deskRoot, paths, spawnGit)
+    if (tidy || still?.some(change => waiting.includes(fromDesk(change.path))) !== false) {
+      return refused(`The staged version of ${waiting.join(", ")} differs from the file on disk after staging. Preserve both versions; Desk committed nothing.`)
+    }
+  }
+  if (!caller.sure) return null
   for (const change of read.staged) {
     const file = fromDesk(change.path)
     if (!caller.had.has(file) || (change.entry === "" && !caller.removing.has(file) && !caller.untracking.has(file)) ||
@@ -589,18 +598,12 @@ function checkStaging({ deskRoot, prefix, paths, message, tidy, caller, read, le
       return refused(`${file} changed during staging. Desk could not confirm which version was yours and committed nothing.`)
     }
   }
-  if (waiting.length) {
-    const still = stagedEntries(deskRoot, paths, spawnGit)
-    if (tidy || still?.some(change => waiting.includes(fromDesk(change.path))) !== false) {
-      return refused(`The staged version of ${waiting.join(", ")} differs from the file on disk after staging. Preserve both versions; Desk committed nothing.`)
-    }
-  }
   return null
 }
 
 // A retry must be admitted on the same desk. Most files are now saved by path;
 // a Crew member can only save _shared through files, guarded against a later edit.
-function keepSaveContext(answer, retry, { input, person, statusContext }) {
+function keepSaveContext(answer, retry, { input, person, statusContext, deskRoot }) {
   const route = answer.commit.route_around
   const desk = statusContext?.desk ?? input.desk
   if (desk !== undefined) retry.desk = desk
@@ -620,11 +623,18 @@ function keepSaveContext(answer, retry, { input, person, statusContext }) {
   if (input.content_home) {
     retry.content_home = input.content_home
     if (input.content_home.purpose === "mixed") {
-      const ids = new Map(retry.paths.map((name, i) => [path.posix.normalize(name), `paths/${i}`]))
+      // Git can sort or omit unchanged paths. Keep repeated declarations distinct.
+      const remaining = new Map(retry.paths.map((name, i) => [`paths/${i}`, path.resolve(deskRoot, name)]))
       const paths = input.paths === undefined ? [] : pathsInput(input.paths)
-      const subjects = new Map([...paths.map((name, i) => [`paths/${i}`, name]), ...files.map((file, i) => [`files/${i}/content`, file.path])])
+      const subjects = new Map()
+      for (const [id, name] of [...files.map((file, i) => [`files/${i}/content`, file.path]), ...paths.map((name, i) => [`paths/${i}`, name])]) {
+        const found = [...remaining].find(([, target]) => target === path.resolve(deskRoot, name))
+        if (!found) continue
+        subjects.set(id, found[0])
+        remaining.delete(found[0])
+      }
       const sections = input.content_home.sections.flatMap(section => {
-        const subject = ids.get(path.posix.normalize(subjects.get(section.subject)))
+        const subject = subjects.get(section.subject)
         return subject ? [{ ...section, subject }] : []
       })
       retry.content_home = { ...input.content_home, sections }
@@ -827,9 +837,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (base === null) return unread("git could not read HEAD")
   if (prefix === null) return unread("git could not place the desk in its repository: its `rev-parse` call failed or was cut off")
   const listing = [...included, ...excluded]
-  const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
+  const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit)
   const stagedBefore = stagedEntries(deskRoot, listing, spawnGit)
-  if (waiting === null || stagedBefore === null) return unread()
+  if (waiting === null) return unread("git could not list the files to stage: its call failed or was cut off")
+  if (stagedBefore === null) return unread()
   const { begun, had, removing, untracking, kept } = callersChanges({ root: deskRoot, prefix, base, listing, waiting, staged: stagedBefore, spawnGit })
   if (begun === null) return unread()
   const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
@@ -877,12 +888,12 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // A file that waited or was staged when the save began, and waits now, was unstaged by another Git process: saving the rest would read as saving it too.
   const left = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
   if (left === null) return unread("git could not list the files to stage: its call failed or was cut off")
-  const lost = left.filter((file) => ours.has(file) && !saved.has(file))
+  const unsettled = left.filter(file => ours.has(file))
   const beaten = ({ theirs, now }) => commitNotMade(overtaken({ root: deskRoot, theirs, base, now, listing, ...caller, supplied, spawnGit,
     moves: everything.map((change) => ({ paths: change.paths.map(fromDesk) })), staged: new Map(staged.map((change) => [fromDesk(change.path), change.entry])) }))
   // Another commit can leave this index holding its version, or overwrite the text just written here. Saving again as asked would then undo it or lose this caller's text.
   const replacedFiles = staged.filter(change => change.entry.startsWith("100")).map(change => fromDesk(change.path)).filter(file => caller.had.has(file) && !kept(file))
-  const overwritten = [...lost.map(fromDesk), ...replacedFiles, ...[...supplied].filter(([file, content]) => !(existsSync(path.join(deskRoot, file)) && readFileSync(path.join(deskRoot, file)).equals(Buffer.from(content, "utf8")))).map(([file]) => file)]
+  const overwritten = [...unsettled.map(fromDesk), ...replacedFiles, ...[...supplied].filter(([file, content]) => !(existsSync(path.join(deskRoot, file)) && readFileSync(path.join(deskRoot, file)).equals(Buffer.from(content, "utf8")))).map(([file]) => file)]
   if (overwritten.length > 0) {
     const now = headOf(deskRoot, spawnGit)
     const theirs = now === null ? null : changedBetween(deskRoot, overwritten, base, now, null, spawnGit)
@@ -954,6 +965,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   if (committed.inHead) answer.desk_note = `${answer.desk_note} ${IN_HEAD_NOTE}`
   else Object.assign(answer, cards)
+  if (committed.lockNote) answer.desk_note = `${answer.desk_note} ${committed.lockNote}`
   const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
   if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
@@ -1167,5 +1179,5 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   if (committed.blocked) return blockedSave(deskRoot, paths, message, true, committed.blocked)
   if (!committed.ok && committed.overtaken && !committed.landed) return commitNotMade(overtaken({ root: deskRoot, theirs: committed.theirs, base, now: committed.now, listing: rels, ...caller, moves: everything, staged: new Map(staged.map((change) => [change.path, change.entry])), spawnGit }))
   if (!committed.ok && !committed.inHead) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
-  return { status: "committed", inHead: committed.inHead, ...(committed.inHead ? {} : cards), replaced: [committed.inHead ? IN_HEAD_NOTE : "", replaced].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit }) }
+  return { status: "committed", inHead: committed.inHead, ...(committed.inHead ? {} : cards), replaced: [committed.inHead ? IN_HEAD_NOTE : "", replaced, committed.lockNote].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit }) }
 }

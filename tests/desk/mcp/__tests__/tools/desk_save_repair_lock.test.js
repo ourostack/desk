@@ -266,6 +266,43 @@ test("a repair that wins the final lock keeps its index and the branch", async t
   }
 })
 
+for (const failUpdate of [false, true]) test(`a lock cleanup error never hides the result of the ref update (failed: ${failUpdate})`, async t => {
+  const root = await makeDesk()
+  const lock = path.join(root, ".git/index.lock")
+  write(root, { "notes/a.md": "ours\n" })
+  const remove = fsModule.rmSync
+  t.mock.method(fsModule, "rmSync", (file, opts) => {
+    if (file === lock) throw Object.assign(new Error("cannot remove"), { code: "EIO" })
+    return remove(file, opts)
+  })
+  syncBuiltinESMExports()
+  try {
+    if (failUpdate) await fs.writeFile(path.join(root, ".git/refs/heads/main.lock"), "")
+    const answer = await save(root, { paths: ["notes/a.md"] })
+    assert.equal(answer.status, failUpdate ? "commit_failed" : "committed", JSON.stringify(answer))
+    assert.match(failUpdate ? answer.commit.reason : answer.desk_note, /index\.lock.*EIO/u)
+    assert.equal(git(root, ["show", "HEAD:notes/a.md"]), failUpdate ? "base" : "ours")
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+})
+
+test("a folder save accepts the caller replacing a file with a folder and removing a gitlink", async () => {
+  const root = await makeDesk()
+  const commit = git(root, ["rev-parse", "HEAD"])
+  for (const file of ["notes/gone", "notes/replaced"]) git(root, ["update-index", "--add", "--cacheinfo", `160000,${commit},${file}`])
+  git(root, ["commit", "-qm", "gitlinks"])
+  await fs.unlink(path.join(root, "notes/a.md"))
+  await fs.mkdir(path.join(root, "notes/a.md"))
+  write(root, { "notes/a.md/new.md": "nested\n", "notes/replaced": "file\n" })
+  const answer = await save(root, { paths: ["notes"] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(git(root, ["show", "HEAD:notes/a.md/new.md"]), "nested")
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "notes/gone"]), "")
+  assert.equal(git(root, ["show", "HEAD:notes/replaced"]), "file")
+})
+
 test("a Crew retry keeps the shared file in files and cannot replace a later edit", async t => {
   yieldLock(t)
   const root = await deskHolding({ "_shared/note.md": "initial\n", "notes/b.md": "base\n" })
@@ -288,12 +325,13 @@ test("a Crew retry keeps the shared file in files and cannot replace a later edi
 })
 
 // Another Git can change the index even after the initial lock check.
-async function changeIndex(root, input, afterAdd = false, replace = false) {
+async function changeIndex(root, input, afterAdd = false, replace = false, otherCommit = false) {
   let changed = false
   const spawn = (cmd, args, options) => {
     const result = realSpawn(cmd, args, options)
     if (!changed && (afterAdd ? args[2] === "add" : args.includes("--name-status") && args.includes("--cached"))) {
       changed = true
+      if (otherCommit) commitElsewhere(root, "unrelated.md", "unrelated\n")
       if (replace) {
         const blob = git(root, ["hash-object", "-w", "--stdin"], { input: "someone else's staging\n" })
         git(root, ["update-index", "--cacheinfo", `100644,${blob},notes/a.md`])
@@ -306,14 +344,14 @@ async function changeIndex(root, input, afterAdd = false, replace = false) {
   return answer
 }
 
-for (const tidy of [true, false]) test(`a competing staged version right after add is never mistaken for the caller's edit (tidy: ${tidy})`, async () => {
+for (const tidy of [true, false]) for (const otherCommit of [true, false]) test(`a competing staged version right after add is never mistaken for the caller's edit (tidy: ${tidy}, unrelated commit: ${otherCommit})`, async () => {
   const root = await makeDesk()
   const { target } = await repair(root, "notes/a.md", "two\n")
   write(root, { "notes/a.md": "base\n" })
-  const answer = await changeIndex(root, { paths: ["notes/a.md"], tidy }, true, true)
+  const answer = await changeIndex(root, { paths: ["notes/a.md"], tidy }, true, true, otherCommit)
   assert.equal(answer.status, "commit_failed")
   assert.equal(answer.commit.route_around.held, true)
-  assert.equal(git(root, ["rev-parse", "HEAD"]), target)
+  assert.equal(git(root, ["rev-parse", otherCommit ? "HEAD^" : "HEAD"]), target)
   assert.equal(git(root, ["show", ":notes/a.md"]), "someone else's staging")
   assert.equal(await fs.readFile(path.join(root, "notes/a.md"), "utf8"), "base\n")
 })

@@ -82,6 +82,19 @@ for (const [mixed, byHand] of [[true, true], [true, false], [false, true]]) test
   assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "by-hand.md"]), byHand ? "by-hand.md" : "")
 })
 
+test("a retry retains both declarations for two spellings of one path", async t => {
+  const root = await fixture(t)
+  const lock = path.join(root, ".git", "index.lock")
+  await fs.writeFile(lock, "")
+  await fs.writeFile(path.join(root, "note.md"), "notes\n")
+  const refused = await save(root, { paths: [path.resolve(root, "note.md"), "./note.md"],
+    content_home: { purpose: "mixed", sections: [{ subject: "paths/0", ...context() }, { subject: "paths/1", ...context("metadata") }] } })
+  const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save").arguments
+  await fs.unlink(lock)
+  assert.deepEqual(retry.content_home.sections.map(section => section.subject), ["paths/0", "paths/1"])
+  assert.equal((await save(root, retry)).status, "committed")
+})
+
 test("a retry keeps purposes with their files when Git reorders changes and omits an unchanged path", async t => {
   const root = await fixture(t)
   await fs.writeFile(path.join(root, "a.md"), "a\n")
