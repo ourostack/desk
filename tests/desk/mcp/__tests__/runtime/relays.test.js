@@ -780,7 +780,9 @@ const STRICT_RELAY = { ...MERGE, strict: STRICT }
 /** A strict world: the ci workflow's jobs, a resource workflow, and where the head stands against main. */
 function strictWorld(world, { jobs = [job("typecheck"), job("npm test (ubuntu-latest, 1/2)"), job("budget")], resourceJobs = [job("resource-macos")], compare = "ahead", ciStatus = "completed", checks = GREEN, runs = null, jobsTotal = null } = {}) {
   mergeWorld(world, { checks })
-  world.on("GET", /\/actions\/runs\?head_sha=a+/u, () => ({ total_count: 2, workflow_runs: runs ?? [{ id: 100, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", run_number: 3 }, { id: 101, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status: ciStatus, conclusion: ciStatus === "completed" ? "failure" : null, run_number: 5 }, { id: 99, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", run_number: 4 }, { id: 102, workflow_id: 2, name: "resource", path: ".github/workflows/resource.yml", status: "completed", conclusion: "failure", run_number: 2 }] }))
+  world.on("GET", /\/actions\/runs\?branch=main&/u, () => ({ workflow_runs: [] }))
+  const conclusion = !jobs.length || jobs.some(j => j.conclusion === "failure") ? "failure" : "success"
+  world.on("GET", /\/actions\/runs\?head_sha=a+/u, () => ({ total_count: 2, workflow_runs: runs ?? [{ id: 100, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", run_number: 3 }, { id: 101, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status: ciStatus, conclusion: ciStatus === "completed" ? conclusion : null, run_number: 5 }, { id: 99, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", run_number: 4 }, { id: 102, workflow_id: 2, name: "resource", path: ".github/workflows/resource.yml", status: "completed", conclusion: "failure", run_number: 2 }] }))
   world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: jobsTotal ?? jobs.length, jobs }))
   world.on("GET", /\/actions\/runs\/102\/jobs/u, () => ({ total_count: resourceJobs.length, jobs: resourceJobs }))
   world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: compare }))
@@ -868,6 +870,334 @@ test("strict: pull requests are served in arrival order, and only the oldest beh
   assert.match(w.state("pages merge").prs["7"].waitingOn[0], /^updated branch to main/u)
 })
 
+// Two consecutive red pushes. The repair branched from the first and restores its green parent's tree.
+async function brokenLine({ mainGate = false, shared = false, contend, requiredWorkflows = ["ci"] } = {}) {
+  const relay = { ...STRICT_RELAY, strict: { ...STRICT, requiredWorkflows }, requireMainWorkflowGreen: mainGate ? "ci.yml" : undefined }
+  const w = shared ? await mergeQueueFixture({ relay, contend }) : await setup([relay])
+  const { world } = w
+  const good = "3".repeat(40)
+  const numbers = Array.from({ length: 11 }, (_, i) => i + 7)
+  const sha = (number) => number.toString(16).padStart(40, "0")
+  const push = (id, head_sha, conclusion) => run(id, { workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "push", head_sha, conclusion })
+  const history = [push(12, HEAD_B, "failure"), push(11, HEAD_A, "failure"), push(10, good, "success")]
+  const base = { ref: "main", sha: HEAD_B, repo: { full_name: "o/pages" } }
+  const pulls = new Map()
+  const candidate = push(101, SHA, "success")
+  strictWorld(world, { runs: [candidate] })
+  world.on("GET", /\/actions\/runs\?branch=main&/u, () => ({ workflow_runs: history }))
+  world.on("GET", /\/workflows\/ci\.yml\/runs/u, () => ({ workflow_runs: history }))
+  world.on("GET", /\/actions\/runs\/12\/attempts\/1$/u, () => push(12, HEAD_B, "failure"))
+  world.on("GET", /\/actions\/runs\/1[123](?:\/attempts\/1)?\/jobs/u, () => ({ total_count: 1, jobs: [job("typecheck", "failure")] }))
+  world.on("GET", /\/issues\?state=open&labels=/u, () => numbers.map((number) => ({ number, pull_request: {} })))
+  for (const number of numbers) {
+    const head = { sha: sha(number), ref: `change-${number}`, repo: base.repo }
+    const pr = { base, head, title: number === 7 ? "Fixes main: revert the failure" : "A change", body: number === 7 ? `This reverts commit ${HEAD_A}.` : "" }
+    pulls.set(number, pr)
+    world.pull(number, pr)
+  }
+  const forks = new Map([[sha(17), HEAD_A], [sha(7), HEAD_A]])
+  const edits = new Map([[sha(17), []], [sha(7), ["source", "other"]]])
+  world.on("GET", /\/commits\/[12]{40}$/u, () => ({ parents: [{ sha: good }], files: [{ filename: "source" }] }))
+  world.on("GET", /\/compare\/main\.\.\./u, route => {
+    const head = route.split("...")[1].split("?")[0]
+    return { status: head === SHA && !forks.has(head) ? "ahead" : "diverged", base_commit: { sha: base.sha }, merge_base_commit: { sha: forks.get(head) ?? good }, files: [{ filename: "source" }] }
+  })
+  world.on("GET", /\/compare\/3+\.\.\..*per_page=1&page=1$/u, route => ({
+    merge_base_commit: { sha: good }, files: edits.get(route.split("...")[1].split("?")[0])?.map(filename => ({ filename })),
+  }))
+  world.on("GET", /\/commits\/[0-9a-f]+\/check-runs/u, () => ({ total_count: GREEN.length, check_runs: GREEN }))
+  world.on("GET", /\/commits\/[0-9a-f]+\/status/u, () => ({ total_count: 0, statuses: [] }))
+  world.on("POST", /\/issues\/\d+\/comments$/u, route => ({ ok: true, status: 201, body: { id: Number(route.split("/").at(-2)) } }))
+  world.on("PUT", /\/pulls\/\d+\/update-branch$/u, () => ({ ok: true, status: 202, body: {} }))
+  world.on("PUT", /\/pulls\/17\/merge$/u, () => ({ ok: true, status: 200, body: { merged: true, sha: MERGED_SHA } }))
+  return { ...w, base, numbers, pulls, history, push, sha, candidate, forks, edits, turn: () => prWrites(world).map(write => write.route.split("/pulls/")[1]) }
+}
+
+test("strict: with ten waiting on a red base, test the repair next without updating an unrelated green head", async () => {
+  for (const [mainGate, count] of [[false, 10], [false, 11], [true, 10], [true, 11]]) {
+    const w = await brokenLine({ mainGate })
+    if (count === 10) w.numbers.splice(1, 1)
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.turn(), ["17/update-branch"])
+    assert.deepEqual(prWrites(w.world)[0].body, { expected_head_sha: w.sha(17) })
+    assert.equal(w.world.reads.filter(read => read.route.includes("/actions/runs?branch=")).length, 1)
+    assert.match(w.state("pages merge").prs[7].waitingOn[0], /main.*ci.*failed/u)
+    assert.doesNotMatch(w.state("pages merge").prs[17].waitingOn[0], /queued behind/u)
+    await w.poll(NOW + MIN)
+    assert.deepEqual(w.turn(), ["17/update-branch"], "the same head is not updated twice")
+  }
+})
+
+test("strict: a repair already on the red tip is judged without updating the other nine", async () => {
+  const w = await brokenLine()
+  w.numbers.splice(1, 1)
+  w.pulls.get(17).head.sha = SHA
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/merge"])
+  assert.equal(prWrites(w.world)[0].body.sha, SHA)
+})
+
+test("strict: the named branch can advance without changing the pull's recorded base", async () => {
+  for (const shared of [false, true]) {
+    const w = await brokenLine({ shared })
+    w.world.pull(17, { ...w.pulls.get(17), base: { ...w.base, sha: HEAD_A } })
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.turn(), ["17/update-branch"])
+  }
+  const w = await brokenLine()
+  w.pulls.get(17).head.sha = SHA
+  let current = true
+  w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: current ? "ahead" : "diverged", base_commit: { sha: current ? HEAD_B : "5".repeat(40) } }))
+  w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => {
+    current = false
+    return { total_count: 1, jobs: [job("typecheck")] }
+  })
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), [])
+})
+
+test("strict: the required workflow and failed job must actually pass on the current repair", async () => {
+  for (const reason of ["failure", "missing", "pending", "rerun", "other workflow", "advisory", "timeout"]) {
+    const w = await brokenLine()
+    w.pulls.get(17).head.sha = SHA
+    if (["failure", "advisory", "timeout"].includes(reason)) w.candidate.conclusion = "failure"
+    if (reason === "pending") w.candidate.status = "in_progress"
+    if (reason === "other workflow") w.candidate.workflow_id = 2
+    if (reason === "rerun") w.world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: 4, check_runs: [
+      { ...GREEN[0], id: 1, started_at: new Date(NOW).toISOString() }, { ...check("typecheck", null, "queued"), id: 2 }, ...GREEN.slice(1),
+    ] }))
+    const jobs = [job(reason === "missing" ? "other" : "typecheck"), job("budget", reason === "advisory" ? "failure" : reason === "timeout" ? "timed_out" : "success")]
+    w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: jobs.length, jobs }))
+    assert.deepEqual((await w.poll()).errors, [], reason)
+    assert.deepEqual(w.turn(), ["advisory", "timeout"].includes(reason) ? ["17/merge"] : [], reason)
+  }
+})
+
+test("strict: a custom check list cannot hide the failed job or a pending rerun", async () => {
+  for (const reason of ["missing", "queued", "substitute", "passed"]) {
+    const w = await brokenLine()
+    w.pulls.get(17).head.sha = SHA
+    w.world.on("GET", /\/contents\/\.github\/merge-checks/u, () => ({ content: Buffer.from('{"required":["typecheck"]}').toString("base64") }))
+    w.world.on("GET", /\/actions\/runs\/12\/jobs/u, () => ({ total_count: 1, jobs: [job("smoke", "failure")] }))
+    if (reason === "substitute") w.candidate.workflow_id = 2
+    if (reason !== "missing") w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: 1, jobs: [job("smoke")] }))
+    const checks = [{ ...check("typecheck"), id: 1, started_at: new Date(NOW).toISOString() }]
+    if (reason !== "missing") checks.push(check("smoke"))
+    if (reason === "queued") checks.push({ ...check("typecheck", null, "queued"), id: 2 })
+    w.world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: checks.length, check_runs: checks }))
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.turn(), reason === "passed" ? ["17/merge"] : [], reason)
+  }
+})
+
+test("strict: a retry retains the previous job evidence, not a blanket failure", async () => {
+  for (const [prior, mainGate] of [["failure", false], ["success", false], ["failure", true], ["success", true]]) {
+    const w = await brokenLine({ mainGate })
+    Object.assign(w.history[0], { conclusion: "cancelled", run_attempt: 2 })
+    w.world.on("GET", /\/actions\/runs\/12\/attempts\/1$/u, () => w.push(12, HEAD_B, prior))
+    w.world.on("GET", /\/actions\/runs\/12\/attempts\/1\/jobs/u, () => ({ total_count: 1, jobs: [job("smoke", "failure")] }))
+    w.pulls.get(17).head.sha = SHA
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.turn(), prior === "failure" ? [] : ["7/update-branch", "17/merge"])
+  }
+})
+
+test("strict: every failed workflow needs its own result even with overlapping names", async () => {
+  for (const paged of [false, true]) for (const reversed of [false, true]) {
+    const w = await brokenLine({ requiredWorkflows: ["ci", "lint"] })
+    w.pulls.get(17).head.sha = SHA
+    const a = w.history.map(run => ({ ...run, path: "lint.yml" }))
+    const b = w.history.map(run => ({ ...run, workflow_id: 2, name: "build" }))
+    const [first, second] = reversed ? [b, a] : [a, b]
+    w.world.more = route => paged && route.includes("runs?branch=") && route.endsWith("page=1")
+    w.world.on("GET", /\/actions\/runs\?branch=/u, route => ({ workflow_runs: !paged ? [...first, ...second] : route.endsWith("page=1") ? first : second }))
+    const runs = [{ ...w.candidate, path: "lint.yml" }]
+    w.world.on("GET", /\/actions\/runs\?head_sha=a+/u, () => ({ workflow_runs: runs }))
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.turn(), [])
+    runs.push({ ...w.candidate, workflow_id: 2, name: "build" })
+    assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+    assert.deepEqual(w.turn(), ["17/merge"])
+  }
+})
+
+test("strict: a main gate accepts actual passing evidence for an advisory job on a later page", async () => {
+  const w = await brokenLine({ mainGate: true })
+  w.pulls.get(17).head.sha = SHA
+  w.world.on("GET", /\/actions\/runs\/12\/jobs/u, () => ({ total_count: 2, jobs: [job("typecheck", "failure"), job("budget", "failure")] }))
+  w.world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: 4, check_runs: [...GREEN, check("budget")] }))
+  w.world.more = route => route.includes("workflows/ci.yml/runs") && !route.endsWith("&page=2")
+  w.world.on("GET", /\/workflows\/ci\.yml\/runs/u, route => ({ workflow_runs: route.endsWith("&page=2") ? w.history : Array(20).fill(run(14, { conclusion: "cancelled" })) }))
+  w.world.on("GET", /\/actions\/runs\?head_sha=a+/u, route => ({ total_count: 101, workflow_runs: route.endsWith("&page=2") ? [w.candidate] : Array(100).fill({ ...w.candidate, workflow_id: 2, name: "other", path: "other.yml" }) }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/merge"])
+})
+
+test("strict: a misleading repair claim, a held repair or a stale red result cannot take a repair turn", async () => {
+  for (const reason of ["claim only", "held", "stale"]) {
+    const w = await brokenLine()
+    if (reason === "claim only") w.numbers.pop()
+    if (reason === "held") {
+      w.world.pull(17, { ...w.pulls.get(17), comments: 1 })
+      w.world.on("GET", /\/issues\/17\/comments/u, () => [waitComment("Waiting on review")])
+    }
+    if (reason === "stale") w.base.sha = "5".repeat(40)
+    assert.deepEqual((await w.poll()).errors, [], reason)
+    assert.deepEqual(w.turn(), [], reason)
+  }
+})
+
+test("strict: passing alone is not enough; only the tested combined head can merge, then the oldest goes next", async () => {
+  const w = await brokenLine()
+  await w.poll()
+  w.pulls.get(17).head.sha = SHA
+  const jobs = [job("typecheck", "failure")]
+  w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: jobs.length, jobs }))
+  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+  jobs[0] = job("typecheck")
+  assert.deepEqual((await w.poll(NOW + 2 * MIN)).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch", "17/merge"])
+  assert.equal(prWrites(w.world).at(-1).body.sha, SHA)
+  w.numbers.pop()
+  w.base.sha = MERGED_SHA
+  w.history.unshift(w.push(13, MERGED_SHA, "success"))
+  assert.deepEqual((await w.poll(NOW + 3 * MIN)).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch", "17/merge", "7/update-branch"])
+})
+
+test("strict: a red base that advances while the repair runs needs another update, not a stale merge", async () => {
+  const w = await brokenLine()
+  await w.poll()
+  w.pulls.get(17).head.sha = SHA
+  w.base.sha = "5".repeat(40)
+  w.history.unshift(w.push(13, w.base.sha, "failure"))
+  w.forks.set(SHA, HEAD_B)
+  w.edits.set(SHA, ["unrelated"])
+  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch", "17/update-branch"])
+  assert.deepEqual(prWrites(w.world)[1].body, { expected_head_sha: SHA })
+})
+
+test("strict: judge the net rollback across intervening changes, not a discarded first revert", async () => {
+  const w = await brokenLine()
+  w.forks.set(w.sha(17), HEAD_B)
+  w.edits.set(w.sha(17), ["other"])
+  w.base.sha = "5".repeat(40)
+  w.history.unshift(w.push(13, w.base.sha, "failure"))
+  w.history[1].conclusion = "cancelled"
+  w.world.on("GET", /\/compare\/1+\.\.\..*per_page=1&page=1$/u, () => ({ merge_base_commit: { sha: HEAD_A } }))
+  w.world.on("GET", /\/compare\/main\.\.\.0+7/u, () => ({ status: "diverged", base_commit: { sha: w.base.sha }, merge_base_commit: { sha: HEAD_A },
+    files: [{ filename: "source" }], commits: [{ parents: [{ sha: HEAD_A }], commit: { tree: { sha: "4".repeat(40) } } }] }))
+  w.world.on("GET", /\/compare\/main\.\.\.0+8/u, () => ({ status: "diverged", base_commit: { sha: w.base.sha }, merge_base_commit: { sha: HEAD_B }, files: [{ filename: "docs" }] }))
+  w.edits.set(w.sha(8), ["docs"])
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: an unrelated current check does not occupy the next repair turn", async () => {
+  const w = await brokenLine({ mainGate: true })
+  let reads = 0
+  w.history[0].conclusion = "success"
+  w.world.on("GET", /\/workflows\/ci\.yml\/runs/u, () => {
+    if (++reads === 2) w.history[0].conclusion = "failure"
+    return { workflow_runs: w.history }
+  })
+  w.pulls.get(7).head.sha = SHA
+  w.candidate.status = "in_progress"
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: retries of a failed base do not release waiting heads until recovery, even with later arrivals", async () => {
+  for (const step of [30, 45, 60]) {
+    const w = await brokenLine()
+    w.numbers.pop()
+    w.history.splice(1, 1)
+    await w.poll()
+    let now = NOW + 5 * MIN
+    for (const status of ["queued", "in_progress", "completed"]) {
+      Object.assign(w.history[0], { status, conclusion: status === "completed" ? "cancelled" : null, run_attempt: 2 })
+      assert.deepEqual((await w.poll(now)).errors, [])
+      assert.deepEqual(w.turn(), [])
+      now += step * SECOND
+    }
+    w.numbers.push(17)
+    w.history[0].conclusion = "success"
+    assert.deepEqual((await w.poll(now)).errors, [])
+    assert.deepEqual(w.turn(), ["7/update-branch"])
+  }
+})
+
+test("strict: find a required failure beyond unrelated workflows and an advisory-only predecessor", async () => {
+  const w = await brokenLine()
+  w.history[0].event = "workflow_dispatch"
+  w.history[2].conclusion = "failure"
+  w.world.on("GET", /\/actions\/runs\/10\/jobs/u, () => ({ total_count: 1, jobs: [job("budget", "failure")] }))
+  w.world.more = route => route.includes("runs?branch=") && route.endsWith("page=1")
+  w.world.on("GET", /\/actions\/runs\?branch=.*page=1$/u, () => ({ workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 200 + i, name: "other", path: "other.yml", workflow_id: 2 })) }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: an advisory failure does not interrupt ordinary update order", async () => {
+  const w = await brokenLine()
+  w.world.on("GET", /\/actions\/runs\/12\/jobs/u, () => ({ total_count: 1, jobs: [job("budget", "failure")] }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["7/update-branch"])
+})
+
+test("strict: a shared repair turn needs admission, including a fresh base and hold check", async () => {
+  for (const race of ["none", "base", "hold", "new failure", "recovered", "advanced"]) {
+    const w = await brokenLine({ shared: true, contend(before, next) {
+      if (race === "new failure" && next.serial?.number === 7 && next.pulls[7]?.pending) w.history[0].conclusion = "failure"
+      if (next.serial?.number !== 17 || !next.pulls[17]?.pending) return
+      if (race === "recovered") w.history[0].conclusion = "success"
+      if (race === "advanced") {
+        w.base.sha = "5".repeat(40)
+        w.history.unshift(w.push(13, w.base.sha, "success"))
+      }
+      if (race === "base") w.base.sha = "5".repeat(40)
+      if (race === "hold") {
+        w.world.pull(17, { ...w.pulls.get(17), comments: 1 })
+        w.world.on("GET", /\/issues\/17\/comments/u, () => [waitComment("Waiting on review")])
+      }
+    } })
+    if (race === "new failure") w.history[0].conclusion = "success"
+    if (race === "advanced") {
+      w.numbers.push(18)
+      w.world.pull(18, { base: w.base, head: { sha: w.sha(18), ref: "later", repo: w.base.repo } })
+    }
+    assert.deepEqual((await w.poll()).errors, [], race)
+    assert.deepEqual(w.turn(), ["none", "new failure"].includes(race) ? ["17/update-branch"] : [], race)
+    if (race === "none") {
+      assert.deepEqual((await w.cold(NOW + MIN)).errors, [])
+      assert.deepEqual(w.turn(), ["17/update-branch"])
+    }
+    if (race === "recovered" || race === "advanced") {
+      assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+      assert.deepEqual(w.turn(), ["7/update-branch"])
+    }
+  }
+})
+
+test("strict: losing admission during recovery cannot cost the oldest its place", async () => {
+  let race = false
+  const w = await brokenLine({ shared: true, contend(before, next) {
+    if (race && next.serial?.number === 7) w.history[0].conclusion = "failure"
+  } })
+  w.numbers.pop()
+  assert.deepEqual((await w.poll()).errors, [])
+  race = true
+  w.history[0].conclusion = "success"
+  assert.deepEqual((await w.poll(NOW + 5 * MIN)).errors, [])
+  assert.deepEqual(w.turn(), [])
+  race = false
+  w.history[0].conclusion = "success"
+  assert.deepEqual((await w.poll(NOW + 5 * MIN + 30 * SECOND)).errors, [])
+  assert.deepEqual(w.turn(), ["7/update-branch"])
+})
+
 /** Two labelled pull requests behind main; `update` gives #7 its updated head (all "c"), whose ci run has `jobs`. */
 async function serialLine(strict = {}) {
   const w = await setup([{ ...STRICT_RELAY, strict: { ...STRICT, ...strict } }])
@@ -878,7 +1208,7 @@ async function serialLine(strict = {}) {
   const update = (jobs, status = "in_progress") => {
     w.world.pull(7, { head: { sha: "c".repeat(40), ref: "feature/x", repo: { full_name: "o/pages" } } })
     w.world.on("GET", /\/compare\/main\.\.\.c+/u, () => ({ status: "ahead" }))
-    w.world.on("GET", /\/actions\/runs\?head_sha=c+/u, () => ({ total_count: 1, workflow_runs: [{ id: 103, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status, conclusion: null, run_number: 6 }] }))
+    w.world.on("GET", /\/actions\/runs\?head_sha=c+/u, () => ({ total_count: 1, workflow_runs: [{ id: 103, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status, conclusion: status === "completed" ? "success" : null, run_number: 6 }] }))
     w.world.on("GET", /\/commits\/c+\/check-runs/u, () => ({ total_count: 0, check_runs: [] }))
     w.world.on("GET", /\/commits\/c+\/status/u, () => ({ state: "pending", total_count: 0, statuses: [] }))
     w.world.on("GET", /\/actions\/runs\/103\/jobs/u, () => ({ total_count: jobs.length, jobs }))
@@ -903,6 +1233,19 @@ test("strict: a head that turns red gives its place in line to the next one", as
   await w.poll(NOW)
   w.update([job("typecheck", "failure"), job("npm test (ubuntu-latest, 1/2)", null, "in_progress")])
   await w.poll(NOW + 5 * MIN)
+  assert.deepEqual(w.updates(), [7, 9])
+})
+
+test("strict: the current queued rerun owns the turn, not its earlier failure", async () => {
+  const w = await serialLine()
+  await w.poll()
+  w.update([job("typecheck")], "completed")
+  const checks = [{ ...check("typecheck", "failure"), id: 1, started_at: new Date(NOW).toISOString() }, { ...check("typecheck", null, "queued"), id: 2 }, ...GREEN.slice(1)]
+  w.world.on("GET", /\/commits\/c+\/check-runs/u, () => ({ total_count: checks.length, check_runs: checks }))
+  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+  assert.deepEqual(w.updates(), [7])
+  checks[1] = { ...check("typecheck", "failure"), id: 2 }
+  assert.deepEqual((await w.poll(NOW + 2 * MIN)).errors, [])
   assert.deepEqual(w.updates(), [7, 9])
 })
 
@@ -966,6 +1309,7 @@ test("strict: the place in line passes on once its holder merges, and nobody hol
 async function lineOverTime({ numbers, minutes, step = 30 * SECOND, never = [], arrive = () => {}, extra = () => [], unsure = () => false, rules = false, conflicts = () => false }) {
   const w = await setup([{ name: "pages merge", type: "merge-when-green", repo: "o/pages", method: "merge", requiredChecks: ["typecheck"], strict: { requiredWorkflows: ["ci"], advisoryJobs: ["budget"] } }])
   w.world.on("GET", /\/issues\/\d+\/comments\?/u, () => [])
+  w.world.on("GET", /\/actions\/runs\?branch=main&/u, () => ({ workflow_runs: [] }))
   let now = NOW
   let main = 1
   let made = 0
