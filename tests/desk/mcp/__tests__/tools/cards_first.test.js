@@ -13,10 +13,10 @@ import { mkTempDeskRoot, readFront, exists } from "./_helpers.js"
 
 const desk = async () => realpathSync(await mkTempDeskRoot())
 
-async function card(root, rel, { title, status = "processing", outcome, body = "", updated = "2026-01-01" }) {
+async function card(root, rel, { title, status = "processing", outcome, body = "", updated = "2026-01-01", requester }) {
   const file = path.join(root, rel, "task.md")
   await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, `---\nschema_version: 1\ntitle: ${title}\nstatus: ${status}\ncreated: 2026-01-01\nupdated: ${updated}\n---\n\n**Next step:** Look again on Monday.\n\n${outcome ? `## Outcome\n\n${outcome}\n\n` : ""}${body}`)
+  await fs.writeFile(file, `---\nschema_version: 1\ntitle: ${title}\nstatus: ${status}\ncreated: 2026-01-01\nupdated: ${updated}\n${requester ? `requester: ${requester}\n` : ""}---\n\n**Next step:** Look again on Monday.\n\n${outcome ? `## Outcome\n\n${outcome}\n\n` : ""}${body}`)
   return file
 }
 
@@ -406,8 +406,9 @@ test("what stands under a label or a heading has to stand under that one on the 
     (room, colour) => `## ${room}\n\nColour: ${colour}`, (room, colour) => `## ${room}\n\nThe walls.\n\n### Colour\n\n${colour}`,
     (room, colour) => `**${room}**\n\n**Colour**\n\n${colour}`, (room, colour) => `## ${room}\n\n### Outcome\n\n${colour}`,
     (room, colour) => `- ${room}:\n  - Walls: ${colour}`, (room, colour) => `${room}: both\n  - Walls: ${colour}`, (room, colour) => `${room}\n- ${colour}`,
+    (room, colour) => `${room}\n\n- ${colour}`, (room, colour) => `- ${room}\n\n  - ${colour}`, (room, colour) => `${room}\n• ${colour}`,
   ].map((show) => [rooms("red", "blue", show), rooms("red", "blue", show), rooms("blue", "red", show)])
-  for (const [said, repeat, changed] of [
+  for (const [said, repeat, changed, requester] of [
     ...layouts,
     ["Month: March\nShelves: 4\n\nApril is counted separately.", "Shelves: 4\nMonth: March", "Month: April\nShelves: 4"],
     ["Month is March. April is counted separately.", "April is counted separately.", "Month: April"],
@@ -417,10 +418,11 @@ test("what stands under a label or a heading has to stand under that one on the 
     ["Kitchen - red\nHall - blue", "Hall: blue\nKitchen: red", "Kitchen: blue"],
     ["| Room | Colour |\n|---|---|\n| Kitchen | red |\n| Hall | blue |", "Kitchen: red", "Kitchen: blue"],
     ["- Who: Rosa\n- Ask: paint the hall", "Rosa:\n- Ask: paint the hall\n\n## Outcome\n\nPaint the hall", "Sam: paint the hall"],
+    ["Rosa: two keys\nSam: one key", "Sam: one key\nRosa: two keys", "Rosa: one key\nSam: one key", "Rosa"],
   ]) {
     const here = await desk()
     const env = await registered([["home", here]])
-    const file = await card(here, "house/rooms", { title: "The rooms are ready", status: "done", body: said })
+    const file = await card(here, "house/rooms", { title: "The rooms are ready", status: "done", body: said, requester })
     const before = await fs.readFile(file)
     const ask = { track: "house", slug: "new-rooms", title: "The rooms are ready" }
     assert.equal((await call(here, "task_create", { ...ask, body: changed }, env)).path, "house/new-rooms/task.md", changed)

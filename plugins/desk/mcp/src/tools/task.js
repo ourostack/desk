@@ -907,12 +907,12 @@ const plainWords = (text) => ` ${(String(text).normalize("NFKC").toLowerCase().m
 // Headings Desk and the engine write themselves, which are no part of what was asked.
 const OWN_HEADINGS = ["Outcome", "The ask", "Asked for", "Steps", "Resources"].map(plainWords)
 
-const BULLET = /^\s*(?:[-*+]|\d+[.)])\s/u
+const BULLET = /^\s*(?:[-*+•]|\d+[.)])\s/u
 const OPENS = /^(?:#{1,6}\s.*|\*\*.+\*\*|.*[:：][\s*_]*)$/u
 
 /**
  * What an ask says, in pieces that can be on a card in any order. Each line is one, its label with it, since "Month: April" isn't on a card for March that mentions April.
- * For the same reason a heading, or a label alone on its line, keeps everything after it, and a line keeps its bullets and what is indented under it. `names` are who asked: their name in front is no part of it.
+ * For the same reason a heading, or a label alone on its line, keeps everything after it, and a line keeps its bullets and what is indented under it. `names` are who asked: their name in front is no part of it, unless the card itself uses it as a label.
  */
 function piecesOf(text, names) {
   const pieces = []
@@ -942,8 +942,9 @@ async function alreadySaid({ deskRoot, person = null, input }, targets, body) {
     if (!there || titleKey(there.data.title) !== key) continue
     const log = await fs.readFile(path.join(path.dirname(found.file), "log.md"), "utf8").catch(() => "")
     const words = wordsOf(there.content)
-    const names = [there.data.requester ?? "", ...[...words.matchAll(/^\W*Who:(.*)$/gmu)].map(([, who]) => who)].map(plainWords)
-    const pieces = piecesOf(wordsOf(body, "$&"), names)
+    const names = [there.data.requester ?? "", ...[...words.matchAll(/^\W*Who:(.*)$/gmu)].map(([, who]) => who)].map(plainWords).filter((name) => name.trim() !== "")
+    const labels = words.split("\n").map((line) => plainWords(line.split(/[:：]/u)[0]))
+    const pieces = piecesOf(wordsOf(body, "$&"), names.filter((name) => !labels.includes(name)))
     const texts = [there.data.title, words, log, ...names].map(plainWords)
     const nothingNew = pieces.length === 0
       ? (readSteps(body).rows ?? []).every(({ id }) => readSteps(there.content).rows?.some((row) => row.id === id))
