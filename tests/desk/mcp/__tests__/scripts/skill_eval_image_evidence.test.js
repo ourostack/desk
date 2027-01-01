@@ -76,6 +76,9 @@ test("image evidence retains main and child hashes, outcomes and observed models
   assert.equal(unresolved.reads[0].agent, "task:nested-child")
   assert.equal(unresolved.reads[0].images[0].model, null)
   assert.equal(unresolved.reads[0].images[0].modelReplyObserved, false)
+  const orphan = [start(), parentScoped(complete()), reply()]
+  assert.equal(attemptVerification(jsonl(orphan), { suppliedHashes }).supplied, "0/1")
+  assert.equal(evidence(orphan).reads[0].images.length, 0)
 })
 
 test("successful, failed and inaccurate descriptions give the judge independent image and read evidence; timing still records the result", () => {

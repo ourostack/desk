@@ -459,7 +459,7 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
     if (!data || typeof data !== "object" || Array.isArray(data)) continue;
     seen = true;
     const here = index++;
-    const imageCall = JSON.stringify([agentId ?? null, data.toolCallId]);
+    const imageCall = JSON.stringify([agentId ?? null, data.parentToolCallId ?? null, data.toolCallId]);
     if (type === "tool.execution_start" && typeof data.toolCallId === "string") imageCalls.add(imageCall);
     if (type === "tool.execution_complete" && data.success === true && imageCalls.has(imageCall)) {
       const results = data.result?.binaryResultsForLlm;
