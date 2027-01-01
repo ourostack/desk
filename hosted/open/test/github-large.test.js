@@ -179,6 +179,51 @@ test("a desk that is used all the time still gets the rest of its notes in searc
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Busy/i.test(one)).length, saves);
 });
 
+async function filled(t, desk, pause = () => new Promise((done) => setTimeout(done, 250))) {
+  let first, left;
+  let fewest = Infinity;
+  const counts = () => `Unread notes: ${first} at the start, ${left} at the last search.`;
+  // Keep the last counts even if a search throws or the test itself times out.
+  t.after(() => { if (!t.passed && left) t.diagnostic(counts()); });
+  for (let quiet = 0; ; quiet += 1) {
+    t.signal.throwIfAborted();
+    const { text, isError } = await desk.search({ words: "everywhere" });
+    assert.ok(!isError, text);
+    if (!/still reading/.test(text)) {
+      assert.match(text, /word\d+ everywhere/);
+      left = 0;
+      return;
+    }
+    const reading = /still reading ([1-9]\d*) of the notes/.exec(text);
+    assert.ok(reading, text);
+    left = Number(reading[1]);
+    first ??= left;
+    if (left < fewest) {
+      fewest = left;
+      quiet = 0;
+    }
+    if (quiet >= 40) assert.fail(`No progress in the last 40 searches. ${counts()} Lowest: ${fewest}.`);
+    await pause();
+  }
+}
+
+test("waiting for notes allows slow progress but stops when the unread count no longer falls", async (t) => {
+  const wait = async (...counts) => {
+    const search = () => {
+      assert.ok(counts.length, "kept searching after the last reply");
+      const left = counts.shift();
+      return { text: left ? `Desk is still reading ${left} of the notes` : "word7 everywhere" };
+    };
+    await filled(t, { search }, () => {});
+    assert.equal(counts.length, 0, "stopped before search was complete");
+  };
+  await wait(...Array(40).fill(601), ...Array(40).fill(201), 0);
+  await assert.rejects(wait(900, 500, ...Array(40).fill(500)), /No progress.*900 at the start, 500 at the last search/);
+  await assert.rejects(wait(601, 500, ...Array(20).fill([500, 501]).flat()), /No progress in the last 40 searches.*601 at the start, 501 at the last search\. Lowest: 500/);
+  await assert.rejects(wait(601, "some"), /still reading some/);
+  await assert.rejects(filled(t, { search: () => ({ isError: true, text: "Search failed" }) }), /Search failed/);
+});
+
 test("a repository too big to hold is filled in while it is used, and being stopped halfway loses nothing", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/filling", 1000);
   const { state } = service.github;
@@ -208,13 +253,7 @@ test("a repository too big to hold is filled in while it is used, and being stop
   assert.ok(!saved.isError, saved.text);
   assert.equal(git(repository.at, "show", `main:${note}`), `# Task ${missing.n}\n\nword${missing.n} everywhere\n\n- done`);
   // The rest comes with nobody asking.
-  const filled = async () => {
-    for (let tries = 0; /still reading/.test((await desk.search({ words: "everywhere" })).text); tries += 1) {
-      assert.ok(tries < 40, "still not all of it after ten seconds");
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  };
-  await filled();
+  await filled(t, desk);
   for (const n of [0, 500, 999]) assert.match((await desk.search({ words: `word${n}` })).text, new RegExp(`# Task ${n}`));
   assert.ok(downloaded() < 1_000_000, `${downloaded()} bytes came, and the files that aren't notes are 8 MB`);
   assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main").split("\n").length, 1041, "everything else is still there");
@@ -222,7 +261,7 @@ test("a repository too big to hold is filled in while it is used, and being stop
   // More than two helpings of new notes at once: the save that finds them doesn't put the last of them off.
   edit(t, repository, (copy) => { for (let n = 0; n < 900; n += 1) writeFileSync(join(copy, `new-${n}.md`), `# New ${n}\n\nfresh${n}\n`); git(copy, "add", "."); git(copy, "commit", "-qm", "Many"); });
   assert.match((await desk.save({ title: "Meanwhile", text: "One more." })).text, /^Saved\./);
-  await filled();
+  await filled(t, desk);
 });
 
 test("a repository too big to hold takes saves while others change it, and keeps nothing they took out", { timeout: 200_000 }, async (t) => {
