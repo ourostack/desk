@@ -292,13 +292,11 @@ async function judgeSteps(card, known) {
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
   const ready = []
-  // What a step names that's in another card's hands only counts for that card's place.
-  const passed = rows.flatMap(({ handed, names }) => (handed?.length > 0 ? names : []))
   const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
-  for (const { id, state, evidence, depends_on: before = [], waits: named, names, handed } of rows) {
+  for (const { id, state, evidence, depends_on: before = [], waits: named, names, cards } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
-    if (handed?.length > 0) {
-      waits.push(`${what} waits for ${handed.join(" and ")}`)
+    if (cards.length > 0) {
+      waits.push(`${what} waits for ${cards.join(" and ")}`)
       continue
     }
     if (state === "blocked" && named === null) {
@@ -338,9 +336,9 @@ async function judgeSteps(card, known) {
     else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}` })
     else ready.push({ names, reason: id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}${stopped ? `: ${stopped.ref} ${stoppedBy(stopped.pull)}` : ""}` })
   }
-  if (ready.length > 0) return { reason: ready[0].reason, names: [...ready.flatMap(({ names }) => names), ...passed] }
+  if (ready.length > 0) return { reason: ready[0].reason, names: ready.flatMap(({ names }) => names) }
   const dates = rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean)
-  return { waits: waits.join("; "), at: Math.min(...dates), names: passed }
+  return { waits: waits.join("; "), at: Math.min(...dates) }
 }
 
 const labelsOf = (node) => node.labels.nodes.map(({ name }) => name)
@@ -446,12 +444,18 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
   // A card gives its place to the cards it needs, unless theirs is nearer the front.
   const placeOfCard = new Map()
+  const neededBy = (card, dep) => cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep))
   const give = (card, place) => {
     if (placeOfCard.has(card) && nearest(placeOfCard.get(card), place) <= 0) return
     placeOfCard.set(card, place)
-    for (const dep of card.status === "paused" ? [] : card.needs) give(cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep)), place)
+    for (const dep of card.status === "paused" ? [] : card.needs) give(neededBy(card, dep), place)
   }
-  for (const [card, { names = [] }] of judged) give(card, orWanted({ group: names.some((name) => red.has(name.toLowerCase())) ? -1 : card.asked_at === null ? 6 : 0, place: -(card.asked_at ?? 0) }, held(card)))
+  for (const [card, { names = [] }] of judged) {
+    const placeWith = (names) => orWanted({ group: names.some((name) => red.has(name.toLowerCase())) ? -1 : card.asked_at === null ? 6 : 0, place: -(card.asked_at ?? 0) }, held(card))
+    give(card, placeWith(names))
+    // A step about a red main that waits for another card puts that card first, and not this one.
+    for (const row of WORKED.includes(card.status) ? rowsOf(card) : []) for (const dep of row.cards) give(neededBy(card, dep), placeWith(row.names))
+  }
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
   const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard.get(card) })).filter(({ group }) => group <= 0).sort(nearest)
