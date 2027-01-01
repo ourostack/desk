@@ -2788,7 +2788,7 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
       const claimedSince = async (event, comments) => {
         const news = Date.parse(event.newsAt ?? event.seenAt)
         const api = verified ?? await open()
-        if (!canSpend(api, state ?? {}, now) || quotaHold(api.quota?.(), null, now)) throw Object.assign(new Error("Wait for GitHub’s quota to reset, then recheck the pickup."), { code: "drains_rate_limited" })
+        if (!canSpend(api, state, now) || quotaHold(api.quota?.(), null, now)) throw Object.assign(new Error("Wait for GitHub’s quota to reset, then recheck the pickup."), { code: "drains_rate_limited" })
         const kept = (await api.keptClaims(repo, [Number(key)]).catch(() => new Map())).get(Number(key))
         signal.throwIfAborted()
         if (!kept) {

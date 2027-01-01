@@ -2009,15 +2009,18 @@ test("a mention in the second its author gave up the issue is news", async () =>
   w.issues[0].updated_at = at(4)
   const [next] = (await w.poll(5, receipts)).pickups
   assert.equal(next.why, "unassigned helper")
-  const alone = await pendingPickup()
-  alone.w.events = [assigned(25, 1, { login: "helper" }), { ...assigned(26, 2, { login: "helper" }), event: "unassigned" }]
-  await alone.w.ack(alone.offer.pickupId)
-  alone.w.comments = [comment(61, 2, `Building this.\n${alone.offer.claimMarker}`)]
-  alone.w.set(2)
-  await alone.w.poll(2, receipts)
-  alone.w.references = [mention(41, 2, "helper")]
-  alone.w.issues[0].updated_at = at(3)
-  assert.deepEqual((await alone.w.poll(4, receipts)).pickups.map(item => item.why), [`cross-reference from ${repo}#41`])
+  // Taken and given up in one second, the later event counts.
+  for (const gaveUp of [1, 2]) {
+    const alone = await pendingPickup()
+    alone.w.events = [{ ...assigned(26, gaveUp, { login: "helper" }), event: "unassigned" }, assigned(25, 1, { login: "helper" })]
+    await alone.w.ack(alone.offer.pickupId)
+    alone.w.comments = [comment(61, 2, `Building this.\n${alone.offer.claimMarker}`)]
+    alone.w.set(2)
+    await alone.w.poll(2, receipts)
+    alone.w.references = [mention(41, 2, "helper")]
+    alone.w.issues[0].updated_at = at(3)
+    assert.deepEqual((await alone.w.poll(4, receipts)).pickups.map(item => item.why), [`cross-reference from ${repo}#41`])
+  }
 })
 
 test("the news in an offer is as new as its newest change that counts", async () => {
@@ -2056,6 +2059,24 @@ test("an issue claimed in the second it was opened waits for that claim, and an 
   const [again] = (await w.poll(5, receipts)).pickups
   await w.ack(again.pickupId)
   assert.deepEqual((await w.poll(5, check)).resumed, again)
+})
+
+test("an assignment saved before offers said how new their news is waits for a claim made before Desk saw it", async () => {
+  const { w } = await pendingPickup()
+  claim(w, 3)
+  w.events.push(assigned(26, 4, { login: "reader" }, taker))
+  w.issues[0].updated_at = at(4)
+  await w.poll(5)
+  const older = text => JSON.parse(text, (key, value) => key === "newsAt" ? undefined : value)
+  const saved = older(readFileSync(w.paths.state, "utf8"))
+  delete saved[repo].pickupAttempts[7].offered
+  writeFileSync(w.paths.state, JSON.stringify(saved))
+  w.current = older(JSON.stringify(w.current))
+  const [offer] = (await w.poll(5, receipts)).pickups
+  assert.deepEqual([offer.why, offer.newsAt], ["assigned maintainer", undefined])
+  await w.ack(offer.pickupId)
+  assert.equal((await w.poll(6, check)).errors[0].code, "drains_pickup_claimed")
+  assert.equal((await w.poll(124, check)).resumed?.pickupId, offer.pickupId)
 })
 
 test("whoever has the issue can mention it under any login", async () => {
