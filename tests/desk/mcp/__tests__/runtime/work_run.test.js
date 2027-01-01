@@ -31,8 +31,9 @@ test("the agent gets its brief in the work's own folder, and the seat is free ag
   assert.match(run.stdout, /\{other\}/u)
   assert.match(run.stdout, /exit code 3/u)
   assert.equal(refs(), "")
-  const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
+  const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.env.DESK_WORK_CARD); console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
   assert.equal(own.status, 0, own.stderr)
+  assert.ok(own.stdout.includes(ID))
   assert.match(own.stdout, /^a b\|--config\|\{brief\}$/mu)
 })
 

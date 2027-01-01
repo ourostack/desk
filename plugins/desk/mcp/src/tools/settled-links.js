@@ -10,6 +10,7 @@ import { commandRunner } from "../runtime/boot.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
 import { gitHubWaitAhead } from "../runtime/work-ready.js"
 import { ghChildEnv } from "./delivery-gate.js"
+import { handedTo } from "./ready.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 
 const TIMEOUT_MS = 2000
@@ -111,16 +112,27 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
 }
 
 /** Compare the rows actually replaced and saved, including edits made with `correct` or `replace_section`. */
-export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh }) {
+export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, card, cardStatus }) {
   const prior = new Map(before.map((row) => [row.id, row]))
   const lost = []
   const now = Date.now()
+  const workerCard = env.DESK_WORK_CARD?.endsWith(`/${card}`) ? env.DESK_WORK_CARD : undefined
+  const handoff = async (row) => {
+    for (const ref of handedTo(row)) {
+      if (ref === card) continue
+      const status = await cardStatus(...ref.split("/")).catch(() => null)
+      if (status && !TERMINAL_STATES.includes(status)) return `task:${ref}`
+    }
+    return null
+  }
   for (const row of after) {
     const old = prior.get(row.id)
     if (row.state !== "in progress" || !old || old.evidence === row.evidence || readWait(row.evidence, row.repo ?? repo).waits) continue
     const { waits, text } = readWait(old.evidence, old.repo ?? oldRepo, { includeText: true })
     const pending = waits?.filter(({ at, by }) => (at ?? by ?? Infinity) > now)
-    if (pending?.length) lost.push({ id: row.id, text, pending })
+    const other = await handoff(old)
+    if ((!pending?.length && !other) || await handoff(row)) continue
+    lost.push({ id: row.id, text: other ?? text, pending: other ? [] : pending })
   }
   if (!lost.length) return []
   const key = ({ ref, tag }) => `${ref} ${tag ?? ""}`
@@ -130,22 +142,22 @@ export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh }
     if (!gh && looksLikeNodeTestRunner(env)) return null
     const until = Date.now() + remaining
     try {
-      return await gitHubWaitAhead(wait, async (args) => {
+      return await gitHubWaitAhead(wait, async (args, { partial = false } = {}) => {
         const timeoutMs = until - Date.now()
-        if (timeoutMs <= 0) throw new Error("The wait check ran out of time")
+        if (timeoutMs <= 0) throw Object.assign(new Error("Check the wait on GitHub: Desk ran out of time."), { code: "step_wait_timeout" })
         const response = await run(["api", ...args, "--hostname", "github.com"], { timeoutMs })
-        if (response.code !== 0 && args[0] !== "graphql") throw new Error(response.stderr)
+        if (response.code !== 0 && !partial) throw new Error(response.stderr)
         return JSON.parse(response.stdout)
-      })
+      }, workerCard)
     } catch {
       return null
     }
   }, TIMEOUT_MS)
   return lost.flatMap(({ id, text, pending }) => {
     const states = pending.map((wait) => wait.at !== undefined || answers.get(key(wait)))
-    if (states.every((state) => state === false)) return []
-    const unsure = states.includes(true) ? "" : " Desk couldn't check whether that wait ended on GitHub."
-    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(text))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to put the wait last in step.evidence. Desk reads "Waits for owner/repo#12 to merge", "to close" or "to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34", "Waits for YYYY-MM-DD" (join waits with "and") or "Look again by: YYYY-MM-DDThh:mmZ".`]
+    if (states.length && states.every((state) => state === false)) return []
+    const unsure = states.length && !states.includes(true) ? " Desk couldn't check whether that wait ended on GitHub." : ""
+    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(text))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to make the wait the last sentence of step.evidence. Desk reads "Waits for owner/repo#12 to merge", "to close" or "to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34", "Waits for YYYY-MM-DD" (join waits with "and") or "Look again by: YYYY-MM-DDThh:mmZ". For a handoff, use "task:track/slug".`]
   })
 }
 

@@ -160,13 +160,13 @@ async function searched(query, q, env, problems) {
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
-export async function readRefs(refs, env, issueFields = "number title state url", ask = gh) {
+export async function readRefs(refs, env, issueFields = "number title state url", ask = (args, options) => gh(args, env, options)) {
   const known = new Map()
   for (let at = 0; at < refs.length; at += 40) {
     const some = refs.slice(at, at + 40).map((ref) => ({ ref, parts: /^(.+)\/(.+)#(\d+)$/u.exec(ref) }))
     const fields = `issueOrPullRequest(number:$){__typename ... on Issue{${issueFields}} ...pull} releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft}}`
     const asked = some.map(({ parts: [, owner, name, number] }, index) => `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields.replace("$", number)}}`)
-    const { data, errors = [] } = await ask(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
+    const { data, errors = [] } = await ask(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], { partial: true })
     const unsure = new Set(errors.filter(({ type }) => type !== "NOT_FOUND").map(({ path: where }) => where?.[0]))
     some.forEach(({ ref }, index) => {
       const found = data?.[`a${index}`]
@@ -196,8 +196,8 @@ async function readIssue(id, env) {
 }
 
 /** A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
-async function requiredFailure(id, number, env) {
-  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`], env)
+async function requiredFailure(id, number, ask) {
+  const pages = await ask(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`])
   const checks = pages.flatMap((page) => page.data.node.contexts.nodes)
   const workflow = (check) => check.checkSuite?.workflowRun?.workflow?.id
   const latest = new Map()
@@ -242,10 +242,10 @@ async function readRun(ref, ask) {
 }
 
 /** A thread or a reply outside the search result can change whose turn it is. */
-async function readReviews(pull, env) {
+async function readReviews(pull, ask) {
   const all = async (field, fields) => {
     const query = `query($id:ID!,$endCursor:String){node(id:$id){... on PullRequest{${field}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${fields}}}}}}`
-    const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${pull.id}`], env)
+    const pages = await ask(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${pull.id}`])
     return pages.flatMap((page) => page.data.node[field].nodes)
   }
   if (pull.reviewThreads.pageInfo?.hasNextPage) pull.reviewThreads.nodes = await all("reviewThreads", "isResolved")
@@ -254,24 +254,24 @@ async function readReviews(pull, env) {
 }
 
 /** Puts what GitHub says of `names` in `refs`, workflow runs too. What couldn't be read stays out. */
-async function readInto(refs, names, env, attempt) {
+async function readInto(refs, names, env, attempt, ask = (args, options) => gh(args, env, options)) {
   const runs = names.filter((name) => !name.includes("#"))
-  for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env))) refs.set(ref, found)
+  for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env, undefined, ask))) refs.set(ref, found)
   // Searches and direct reads share the verdict until the next GitHub poll.
   for (const pull of refs.values()) {
     if (pull?.__typename !== "PullRequest" || pull.state !== "OPEN" || pull.mergeQueueEntry || pull.mergeable === "CONFLICTING") continue
     if (isTheirs(pull) && pull.reviewsRead === undefined) {
       pull.reviewsRead = false
-      await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
+      await attempt(async () => { await readReviews(pull, ask); pull.reviewsRead = true })
     }
     if (!pull.autoMergeRequest || pull.requiredFailure !== undefined) continue
     const rollup = failedRollup(pull)
     if (!rollup) continue
     // A failed read leaves the checks unknown for this poll, but not the rest of the pull request.
     pull.requiredFailure = null
-    await attempt(async () => { pull.requiredFailure = await requiredFailure(rollup.id, pull.number, env) })
+    await attempt(async () => { pull.requiredFailure = await requiredFailure(rollup.id, pull.number, ask) })
   }
-  for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, (args) => gh(args, env))))
+  for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, ask)))
 }
 
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
@@ -350,12 +350,18 @@ async function released({ ref, tag }, found, ask) {
   return ["ahead", "identical"].includes(status)
 }
 
-/** Whether the GitHub event a card was waiting for is still ahead, or null if GitHub couldn't say. A save has no worker branch. */
-export async function gitHubWaitAhead(wait, ask) {
+/** Whether the GitHub event a card was waiting for is still ahead, or null if GitHub couldn't say. */
+export async function gitHubWaitAhead(wait, ask, workerCard) {
   const { ref } = wait
-  const found = ref.includes("#") ? (await readRefs([ref], undefined, "state", ask)).get(ref) : await readRun(ref, ask)
+  const refs = new Map()
+  await readInto(refs, [ref], undefined, (read) => read(), ask)
+  const found = refs.get(ref)
   if (found === undefined) return null
   if (found?.state === "MERGED" && wait.tag) return !(await released(wait, found, ask))
+  if (workerCard && found?.state === "OPEN" && found.headRefName === cardName(workerCard)) {
+    const stopped = stoppedBy(found)
+    return stopped === undefined ? null : stopped === null
+  }
   return found?.state === "OPEN"
 }
 

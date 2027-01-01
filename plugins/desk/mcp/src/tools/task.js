@@ -58,7 +58,7 @@ import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, links
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
-import { nextStepOf } from "../desk/active-tasks.js"
+import { nextStepOf, shownRepos } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
 import { droppedWaitNotes, stepRuns } from "./settled-links.js"
@@ -1768,7 +1768,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result))
   if (stepsChanged && finalSteps.rows) {
-    const notes = await droppedWaitNotes(readSteps(existing.content).rows ?? [], finalSteps.rows, { oldRepo: priorRepos[0]?.name, repo: repoNames[0], env, gh })
+    const notes = await droppedWaitNotes(readSteps(existing.content).rows ?? [], finalSteps.rows, {
+      oldRepo: shownRepos(existing.data.repos)[0]?.name, repo: shownRepos(merged.repos)[0]?.name, env, gh,
+      card: `${track}/${slug}`, cardStatus: cardStatusIn(deskRoot, person),
+    })
     if (notes.length) result.steps_notes = [...(result.steps_notes ?? []), ...notes]
   }
   if (resourceResults !== null) {

@@ -33,6 +33,7 @@ function lookAgain(text) {
  * A workflow run's `ref` is `owner/repo/actions/runs/34`.
  * All of them have to be over, or the time `by` has to come: `Waits for #12. Look again by: 2027-01-05` ends with whichever is first.
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
+ * With `includeText`, `text` is just the wait Desk read, without the rest of the evidence.
  */
 export function readWait(text, repo, { includeText = false } = {}) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
