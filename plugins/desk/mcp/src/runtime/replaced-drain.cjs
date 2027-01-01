@@ -20,9 +20,12 @@ const SHELL = /(?:^|[^a-z_])(?:bash|powershell)$/iu;
 const SHEPHERD = String.raw`\bshepherd(?:\.mjs)?["']?(?:\s+--?[\w-]+(?:[= ][^\s-]\S*)?)*\s+`;
 const SHELL_MESSAGES = new RegExp(`${SHEPHERD}send\\b`, "iu");
 const SHELL_STARTS = new RegExp(String.raw`${SHEPHERD}create\b|\bouro-pr["']?\s+claim\b(?!s)(?![^;&|\n]*\s--renew\b)`, "iu");
-/** An issue or pull request named without its repository. */
-const ISSUE = /#\d|\b(?:issues?|prs?|pull requests?)[\s:]+\d|\bgh-\d/iu;
 const NAME = String.raw`[\w-]+/[\w.-]*\w`;
+/** Issues and pull requests by number, and `<own>` or `<other>` where the text named a repository. */
+const NUMBERS = String.raw`(?:#|\b(?:issues?|prs?|pull requests?)[\s:]+#?|\bgh-)\d+(?:(?:[\s,&]|and)+#?\d+\b)*`;
+const PLACED = new RegExp(String.raw`<(own|other)>|${NUMBERS}(?:\s+(?:in|of|from|on|for(?=\s+(?:the\s+)?<\w+>(?!\s+[a-z])))\s+(?:the\s+)?<(own|other)>)?`, "giu");
+/** A sentence or part of one that says where the rest of the text belongs, such as "Repository: acme/gadgets". */
+const ELSEWHERE = /^\W*(?:in|repo(?:sitory)?|project)\s*:?\s*<other>\s*(?:[:,]|$)/iu;
 const PROJECT = new RegExp(String.raw`--project[= ]["']?(${NAME})`, "giu");
 
 const folder = (home, session) => (SAFE_ID.test(session) ? path.join(home, "replaced", session) : null);
@@ -77,6 +80,12 @@ function savedCheckpoint(home, session, repo) {
   } catch {
     return null;
   }
+}
+
+/** When the session last handed out work after it was told to stop, or undefined. */
+function handedOutAt(home, session, repo) {
+  const at = folder(home, session) && modified(`${base(home, session, repo)}.handed`);
+  return at ? new Date(at).toISOString() : undefined;
 }
 
 function alive(pid) {
@@ -139,30 +148,43 @@ function mark(file) {
 }
 
 const strings = (value) => (typeof value === "string" ? [value] : Object.values(value ?? {}).flatMap(strings));
-const repoNames = (matches) => [...matches].map((match) => match.slice(1).find(Boolean).toLowerCase().replace(/\.git$/u, ""));
+const repoName = (name) => name.toLowerCase().replace(/\.git$/u, "");
+
+/** `text` in sentences, with `<own>` or `<other>` in place of each repository it names. Links to files and other sites say nothing about the work. */
+function sentences(text, own) {
+  const place = (whole, linked, linkedNumber, numbered, named) =>
+    ` <${repoName(linked ?? numbered ?? named) === own ? "own" : "other"}>${linkedNumber ? ` #${linkedNumber}` : " "}`;
+  const repository = new RegExp(String.raw`https?://github\.com/(${NAME})(?:/(?:issues|pull)/(\d+))?(?:[/?#][^\s"')]*\w)?|(?<![\w/.-])(?:(${NAME})(?=#\d)|(${own.split("/")[0]}/[\w.-]*\w))`, "giu");
+  return text.replace(/https?:\/\/(?:(?!github\.com\/)\S+|\S+\/(?:blob|tree|raw)\/\S+)/giu, " ").replace(repository, place).split(/[.;!?](?=\s|$)|\n/u);
+}
 
 /**
- * Whether a call hands out work in `repo`. An issue or pull request named without a repository is this one's, unless the call starts a session
- * in another project. A message counts only when it names one. Links to files, and other repositories it only mentions, decide nothing.
+ * Whether a call hands out work in `repo`. An issue or pull request belongs to the repository it is named with, else to the one the call or its
+ * text is about, else to this one. A message counts only when it names one. Other repositories a call only mentions decide nothing.
  */
 function handsOut(tool, args, repo) {
   const command = SHELL.test(tool) ? String(args?.command) : "";
   const starts = STARTS.test(tool) || SHELL_STARTS.test(command);
   if (!starts && !MESSAGES.test(tool) && !SHELL_MESSAGES.test(command)) return false;
   const own = repo.toLowerCase();
-  const text = strings(args).join("\n");
-  const sameOwner = `${own.split("/")[0]}/[\\w.-]*\\w`;
-  const work = new RegExp(String.raw`github\.com/(${NAME})/(?:issues|pull)/\d+|(?<![\w/.-])(${NAME})#\d+|#?\d+ (?:in|of|for|from|on) (?:the )?(?:https://github\.com/(${NAME})|(${sameOwner}))`, "giu");
-  const worked = repoNames(text.matchAll(work));
-  if (worked.includes(own)) return true;
-  const rest = text.replace(work, " ");
-  const project = [args?.project, args?.repo, args?.repository].filter((name) => new RegExp(`^${NAME}$`, "u").test(name)).map((name) => name.toLowerCase());
-  const projects = [...project, ...repoNames(command.matchAll(PROJECT))];
-  if (projects.length && !projects.includes(own)) return false;
-  if (ISSUE.test(rest.replace(/https?:\/\/\S+/gu, " "))) return true;
-  if (!starts) return false;
-  const named = repoNames(rest.replace(/https?:\/\/\S+\/(?:blob|tree|raw)\/\S+/gu, " ").matchAll(new RegExp(String.raw`github\.com/(${NAME})|(?<![\w/.-])(${sameOwner})`, "giu")));
-  return named.includes(own) || (!named.length && !worked.length);
+  const texts = strings(args).map((text) => sentences(text, own));
+  const all = texts.flat();
+  const projects = [...[args?.project, args?.repo, args?.repository].filter((name) => new RegExp(`^${NAME}$`, "u").test(name)),
+    ...[...command.matchAll(PROJECT)].map((match) => match[1])].map(repoName);
+  const elsewhere = projects.length ? !projects.includes(own) : all.some((sentence) => ELSEWHERE.test(sentence));
+  let numbered = false;
+  for (const sentence of all) {
+    let place = elsewhere ? "other" : "own";
+    for (const [, named, after] of sentence.matchAll(PLACED)) {
+      if (named) place = named;
+      else if ((after ?? place) === "own") return true;
+      else numbered = true;
+    }
+  }
+  if (!starts || elsewhere) return false;
+  if (all.some((sentence) => sentence.includes("<own>"))) return true;
+  // Without a number, what the call is about comes first, and a repository named later is only mentioned.
+  return !numbered && !texts.some(([first]) => first.includes("<other>"));
 }
 
 /** Marks the session told: "first" also when it was told a while ago and still owes its checkpoint. */
@@ -219,4 +241,4 @@ function replacedNote(payload, { home, now = Date.now() }) {
 
 const HELD = "This call did not run. If you still need it, for example to push finished work, send it again and it runs.";
 
-module.exports = { HELD, checkpointFile, hasNotice, leaveNotice, withdrawNotice, savedCheckpoint, owesCheckpoint, wasTold, stillWorking, replacedNote };
+module.exports = { HELD, checkpointFile, handedOutAt, hasNotice, leaveNotice, withdrawNotice, savedCheckpoint, owesCheckpoint, wasTold, stillWorking, replacedNote };

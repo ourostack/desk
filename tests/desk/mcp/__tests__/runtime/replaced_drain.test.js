@@ -386,8 +386,8 @@ test("a second replacement is told of work a finished drain handed out after its
   const [later] = (await d.poll(NOW + 2 * MINUTE)).wakes
   replaceAgain(d, later, NOW + 2 * MINUTE)
   const [given] = d.toNext(await d.poll(NOW + 30 * MINUTE))
+  assert.match(given, /handed out work at .*, after it saved its checkpoint in/u)
   assert.ok(given.includes(d.checkpoint), given)
-  assert.match(given, /Work was handed out from there at .*, after it was saved/u)
 })
 
 test("a successor started by an earlier release, or whose predecessor left no checkpoint, can be replaced", async () => {
@@ -541,6 +541,10 @@ test("a call hands out this repository's work however it names the issue, and wh
     ["create_session", { project: "acme/gadgets", prompt: "Unblock acme/widgets#2" }],
     ["task", { prompt: "Port acme/gadgets#9 to acme/widgets" }],
     ["send_session_message", { message: "Take issue 2 next" }],
+    ["task", { prompt: "Take #2, the same way as acme/gadgets#9" }],
+    ["task", { prompt: "Take #2 for acme/gadgets users" }],
+    ["task", { description: "Login", prompt: "Take the login bug; the same fix landed in acme/gadgets" }],
+    ["task", { prompt: "Take the login bug. Our style guide: https://github.com/acme/.github" }],
   ]
   for (const [name, args] of ours) assert.equal(tool(d, name, args).permissionDecision, "deny", JSON.stringify(args))
   assert.equal(bash(d, "shepherd create --project acme/widgets --prompt 'Take the next one'").permissionDecision, "deny")
@@ -548,10 +552,19 @@ test("a call hands out this repository's work however it names the issue, and wh
     ["task", { prompt: "Fix the lint in acme/gadgets" }],
     ["task", { prompt: "Fix #9 in acme/gadgets" }],
     ["create_session", { project: "acme/gadgets", prompt: "Take #9" }],
+    ["task", { prompt: "In acme/gadgets, fix #9" }],
+    ["task", { prompt: "In acme/gadgets:\n- fix #9" }],
+    ["task", { prompt: "Fix acme/gadgets issue 9" }],
+    ["task", { prompt: "Fix acme/gadgets PR #9. Report back when it's done" }],
+    ["task", { prompt: "Fix acme/gadgets#9 and #10" }],
+    ["task", { prompt: "Fix #9, #10 and #11 in the acme/gadgets repo" }],
+    ["task", { prompt: "Fix #9. Repository: https://github.com/acme/gadgets" }],
+    ["task", { prompt: "Fix https://github.com/other/gadgets/pull/9." }],
     ["send_session_message", { message: "The report is at https://example.com/report#2" }],
   ]
   for (const [name, args] of others) assert.notEqual(tool(d, name, args).permissionDecision, "deny", JSON.stringify(args))
-  assert.notEqual(bash(d, "shepherd create --project acme/gadgets --prompt 'Take #9'").permissionDecision, "deny")
+  for (const command of ["shepherd create --project acme/gadgets --prompt 'Take #9'", "shepherd send worker-1 'acme/gadgets PR 9 is merged'"])
+    assert.notEqual(bash(d, command).permissionDecision, "deny", command)
 })
 
 test("a first drain that works again is still reported after a second replacement, and its later checkpoint arrives once", async () => {
@@ -610,6 +623,95 @@ test("the alert says why the issues wait: a start that fails or a first reply th
   }
 })
 
+test("a start that keeps failing is told to the alert session, whether the old drain was quiet, gone or working", async () => {
+  for (const old of [{ at: NOW - 20 * MINUTE }, { live: false }, null]) {
+    const d = await refusedDrain()
+    const owner = randomUUID()
+    d.configure({ alertSession: owner })
+    if (old) d.session(d.old, old)
+    d.outcome = { ok: false, error: "the app is not running" }
+    const told = async (minutes) => (await d.poll(NOW + minutes * MINUTE)).wakes.filter((wake) => wake.session === owner)
+    assert.deepEqual([...await told(1), ...await told(20)], [])
+    const [alert] = await told(35)
+    assert.match(alert.message, /1 issue has waited .*, because starting its successor failed: the app is not running\.$/u)
+    d.ack(alert, NOW + 35 * MINUTE)
+    assert.deepEqual(await told(300), [])
+    d.outcome = null
+    assert.deepEqual(await told(301), [])
+    assert.equal(d.state().owed, undefined)
+  }
+})
+
+test("work a stopped drain had handed out is told once to the current one, with or without a checkpoint", async () => {
+  for (const saves of [true, false]) {
+    const d = await refusedDrain()
+    d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
+    if (saves) {
+      d.save()
+      d.ack((await d.poll(NOW + 2 * MINUTE)).wakes[0], NOW + 2 * MINUTE)
+    }
+    bash(d, "ls")
+    insist(d, "create_session", { prompt: "Take #3" })
+    d.issues.push(issue(3))
+    const out = await d.poll(NOW + 20 * MINUTE)
+    assert.match(d.toNext(out)[0], saves ? /handed out work at .*, after it saved its checkpoint in/u : /handed out work at .*, and saved no checkpoint/u)
+    d.ack(out.wakes[0], NOW + 20 * MINUTE)
+    d.issues.push(issue(4))
+    assert.doesNotMatch(d.toNext(await d.poll(NOW + 21 * MINUTE))[0], /handed out work/u)
+  }
+})
+
+test("work handed out after a delivered checkpoint is told with the first issue wake, even if the old drain has stopped", async () => {
+  const d = await refusedDrain()
+  d.session(d.old, { at: NOW - 20 * MINUTE })
+  d.recover(NOW)
+  d.save()
+  const [checkpoint, wake] = (await d.poll(NOW + MINUTE)).wakes
+  d.ack(checkpoint, NOW + MINUTE)
+  d.ack(wake, NOW + MINUTE, "the app is not running")
+  bash(d, "ls")
+  insist(d, "create_session", { prompt: "Take #2" })
+  assert.match(d.toNext(await d.poll(NOW + 20 * MINUTE))[0], /Work was handed out from there at .*, after it was saved/u)
+})
+
+test("every earlier drain still at work is named", async () => {
+  const d = await refusedDrain()
+  d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
+  bash(d, "ls")
+  insist(d, "create_session", { prompt: "Take #2" })
+  d.issues.push(issue(3))
+  const second = replaceAgain(d, (await d.poll(NOW + 2 * MINUTE)).wakes[0], NOW + 2 * MINUTE)
+  d.ack((await d.poll(NOW + 3 * MINUTE)).wakes[0], NOW + 3 * MINUTE)
+  for (const session of [d.old, second]) d.session(session, { at: NOW + 20 * MINUTE })
+  d.issues.push(issue(4))
+  const out = await d.poll(NOW + 20 * MINUTE)
+  for (const text of [out.errors[0].error, d.toNext(out)[0], out.status.join("\n")]) {
+    assert.ok(text.includes(`the replaced session ${d.old} handed out work`), text)
+    assert.ok(text.includes(`the replaced session ${second} is still working`), text)
+  }
+})
+
+test("a checkpoint held back because the old drain works again is not called undelivered", async () => {
+  const d = await refusedDrain()
+  const owner = randomUUID()
+  d.configure({ alertSession: owner })
+  d.session(d.old, { at: NOW - 20 * MINUTE })
+  d.recover(NOW)
+  d.save()
+  for (const wake of (await d.poll(NOW + MINUTE)).wakes) d.ack(wake, NOW + MINUTE, "the app is not running")
+  bash(d, "ls")
+  insist(d, "create_session", { prompt: "Take #2" })
+  const alerts = []
+  for (const minutes of [2, 40, 100, 200, 300]) {
+    d.session(d.old, { at: NOW + minutes * MINUTE })
+    const out = await d.poll(NOW + minutes * MINUTE)
+    assert.ok(!out.errors.some(({ code }) => code === "drains_checkpoint_undelivered"))
+    alerts.push(...out.wakes)
+    for (const wake of out.wakes) d.ack(wake, NOW + minutes * MINUTE)
+  }
+  assert.deepEqual(alerts.map(({ session, replaces }) => [session, replaces]), [[owner, "Drain handover for acme/widgets:"]])
+})
+
 test("a checkpoint saved during the poll is not called missing", async () => {
   const d = await refusedDrain()
   d.configure({ alertSession: randomUUID() })
@@ -654,7 +756,8 @@ test("a checkpoint wake whose delivery nobody ever reports is warned about too",
   d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
   d.save()
   await d.poll(NOW + 2 * MINUTE)
-  const late = await d.poll(NOW + 190 * MINUTE)
+  assert.deepEqual((await d.poll(NOW + 600 * MINUTE)).errors, [], "one try, then nothing polled for hours")
+  const late = await d.poll(NOW + 690 * MINUTE)
   assert.match(late.errors[0].error, new RegExp(`hasn't reached the drain ${d.next} since 2026-11-13T06:02:00\\.000Z\\.?$`, "u"))
 })
 
