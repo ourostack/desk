@@ -505,13 +505,14 @@ async function judgeIssue(issue, pulls, known) {
   // A required check has failed already, so neither that pull request nor the rest of its run is worth waiting for.
   const its = ({ ref }) => ref?.toLowerCase() === refOf(stopped).toLowerCase() || known.refs.get(ref)?.head === stopped.headRefOid
   // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
-  const said = issue.comments.nodes.findLast(({ body }) => /\blook again by\b/iu.test(body))?.updatedAt
-  const stoppedSince = waits.every(({ ref }) => !ref) && ((stopped?.autoMergeRequest && stoppedBy(stopped) === "has a conflict") || stopped?.requiredFailure > Date.parse(said))
+  const said = issue.comments.nodes.findLast((comment) => issueWaits({ ...issue, body: null, comments: { nodes: [comment] } }))?.updatedAt
+  const stoppedSince = waits.every(({ ref }) => !ref) && pulls.find((pull) => pull?.autoMergeRequest && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > Date.parse(said)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
   if (left.length > 0 && !stoppedSince && !(stopped?.requiredFailure && waits.some(its))) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
-  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come"
+  const pull = stoppedSince || stopped
+  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : pull ? `${refOf(pull)} for it ${stoppedBy(pull)}` : "what it waited for has come"
   return { reason: reason + runNote(waits, known), ...(look && { look }) }
 }
 
