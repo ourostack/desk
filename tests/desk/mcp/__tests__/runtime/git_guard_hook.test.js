@@ -2441,7 +2441,7 @@ test("a pull, rebase or stash in a desk's shared checkout points to desk_save, a
 
   assertActionable(assert, SHARED_DESK_NOTE)
   for (const command of [
-    "git pull --rebase --autostash", "git pull", "git stash", "git stash -u", "git stash push -m wip", "git rebase origin/main",
+    "git pull --rebase --autostash", "git pull", "git stash", "git stash -u", "git stash push -m wip", "git stash -- _meta/keep.md", "git rebase origin/main",
     "git rebase --abort", "git commit -m x && git pull --rebase --autostash -q", "cd _meta && git pull",
   ]) {
     assert.equal(noteOf(ask(command), command), SHARED_DESK_NOTE, command)
@@ -2456,7 +2456,7 @@ test("a pull, rebase or stash in a desk's shared checkout points to desk_save, a
   assert.equal(noteOf(ask("git pull", { env: {} }), "registered"), SHARED_DESK_NOTE)
 
   // The note's own recovery steps, reads, other commands, a lane's worktree and a desk-shaped folder nobody registered say nothing.
-  for (const command of ["git stash list", "git stash pop", "git stash show -p", "git rebase --continue", "git status", "git fetch origin", "git log"]) {
+  for (const command of ["git stash list", "git stash pop", "git stash pop stash@{1}", "git stash drop", "git stash show -p", "git rebase --continue", "git status", "git fetch origin", "git log"]) {
     assert.deepEqual(ask(command), {}, command)
   }
   const lane = path.join(root, "lane")

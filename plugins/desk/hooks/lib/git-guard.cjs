@@ -113,11 +113,12 @@ const SHARED_DESK_NOTE =
   "Use desk_save with your file paths to save desk files; don't pull, rebase or stash here by hand. This is a desk's shared " +
   "checkout, and other sessions commit to it at any moment. A hand-run rebase has left main detached mid-rebase with their " +
   "unsaved files in a stash. desk_save commits only the paths you name, catches up with origin and pushes. " +
-  "Check now: if git status says a rebase is in progress, or git stash list shows an autostash, let the rebase finish " +
-  "(git rebase --continue) and put the stash back with git stash pop. Never drop or reset it: it holds other sessions' work. " +
+  "Check now. If git status says a rebase is in progress, finish it with git rebase --continue; Git puts the autostash back " +
+  "itself. If Git said applying the autostash caused conflicts, find that entry in git stash list and pop it by number " +
+  "(git stash pop stash@{N}), never just the top one, which may be another session's. Never drop a stash or reset. " +
   "For code changes, work in your own worktree (git worktree add <dir> -b <branch> origin/main).";
 const SHARED_DESK_SUBCOMMANDS = new Set(["pull", "rebase", "stash"]);
-const STASH_SAVES = new Set(["push", "save"]);
+const STASH_OTHER = new Set(["list", "show", "pop", "apply", "drop", "branch", "clear", "create", "store"]);
 const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
 const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
@@ -3226,7 +3227,7 @@ function inSharedDeskCheckout(inv, ctx) {
   if (!SHARED_DESK_SUBCOMMANDS.has(inv.subcommand)) return false;
   // The note's own recovery steps, finishing a rebase and putting a stash back, get no note.
   const { opts, words } = splitArgs(inv.subArgs);
-  if (inv.subcommand === "stash" && words.length > 0 && !STASH_SAVES.has(words[0].value)) return false;
+  if (inv.subcommand === "stash" && words.length > 0 && STASH_OTHER.has(words[0].value)) return false;
   if (inv.subcommand === "rebase" && opts.some((opt) => opt === "--continue" || opt === "--show-current-patch")) return false;
   const out = gitText(inv, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], ctx);
   const [top, gitDir, commonDir] = (out ?? "").split(/\r?\n/u);
