@@ -127,6 +127,7 @@ const search = (size, nodes) => `query($q:String!,$endCursor:String){search(quer
 const ISSUES = search(100, "... on Issue{number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body updatedAt author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
+const REOPENED = "timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}"
 /** When an issue or pull request was made, or last reopened. */
 const sinceOf = (node) => node.timelineItems?.nodes[0]?.createdAt ?? node.createdAt
 
@@ -175,12 +176,12 @@ async function readRefs(refs, env, issueFields = "number title state url") {
 }
 
 // Unlike the search, a worker can read every page of the one issue it took.
-const issuePages = { labels: "name", comments: "body", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
+const issuePages = { labels: "name", comments: "body updatedAt author{__typename}", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
 const pageOf = (field, after) => `${field}(first:100${field === "closedByPullRequestsReferences" ? ",includeClosedPrs:false" : ""}${after ? `,after:${JSON.stringify(after)}` : ""}){pageInfo{hasNextPage endCursor} nodes{${issuePages[field]}}}`
 async function readIssue(id, env) {
   const fields = Object.keys(issuePages)
   const read = async (what) => (await readRefs([id], env, what)).get(id)
-  const found = await read(`number url body state repository{nameWithOwner} ${fields.map((field) => pageOf(field)).join(" ")}`)
+  const found = await read(`number url body state createdAt repository{nameWithOwner} ${REOPENED} ${fields.map((field) => pageOf(field)).join(" ")}`)
   if (found?.__typename !== "Issue" || found.state !== "OPEN") return found
   for (const field of fields) {
     let page = found[field]
@@ -441,10 +442,10 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
-  // A pull request that was to merge itself and stopped is the issue's work again, whoever opened it, once nobody has touched either for two hours. Claims are judged on their own, and the worker asking may have just written one.
-  const finished = pulls.filter((pull) => pull && stoppedBy(pull) && (automatic(pull) || onlyConflicts(pull)))
-  const unclaimed = (node) => ({ ...node, comments: { nodes: (node.comments?.nodes ?? []).filter(({ body }) => !body.includes("ouro-claim")) } })
-  const quiet = Math.max(...[issue, ...finished].map(unclaimed).map(touched)) + BUSY_MS
+  // A pull request that was to merge itself and stopped is the issue's work again, whoever opened it, once nobody has touched either for two hours. The worker that asks has just claimed it, which can write a comment.
+  const finished = pulls.filter((pull) => pull && (pull.autoMergeRequest ? pull.requiredFailure || pull.mergeable === "CONFLICTING" : onlyConflicts(pull)))
+  const withoutOurs = (node) => ({ ...node, comments: { nodes: (node.comments?.nodes ?? []).filter(({ body }) => !known.worker || !body.includes(known.worker)) } })
+  const quiet = Math.max(...[issue, ...finished].map(withoutOurs).map(touched)) + BUSY_MS
   const left = await stillAhead(waits, { ...known, own: quiet > known.now ? [] : finished })
   if (left.length > 0) {
     const dates = [dateAhead(waits, known.now), finished.length > 0 && quiet > known.now && quiet].filter(Boolean)
@@ -493,7 +494,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
       const hold = activity(new Map(claims), now).cloudBusy(issue, cloud)
       if (hold) return hold
     }
-    return judgeIssue(found, own, { refs, now, env, branch })
+    return judgeIssue(found, own, { refs, now, env, branch, worker })
   }
   const { cards } = await desk.withCards((root) => rankedCards(root, { env, now }))
   const card = cards.find((one) => one.path === wanted)

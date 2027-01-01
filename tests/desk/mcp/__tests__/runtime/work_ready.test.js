@@ -428,7 +428,8 @@ test("an issue whose pull request stopped is ready and says why", { skip }, () =
 test("an issue stops waiting for its own pull request once that was to merge itself, stopped and went quiet", { skip }, async () => {
   const { host, github } = world()
   const now = new Date().toISOString()
-  const wait = (ref, updatedAt) => ({ body: `Waits for ${ref} to merge\nLook again by: ${AHEAD}`, updatedAt })
+  // Workers keep such notes on their claim.
+  const wait = (ref, updatedAt) => ({ body: `Waits for ${ref} to merge\nLook again by: ${AHEAD}\n<!-- ouro-claim: oak-1 -->`, updatedAt })
   const waits = (number, own, ref, updatedAt = "2026-12-01T00:00:00Z") => issue(`o/r#${number}`, { labels: ["waiting"], comments: [wait(ref, updatedAt)], pulls: own.map((fix) => ({ number: fix, repository: { nameWithOwner: "o/r" } })) })
   const red = (ref, committedDate) => redPull(ref, "FAILURE", { headRefName: "copilot/fix", commits: { nodes: [{ commit: { committedDate, statusCheckRollup: { state: "FAILURE", id: ref } } }] } })
   const box = host("box", { issues: "org:o", desks: [] })
@@ -438,9 +439,11 @@ test("an issue stops waiting for its own pull request once that was to merge its
       issues: [
         waits(1, [70], "o/r#70"), waits(2, [71], "O/r#71"), waits(3, [], "o/r#70"), waits(4, [70], "o/r#72"),
         waits(5, [73], "o/r#73"), waits(6, [70], "o/r#70", now), waits(7, [74], "o/r#74"),
+        waits(8, [75], "o/r#75"),
       ],
       refs: {
         "o/r#70": red("o/r#70", "2026-12-01T00:00:00Z"), "o/r#72": pull("o/r#72"), "o/r#73": red("o/r#73", now), "o/r#74": pull("o/r#74", { isDraft: true }),
+        "o/r#75": pull("o/r#75", { autoMergeRequest: { enabledAt: "x" }, reviewThreads: { nodes: [{ isResolved: false }] } }),
         ...Object.fromEntries(["o/r#71", "O/r#71"].map((ref) => [ref, pull("o/r#71", { mergeable: "CONFLICTING", autoMergeRequest: { enabledAt: "x" } })])),
       },
       checks: { "o/r#70": check, "o/r#73": check },
@@ -452,13 +455,18 @@ test("an issue stops waiting for its own pull request once that was to merge its
   assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#2"])
   assert.equal(why(ready, "o/r#1"), "o/r#70 for it failed a check")
   assert.equal(why(ready, "o/r#2"), "o/r#71 for it has a conflict")
-  for (const [number, ref] of [[3, 70], [4, 72], [5, 73], [6, 70], [7, 74]]) assert.match(why(waiting, `o/r#${number}`), new RegExp(`waits for o/r#${ref} or`, "u"))
+  for (const [number, ref] of [[3, 70], [4, 72], [5, 73], [6, 70], [7, 74], [8, 75]]) assert.match(why(waiting, `o/r#${number}`), new RegExp(`waits for o/r#${ref} or`, "u"))
 
-  // The worker asks again after claiming, which writes a comment too.
-  const claimed = waits(1, [70], "o/r#70")
-  claimed.comments.nodes.push({ body: "Claimed by w.\n\n<!-- ouro-claim: w -->", updatedAt: now })
-  github({ refs: { "o/r#1": claimed, "o/r#70": red("o/r#70", "2026-12-01T00:00:00Z") }, checks: { "o/r#70": [{ isRequired: true, conclusion: "FAILURE" }] } })
-  assert.equal((await judgeAgain({ issue: "o/r#1", branch: cardName("o/r#1"), env: box.env })).reason, "o/r#70 for it failed a check")
+  // The worker asks again after claiming. Its own claim doesn't count, and anything else that was just written does.
+  const again = async (body) => {
+    const taken = waits(1, [70], "o/r#70")
+    taken.comments.nodes.push({ body, updatedAt: now })
+    github({ refs: { "o/r#1": taken, "o/r#70": red("o/r#70", "2026-12-01T00:00:00Z") }, checks: { "o/r#70": [{ isRequired: true, conclusion: "FAILURE" }] } })
+    return judgeAgain({ issue: "o/r#1", worker: "oak-2", branch: cardName("o/r#1"), env: box.env })
+  }
+  const claim = (worker) => `Claimed by ${worker}.\n\n<!-- ouro-claim: ${worker} -->`
+  assert.equal((await again(claim("oak-2"))).reason, "o/r#70 for it failed a check")
+  for (const said of [claim("oak-1"), "I'm on this."]) assert.match((await again(said)).waits, /waits for o\/r#70/u)
 })
 
 test("one thing wrong is said once, and a config that can't be read says what to pass", { skip }, () => {

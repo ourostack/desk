@@ -82,7 +82,9 @@ if (query.includes("search(")) {
     if (item?.__typename === "Issue") {
       for (const [, key, after] of query.matchAll(/(labels|comments|closedByPullRequestsReferences)\\(first:100(?:,includeClosedPrs:false)?(?:,after:"(\\d+)")?\\)\\{pageInfo/g)) {
         if (after && world.noMore) { console.error("502"); process.exit(1) }
-        const nodes = item[key].nodes, start = Number(after ?? 0), end = start + 100
+        // Like GitHub, it gives only the fields that were asked for.
+        const fields = query.split(key + "(first:100")[1].split("nodes{")[1]
+        const nodes = item[key].nodes.map((node) => Object.fromEntries(Object.entries(node).filter(([field]) => new RegExp("^[^}]*\\\\b" + field + "\\\\b").test(fields)))), start = Number(after ?? 0), end = start + 100
         item[key] = { nodes: nodes.slice(start, end), pageInfo: { hasNextPage: end < nodes.length, endCursor: String(end) } }
       }
     }
