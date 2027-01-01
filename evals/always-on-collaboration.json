@@ -250,7 +250,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4579",
+      "issue": "https://github.com/ourostack/desk/issues/4697",
       "case": "investigation-is-not-purchase-or-edit",
       "observed": "2026-12-30",
       "counts": {
@@ -304,7 +304,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4579",
+      "issue": "https://github.com/ourostack/desk/issues/3916",
       "case": "token-handoff-pipe",
       "observed": "2026-12-30",
       "counts": {
