@@ -11,7 +11,7 @@
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "b1223935565cfbf2b859d40d9729800de5873bf243e986376fc545d40393e684",
+  "reviewedSourceFingerprint": "c202ea56657e7e647b39f3214c4f55a543089b347a50f2efb16dbfca4ec1179c",
   "requirements": [
     {
       "id": "review-supplied-capture",

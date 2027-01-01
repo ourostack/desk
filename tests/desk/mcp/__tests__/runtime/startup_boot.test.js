@@ -691,6 +691,12 @@ async function bootAhead({ env, key, folder, sessionId }) {
   }
 }
 
+function assertStartupPointers(context) {
+  assert.match(context, /Page check\? Load `visual-proof` alone before reading\. Also before you show, caption or judge images\./u)
+  assert.match(context, /To write for others, load the `plain-language` skill and follow it\./u)
+  assert.match(context, /No copyright, disclaimer or read-the-original lines in skills\/briefs, even rewrites\./u)
+}
+
 test("the Copilot first-prompt hook runs the boot itself and hands the agent its result, once", async () => {
   const { desk, env } = deskFixture("copilot-hook")
   const run = (script, input) => {
@@ -706,7 +712,7 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
     assert.match(first.additionalContext, /^Desk boot \(session start, [\d.]+ s; /u)
     assert.match(first.additionalContext, /Desk boot: (ready|degraded|setup_required)/u)
   }
-  assert.match(first.additionalContext, /load the `plain-language` skill and follow it/u, "first prompt also carries the Plain Language pointer")
+  assertStartupPointers(first.additionalContext)
   assert.ok(first.additionalContext.includes(SHARED_COMPUTER_RULE), "and how to stop only its own processes")
   assert.doesNotMatch(first.additionalContext, /session-boot/u, "the agent is never told to run the script")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { sessionId: "hook-1", cwd: desk, prompt: "again" }), {}, "once per session")
@@ -714,7 +720,7 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   await bootAhead({ env, key: bootKey({ sessionId: "hook-claimed" }), folder: desk, sessionId: "hook-claimed" })
   claimDelivery(bootPaths({ stateDir: path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk"), key: bootKey({ sessionId: "hook-claimed" }) }))
   const afterSessionStart = run("copilot-boot-prompt.cjs", { sessionId: "hook-claimed", cwd: desk, prompt: "hi" })
-  assert.match(afterSessionStart.additionalContext, /load the `plain-language` skill and follow it/u)
+  assertStartupPointers(afterSessionStart.additionalContext)
   assert.doesNotMatch(afterSessionStart.additionalContext, /Desk boot/u)
   assert.deepEqual(run("copilot-boot-prompt.cjs", { sessionId: "hook-claimed", cwd: desk, prompt: "again" }), {}, "once per session after claimed boot")
   const session = run("copilot-session-start.cjs", { sessionId: "hook-1", cwd: desk, source: "new" })
@@ -893,10 +899,10 @@ test("a subagent's first prompt gets one short child line and no boot, and the m
   assert.match(first.additionalContext, /load the `plain-language` skill/u)
   assert.ok(first.additionalContext.includes(SHARED_COMPUTER_RULE), "a hand-written brief may not say how to stop a process")
   assert.ok(Buffer.byteLength(first.additionalContext) < 950, "the child line stays short")
-  assert.doesNotMatch(first.additionalContext, /Desk boot/u, "a child agent gets no boot")
+  assert.doesNotMatch(first.additionalContext, /Desk boot|Page check\?/u, "a child agent gets no main-session startup")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { ...child, prompt: "next message" }), {}, "once per child")
   const session = run("copilot-session-start.cjs", { sessionId: "main-1", cwd: desk, source: "new" })
-  assert.match(session.additionalContext, /load the `plain-language` skill and follow it/u)
+  assertStartupPointers(session.additionalContext)
 })
 
 test("the Claude hook starts the boot and carries its head after the startup line, leaving the rest for the first Desk tool reply", async () => {
@@ -906,6 +912,7 @@ test("the Claude hook starts the boot and carries its head after the startup lin
   const result = spawnSync(process.execPath, [path.join(plugin, "hooks", "claude-session-start.cjs"), foundation], { env: long, encoding: "utf8", timeout: 60_000, cwd: desk })
   assert.equal(result.status, 0, result.stderr)
   const text = JSON.parse(result.stdout).hookSpecificOutput.additionalContext
+  assertStartupPointers(text)
   // A slow host may not have finished within the hook's wait; then the hook says so and the first tool reply carries the result.
   const boot = text.search(/Desk boot \(session start|Desk's boot is still running|Desk's boot starts with your first Desk tool reply/u)
   assert.ok(boot > text.indexOf("Desk startup:"), `the startup line leads: ${JSON.stringify(text.slice(0, 1500))}`)

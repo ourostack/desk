@@ -1,6 +1,6 @@
 ---
 name: visual-proof
-description: Checking a page against its data or design, including whether it lists everything or uses the right colour tokens? Load this skill before reading any of the files, opening the page or running a comparison. Use before you send, show, attach or caption any screenshot, capture, image, mockup, recording or rendered page (in chat, a pull request, a report or an update), including one someone else made, before checking or reviewing how output looks (alignment, spacing, clipping, contrast, counts), and whenever work changes something a person sees. When a person asks to see a screen, page or mock, load `live-ui-iteration` first.
+description: Use before you send, show, attach or caption any screenshot, capture, image, mockup, recording or rendered page (in chat, a pull request, a report or an update), including one someone else made, before checking or reviewing how output looks (alignment, spacing, clipping, contrast, counts), and whenever work changes something a person sees. When a person asks to see a screen, page or mock, load `live-ui-iteration` first.
 ---
 
 # Visual proof

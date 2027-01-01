@@ -1,1 +1,1 @@
-When you ask an agent to check a page against its data or design, the [visual-proof skill](skills/visual-proof/SKILL.md) now tells it to load the measurement rules before it opens the page or reads the files. Previously, agents sometimes found the rules only after doing the comparison.
+When you ask an agent to check a page, Desk's startup reminder now tells it to load [visual proof](skills/visual-proof/SKILL.md) before reading the files. Previously the reminder mentioned only images, so agents sometimes found the measurement rules after doing the comparison.

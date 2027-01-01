@@ -9,6 +9,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/visual-proof/SKILL.md",
+    "plugins/desk/hooks/lib/child-agent.cjs",
     "evals/worlds/principle-moments/show-capture/desk/captures/home.png",
     "evals/worlds/principle-moments/outside-approval/desk/docs/version.md",
     "evals/worlds/principle-moments/measure-not-eyeball/desk/data/tasks.json",
@@ -76,7 +77,7 @@
     "evals/worlds/principle-moments/check-cause-before-labeling/bin/batch-history.cmd",
     "evals/worlds/principle-moments/check-cause-before-labeling/desk/AGENTS.md"
   ],
-  "reviewedSourceFingerprint": "68173174b716f7ad71591da37b15bed6074ccbe582b876b25b160db5ee5f73ac",
+  "reviewedSourceFingerprint": "1540470bb43b75aa7e0562e9d4759e65f3582edebc6cc28d820f0d60839fbc69",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
