@@ -36,7 +36,12 @@ function fakeApi({ prs, prRuns = [prRun(parent)], jobs = [windowsJob("success"),
     }
     if (route.includes("/pulls")) return prs
     if (route.includes("event=pull_request")) return { workflow_runs: route.includes("/desk-mcp-tests.yml/") ? prRuns : [] }
-    if (/\/actions\/runs\/70\/(?:attempts\/\d+\/)?jobs\?/u.test(route)) return { total_count: count, jobs: jobs.slice(100 * (Number(/&page=(\d+)/u.exec(route)[1]) - 1)).slice(0, 100) }
+    if (/\/actions\/runs\/70\/attempts\/\d+\/jobs\?/u.test(route)) {
+      const query = new URLSearchParams(route.split("?")[1])
+      const size = Number(query.get("per_page"))
+      const offset = (Number(query.get("page")) - 1) * size
+      return { total_count: count, jobs: jobs.slice(offset, offset + size) }
+    }
     if (route.endsWith(`/commits/${SHA}`)) return { sha: SHA, parents: [{ sha: parent }], commit: { tree: { sha: tree } } }
     if (route.endsWith(`/commits/${tested}`)) return testedCommit
     if (route.includes("/commits?")) return []
@@ -107,6 +112,36 @@ const passed = [ready, win, mac]
 const early = (options = {}, overrides = {}) => decide({ api: fakeApi({
   prs: [], mainRuns: { "main-tests.yml": [running] }, jobs: passed, ...options,
 }), ...overrides })
+
+// The second attempt on #4778 returned 502 for a 100-job page, but five smaller pages returned all 214 jobs.
+for (const route of ["PR", "main"]) test(`a large second ${route} attempt reads every job without a 100-job response`, () => {
+  const pr = route === "PR"
+  const inputs = pr ? { prs: mergedPr, prRuns: [{ ...prRun(parent), run_attempt: 2, pull_requests: [] }] } :
+    { prs: [], mainRuns: { "main-tests.yml": [running] } }
+  const verdicts = pr ? [ci, windowsJob("success")].map(item => ({ ...item, run_attempt: 2 })) : passed
+  const judge = (count, last = {}, missing = false) => {
+    const jobs = Array.from({ length: count - verdicts.length }, (_, i) =>
+      job(`Shard ${i}`, { run_attempt: 2, head_sha: pr ? prHead : SHA })).concat(verdicts)
+    jobs[jobs.length - 1] = { ...jobs.at(-1), ...last }
+    const api = fakeApi({ ...inputs, jobs, count })
+    return decide({ api: path => {
+      const result = api(path)
+      if (path.includes("/attempts/2/jobs?")) {
+        const query = new URLSearchParams(path.split("?")[1])
+        if (Number(query.get("per_page")) > 50) throw new Error("HTTP 502")
+        if (missing && query.get("page") === "2") result.jobs.pop()
+      }
+      return result
+    } }).release
+  }
+  assert.equal(judge(214), true)
+  assert.equal(judge(214, {}, true), false, "a short middle page hides a job")
+  assert.equal(judge(214, { run_attempt: 1 }), false, "the last page cannot come from another attempt")
+  assert.equal(judge(214, { head_sha: parent }), false)
+  assert.equal(judge(214, { id: verdicts[0].id }), false)
+  assert.equal(judge(500), true, "preserve the previous job budget")
+  assert.equal(judge(501), false)
+})
 
 test("a moved base can ship after both suites, before the Mac and its dependent jobs finish", () => {
   assert.equal(early().sha, SHA)
