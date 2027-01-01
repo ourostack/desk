@@ -869,8 +869,8 @@ test("strict: pull requests are served in arrival order, and only the oldest beh
 })
 
 /** Two labelled pull requests behind main; `update` gives #7 its updated head (all "c"), whose ci run has `jobs`. */
-async function serialLine(strict = {}) {
-  const w = await setup([{ ...STRICT_RELAY, strict: { ...STRICT, ...strict } }])
+async function serialLine(strict = {}, relay = {}) {
+  const w = await setup([{ ...STRICT_RELAY, ...relay, strict: { ...STRICT, ...strict } }])
   strictWorld(w.world, { compare: "behind" })
   w.world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [{ number: 7, pull_request: {} }, { number: 9, pull_request: {} }])
   w.world.pull(9)
@@ -960,6 +960,110 @@ test("strict: the place in line passes on once its holder merges, and nobody hol
   const together = await serialLine({ serial: false })
   await together.poll(NOW)
   assert.deepEqual(together.updates(), [7, 9])
+})
+
+const FIX_TITLE = "Fixes main: revert the change that broke lint"
+
+/** #7 and the younger #9 are both behind main. #9 says it fixes main, by `title` or `labels`, and the open list says so too. */
+function saysFix(w, { title = FIX_TITLE, labels = [] } = {}) {
+  const named = [{ name: "merge-when-green" }, ...labels.map((name) => ({ name }))]
+  w.world.on("GET", /\/pulls\?state=open&per_page=100$/u, () => [{ number: 9, title, labels: named, base: { ref: "main" } }, { number: 7, title: "Add a page", labels: [{ name: "merge-when-green" }], base: { ref: "main" } }])
+  w.world.pull(9, { title, labels: named })
+}
+
+const redMainRun = (w) => w.world.on("GET", /\/workflows\/ci\.yml\/runs\?branch=main/u, () => ({ workflow_runs: [{ id: 9, status: "completed", conclusion: "failure", html_url: "https://github.test/runs/9" }] }))
+// What a strict relay with no requireMainWorkflowGreen reads of its base: the newest completed runs on it, newest first.
+const baseRuns = (w, ...conclusions) => w.world.on("GET", /\/actions\/runs\?branch=main&/u, () => ({ workflow_runs: conclusions.map((conclusion, at) => ({ id: 300 + at, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion })) }))
+
+/** Gives `number` the head `letter`, as an update does, with ci run `id` and its `jobs`; `status` completed makes its checks green. */
+function headOf(w, number, letter, id, jobs, status = "in_progress", extra = {}) {
+  w.world.pull(number, { head: { sha: letter.repeat(40), ref: `feature/${number}`, repo: { full_name: "o/pages" } }, ...extra })
+  w.world.on("GET", new RegExp(`/compare/main\\.\\.\\.${letter}+`, "u"), () => ({ status: "ahead" }))
+  w.world.on("GET", new RegExp(`/actions/runs\\?head_sha=${letter}+`, "u"), () => ({ total_count: 1, workflow_runs: [{ id, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", status, conclusion: status === "completed" ? "success" : null, run_number: id }] }))
+  w.world.on("GET", new RegExp(`/actions/runs/${id}/jobs`, "u"), () => ({ total_count: jobs.length, jobs }))
+  w.world.on("GET", new RegExp(`/commits/${letter}+/check-runs`, "u"), () => (status === "completed" ? { total_count: GREEN.length, check_runs: GREEN } : { total_count: 0, check_runs: [] }))
+  w.world.on("GET", new RegExp(`/commits/${letter}+/status`, "u"), () => ({ state: "pending", total_count: 0, statuses: [] }))
+}
+
+test("strict: while main is red, a younger pull request that fixes it is brought up to date before an older one", async () => {
+  const w = await serialLine()
+  saysFix(w)
+  redMainRun(w)
+  await w.poll(NOW)
+  assert.deepEqual(w.updates(), [9])
+  assert.equal(w.state("pages merge").prs["7"].waitingOn[0], "queued behind #9: it fixes the red main, so it is brought up to date first")
+
+  // A strict relay with no requireMainWorkflowGreen reads its required workflows' newest runs on main; a cancelled one says nothing.
+  const labelled = await serialLine({}, { requireMainWorkflowGreen: undefined })
+  saysFix(labelled, { title: "Revert the change that broke lint", labels: ["fixes-main"] })
+  baseRuns(labelled, "cancelled", "failure", "success")
+  await labelled.poll(NOW)
+  assert.deepEqual(labelled.updates(), [9])
+})
+
+test("strict: with main green, or with no claim to fix it, the line stays oldest first", async () => {
+  const green = await serialLine()
+  saysFix(green)
+  await green.poll(NOW)
+  assert.deepEqual(green.updates(), [7])
+  assert.match(green.state("pages merge").prs["9"].waitingOn[0], /^queued behind #7: the oldest labelled/u)
+
+  const unclaimed = await serialLine()
+  saysFix(unclaimed, { title: "Tidy the readme, which mentions fixes main: twice" })
+  redMainRun(unclaimed)
+  await unclaimed.poll(NOW)
+  assert.deepEqual(unclaimed.updates(), [7])
+
+  const greenBase = await serialLine({}, { requireMainWorkflowGreen: undefined })
+  saysFix(greenBase, { labels: ["fixes-main"] })
+  baseRuns(greenBase, "cancelled", "success", "failure")
+  await greenBase.poll(NOW)
+  assert.deepEqual(greenBase.updates(), [7])
+})
+
+test("strict: a fix for a red main takes the front from an older pull request being checked, and still merges only on its own green checks", async () => {
+  const w = await serialLine({}, { requireMainWorkflowGreen: undefined })
+  baseRuns(w, "success")
+  await w.poll(NOW)
+  w.update([job("typecheck", null, "in_progress")])
+  await w.poll(NOW + 5 * MIN)
+  assert.equal(w.state("pages merge").prs["7"].inLine, true)
+
+  baseRuns(w, "failure")
+  saysFix(w)
+  await w.poll(NOW + 10 * MIN)
+  assert.deepEqual(w.updates(), [7, 9])
+  assert.equal(w.state("pages merge").prs["7"].inLine, undefined, "#7 gives up its place")
+
+  headOf(w, 9, "e", 104, [job("typecheck", null, "in_progress")], "in_progress", { title: FIX_TITLE })
+  w.world.on("PUT", /\/pulls\/9\/merge$/u, () => ({ ok: true, status: 200, body: { merged: true, sha: MERGED_SHA } }))
+  const merges = () => w.world.writes.filter((write) => write.method === "PUT" && write.route.endsWith("/merge")).map((write) => write.route)
+  await w.poll(NOW + 15 * MIN)
+  assert.deepEqual(merges(), [], "the fix waits for its own checks")
+  assert.equal(w.state("pages merge").prs["9"].inLine, true)
+  assert.deepEqual(w.updates(), [7, 9], "#7 is not updated again while the fix holds the front")
+
+  headOf(w, 9, "e", 104, [job("typecheck")], "completed", { title: FIX_TITLE })
+  await w.poll(NOW + 30 * MIN)
+  assert.deepEqual(merges(), ["/repos/o/pages/pulls/9/merge"])
+})
+
+test("strict: a fix whose checks never answer still gives up the front after an hour and goes behind", async () => {
+  const w = await serialLine()
+  saysFix(w)
+  redMainRun(w)
+  await w.poll(NOW)
+  headOf(w, 9, "e", 104, [job("typecheck", null, "queued")], "queued", { title: FIX_TITLE })
+  await w.poll(NOW + 5 * MIN)
+  await w.poll(NOW + 60 * MIN)
+  assert.deepEqual(w.updates(), [9])
+  await w.poll(NOW + 70 * MIN)
+  assert.deepEqual(w.updates(), [9, 7])
+  await w.poll(NOW + 75 * MIN)
+  const prs = w.state("pages merge").prs
+  assert.equal(prs["9"].lapsed, true)
+  assert.equal(prs["9"].inLine, undefined)
+  assert.equal(prs["7"].inLine, true, "a lapsed fix does not take the front back")
 })
 
 /** A serial queue over time: each pull request starts behind main, its checks take ten minutes once its head holds main, and every merge moves main. */
