@@ -3,7 +3,6 @@
 // adds only the missing template files, records an adoption checkpoint and lands the roster row. Every refusal below
 // writes nothing.
 
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
@@ -110,6 +109,7 @@ const writeIn = (dir, name, text) => {
   writeFileSync(path.join(dir, name), text)
 }
 
+export function tests(test) {
 test("an interrupted adoption is finished by a rerun against a fresh preview", async () => {
   const repo = await withDesk()
   const first = await joinWorkspace(join(repo, { adoptExisting: git(repo.clone, ["rev-parse", "HEAD"]), apply: true, gh: ghFor(repo, { create: { code: 1 } }).gh }))
@@ -525,3 +525,4 @@ test("an adopted desk whose roster row merged but couldn't be downloaded: the fr
   assert.equal(again.state, "member", again.message)
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
 })
+}
