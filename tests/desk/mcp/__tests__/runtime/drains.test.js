@@ -2979,7 +2979,7 @@ test("quiet handoffs recover only work that can start, on both polling machines"
     const printed = await cli(["status", ...flags], cliAt(NOW + 60_000))
     assert.equal(printed.code, 0, printed.err)
     const line = JSON.parse(printed.out).status.find(text => text.startsWith(`issue drain ${drain.repo}`))
-    assert.match(line, /not offered:.*#10 \(on hold\).*#11 \(release on hold\).*#12 \(on hold\)/u)
+    assert.match(line, /not offered:.*#10 \(on hold\).*#11 \(released, not on offer: held, waiting, assigned, closed or unverified\).*#12 \(on hold\)/u)
     assert.doesNotMatch(line, /my approval|optional check/u)
     t.diagnostic(line.slice(line.indexOf("not offered:")))
 
@@ -3023,7 +3023,11 @@ test("a due quiet handoff reviews the wait without granting pickup and still exp
     const w = await world([row], { comments: { 7: comments } })
     const [wake] = (await w.poll()).wakes
     assert.equal(wake.events[0].why, "look-again time passed")
-    assert.match(wake.message, /Not offered: #7 \((?:release )?on hold\)\. Do not start these issues from this wake/u)
+    assert.match(wake.message, /Not offered: #7 \((?:released, not on offer: held, waiting, assigned, closed or unverified|on hold)\)\. Do not start these issues from this wake/u)
+    assert.doesNotMatch(wake.message, /Publication is held on/u)
+    assert.match(wake.message, /A hold needs a source outside you:.*Waiting only for your own review has none: do it now\./u)
+    // Desk doesn't read every way of holding publication, so the wake says to look before a push.
+    assert.match(wake.message, /Before any push, read the issue, all its comments and the pull request\. If any of them holds publication, or you can't read them all, push nothing and keep the source private\./u)
     assert.match(wake.message, /what can start now.*remove the passed times and the `waiting` label/u)
   }
 })
@@ -12337,4 +12341,10 @@ test("a config that can't be read while a wake is rebuilt holds back that wake, 
   assert.deepEqual((await w.run("poll", 3660)).wakes.map(wake => wake.repo), [peer.repo])
   assert.equal(w.state().note, "the other writer's")
   assert.ok(w.state().pending.length)
+})
+
+test("a wake names the stopped issues whose publication is held, and only those", () => {
+  const held = { number: 7, title: "Held", why: "look-again time passed", lookAgain: true, pickupHeld: "on hold" }
+  assert.doesNotMatch(wakeMessage("acme/widgets", [held]), /Publication is held on/u)
+  assert.match(wakeMessage("acme/widgets", [held, { ...held, number: 8, localOnly: true }]), /Publication is held on #8: do not publish, and keep the source private\./u)
 })
