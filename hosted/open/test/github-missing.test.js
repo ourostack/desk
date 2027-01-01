@@ -13,6 +13,54 @@ test("a note that isn't read yet isn't called missing, nor the desk empty", { ti
   assert.match((await desk.save({ note: "nowhere.md", add: "- done" })).text, /there is no note called nowhere\.md here\. Desk is still reading the notes there/);
 });
 
+for (const refused of [false, true]) test(`two unread notes asked for by name don't wait for a push${refused ? " that is refused" : ""}`, { timeout: 200_000 }, async (t) => {
+  const { desk, repository, id } = await big(t, refused ? "sam/refused" : "sam/accepted", 2, { files: 0 });
+  const { github } = service;
+  const { answer, state } = github;
+  // Take the tree, but leave both tasks and the list unread.
+  state.sends = 1;
+  assert.match((await desk.search({ words: "everywhere" })).text, /still reading 3 of/);
+  const begun = Promise.withResolvers();
+  let pushing = false;
+  let overlap = false;
+  t.after(() => { github.answer = answer; });
+  github.answer = async (request, url, body, json, response) => {
+    if (pushing && url.pathname.endsWith("/git-upload-pack")) overlap = true;
+    if (url.pathname.endsWith("/git-receive-pack")) {
+      pushing = true;
+      begun.resolve();
+      await new Promise((done) => setTimeout(done, 10_000));
+      pushing = false;
+      if (refused) return json({}, 503);
+    }
+    return answer(request, url, body, json, response);
+  };
+  const saving = desk.save({ title: "Meanwhile", text: "A capybara." });
+  await within(20, begun.promise);
+  state.sends = Infinity;
+  const notes = ["track-0/task-0/task.md", "track-1/task-1/task.md"];
+  const found = await Promise.all(notes.map(async (note) => {
+    const began = Date.now();
+    const { text } = await desk.search({ note });
+    return { text, ms: Date.now() - began, pushing };
+  }));
+  t.diagnostic(found.map(({ text, ms, pushing }) => `${ms} ms (${pushing ? "during" : "after"} push): ${text.split("\n")[0]}`).join(", "));
+  assert.match((await desk.search({ words: "capybara" })).text, /A capybara/);
+  assert.match((await saving).text, refused ? /isn't safely saved yet/ : /^Saved\./);
+  github.answer = answer;
+  for (const [n, { text, ms, pushing }] of found.entries()) {
+    assert.match(text, new RegExp(`word${n} everywhere|Desk hasn't read it yet`));
+    assert.doesNotMatch(text, /there is no note called/i);
+    assert.ok(pushing && ms < 4_000, `search for ${notes[n]} took ${ms} ms`);
+  }
+  assert.equal(overlap, false, "no fetch during the push");
+  await retry(service, id);
+  await finds(desk, "word0", "word1", "milk", "capybara");
+  assert.match((await desk.save({ note: notes[0], add: "- done" })).text, /^Saved\./);
+  assert.equal(git(repository.at, "show", `main:${notes[0]}`), "# Task 0\n\nword0 everywhere\n\n- done");
+  assert.equal(git(repository.at, "grep", "-l", "capybara", "main").split("\n").length, 1);
+});
+
 test("an upgraded whole desk finds a change missed by an earlier repair and keeps it on the next edit", async (t) => {
   const { desk, repository } = await big(t, "sam/old-repair", 0, { size: 1000, files: 0 });
   const note = "plans/b.md";

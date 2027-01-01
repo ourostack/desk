@@ -198,7 +198,12 @@ export class Desk extends DurableObject {
     const seen = () => !this.#fact("github") || this.#sending || this.#history || asked - this.#looked <= RETRY;
     if (!seen()) await this.#sooner(seen, () => this.#look());
     const part = Boolean(this.#fact("part"));
-    if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
+    const path = note && pathOf(note.normalize("NFC"), root);
+    if (path && this.#due(path)) {
+      // A save ahead of this fetch can start pushing while we wait for our turn.
+      if (!this.#sending) await this.#sooner(() => this.#sending || !this.#due(path), () => this.#fill(path));
+      if (this.#due(path)) throw new Error(NOT_HERE);
+    }
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
     const held = this.sql.exec("SELECT path, blob, superseded FROM held WHERE sending = 0 AND (superseded = 0 OR superseded > ?2) AND substr(path, 1, length(?1)) = ?1 ORDER BY at", root, Date.now() - NAMED).toArray().map(({ path, blob, superseded }) => ({ name: nameOf(path, root), version: blob.slice(0, 12), superseded }));
     return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), part, filling: this.#filling(root), held, unsent: this.#fact("sent") !== this.#fact("indexed") };
