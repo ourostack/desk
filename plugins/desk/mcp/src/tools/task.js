@@ -1290,7 +1290,7 @@ const BLOCKER_KEYS = new Set(["blocker", "blockers", "blocked", "blockedby", "bl
 const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
-const BLOCKED_NOTE = "`blocked` keeps every agent off this card until somebody changes it, also after what it waits for has happened. Only for what a person has to decide or do: put that question in a step set to `blocked`. For anything else set the card back to `processing` and end the step or next step with `Waits for owner/repo#12 to merge`, `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`."
+const BLOCKED_NOTE = "`blocked` keeps every agent off this card until somebody changes it, also after what it waits for has happened. Only for what a person has to decide or do: put that question in a step set to `blocked`. For anything else set the card back to the status it had and end the step or next step with `Waits for owner/repo#12 to merge`, `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`."
 
 // The answer to an update waits this long at most, and a check that took all of it isn't tried again for a while.
 const UNPUSHED_BUDGET_MS = 5_000
