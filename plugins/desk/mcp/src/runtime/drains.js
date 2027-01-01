@@ -870,16 +870,23 @@ const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.nam
 
 const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
 
-// Older markers didn't record comment IDs. Match the previous wake on upgrade;
-// neither the count nor a cutoff can identify a replacement in the same second.
-function previousCommentTimes(before, replies, history, issue) {
+// Older markers had no per-comment clock. Bound the old cutoff to the prior count,
+// then use the recorded wake or peer to distinguish a replacement from a replay.
+function previousCommentTimes(before, replies, history, issue, named) {
   const times = {}
   const sent = history.findLast(event => event.number === issue.number && event.updatedAt === before.updatedAt && event.why.startsWith("comment "))
-  for (const reply of replies) {
+  const prior = replies.toSorted((a, b) => a.id - b.id).slice(0, before.lookAgain.count ?? 0)
+  for (const reply of prior) {
     const at = reply.updated_at
-    if (sent && sent.why !== saidBy(reply)) continue
-    if (before.readThrough ? at <= before.readThrough : sent && withinIssueTime(at, before.updatedAt) &&
-      (at === before.updatedAt || at === reply.created_at || issue.updated_at !== before.updatedAt)) times[reply.id] = at
+    const peer = before.peer?.id === reply.id
+    if (!peer && sent && sent.why !== saidBy(reply)) continue
+    if (before.readThrough) {
+      if (at <= before.readThrough) times[reply.id] = at
+    } else if (peer || sent) {
+      // Only unnamed drains could have read ahead without recording a cutoff.
+      if (at === before.updatedAt || (!named && withinIssueTime(at, before.updatedAt) &&
+        (at === reply.created_at || issue.updated_at !== before.updatedAt))) times[reply.id] = at
+    }
   }
   return times
 }
@@ -2359,7 +2366,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         replies = inWindow
         const previous = before?.lookAgain && before.readAhead === undefined && issue.comments > 0
-          ? { ...before, readAhead: previousCommentTimes(before, replies, state.history ?? [], issue) } : before
+          ? { ...before, readAhead: previousCommentTimes(before, replies, state.history ?? [], issue, drain.claimAs) } : before
         // A new comment can share the previous issue time. Keep the IDs at that boundary until it passes them.
         if (issue.comments > 0) {
           const readAhead = {}
