@@ -1144,6 +1144,8 @@ test("an older issue with saved work leads its group and the worker sees only br
   assert.match(reason, /Check .*topic\/one.*topic\/two.*before/u)
   assert.equal(reason.split("topic/one").length, 2)
   assert.doesNotMatch(reason, /merged|in-review|deleted/u)
+  const manual = host("manual", { desks: [], agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  assert.match(manual.work("run", id, "--reason", "Check the draft first").stdout, /Check the draft first.*topic\/one/u)
 
   github({ ...state, branches: { ...branches, "o/r#topic/one": { ahead: 0 }, "o/r#topic/two": { ahead: 2, open: 1 } } })
   assert.deepEqual((await lookAt({ ...options, read: false })).ready, first.ready)
@@ -1153,6 +1155,28 @@ test("an older issue with saved work leads its group and the worker sees only br
   assert.match(why(later.ready, id), /2 tries got no further/u)
   assert.doesNotMatch(run(), /topic\/(?:one|two)/u, "a merge or new pull request since selection changes the brief")
   assert.equal(ids((await lookAt({ ...options, memory: {} })).ready)[1], "o/r#2")
+})
+
+test("a saved branch still counts past the comment window, and another push counts as progress", { skip }, async () => {
+  const id = "o/r#1"
+  const { host, github } = world()
+  const box = host("box", { desks: [], issues: "org:o" })
+  const look = (count, oid) => {
+    const comments = ["[work](https://github.com/o/r/tree/fix(foo))", ...Array(count).fill("Still looking.")]
+    github({
+      issues: [issue(id, { id: "first", comments }), issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z" })],
+      branches: { "o/r#fix(foo)": { ahead: 1, oid }, "o/r#fix(foo": { ahead: 0 } },
+    })
+    return lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  }
+  const recent = await look(29, "a".repeat(40))
+  assert.equal(recent.ready[0].id, id)
+  const before = await look(130, "a".repeat(40))
+  assert.equal(before.ready[0].id, id)
+  assert.match(before.ready[0].reason, /fix\(foo\)/u)
+  const after = await look(130, "b".repeat(40))
+  assert.notEqual(after.prints.get(id), before.prints.get(id))
+  assert.equal(after.prints.get("o/r#2"), before.prints.get("o/r#2"))
 })
 
 test("one unreadable branch reports a problem without hiding another issue's saved work", { skip }, async () => {

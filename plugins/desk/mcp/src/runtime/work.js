@@ -152,6 +152,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       }
       const manual = judged?.plain && !config.issues && !selectedPull
       if (judged && !manual) because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
+      if (judged?.saved) because = (because ?? judged.reason) + judged.saved
     }
     if (!issue && !command?.length) await checkWork()
     if (seat) {

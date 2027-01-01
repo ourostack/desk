@@ -68,7 +68,19 @@ if (query.includes("search(")) {
   if ((world.noIssues && args.at(-1).includes("is:issue")) || (world.noPulls && args.at(-1).includes("is:pr"))) { console.error("502"); process.exit(1) }
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
+  for (const node of nodes) if (node.__typename === "Issue" && node.comments.nodes.length > 30) {
+    const start = node.comments.nodes.length - 30
+    node.comments = { nodes: node.comments.nodes.slice(start), pageInfo: { hasPreviousPage: true, startCursor: String(start) } }
+  }
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("comments(last:100,before:")) {
+  const data = {}
+  for (const [, alias, id, cursor] of query.matchAll(/(a\\d+):node\\(id:"([^"]+)"\\).*?comments\\(last:100,before:"(\\d+)"/g)) {
+    const nodes = world.issues.find(issue => issue.id === id).comments.nodes
+    const start = Math.max(0, Number(cursor) - 100)
+    data[alias] = { comments: { nodes: nodes.slice(start, Number(cursor)), pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) } } }
+  }
+  console.log(JSON.stringify({ data }))
 } else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
@@ -100,7 +112,7 @@ if (query.includes("search(")) {
     const key = owner + "/" + name + "#" + ref
     const branch = world.branches[key]
     if (ref !== head || !query.includes("states:[OPEN]")) throw Error("expected open pull requests and comparison for the same branch")
-    data[alias] = { ref: branch ? { associatedPullRequests: { totalCount: branch.open ?? 0 } } : null, defaultBranchRef: { compare: branch ? { aheadBy: branch.ahead } : null } }
+    data[alias] = { ref: branch ? { associatedPullRequests: { totalCount: branch.open ?? 0 }, ...(query.includes("target{oid}") && { target: { oid: branch.oid ?? "a".repeat(40) } }) } : null, defaultBranchRef: { compare: branch ? { aheadBy: branch.ahead } : null } }
     if (!branch) errors.push({ type: "NOT_FOUND", path: [alias, "defaultBranchRef", "compare"] })
     if (branch?.unread) errors.push({ type: "FORBIDDEN", path: [alias, "ref"], message: "Cannot read " + key })
   }

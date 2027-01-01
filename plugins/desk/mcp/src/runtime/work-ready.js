@@ -128,7 +128,7 @@ const CHECKS = `query($id:ID!,$number:Int!,$endCursor:String){node(id:$id){... o
  ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion checkSuite{databaseId workflowRun{workflow{id}}}}
  ... on StatusContext{isRequired(pullRequestNumber:$number) state}}}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
-const ISSUES = search(100, "... on Issue{number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body updatedAt viewerDidAuthor author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
+const ISSUES = search(100, "... on Issue{id number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){pageInfo{hasPreviousPage startCursor} nodes{body updatedAt viewerDidAuthor author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 /** When an issue or pull request was made, or last reopened. */
@@ -512,12 +512,14 @@ const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
 const waitRefs = (issue) => (issueWaits(issue) ?? []).flatMap(({ ref }) => ref ?? [])
 const fixing = (names, refs) => [...names].map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN")
 
-/** Read each linked branch once per GitHub poll. The pull search misses other authors' work and doesn't run on machines without desks. */
-async function savedBranches(issues, env, problems) {
+/** Older comments can still link to work. Read only their text, without adding old claims or waits to the search. */
+async function linkedBranches(issues, env) {
   const linked = new Map()
-  for (const issue of issues) {
+  const pending = []
+  const collect = (issue, { nodes, pageInfo }, first = []) => {
+    if (pageInfo?.hasPreviousPage) pending.push({ issue, before: pageInfo.startCursor })
     const repo = issue.repository.nameWithOwner
-    const texts = [issue.body ?? "", ...issue.comments.nodes.map(({ body }) => body)].map(unfenced)
+    const texts = [...first, ...nodes.map(({ body }) => body)].map(unfenced)
     for (const link of branchesIn(repo, texts)) {
       const where = link.slice(0, link.indexOf("#"))
       if (where.toLowerCase() !== repo.toLowerCase()) continue
@@ -529,14 +531,31 @@ async function savedBranches(issues, env, problems) {
       linked.get(key).issues.add(issue)
     }
   }
+  for (const issue of issues) collect(issue, issue.comments, [issue.body ?? ""])
+  for (let at = 0; at < pending.length;) {
+    const some = pending.slice(at, at + 40)
+    at += some.length
+    const asked = some.map(({ issue, before }, index) => `a${index}:node(id:${JSON.stringify(issue.id)}){... on Issue{comments(last:100,before:${JSON.stringify(before)}){pageInfo{hasPreviousPage startCursor} nodes{body}}}}`)
+    const { data } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env)
+    some.forEach(({ issue, before }, index) => {
+      const page = data[`a${index}`]?.comments
+      if (!page || (page.pageInfo.hasPreviousPage && page.pageInfo.startCursor === before)) throw new Error(`GitHub didn't return earlier comments on ${refOf(issue)}`)
+      collect(issue, page)
+    })
+  }
+  return [...linked.values()]
+}
+
+/** Read each linked branch once per GitHub poll. The pull search misses other authors' work and doesn't run on machines without desks. */
+async function savedBranches(issues, env, problems) {
   const saved = new Map()
-  const all = [...linked.values()]
+  const all = await linkedBranches(issues, env)
   for (let at = 0; at < all.length; at += 40) {
     const some = all.slice(at, at + 40)
     const asked = some.map(({ repo, name }, index) => {
       const [owner, project] = repo.split("/")
       const ref = JSON.stringify(`refs/heads/${name}`)
-      return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(project)}){ref(qualifiedName:${ref}){associatedPullRequests(first:1,states:[OPEN]){totalCount}} defaultBranchRef{compare(headRef:${ref}){aheadBy}}}`
+      return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(project)}){ref(qualifiedName:${ref}){target{oid} associatedPullRequests(first:1,states:[OPEN]){totalCount}} defaultBranchRef{compare(headRef:${ref}){aheadBy}}}`
     })
     const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env, { partial: true })
     // A deleted branch makes compare report NOT_FOUND beside the other branches' answers.
@@ -549,14 +568,14 @@ async function savedBranches(issues, env, problems) {
       if (found?.ref?.associatedPullRequests?.totalCount !== 0 || !(found.defaultBranchRef?.compare?.aheadBy > 0)) return
       for (const issue of issues) {
         if (!saved.has(issue)) saved.set(issue, [])
-        saved.get(issue).push(`https://github.com/${repo}/tree/${encodeURIComponent(name).replaceAll("%2F", "/")}`)
+        saved.get(issue).push({ url: `https://github.com/${repo}/tree/${encodeURIComponent(name).replaceAll("%2F", "/")}`, oid: found.ref.target.oid })
       }
     })
   }
   return saved
 }
 
-const savedNote = (links) => links ? `. Check the saved work on ${links.join(" and ")} before starting from scratch` : ""
+const savedNote = (branches) => branches ? `. Check the saved work on ${branches.map(({ url }) => url).join(" and ")} before starting from scratch` : ""
 
 /** Judge one worker's work from what's published now, without using the queue's snapshot or counting our own claim. */
 export async function judgeAgain({ desk, path: wanted, issue, search, prefix, worker, selectedPull, branch, env, now = Date.now() }) {
@@ -598,7 +617,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
     const problems = []
     const saved = await savedBranches([found], env, problems).catch(() => null)
     if (!saved || problems.length) return { waits: UNREAD }
-    return saved.has(found) ? { reason: judged.reason + savedNote(saved.get(found)) } : judged
+    return saved.has(found) ? { ...judged, saved: savedNote(saved.get(found)) } : judged
   }
   const { cards } = await desk.withCards((root) => rankedCards(root, { env, now }))
   const card = cards.find((one) => one.path === wanted)
@@ -769,7 +788,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
-      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved: github.saved.get(issue), ...judged }
+      const saved = github.saved.get(issue)
+      const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...saved ?? []])
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
