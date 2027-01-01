@@ -1,0 +1,48 @@
+Desk release observation 4754 - 2027-01-01 UTC
+Scope recorded before release probes. Rows follow the assigned issue and its two additions.
+Use separately provisioned releases, fresh synthetic repos/homes, no dispatch or live writes.
+Record versions at execution. Compare behavior, not whether a patch or a passing test exists.
+
+3.2.1659 rows, last earlier release 3.2.1658:
+01 4361/4355: Crew join with an interrupted post-merge download; roster absent on failure,
+   retry for merge, squash and rebase; ignored differing vs identical files and folder
+   collision. State repair: move the checked ref or HEAD during the check, compare bytes.
+02 4597/4407: ordinary peer publication was earlier work; check whether this is only
+   context. For overlap with row 05 distinguish completed, failed and partial peers.
+03 4519/4475: full status needing 20s, requests every 12s; fast and stuck work,
+   replacement, eventual completion, response time and changed state while waiting.
+04 4519/4477: interrupt a slow model across multiple idle stops; inspect range offsets,
+   incomplete/corrupt data, refused range, recovery, idle exit and readiness.
+05 4597/4479: pause third replay of 20, independently confirm peer publication,
+   exclude in-flight step and peer push, count later work and quiet retry; first/prior
+   refusal, ordinary/Crew, later save, failed fetch/push, repaired guard and interrupted
+   peer on squash history. Installed Mac observation distinct from Linux.
+06 4597/4601: distinguish earlier 4658 fix from any new crossed-record behavior;
+   check prior independent evidence of both interruption orders, v2, external edit
+   or deletion and transition from two waiting saves to one.
+07 4361/4611: compare background upstream movement with the checkout-switch race.
+08 4633 (4718): 400 issues, 200 timed, burst, one old unread, new issue next poll,
+   fresh claims, delayed reads, redelivery and full rescan; real busy Mac day separate.
+09 4730/4717: no-start at 30m vs active at 2h, before/after, renewed, push, wait,
+   hold, fresh read, acknowledgement/restart, ordinary unprompted pickup separate.
+
+3.2.1660 rows, last earlier release 3.2.1659:
+10 4390/4375: working vs unavailable predecessor, missing, stale and fresh checkpoint,
+   later activity, repeat command and kickoff/notice; observe only simulated delivery.
+11 4662/4434: distinguish repeat-card fix from evaluation misses (live lookups for
+   stale-tool and open-cards); no paid evaluations.
+12 4743/4506: queued log wins while marking done; clean finish, interrupted retry,
+   edits to source/destination, changed ignored evidence, repeat, verify HEAD/index/log.
+13 4732/4678: verify prior independent relay comparison with exact candidate and
+   moving base, missing/failed checks, false claims and resumed order; no repeat.
+14 4751/4710: CI only. Passing PRs newest per branch; exclude queue time, compare
+   old long jobs to new distribution, include exceptions and sample shortfall.
+15 4738/4731: CheckRun failure and StatusContext error, optional vs required,
+   pending, superseded, page two, unread, unresolved thread, same-step sibling,
+   auto-merge off, own wait, repeated polls with inert worker only.
+16 4751/4740: CI only. Verify four full successful main runs, measured Windows
+   and Linux medians, changed vs retained paths, missing or duplicate readings.
+
+3.2.1663 row, last earlier release 3.2.1662:
+17 4760 (4765): prompt-only cloud draft + open issue, one vs multiple issues,
+   recent vs stale push, native link, non-cloud branch, absent prompt, closed issue.
