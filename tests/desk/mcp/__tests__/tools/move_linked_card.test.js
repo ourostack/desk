@@ -383,6 +383,12 @@ for (const kind of ["task", "track"]) {
     git("push", "-q", "origin", "main")
     git("switch", "-q", "feature")
     assert.deepEqual(statuses(), [0, 0])
+    git("switch", "-q", "main")
+    git("rm", "-qr", kind === "task" ? "t/work" : "v/job")
+    commitAll(f.root)
+    git("push", "-q", "origin", "main")
+    git("switch", "-q", "feature")
+    assert.deepEqual(statuses(), [0, 1])
   })
 
   test(`${kind} rename preserves a different linked-card version staged during the move`, async () => {
@@ -553,6 +559,112 @@ for (const wait of [false, true]) test(`task rename stops when the branch change
   assert.ok(result.commit.route_around.steps[1].step.includes(`(${branch})`))
   assert.equal(git("rev-parse", "side"), before)
   assert.equal(git("rev-parse", branch), before)
+})
+
+for (const feature of [true, false]) test(`a branch switch after staging cannot ${feature ? "publish the linked move" : "commit the linked move on the new branch"}`, async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = feature ? await onFeatureBranch(f.root) : gitIn(f.root)
+  const head = git("rev-parse", "HEAD"), branch = git("branch", "--show-current").trim()
+  git("branch", "side")
+  let staged = false, changed = false
+  const spawnGit = (cmd, args, options) => {
+    const result = spawnSync(cmd, args, options)
+    if (args.includes("--refresh")) staged = true
+    if (staged && !changed && (feature || args.includes("symbolic-ref"))) {
+      git("symbolic-ref", "HEAD", "refs/heads/side")
+      changed = true
+    }
+    return result
+  }
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.ok(changed)
+  assert.equal(result.commit?.status, "failed")
+  for (const name of [branch, "side"]) assert.equal(git("rev-parse", name), head)
+  if (feature) {
+    git("fetch", "-q", "origin")
+    assert.equal(git("rev-parse", "origin/main"), head)
+  }
+})
+
+test("a linked move never unstages somebody else's last-minute draft on a divergent branch", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = await onFeatureBranch(f.root)
+  await fs.writeFile(path.join(f.root, "feature.md"), "feature\n")
+  commitAll(f.root)
+  let pushed = false, injected = false
+  const spawnGit = (cmd, args, options) => {
+    if (pushed && !injected && (args.includes("reset") || args.includes("read-tree") && args.includes("-m"))) {
+      const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: f.root, input: "another draft\n", encoding: "utf8" })
+      git("update-index", "--cacheinfo", `100644,${blob.stdout.trim()},shared.md`)
+      injected = true
+    }
+    const result = spawnSync(cmd, args, options)
+    if (args.includes("push") && result.status === 0) pushed = true
+    return result
+  }
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.equal(result.commit, undefined)
+  assert.ok(injected)
+  assert.equal(git("show", ":shared.md"), "another draft\n")
+  git("fetch", "-q", "origin")
+  assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
+})
+
+test("a link replaced before the private add stays outside the linked move commit", async () => {
+  const f = await linkedCard({ git: true, link: () => "../shared.md" })
+  const file = path.join(f.root, "t/work/task.md")
+  let changed = false
+  const spawnGit = (cmd, args, options) => {
+    if (!changed && args.includes("add") && options.env?.GIT_INDEX_FILE) {
+      unlinkSync(file)
+      symlinkSync("../keeper/task.md", file)
+      changed = true
+    }
+    return spawnSync(cmd, args, options)
+  }
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.ok(changed)
+  assert.equal(result.commit, undefined)
+  assert.equal(gitIn(f.root)("show", "HEAD:t/work/task.md"), "../shared.md")
+  assert.equal(await fs.readlink(file), "../keeper/task.md")
+})
+
+test("allow_dirty does not stage a new draft in a linked target inside the track", async () => {
+  const f = await linkedCard({ git: true, link: () => "../shared.md" })
+  const git = gitIn(f.root)
+  const before = git("show", ":t/shared.md")
+  let changed = false
+  const spawnGit = (cmd, args, options) => {
+    if (!changed && args.includes("--modified")) {
+      appendFileSync(f.kept, "\nnew draft\n")
+      changed = true
+    }
+    return spawnSync(cmd, args, options)
+  }
+  await assert.rejects(renameTrack({ deskRoot: f.root, input: { track: "t", to: "v", allow_dirty: true }, spawnGit, schedulePush: () => {} }), /linked card.*Nothing was/u)
+  assert.equal(git("show", ":t/shared.md"), before)
+  assert.match(await fs.readFile(f.kept, "utf8"), /new draft/u)
+  assert.equal(gitStatus(f.root), " M t/shared.md\n")
+})
+
+for (const phase of ["add", "read-back"]) test(`a failed linked move ${phase} reports what happened without promising a retry`, async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = gitIn(f.root)
+  const before = git("rev-parse", "HEAD")
+  let staged = false
+  const spawnGit = (cmd, args, options) => {
+    if (linkedUpdate(args, options)) staged = true
+    if (phase === "add" ? args.includes("add") : staged && args.includes("ls-files") && args.includes("-s")) {
+      return { status: 128, stdout: "", stderr: "fatal: failed" }
+    }
+    return spawnSync(cmd, args, options)
+  }
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.equal(result.commit.status, "failed")
+  assert.match(result.commit.reason, phase === "add" ? /git add/i : /ls-files/i)
+  assert.doesNotMatch(result.commit.reason, /another writer|call the move tool again/i)
+  assert.equal(git("rev-parse", "HEAD"), before)
+  assert.equal(await exists(path.join(f.root, "t/work/task.md")), true)
 })
 
 test("track rename in a worktree publishes a linked card the default branch never had", async () => {
