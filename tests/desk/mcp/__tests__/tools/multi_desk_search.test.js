@@ -116,6 +116,23 @@ test("match coverage wins before either desk truncates a crowded page", async ()
   assert.ok(page.results.every(row => row.matched_terms === 2))
 })
 
+test("another desk that is slow to read does not hold up this desk's answer, which names it", async () => {
+  const fixture = await machine()
+  for (const tool of [desk_search, desk_recall]) {
+    const input = { query: "slate", topic: "slate" }
+    const result = await tool({ ...fixture, input, othersWithinMs: 0 })
+    assert.deepEqual(sources(result), ["studio:road/plan/task.md"])
+    assert.deepEqual(result.desks_searched, ["studio"])
+    assert.match(result.note, /Not read in time: field;/u)
+    assert.match(result.skipped_desks.find(({ desk }) => desk === "field").reason, /desks: \["field"\]/u)
+    const alone = await tool({ ...fixture, input: { ...input, desks: ["field"] }, othersWithinMs: 0 })
+    assert.deepEqual(sources(alone), ["field:road/plan/task.md"])
+  }
+  // A failure of this desk's own search ends the reading of the others.
+  const failed = { lexical: async () => { throw new Error("broken") } }
+  await assert.rejects(desk_search({ ...fixture, input: { query: "slate" }, queryRouter: failed }), /broken/u)
+})
+
 test("newest orders matching documents before limiting, including a file with many matching sections", async () => {
   const fixture = await machine()
   for (let month = 1; month <= 5; month++) {

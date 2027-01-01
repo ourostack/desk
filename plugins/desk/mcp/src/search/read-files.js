@@ -1,10 +1,14 @@
 import { Worker } from "node:worker_threads"
 import { directLexicalSearch } from "./direct-lexical.js"
 
+// How long a search may take before it answers with what it has. Some hosts give up on a call after 60 s and show the agent nothing.
+export const ANSWER_WITHIN_MS = 20_000
+
 // One disposable corpus at a time, off the MCP thread. Never start another desk's engine: that would install
 // hooks, write indexes and trust cached sections outside the selected member's scope.
-export async function readFiles(targets, request) {
+export async function readFiles(targets, request, onPage) {
   const pages = []
+  const send = (page) => { pages.push(page); onPage?.(page) }
   const recall = request.kind === "recall"
   for (const target of targets) {
     try {
@@ -16,9 +20,9 @@ export async function readFiles(targets, request) {
         topic: request.topic, search_mode: "exact_words",
         results: found.results.map(({ score_breakdown, ...hit }) => ({ ...hit, match: "exact_words" })),
       } : found
-      pages.push({ target, result })
+      send({ target, result })
     } catch {
-      pages.push({ desk: target.name, reason: "Check that the desk files and .gitignore are readable, then retry." })
+      send({ desk: target.name, reason: "Check that the desk files and .gitignore are readable, then retry." })
     }
   }
   return pages
@@ -26,18 +30,30 @@ export async function readFiles(targets, request) {
 
 const SOURCE = `
   const { workerData: { url, targets, request }, parentPort } = require("node:worker_threads")
-  import(url).then(mod => mod.readFiles(targets, request)).then(pages => parentPort.postMessage(pages))
+  import(url).then(mod => mod.readFiles(targets, request, page => parentPort.postMessage(page)))
 `
 
-export function searchFiles(targets, request, signal) {
+/** One page per target. With `withinMs`, a desk not read by then gets a page with `late` and a reason instead of results. */
+export function searchFiles(targets, request, signal, { withinMs } = {}) {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
+    const pages = []
     const worker = new Worker(SOURCE, { eval: true, workerData: { url: import.meta.url, targets, request } })
     const abort = () => worker.terminate()
     signal?.addEventListener("abort", abort, { once: true })
-    worker.once("message", resolve)
+    const timer = withinMs === undefined ? undefined : setTimeout(() => {
+      const late = targets.slice(pages.length).map(({ name }) => ({
+        desk: name, late: true, reason: `Reading this desk took longer than ${withinMs / 1000} s. To wait for it, search it alone: desks: [${JSON.stringify(name)}].`,
+      }))
+      resolve([...pages, ...late])
+      worker.terminate()
+    }, withinMs)
+    worker.on("message", (page) => {
+      if (pages.push(page) === targets.length) resolve(pages)
+    })
     worker.once("error", reject)
     worker.once("exit", () => {
+      clearTimeout(timer)
       signal?.removeEventListener("abort", abort)
       reject(signal?.reason)
     })

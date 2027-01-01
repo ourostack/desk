@@ -87,6 +87,34 @@ test("once embedded, recall ranks by meaning, and status says search is ready", 
   assert.deepEqual(await engine.semantic({ kind: "recall" }), { topic: "", results: [], note: "empty topic" })
 })
 
+test("a recall that cannot catch up or search by meaning in time answers with exact words and says so", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  // With nothing read before, there is nothing to answer from sooner.
+  const first = createSearchEngine({ deskRoot, pauseMs: 0, answerWithinMs: 0, cleanup: () => ({ removed: false, bytes: 0 }), ...countingModel() })
+  const waited = await first.semantic({ kind: "recall", topic: "soup" })
+  assert.equal(waited.results[0].path, "food/task-b/task.md")
+  await first.settled()
+  await first.close()
+
+  await writeFile(deskRoot, "food/task-c/task.md", SOUP)
+  const engine = engineFor(t, deskRoot, { answerWithinMs: 0, ...countingModel() })
+  const behind = await engine.semantic({ kind: "recall", topic: "soup" })
+  assert.deepEqual([behind.search_mode, behind.note], ["exact_words", SEARCH_WORDING.recallBehind])
+  assert.deepEqual(behind.results.map((r) => r.path), ["food/task-b/task.md"])
+  await engine.settled()
+
+  const timely = engineFor(t, deskRoot, countingModel())
+  await timely.reindex()
+  await timely.settled()
+  assert.equal((await timely.semantic({ kind: "recall", topic: "soup" })).search_mode, "meaning")
+  let clock = 0
+  const busy = t.mock.method(performance, "now", () => clock += 60_000)
+  const slow = await timely.semantic({ kind: "recall", topic: "soup" })
+  busy.mock.restore()
+  assert.deepEqual([slow.search_mode, slow.note], ["exact_words", SEARCH_WORDING.recallTooSlow])
+  assert.deepEqual(slow.results.map((r) => r.path).sort(), ["food/task-b/task.md", "food/task-c/task.md"])
+})
+
 test("an edit embeds only the changed section, and vectors survive a restart", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": `${CAR}\n## Second\n\nThe engine status.\n`, "food/task-b/task.md": SOUP })
   const first = countingModel()
@@ -1041,19 +1069,19 @@ test("sections saved to a vectors file that is replaced during the pass are embe
   const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
   const model = countingModel()
   let damage = null
-  const get = StatementSync.prototype.get
+  const iterate = StatementSync.prototype.iterate
   const engine = engineFor(t, deskRoot, { ...model, batchSize: 1, loadModel: async (options) => {
     const loaded = await model.loadModel(options)
     // The first check after a save finds the damage.
     return { ...loaded, embed: (text) => { damage ??= Object.assign(new Error("database disk image is malformed"), { code: "ERR_SQLITE_ERROR", errcode: 11 }); return loaded.embed(text) } }
   } })
-  t.mock.method(StatementSync.prototype, "get", function (...args) {
-    if (damage instanceof Error && this.sourceSQL.startsWith("SELECT 1 FROM vectors")) {
+  t.mock.method(StatementSync.prototype, "iterate", function (...args) {
+    if (damage instanceof Error && this.sourceSQL.startsWith("SELECT text_hash FROM vectors")) {
       const error = damage
       damage = false
       throw error
     }
-    return get.apply(this, args)
+    return iterate.apply(this, args)
   })
   await engine.reindex()
   await engine.settled()
