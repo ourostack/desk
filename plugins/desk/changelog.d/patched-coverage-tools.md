@@ -1,0 +1,1 @@
+Desk's development tools now use fixed versions of `glob` and `minimatch`, closing three security alerts. The packages Desk ships to you are unchanged; only the bundle's record of its lockfile is new.
