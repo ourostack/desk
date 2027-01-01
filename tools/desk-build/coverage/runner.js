@@ -510,7 +510,7 @@ function runInstrumentedTests({
     env: {
       ...envWithoutDriverMarker(env),
       // Ordinary Node descendants do not inherit the parent's execArgv.
-      NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${registrationUrl}`.trim(),
+      NODE_OPTIONS: [`--require=${JSON.stringify(path.join(moduleDir, "loader-thread.cjs"))}`, env.NODE_OPTIONS, `--import=${registrationUrl}`].filter(Boolean).join(" "),
       NODE_PATH: [path.join(defaultMcpRoot, "node_modules"), env.NODE_PATH].filter(Boolean).join(path.delimiter),
       DESK_COVERAGE_RUNNER_CHILD: "1",
       // The reporter owns this file; a second destination stream would truncate or retain an old inode.

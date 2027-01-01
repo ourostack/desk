@@ -13,6 +13,7 @@ import { runCoverageCommand } from "../../../../../tools/desk-build/coverage/run
 import { removeTreeSync } from "../_remove_tree.js"
 
 const mcpRoot = fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url))
+const loaderThreadPreload = `--require=${JSON.stringify(path.join(mcpRoot, "../../../tools/desk-build/coverage/loader-thread.cjs"))}`
 const sourceFile = "plugins/desk/mcp/src/covered.js"
 const nativeFileRow = `# ${sourceFile} | 100.00 | 100.00 | 100.00 |`
 const nativeOutput = [
@@ -325,7 +326,7 @@ test("the actual producer invocation binds the maintained loader, dependency cwd
   const registration = decodeURIComponent(args[importIndex + 1].replace("data:text/javascript,", ""))
   const loader = pathToFileURL(path.join(mcpRoot, "../../../tools/desk-build/coverage/loader.js")).href
   assert.equal(registration, `import { register } from "node:module"; const isMigrationDetectChild = ${DETECT_CHILD_SOURCE}; if (!isMigrationDetectChild(process.argv, process.env)) register(${JSON.stringify(loader)});`)
-  assert.equal(options.env.NODE_OPTIONS, `--import=${args[importIndex + 1]}`)
+  assert.equal(options.env.NODE_OPTIONS, `${loaderThreadPreload} --import=${args[importIndex + 1]}`)
   assert.equal(options.env.NODE_PATH, path.join(mcpRoot, "node_modules"))
   // The second preload is the global test setup: a temporary HOME and XDG folders for every test process.
   assert.deepEqual(args.slice(importIndex + 2, importIndex + 4), ["--import", pathToFileURL(path.join(mcpRoot, "../../../tests/desk/mcp/__tests__/_isolated_env.mjs")).href])
@@ -364,7 +365,7 @@ test("the loader reaches descendants without replacing caller Node options or mu
   const run = runFixture(t, { [sourceFile]: metrics(), total: metrics() }, { env })
   const { args, options } = run.invocation
   assert.equal(run.result, 0)
-  assert.equal(options.env.NODE_OPTIONS, `--trace-warnings --import=${args[args.indexOf("--import") + 1]}`)
+  assert.equal(options.env.NODE_OPTIONS, `${loaderThreadPreload} --trace-warnings --import=${args[args.indexOf("--import") + 1]}`)
   assert.equal(options.env.NODE_PATH, `${path.join(mcpRoot, "node_modules")}${path.delimiter}caller-modules`)
   assert.equal(options.env.RETAINED_VALUE, "original")
   assert.deepEqual(env, { NODE_OPTIONS: "--trace-warnings", NODE_PATH: "caller-modules", RETAINED_VALUE: "original" })
