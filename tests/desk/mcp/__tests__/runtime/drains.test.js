@@ -6773,7 +6773,7 @@ function branchActivity(w, pushes) {
     reads.push(ref)
     const at = pushes[ref]
     if (at instanceof Error) throw at
-    return { body: Array.isArray(at) ? at : at ? [{ timestamp: at }] : [] }
+    return { body: at && typeof at === "object" ? at : at ? [{ timestamp: at }] : [] }
   }
   return reads
 }
@@ -6787,6 +6787,7 @@ test("the merge keeper's pushes show nothing about a claim's worker", async () =
     [[keeper(10), workerPush(isoAt(9))], false, "the worker pushed before the keeper"],
     [[workerPush(isoAt(10)), keeper(9)], false, "the worker pushed after the keeper"],
     [Array(100).fill(keeper(10)), false, "a full page of the keeper's pushes can hide the worker's"],
+    [{ unreadable: true }, false, "an answer that is no list says nothing"],
   ]) {
     const w = await pullWorld({ 7: claim(71, "PR: #43") }, { pulls: { "acme/widgets#43": "OPEN" } })
     w.heads = { "acme/widgets#43": pullHead("one") }
