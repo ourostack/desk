@@ -485,7 +485,7 @@ async function lastVerdict(ctx, state, repo, run) {
     if (!(attempt > 1)) return null
     result = await cached(ctx, state, `/repos/${repo}/actions/runs/${run.id}/attempts/${--attempt}`, workflowRunSummary)
   }
-  return { id: run.id, conclusion: result.conclusion, url: run.url, attempt: result === run ? undefined : attempt }
+  return { id: run.id, workflowId: run.workflowId, conclusion: result.conclusion, url: run.url, attempt: result === run ? undefined : attempt }
 }
 
 async function readMain(ctx, state, repo, workflow, branch) {
@@ -717,53 +717,71 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   const failures = new Map()
   const answered = new Set()
   const pending = new Set()
+  const seen = new Set()
   const required = new Set(strict.requiredWorkflows)
   let mainMissing = main && main.conclusion !== "success"
+  const readPage = at => cached(ctx, state, at, (body, more) => ({
+    runs: body.workflow_runs.filter(run => run.head_branch === branch && !run.event?.startsWith("pull_request"))
+      .map(run => ({ ...workflowRunSummary(run), sha: run.head_sha, attempt: run.run_attempt })), more,
+  }))
+  const consider = async run => {
+    const id = run.workflowId
+    if (seen.has(`${id} ${run.id}`)) return
+    seen.add(`${id} ${run.id}`)
+    if (run.status !== "completed") pending.add(`${run.sha} ${id}`)
+    if (answered.has(id)) return
+    const gate = run.id === main?.id || failures.get(id)?.gate
+    if (!gate && !strict.requiredWorkflows.some(name => workflowNamed(run, name))) return
+    if (run.id === main?.id) mainMissing = false
+    const result = await lastVerdict(ctx, state, repo, run)
+    // Since the last green run, a commit whose run failed or never finished could be the one that broke it.
+    if (!result) return void failures.get(id)?.suspects.push(run.sha)
+    const jobs = result.conclusion === "success" ? [] : (await readJobs(ctx, state, repo, run.id, result.attempt)).jobs
+    const failed = jobs.filter(job => !["success", "skipped", "neutral"].includes(job.conclusion))
+    const blocking = failed.filter(job => gate || !jobNamed(job.name, strict.advisoryJobs))
+    // A run whose jobs were all skipped tested nothing: it neither breaks nor heals the branch.
+    if (!failed.length && SKIPPED_PASSES.has(result.conclusion)) return
+    if (result.conclusion === "success" || (failed.length && !blocking.length)) {
+      answered.add(id)
+      // A display name and a file name can overlap. One identity cannot end the search for both.
+      for (const name of required) if (workflowNamed(run, name)) {
+        required.delete(name)
+        break
+      }
+      if (failures.has(id)) failures.get(id).good = run.sha
+    } else {
+      if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [], suspects: [] })
+      failures.get(id).red.push(run.sha)
+      failures.get(id).suspects.push(run.sha)
+    }
+  }
+  const settled = () => !required.size && !mainMissing && [...failures.values()].every(failure => failure.good)
+  let capped = false
   for (let page = 1; ; page++) {
-    const part = await cached(ctx, state, `${route}&page=${page}`, (body, more) => ({
-      runs: body.workflow_runs.filter(run => run.head_branch === branch && !run.event?.startsWith("pull_request"))
-        .map(run => ({ ...workflowRunSummary(run), sha: run.head_sha, attempt: run.run_attempt })), more,
-    }))
-    for (const run of part.runs) {
-      const id = run.workflowId
-      if (run.status !== "completed") pending.add(`${run.sha} ${id}`)
-      if (answered.has(id)) continue
-      const gate = run.id === main?.id || failures.get(id)?.gate
-      if (!gate && !strict.requiredWorkflows.some(name => workflowNamed(run, name))) continue
-      if (run.id === main?.id) mainMissing = false
-      const result = await lastVerdict(ctx, state, repo, run)
-      // The oldest unanswered run since the last green one marks the first commit that could have broken it.
-      const unanswered = () => {
-        if (failures.has(id)) failures.get(id).first = run.sha
-      }
-      if (!result) {
-        unanswered()
-        continue
-      }
-      const jobs = result.conclusion === "success" ? [] : (await readJobs(ctx, state, repo, run.id, result.attempt)).jobs
-      const failed = jobs.filter(job => !["success", "skipped", "neutral"].includes(job.conclusion))
-      const blocking = failed.filter(job => gate || !jobNamed(job.name, strict.advisoryJobs))
-      // A run whose jobs were all skipped tested nothing: it neither breaks nor heals the branch.
-      if (!failed.length && SKIPPED_PASSES.has(result.conclusion)) {
-        unanswered()
-        continue
-      }
-      if (result.conclusion === "success" || (failed.length && !blocking.length)) {
-        answered.add(id)
-        // A display name and a file name can overlap. One identity cannot end the search for both.
-        for (const name of required) if (workflowNamed(run, name)) {
-          required.delete(name)
-          break
-        }
-        if (failures.has(id)) failures.get(id).good = run.sha
-      } else {
-        if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [] })
-        failures.get(id).red.push(run.sha)
-        failures.get(id).first = run.sha
+    const part = await readPage(`${route}&page=${page}`)
+    for (const run of part.runs) await consider(run)
+    if (!part.more || settled()) break
+    // Other workflows' runs can bury a required one; past a few pages, each workflow's own list is cheaper.
+    if (page >= BASE_RUN_PAGES) {
+      capped = true
+      break
+    }
+  }
+  if (capped) {
+    const ids = new Set([...failures.values()].filter(failure => !failure.good).map(failure => failure.id))
+    if (mainMissing && main.workflowId !== undefined) ids.add(main.workflowId)
+    if (required.size) {
+      const workflows = await cached(ctx, state, `/repos/${repo}/actions/workflows?per_page=100`, body => body.workflows.map(({ id, name, path }) => ({ id, name, path })))
+      for (const name of required) for (const workflow of workflows) if (workflowNamed(workflow, name)) ids.add(workflow.id)
+    }
+    for (const id of ids) {
+      const own = `/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&per_page=100&exclude_pull_requests=true`
+      for (let page = 1; !answered.has(id); page++) {
+        const part = await readPage(`${own}&page=${page}`)
+        for (const run of part.runs) await consider(run)
+        if (!part.more) break
       }
     }
-    // Enough for a failure behind other workflows' runs; older history can't make a healthy base's every poll read more.
-    if (!part.more || page >= BASE_RUN_PAGES || (!required.size && !mainMissing && [...failures.values()].every(failure => failure.good))) break
   }
   if (mainMissing) failures.set(null, { name: requireMainWorkflowGreen })
   if (line.health?.branch === branch && line.health.failures.length && !failures.size) line.recovered = true
@@ -771,22 +789,33 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   return line.health.failures
 }
 
-/** Compare the net changes, not claims or an early revert that later commits might undo. GitHub caps files at 300. */
+/** A branch that contains a suspect and whose net changes put its files back as they were before it. */
+async function reverts(ctx, state, repo, pr, comparison, suspect, newer) {
+  const { parent, changed } = await cached(ctx, state, `/repos/${repo}/commits/${suspect}`, (body, more) =>
+    ({ parent: body.parents?.[0]?.sha, changed: more ? null : changedPaths(body) }))
+  if (!parent || !changed?.length || !changed.every(file => comparison.paths?.includes(file))) return false
+  const remaining = await cached(ctx, state, `/repos/${repo}/compare/${parent}...${pr.headSha}?per_page=1&page=1`, body =>
+    body.merge_base_commit?.sha === parent ? changedPaths(body) : null)
+  if (!remaining || changed.some(file => remaining.includes(file))) return false
+  return newer.includes(comparison.fork) || cached(ctx, state, `/repos/${repo}/compare/${suspect}...${pr.headSha}?per_page=1&page=1`, body => body.merge_base_commit?.sha === suspect)
+}
+
+/**
+ * Compare the net changes, not claims or an early revert that later commits might undo. GitHub caps files at 300.
+ * Which suspect broke the branch can be unknown (a cancelled run, say), so reverting any of them earns the turn; its checks still decide.
+ */
 async function restoresBase(ctx, state, relay, pr, comparison, failures) {
   const { repo } = relay
   const pending = ctx.line.health?.pending ?? new Set()
-  for (const { id, tip, good, red, first = red?.at(-1) } of failures) {
+  for (const { id, tip, good, red, suspects = red } of failures) {
     if (!good || !tip || !comparison.base || comparison.fork === good) return false
     // A newer base with no run coming (skipped CI, a path filter) still holds the failing code; one still running may not.
     if (comparison.base !== tip && (pending.has(`${comparison.base} ${id}`) ||
       !(await cached(ctx, state, `/repos/${repo}/compare/${tip}...${comparison.base}?per_page=1&page=1`, body => body.status === "ahead")))) return false
-    const { parent, changed } = await cached(ctx, state, `/repos/${repo}/commits/${first}`, (body, more) =>
-      ({ parent: body.parents?.[0]?.sha, changed: more ? null : changedPaths(body) }))
-    if (!parent || !changed?.length || !changed.every(file => comparison.paths?.includes(file))) return false
-    const remaining = await cached(ctx, state, `/repos/${repo}/compare/${parent}...${pr.headSha}?per_page=1&page=1`, body =>
-      body.merge_base_commit?.sha === parent ? changedPaths(body) : null)
-    if (!remaining || changed.some(file => remaining.includes(file))) return false
-    if (![...red, first].includes(comparison.fork) && !(await cached(ctx, state, `/repos/${repo}/compare/${first}...${pr.headSha}?per_page=1&page=1`, body => body.merge_base_commit?.sha === first))) return false
+    let found = false
+    // Oldest first: the earliest suspect is the likeliest cause.
+    for (let at = suspects.length - 1; at >= 0 && !found; at--) found = await reverts(ctx, state, repo, pr, comparison, suspects[at], suspects.slice(0, at + 1))
+    if (!found) return false
   }
   return true
 }
