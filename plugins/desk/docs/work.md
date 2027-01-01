@@ -28,7 +28,8 @@ A JSON file on each machine:
   "room": ["sh", "/opt/room.sh"],
   "agent": ["copilot", "--yolo", "--no-ask-user", "-p", "{brief}"],
   "claim": ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"],
-  "takeOver": ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}", "--take-over", "{why}", "--from", "{holder}"]
+  "takeOver": ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}", "--take-over", "{why}", "--from", "{holder}"],
+  "holder": ["gh", "ouro-pr", "status", "{issue}"]
 }
 ```
 
@@ -44,6 +45,7 @@ A JSON file on each machine:
 | `brief` | A file with what else your agents should know. |
 | `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
 | `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. |
+| `holder` | A command that says who has the claim on an issue or pull request, in the words of `gh ouro-pr status`. With it and `claim`, a replaced agent's pushes are refused on a machine without desks too. |
 
 These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing) and `savedSeconds` (180, how long to wait for an ended agent's last save to be published).
 
@@ -80,7 +82,12 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 A machine that slept longer than `staleSeconds` can wake up with an agent whose work another machine has taken over. No `git push` of that agent changes a branch any more, also one it was in the middle of, and also with `--force`. Before each push of an agent, Git runs a check that notes the branch on the desk and looks whether the work is still that agent's. Before the next agent opens, `run` puts an empty commit on every noted branch, so Git refuses a push that was on its way. If it can't put one there, no agent opens, and the log says which branch it is and how to take its note away.
 
+For an issue or pull request, with `claim` and `holder` in the config, the claim decides instead, and the notes are in the issue's own repository. A note there has the branch's name and nothing else, because that repository may be public. So a machine without a desk needs only `"desks": []`, `claim` and `holder` for this, and a Git that can push to GitHub over HTTPS (`gh auth setup-git` sees to that), and every machine that takes the same issues needs `holder` too. Without `holder`, a machine without desks checks nothing. A claim that lapsed is still the agent's until somebody else takes it, so an agent that slept and wasn't replaced goes on. Without desks, nobody can tell that an agent is gone, so the next one opens only after its claim has lapsed. That also holds when `run` claimed the issue and then couldn't put an empty commit on a branch.
+
+A refused push says which it was: another worker has the work, and who, or nobody has it, or it couldn't be seen. The last one isn't a loss: the agent can push again once the machine is online. `pushes.log`, in Desk's state folder under `work`, keeps each refusal with its time and branch.
+
 - This needs Git 2.54 or newer. With an older one, `run` starts no agent and says so. It changes no Git settings: the check is only in the agent's environment.
 - It puts no commit on a repository's default branch, and none in a folder that is gone. A branch that was merged or deleted isn't made again, unless the agent's only push there was the one that made it: that push may still be on its way. A push to the default branch that was already on its way can still get through.
 - Pushes to the desks aren't held back, and neither are pushes to a folder on the machine itself, such as a test's own repository, unless the desk is kept in a folder too.
+- When the claim decides, a push to another repository than the issue's is checked but not noted, because that repository may be private. One that was already on its way there can still get through. So can one to any branch when somebody takes the issue over by hand, without `work run`. A closed issue has no claim, so an agent whose pull request closed its issue can't push any more for it.
 - Anything that isn't a Git push isn't covered, such as a message, a release or a merge through GitHub, and neither is a push with `--no-verify`, or one that an agent left running when it ended by itself. Several overlapping pushes that all make the same new branch can bring it back once after it was merged and deleted.

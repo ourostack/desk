@@ -52,6 +52,15 @@ export function runGit(args, { env, thing, allowFailure = false, timeout }) {
   return done
 }
 
+/** An empty repository on this machine whose `origin` is `repo`, for refs that need none of its files. Its address is given each time, so no Git settings are written. */
+export function openRefs(repo, env) {
+  const dir = path.join(workHome(env), "refs")
+  mkdirSync(dir, { recursive: true })
+  const git = (args, { allowFailure, extra } = {}) => runGit(["-C", dir, "-c", `remote.origin.url=${repo}`, "-c", "user.name=Desk", "-c", "user.email=desk@localhost", ...args], { env: { ...env, ...extra }, thing: repo, allowFailure, timeout: 60_000 })
+  if (!existsSync(path.join(dir, ".git"))) git(["init", "-q"])
+  return { git }
+}
+
 /** A small clone of a published desk, made once: `git` runs in it, `published()` fetches and gives the newest commit. */
 export function openDesk({ repo, branch }, env, limit = () => 60_000) {
   const dir = path.join(workHome(env), `desk-${hashOf(`${repo} ${branch}`).slice(0, 12)}`)

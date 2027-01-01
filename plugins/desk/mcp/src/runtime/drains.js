@@ -353,6 +353,8 @@ const CARRY_ACTION = [
 const READY_PICKUP = "ready for pickup"
 const LAPSED = "claim lapsed"
 const UNVERIFIED_HANDOFF = "handoff not verified"
+// The claim was released and something still holds the work. "Release on hold" read as a hold on releasing it.
+const RELEASED_HELD = "released, not on offer: held, waiting, assigned, closed or unverified"
 const pickupOffer = event => event.released || event.lapsed || event.why === READY_PICKUP
 
 export function wakeMessage(repo, events, claimAs) {
@@ -405,10 +407,12 @@ export function wakeMessage(repo, events, claimAs) {
     ? "Released issues are offers, not assignments. Check current claims, waits and stops, then claim available work before starting a worker. A delivery receipt proves no ownership. Leave another worker's issue to them."
     : ""
   const handOnReview = stopped.filter(event => event.lookAgain && !event.localOnly)
+  // "Keep the source private" here made a drain tell a worker not to push a reviewed fix, though only a merge was waiting.
+  const checkStopped = "A due time or hold notice is a reminder to check, not permission. If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized. Otherwise keep the hold and reschedule any due reminder in place. A hold needs a source outside you: a named fault or risk, a required check that hasn't passed, a written rule, a person's words (a stop on pushes counts, since the merge line may update the branch), a named test or another agent's run that has to finish first, or a change that has to merge first. Waiting only for your own review has none: do it now. Your own go-ahead isn't a hold either, once someone who didn't write the newest commit has reviewed it and every required check has passed on it. Before any push, read the issue, all its comments and the pull request. If any of them holds publication, or you can't read them all, push nothing and keep the source private. Otherwise, unless a person's stop, a written rule or a named risk covers it, a worker may push independently reviewed work to its draft's branch, without force and with auto-merge off. That ends no hold."
   const heldNews = stopped.length ? [
     `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake.`,
-    stopped.some(event => event.localOnly) && "Where publication is held, do not publish.",
-    stopped.some(hasReview) && checkHold,
+    stopped.some(event => event.localOnly) && `Publication is held on ${stopped.filter(event => event.localOnly).map(event => `#${event.number}`).join(", ")}: do not publish, and keep the source private.`,
+    stopped.some(hasReview) && checkStopped,
     handOnReview.length > 0 && `For ${handOnReview.map(event => `#${event.number}`).join(", ")}: ${REVIEW_HAND_ON}`,
     stopped.some(event => event.lookAgain) && REVIEW_ACTION,
   ].filter(Boolean).join(" ") : ""
@@ -2421,7 +2425,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
     for (const event of state.pending) {
       const marker = state.seen[event.number]
       if (marker.quietHandoff && ![READY_PICKUP, UNVERIFIED_HANDOFF].includes(marker.quietHandoff) && !marker.claim) event.pickupHeld = marker.quietHandoff
-      else if (marker.releaseHeld) event.pickupHeld = "release on hold"
+      else if (marker.releaseHeld) event.pickupHeld = RELEASED_HELD
       else delete event.pickupHeld
     }
   }
@@ -2577,7 +2581,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
     const lost = undelivered(drain, state).map(entry => `, warning: ${undeliveredText(drain, state, entry)}`).join("")
     const notOffered = Object.entries(state?.seen ?? {}).flatMap(([number, marker]) => {
       if (marker.goneAt !== undefined || marker.quietHandoff === READY_PICKUP) return []
-      const reason = marker.quietHandoff ?? (marker.releaseHeld ? "release on hold" : marker.claim?.waiting ? "claim waiting" : undefined)
+      const reason = marker.quietHandoff ?? (marker.releaseHeld ? RELEASED_HELD : marker.claim?.waiting ? "claim waiting" : undefined)
       return reason ? [`#${number} (${reason})`] : []
     })
     const causes = (working ? `, warning: ${working}` : "") + lost +
