@@ -166,6 +166,27 @@ test("clearing the step repository can make the same wait unreadable", async () 
   assert.match(answer.steps_notes[0], /Waits for #7 to close/u)
 })
 
+test("a partial GitHub answer neither singles out a review nor keeps an unrelated wait alive", async () => {
+  const review = "Review o/widgets#1 and o/other#2."
+  const { root } = await newCard(undefined, { steps: [
+    { id: "both", state: "in review", evidence: `${review} Waits for o/widgets#1 to merge` },
+    { id: "closed", state: "in review", evidence: `${review} Waits for o/shop#3 to close` },
+  ] })
+  const pull = { __typename: "PullRequest", state: "OPEN", mergeable: "CONFLICTING" }
+  const entry = (issueOrPullRequest) => ({ issueOrPullRequest, releases: { nodes: [] } })
+  const gh = async (args) => {
+    if (args.includes("--paginate")) throw new Error("offline")
+    if (args.join(" ").includes("number:3")) {
+      const other = { ...pull, mergeable: "MERGEABLE", repository: { viewerPermission: "READ" }, reviewThreads: { pageInfo: { hasNextPage: true } } }
+      return { code: 0, stdout: JSON.stringify({ data: { a0: entry({ __typename: "Issue", state: "CLOSED" }), a1: entry(other), a2: entry(pull) } }) }
+    }
+    return { code: 1, stdout: JSON.stringify({ data: { a0: entry(pull), a1: entry(pull) }, errors: [{ type: "FORBIDDEN", path: ["a1", "releases"] }] }) }
+  }
+  const save = (id) => task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: { id, state: "in progress", evidence: "The job has it" } }, gh })
+  assert.match((await save("both")).steps_notes[0], /Waits for o\/widgets#1 to merge/u)
+  assert.equal((await save("closed")).steps_notes, undefined)
+})
+
 test("a step needs only a name, and a repo outside the card is taken with a note", async () => {
   const { root, file } = await newCard()
   await assert.rejects(update(root, { id: "", depends_on: [], repo: "—" }), /row 1 needs a short kebab-case name/u)

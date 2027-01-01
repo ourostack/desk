@@ -364,16 +364,19 @@ async function released({ ref, tag }, found, ask) {
 /** Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. */
 export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
   const refs = new Map()
-  const names = new Set([...pending.map(({ ref }) => ref), ...reviews])
-  await readInto(refs, [...names], undefined, (read) => read(), ask)
+  const names = new Set(pending.map(({ ref }) => ref))
+  const reviewed = (ref) => reviews.some((name) => name.toLowerCase() === ref.toLowerCase())
+  if ([...names].some(reviewed)) for (const name of reviews) names.add(name)
+  // An unread review can't turn another into the sole review. Keep answers for the other waits when one lookup fails.
+  await readInto(refs, [...names], undefined, async (read) => read().catch(() => []), ask)
   const branch = workerCard && cardName(workerCard)
-  const alone = soleReview(reviews, refs)
+  const alone = reviews.every((ref) => refs.has(ref)) && soleReview(reviews, refs)
   for (const wait of pending) {
     const found = refs.get(wait.ref)
     if (found === undefined) return null
     if (found?.state === "MERGED" && wait.tag && !(await released(wait, found, ask))) return true
     if (found?.state !== "OPEN") continue
-    const own = (branch && found.headRefName === branch) || (alone && reviews.some((ref) => ref.toLowerCase() === wait.ref.toLowerCase()))
+    const own = (branch && found.headRefName === branch) || (alone && reviewed(wait.ref))
     if (!own || found.__typename !== "PullRequest") return true
     const stopped = stoppedBy(found)
     if (stopped === undefined) return null
