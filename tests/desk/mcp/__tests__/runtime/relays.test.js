@@ -901,6 +901,7 @@ async function brokenLine({ mainGate = false, shared = false, contend, requiredW
   world.on("GET", /\/commits\/5{40}$/u, () => ({ parents: [{ sha: HEAD_B }], files: [{ filename: "later" }] }))
   world.on("GET", /\/actions\/workflows\?per_page=100$/u, () => ({ workflows: [{ id: 1, name: "ci", path: ".github/workflows/ci.yml" }] }))
   world.on("GET", /\/actions\/workflows\/1\/runs\?/u, () => ({ workflow_runs: history }))
+  world.on("GET", /\/contents\/\.github\/workflows\/[a-z]+\.yml\?ref=/u, () => ({ type: "file" }))
   world.on("GET", /\/compare\/main\.\.\./u, route => {
     const head = route.split("...")[1].split("?")[0]
     return { status: head === SHA && !forks.has(head) ? "ahead" : "diverged", base_commit: { sha: base.sha }, merge_base_commit: { sha: forks.get(head) ?? good }, files: [{ filename: "source" }] }
@@ -1073,16 +1074,75 @@ test("strict: passing alone is not enough; only the tested combined head can mer
 })
 
 test("strict: a red base that advances while the repair runs needs another update, not a stale merge", async () => {
-  const w = await brokenLine()
-  await w.poll()
-  w.pulls.get(17).head.sha = SHA
-  w.base.sha = "5".repeat(40)
-  w.history.unshift(w.push(13, w.base.sha, "failure"))
-  w.forks.set(SHA, HEAD_B)
-  w.edits.set(SHA, ["unrelated"])
-  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
-  assert.deepEqual(w.turn(), ["17/update-branch", "17/update-branch"])
-  assert.deepEqual(prWrites(w.world)[1].body, { expected_head_sha: SHA })
+  for (const later of ["unrelated", "source"]) for (const run of ["failure", "none"]) {
+    const w = await brokenLine()
+    await w.poll()
+    w.pulls.get(17).head.sha = SHA
+    w.base.sha = "5".repeat(40)
+    // The later base commit can edit the very file the repair restores.
+    w.world.on("GET", /\/commits\/5{40}$/u, () => ({ parents: [{ sha: HEAD_B }], files: [{ filename: later }] }))
+    w.world.on("GET", /\/compare\/2{40}\.\.\.0+7\?per_page=1&page=1$/u, () => ({ merge_base_commit: { sha: HEAD_A } }))
+    if (run === "failure") w.history.unshift(w.push(13, w.base.sha, "failure"))
+    else w.world.on("GET", /\/compare\/2{40}\.\.\.5{40}/u, () => ({ status: "ahead" }))
+    w.forks.set(SHA, HEAD_B)
+    w.edits.set(SHA, ["unrelated"])
+    assert.deepEqual((await w.poll(NOW + MIN)).errors, [], `${later} ${run}`)
+    assert.deepEqual(w.turn(), ["17/update-branch", "17/update-branch"], `${later} ${run}`)
+    assert.deepEqual(prWrites(w.world)[1].body, { expected_head_sha: SHA })
+  }
+})
+
+test("strict: a current rollback may lack the job that failed on the base, but nothing else may", async () => {
+  for (const reason of ["removed", "skipped", "not a rollback", "still failing", "skipped without skippedPasses"]) {
+    const w = await brokenLine({ skippedPasses: reason !== "skipped without skippedPasses" })
+    w.world.on("GET", /\/actions\/runs\/1[12]\/jobs/u, () => ({ total_count: 2, jobs: [job("typecheck"), job("new-job", "failure")] }))
+    w.pulls.get(17).head.sha = SHA
+    w.forks.set(SHA, HEAD_B)
+    w.edits.set(SHA, reason === "not a rollback" ? ["source"] : [])
+    w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead", base_commit: { sha: w.base.sha }, merge_base_commit: { sha: HEAD_B }, files: [{ filename: "source" }] }))
+    const jobs = [job("typecheck")]
+    if (reason.startsWith("skipped")) jobs.push(job("new-job", "skipped"))
+    if (reason === "still failing") jobs.push(job("new-job", "failure"))
+    w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: jobs.length, jobs }))
+    assert.deepEqual((await w.poll()).errors, [], reason)
+    assert.deepEqual(w.turn(), ["removed", "skipped"].includes(reason) ? ["17/merge"] : [], reason)
+  }
+})
+
+test("strict: a failed workflow whose file is gone from the base no longer holds it red", async () => {
+  for (const gone of [true, false]) {
+    const w = await brokenLine()
+    w.history.unshift(w.push(14, HEAD_B, "success"))
+    Object.assign(w.history[0], { workflow_id: 3, path: ".github/workflows/checks.yml" })
+    if (gone) w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=2{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    assert.deepEqual((await w.poll()).errors, [], String(gone))
+    assert.deepEqual(w.turn(), gone ? ["7/update-branch"] : ["17/update-branch"], String(gone))
+  }
+})
+
+test("strict: only a complete, exact rollback of a suspect that the branch contains earns the turn", async () => {
+  for (const reason of ["renamed", "renamed back", "300 files", "cut off", "not descended", "one of two workflows", "both workflows"]) {
+    const two = reason.endsWith("workflows")
+    const w = await brokenLine({ requiredWorkflows: two ? ["ci", "lint"] : ["ci"] })
+    const paths = { renamed: ["new"], "renamed back": ["new", "old"], "both workflows": ["source", "lint"] }[reason] ?? ["source"]
+    w.world.on("GET", /\/compare\/main\.\.\.0+11\?/u, () => ({ status: "diverged", base_commit: { sha: w.base.sha }, merge_base_commit: { sha: two ? HEAD_B : HEAD_A }, files: paths.map(filename => ({ filename })) }))
+    if (reason.startsWith("renamed")) w.world.on("GET", /\/commits\/[12]{40}$/u, () => ({ parents: [{ sha: "3".repeat(40) }], files: [{ filename: "new", previous_filename: "old" }] }))
+    if (reason === "300 files") w.world.on("GET", /\/commits\/[12]{40}$/u, () => ({ parents: [{ sha: "3".repeat(40) }], files: Array.from({ length: 300 }, (_, i) => ({ filename: i ? `f${i}` : "source" })) }))
+    if (reason === "cut off") w.world.more = route => /\/commits\/[12]{40}$/u.test(route)
+    if (reason === "not descended") {
+      w.forks.set(w.sha(17), "4".repeat(40))
+      w.world.on("GET", /\/compare\/main\.\.\.0+11\?/u, () => ({ status: "diverged", base_commit: { sha: w.base.sha }, merge_base_commit: { sha: "4".repeat(40) }, files: [{ filename: "source" }] }))
+      w.world.on("GET", /\/compare\/[12]{40}\.\.\.0+11\?per_page=1&page=1$/u, () => ({ merge_base_commit: { sha: "4".repeat(40) } }))
+    }
+    if (two) {
+      w.history.unshift({ ...w.push(22, HEAD_B, "failure"), workflow_id: 2, name: "lint", path: ".github/workflows/lint.yml" }, { ...w.push(20, "3".repeat(40), "success"), workflow_id: 2, name: "lint", path: ".github/workflows/lint.yml" })
+      w.world.on("GET", /\/actions\/runs\/22\/jobs/u, () => ({ total_count: 1, jobs: [job("lint", "failure")] }))
+      w.world.on("GET", /\/commits\/2{40}$/u, () => ({ parents: [{ sha: HEAD_A }], files: [{ filename: "lint" }] }))
+      w.world.on("GET", /\/compare\/1{40}\.\.\..*page=1$/u, () => ({ merge_base_commit: { sha: HEAD_A }, files: [] }))
+    }
+    assert.deepEqual((await w.poll()).errors, [], reason)
+    assert.deepEqual(w.turn(), ["renamed back", "both workflows"].includes(reason) ? ["17/update-branch"] : [], reason)
+  }
 })
 
 test("strict: judge the net rollback across intervening changes, not a discarded first revert", async () => {
