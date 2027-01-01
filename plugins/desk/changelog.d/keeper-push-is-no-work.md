@@ -1,1 +1,0 @@
-A gone worker's issue is offered again even while the merge keeper keeps its branch up to date. Desk counted every push as a sign of life, so a claim with an open pull request could outlive its worker by days. Now only other pushes count. See [issue drains](docs/issue-drains.md).

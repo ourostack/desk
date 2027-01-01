@@ -385,9 +385,11 @@ function placeAnswer({ top, relPaths, remoteRef, branch, place, files, wanted })
 
 // The file `onto` has at a folder that one of `files` needs.
 function fileInTheWay({ git, onto, files }) {
-  const folders = files.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/")))
-  if (folders.length === 0) return undefined
-  return git(["ls-tree", "-z", "--full-tree", onto, "--", ...new Set(folders)]).stdout.split("\0").find((line) => line.includes(" blob "))?.split("\t")[1]
+  const folders = new Set(files.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))))
+  if (folders.size === 0) return undefined
+  // Listing a folder and its child together can return neighboring files, not just the requested paths.
+  return git(["ls-tree", "-z", "--full-tree", onto, "--", ...folders]).stdout.split("\0").map(detailsAndPath)
+    .find(([meta, file]) => meta.split(" ")[1] === "blob" && folders.has(file))?.[1]
 }
 
 /**
@@ -450,7 +452,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const over = new Map()
   const brought = new Map()
   const publishedFrom = (commit, made) => {
-    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
+    // A folder move publishes its companions too; their next save must recognize that publication as its own.
+    const files = [...new Set([...full, ...entries.keys()])].filter((file) => !NEWER_TEXT_FILE.test(file))
+    if (!logs) rememberPublished({ gitDir, top, files, wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
