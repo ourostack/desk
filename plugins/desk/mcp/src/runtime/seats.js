@@ -9,7 +9,7 @@ import { processGone } from "./process-gone.js"
 
 const RECENT_MS = 10 * 60_000
 // Every Git repository has the empty tree, so a seat's commit sends nothing else along.
-const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 const WORK_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/([1-9]\d*)$/u
 
 export function validateWork(value, field) {

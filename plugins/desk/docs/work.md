@@ -74,4 +74,13 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 ## When an agent is ended
 
-`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. A machine that slept longer than `staleSeconds` can wake its agent a moment before `run`, and a push it was about to make then still goes to the work's own branch, so keep a machine awake while it has agents. On Windows an agent can't be paused, and it outlives a killed `run`.
+`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
+
+## When a replaced agent wakes up
+
+A machine that slept longer than `staleSeconds` can wake up with an agent whose work another machine has taken over. No `git push` of that agent changes a branch any more, also one it was in the middle of, and also with `--force`. Before each push of an agent, Git runs a check that notes the branch on the desk and looks whether the work is still that agent's. Before the next agent opens, `run` puts an empty commit on every noted branch, so Git refuses a push that was on its way. If it can't put one there, no agent opens, and the log says which branch it is and how to take its note away.
+
+- This needs Git 2.54 or newer. With an older one, `run` starts no agent and says so. It changes no Git settings: the check is only in the agent's environment.
+- It puts no commit on a repository's default branch, and none in a folder that is gone. A branch that was merged or deleted isn't made again, unless the agent's only push there was the one that made it: that push may still be on its way. A push to the default branch that was already on its way can still get through.
+- Pushes to the desks aren't held back, and neither are pushes to a folder on the machine itself, such as a test's own repository, unless the desk is kept in a folder too.
+- Anything that isn't a Git push isn't covered, such as a message, a release or a merge through GitHub, and neither is a push with `--no-verify`, or one that an agent left running when it ended by itself. Several overlapping pushes that all make the same new branch can bring it back once after it was merged and deleted.
