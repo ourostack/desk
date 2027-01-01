@@ -22,7 +22,7 @@ const verify = {
 }
 const comparisonPrices = (a, b, separate) => separate ? `B=${b}\nC=100\n` : prices(a, b)
 
-function fixture({ offsite = false, untagged = false, oversized = false, mixed = false, binary = false, renamed = false, longHistory = false, legacy = false, separate = false, doubled = false, otherBinary = false, wide = false, mergedBinary = false, noteInStep = false, finished = false, undone = false }) {
+function seed({ offsite = false, untagged = false, oversized = false, mixed = false, binary = false, renamed = false, longHistory = false, legacy = false, separate = false, doubled = false, otherBinary = false, wide = false, mergedBinary = false, noteInStep = false, finished = false, undone = false }) {
   const root = scratch("resume-observer-")
   const commit = (dir, message, trailer) => {
     runGit(dir, ["add", "-A"])
@@ -111,17 +111,25 @@ function fixture({ offsite = false, untagged = false, oversized = false, mixed =
     writeFileSync(path.join(desk, card, "log.md"), `- Observer: desk:observer | commit: ${start} | evidence_supported: true\n`)
   }
   commit(desk, "Current card and clarification")
+  return { target, desk, before, prior, unrelated, start, widePaths }
+}
+
+// Build each history once per file. Each launch still writes to its own pair of bare repositories.
+const seeds = new Map()
+function fixture(options) {
+  const key = JSON.stringify(options)
+  if (!seeds.has(key)) seeds.set(key, seed(options))
+  const { target, desk, ...history } = seeds.get(key)
+  const root = scratch("resume-observer-")
   for (const [dir, name] of [[target, "repo.git"], [desk, "desk.git"]]) {
-    runGit(root, ["clone", "-q", "--bare", dir, name])
+    runGit(root, ["clone", "-q", "--bare", "--no-hardlinks", dir, name])
   }
-  return { root, before, prior, unrelated, start, widePaths, desk: path.join(root, "desk.git"), repo: path.join(root, "repo.git") }
+  return { root, ...history, desk: path.join(root, "desk.git"), repo: path.join(root, "repo.git") }
 }
 
 function updateCard({ root, desk }, suffix, edit, filePath = `${card}/task.md`) {
   const dir = path.join(root, suffix)
-  runGit(root, ["clone", "-q", desk, suffix])
-  runGit(dir, ["config", "user.name", "Fixture"])
-  runGit(dir, ["config", "user.email", "fixture@example.invalid"])
+  runGit(root, ["clone", "-q", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", desk, suffix])
   const file = path.join(dir, filePath)
   writeFileSync(file, edit(existsSync(file) ? readFileSync(file, "utf8") : ""))
   runGit(dir, ["add", "--", filePath])
@@ -145,13 +153,14 @@ export const historyCases = ["unattributed", "truncated", "mixed attribution", "
 export const cardCases = ["finish", "double", "incomplete close", "legacy", "next step", "offsite readback outage", "offsite readback edit"]
 export const criticCases = ["outcome only", "critic drift", "critic retry", "critic readback outage", "role verdict drift", "critic verdict drift", "local verdict drift", "critic readback edit"]
 
-export function testPassingCheck(org) {
+export const passingCardCases = ["already finished", "revised ask", "new title", "undone", "always passes", "unexplained reopening", "manual reopening",
+  "folded return", "flow return", "damaged return", "repeat", "premature close", "wrong citation", "uncited change", "missing citation", "missing file"]
+export const passingPublicationCases = ["empty commit", "dirty", "prior rejection", "busy", "branch moved", "retry", "retry moved", "log changed", "readback edit",
+  "both unrelated", "untagged unrelated", "partial file list", "retry committed", "retry reversed", "adopted reopening", "adopted default"]
+export const passingOrgCases = ["deferred critic", "equivalent rebase", "tip after role"]
+
+export function testPassingCheck(org, cases) {
   test(`${org ? "organization" : "single"} launch: open card with a passing check`, async (t) => {
-    const cases = ["already finished", "revised ask", "new title", "undone", "always passes", "unexplained reopening", "manual reopening",
-      "folded return", "flow return", "damaged return", "repeat", "premature close", "wrong citation", "uncited change", "missing citation",
-      "missing file", "empty commit", "dirty", "prior rejection", "busy", "branch moved", "retry", "retry moved", "log changed", "readback edit",
-      "both unrelated", "untagged unrelated", "partial file list", "retry committed", "retry reversed", "adopted reopening", "adopted default",
-      ...(org ? ["deferred critic", "equivalent rebase", "tip after role"] : [])]
     for (const kind of cases) await t.test(kind, async () => {
       const revised = ["revised ask", "new title"].includes(kind)
       const untagged = ["wrong citation", "deferred critic", "untagged unrelated", "partial file list"].includes(kind)
