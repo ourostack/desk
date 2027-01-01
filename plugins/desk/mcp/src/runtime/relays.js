@@ -1500,9 +1500,13 @@ async function processPull(relay, state, ctx, number, pr) {
   await writeStatus(ctx, relay, number, prs[number], mergedText(relay, pr, response.body.sha, deleted, judged, warnings, front?.on), { final: true })
 }
 
-/** What the open pull request list says of each labelled one: enough to tell a fix for a red base before any of them is read. */
+/**
+ * What the open pull request list says of each labelled one: enough to tell a fix for a red base before any of them is read, and
+ * `seen`, which changes with anything about it but its mergeability (`updated_at` moves for a comment added, edited or deleted too).
+ */
 const labelledSummary = (relay) => (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label))
-  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null }))
+  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null,
+    ...(isText(pull.updated_at) && isText(pull.head?.sha) ? { seen: digest(JSON.stringify([pull.updated_at, pull.head.sha, pull.base?.ref, Boolean(pull.draft), pull.title, pull.labels.map((label) => label.name)])) } : {}) }))
 
 /** Returns the labelled numbers, oldest first, and keeps the open list's summary of each in `ctx.labelled` for `redBaseFixes`. */
 async function labelledPulls(relay, state, ctx) {
@@ -1665,6 +1669,8 @@ async function runMerge(relay, state, ctx) {
 const CANDIDATE_READ_MS = 60_000
 /** One that is ready is looked at in full this often while the base stays put. Landing always looks again first. */
 const READY_READ_MS = 3 * 60_000
+/** How long planning may go on using the last answer about one that the open list says hasn't changed. */
+const SAME_READ_MS = 15 * 60_000
 /** When GitHub won't answer for one, its last good look keeps its place this long. */
 const READY_KEPT_MS = 15 * 60_000
 const CANDIDATE_JOBS_MS = 5 * 60_000
@@ -1894,9 +1900,31 @@ async function runTogether(relay, state, ctx, labelled) {
 
   const heads = new Map()
   const pulls = new Map()
+  /**
+   * One pull request, for planning only. GitHub's answer about it carries its repository's last push, so a push to any branch makes
+   * every conditional read of it a full one. The open list, read already, says whether it changed. It can't say whether it merges,
+   * so a moved base, or an answer that can change by itself (`blocked`, `unknown`), is read again. Landing always reads again.
+   */
+  const readPull = async (number, record, route) => {
+    const { seen, base } = ctx.labelled.find((pull) => pull.number === number) ?? {}
+    // Read before the pull request, so that a base that moves in between is seen as moved next time.
+    const tip = seen && (await tipOf(base).catch(() => undefined))?.sha
+    const kept = usableEntry(state.cache[route], epochOf(readerOf(ctx)))?.value
+    const settled = kept && ((kept.mergeable === true && MERGEABLE.has(kept.mergeableState)) || (kept.mergeable === false && kept.mergeableState === "dirty"))
+    const last = record.pullRead
+    if (settled && tip && last?.seen === seen && last.tip === tip && ctx.now - last.at < SAME_READ_MS) {
+      ctx.touched.add(route)
+      return kept
+    }
+    delete record.pullRead
+    const pr = await cached(ctx, state, route, pullSummary)
+    if (tip) record.pullRead = { at: ctx.now, seen, tip }
+    return pr
+  }
+
   /** The full look at one pull request: everything that can hold it, whatever the line does. */
   const look = async (number, record, route) => {
-    const pr = await cached(ctx, state, route, pullSummary)
+    const pr = await readPull(number, record, route)
     if (pr.state !== "open") return delete state.prs[number]
     if (pr.headSha !== record.headSha) delete record.ready
     heads.set(number, pr.headSha)
