@@ -1,3 +1,0 @@
-- **`work` on a machine without desks goes on with its own work at once.** When an agent there has ended, the next one takes over its claim, if `takeOver` is in the config, and no longer waits hours for the claim to lapse. It does so only when `run` saw that agent end on that machine.
-- **`work` on Windows: after a sleep, an agent doesn't go on for ever while nobody can say whose work it is.** Once GitHub could be reached for a minute in all (`unsureSeconds`) and still didn't say who has the claim, the agent is ended. Its folder and commits stay.
-- **`work ready` says beside the count when GitHub couldn't be read**, and then exits with 1, so "0 ready" isn't taken for "nothing to do".
