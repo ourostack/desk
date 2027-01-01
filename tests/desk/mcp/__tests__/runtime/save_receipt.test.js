@@ -1,5 +1,6 @@
 // What the same task_update sent again does about the save an earlier one left (#4405), with the real tool and Git and without a session. What a caller sees while a call is slow is in task_update_answers_in_time.test.js.
 
+import { createHash } from "node:crypto"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
@@ -743,24 +744,71 @@ test("after `unfinished`, the same call never writes its text again, however oft
   }
 })
 
-test("when nothing is known of an earlier server's save, its text is looked for before any is written", async () => {
-  for (const landed of [true, false]) {
-    const { root, send, receipt, once } = await desk({ onGit: false })
-    const input = { ...SLOW, ...WORDS }
-    if (landed) await server.TOOL_IMPLS.task_update({ deskRoot: root, input, schedulePush: () => "deferred" })
-    for (let i = 0; i < 3; i += 1) {
-      const saveReceipt = receipt(input, { unsure: i === 0 })
-      await saveReceipt.find({ deskRoot: root, person: null })
-      const answer = await server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred" })
-      saveReceipt.heard(!(i > 0 && !landed))
-      assert.equal(answer.status, landed ? "unfinished" : "updated", JSON.stringify(answer))
-      once("work", "slow")
-      if (!landed) break
-    }
-    assert.match(text(root, "work", "slow", "task.md"), /Kept as a note/u)
+test("a server that looked before another one saved the same call and was heard writes nothing", async () => {
+  for (const input of [{ ...SLOW, log: WORDS.log }, { ...SLOW, ...WORDS }]) {
+    const { root, receipt, once } = await desk({ onGit: false })
+    const [first, second] = [receipt(input), receipt(input)]
+    for (const one of [first, second]) await one.find({ deskRoot: root, person: null })
+    const go = (saveReceipt) => server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred" })
+    await go(first)
+    first.heard(true)
+    await assert.rejects(go(second), { code: "task_update_saving_elsewhere" })
+    once("work", "slow", input)
   }
-  const { send } = await desk({ onGit: false })
-  assert.equal((await send({ ...SLOW, status: "processing" })).status, "updated")
+})
+
+test("`written` is only said once the call's last text is in, and never while an earlier save is being finished", async () => {
+  const { root, receipt, send, crash } = await desk({ onGit: false })
+  const input = { ...SLOW, log: WORDS.log, note: WORDS.note }
+  const said = []
+  const watch = async (saveReceipt) => {
+    await saveReceipt.find({ deskRoot: root, person: null })
+    await server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred" })
+  }
+  const report = ({ written }) => said.push([written, readFileSync(path.join(root, "work", "slow", "task.md"), "utf8").includes(WORDS.note)])
+  await watch(receipt(input, { report }))
+  assert.ok(said.some(([written]) => written))
+  assert.ok(said.every(([written, there]) => !written || there), JSON.stringify(said))
+  crash()
+  said.length = 0
+  await watch(receipt(input, { report }))
+  assert.ok(said.every(([written]) => !written))
+  assert.equal((await send({ ...SLOW, note: "another" })).status, "updated")
+})
+
+test("after `unfinished`, the same fields with the card's current hash are saved", async () => {
+  const { root, send, crash } = await desk({ onGit: false })
+  const input = { ...SLOW, status: "processing" }
+  await send(input, { heard: false })
+  crash()
+  await send({ ...SLOW, status: "validating" })
+  assert.equal((await send(input)).status, "unfinished")
+  const card = path.join(root, "work", "slow", "task.md")
+  const expected_hash = createHash("sha256").update(readFileSync(card)).digest("hex")
+  assert.equal((await send({ ...input, expected_hash })).status, "updated")
+  assert.match(readFileSync(card, "utf8"), /^status: processing$/mu)
+})
+
+test("a log entry cut off before it was marked is found after its card was archived, not written again", async () => {
+  const { root, send, crash } = await desk({ onGit: false })
+  const input = { ...SLOW, log: WORDS.log }
+  await send(input, { heard: false })
+  crash((record) => { record.steps[0].done = false })
+  mkdirSync(path.join(root, "work", "_archive"), { recursive: true })
+  renameSync(path.join(root, "work", "slow"), path.join(root, "work", "_archive", "slow"))
+  const again = await send(input)
+  assert.deepEqual([again.status, again.saved, again.files], ["unfinished", { log: true }, ["work/_archive/slow/task.md"]], JSON.stringify(again))
+  assert.equal(count(text(root, "work", "_archive", "slow", "log.md"), WORDS.log), 1)
+})
+
+test("appended text counts as there only as whole lines", async () => {
+  const { root, send, crash } = await desk({ onGit: false })
+  const input = { ...SLOW, body_append: "Done" }
+  await send(input, { heard: false })
+  crash()
+  const card = path.join(root, "work", "slow", "task.md")
+  writeFileSync(card, readFileSync(card, "utf8").replace(/^Done$/mu, "Not Done yet"))
+  assert.equal((await send(input)).status, "unfinished")
 })
 
 test("a save that was cut off is called saved only while what it wrote is still there", async () => {

@@ -14,7 +14,7 @@ import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import lateAnswer from "./late-answer.cjs"
 
-const { callFile, claim, contentKey, notSaved, saving } = lateAnswer
+const { callFile, claim, contentKey, guardKey, notSaved, saving } = lateAnswer
 
 // The four limits below are an agent's choices of 28 December 2026 for #4405, from no measurement beyond the one named.
 // Under the 60 seconds that common MCP clients wait for a tool call, with room for the idle proxy's own 50.
@@ -55,7 +55,7 @@ const failure = (tool, code, message) => Object.assign(new Error(`${tool}: ${mes
  * `input` is the call's arguments as the agent sent them. `key` is the call's name in `stateDir`; with `shared`, the idle proxy may claim it too, so a call that can't create its file doesn't write.
  * `report` is told the step the call waits on and what is saved, each time either changes. `signal` is the caller's own cancellation.
  */
-export function createSaveReceipt({ tool = "task_update", stateDir, input, key = randomUUID(), shared = false, unsure = false, report = () => {}, signal, now = Date.now }) {
+export function createSaveReceipt({ tool = "task_update", stateDir, input, key = randomUUID(), shared = false, report = () => {}, signal, now = Date.now }) {
   let file = null
   let prior = null
   let kept = []
@@ -63,13 +63,15 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
   let settled = false
   let expired = false
   let late = false
-  let whole = false
+  let last = null
+  let overBefore = null
   let waiting = "Desk's startup check"
 
   const saved = () => record === null || record.steps.some((step) => step.part === "unknown") ? null : Object.fromEntries(record.steps.map((step) => [step.part, step.done]))
-  const written = () => whole && record !== null && record.steps.every((step) => step.done)
+  const written = () => last !== null && kept.length === 0 && record !== null && record.steps.at(-1).part === last && record.steps.every((step) => step.done)
   const tell = () => report({ waiting_on: waiting, saved: saved(), written: written() })
   const gaveUp = () => expired || signal?.aborted === true
+  const savingElsewhere = () => failure(tool, "saving_elsewhere", "Send exactly this call again: another Desk server is saving it, and this one wrote nothing.")
   const refuseLateWrite = () => failure(tool, "answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
   function dropOldRecords() {
@@ -119,6 +121,16 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     remove(file)
   }
 
+  // Which save of this same call was the last to end with its answer read. Its record is gone by then, so a server that looked before it began would not see it.
+  const overFile = () => path.join(path.dirname(file), path.basename(file).replace("save-", "over-"))
+  function lastOver() {
+    try {
+      return readFileSync(overFile(), "utf8")
+    } catch {
+      return null
+    }
+  }
+
   const running = (one) => !one.ended && (one.owner === OWNER || (one.pid !== process.pid && now() - one.at < OWNER_MS && alive(one.pid)))
 
   // False when another server has just taken this save. Only one can make the file that says who finishes `prior`, whatever has become of the record meanwhile, and it holds the new record, so a server that dies right after leaves it to be found.
@@ -140,7 +152,10 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     } finally {
       remove(aside)
     }
-    return true
+    if (lastOver() === overBefore) return true
+    // The same call was saved and answered by another server meanwhile.
+    forget()
+    return false
   }
 
   function store() {
@@ -175,24 +190,18 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         this.step("the same call sent earlier to finish")
         await delay(LOOK_AGAIN_MS)
       }
-      // The idle proxy lost an earlier answer of a server that kept no record, so this is all that is known of that save.
-      if (prior === null && unsure) {
-        prior = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, ended: true, complete: false, steps: [{ part: "unknown", done: false }] }
-        try {
-          mkdirSync(stateDir, { recursive: true })
-          writeFileSync(file, JSON.stringify(prior), { flag: "wx" })
-        } catch {
-          unwritten.set(file, prior)
-        }
-      }
+      overBefore = lastOver()
       this.step("reading the card and checking Git")
       return prior
     },
 
-    /** This call's text is all in once its steps are written, so the idle proxy can say so while the commit goes on. */
-    onlyThis() {
-      whole = true
+    /** All of this call's text is in once `part` is written, so the idle proxy can say so while the commit goes on. */
+    endsWith(part) {
+      last = part
     },
+
+    /** Whether the sender has read the file since the earlier same call: it expects another revision than that one did. */
+    get informed() { return guardKey(input) !== "" && guardKey(input) !== (prior?.guard ?? "") },
 
     /** This call finishes the earlier save, of which `steps` have landed. */
     resume(steps) {
@@ -218,10 +227,10 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         // Nobody else can claim this call, and its record is kept in memory.
       }
       if (!claimed) throw refuseLateWrite()
-      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, ended: false, complete: false, steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
+      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, guard: guardKey(input), ended: false, complete: false, steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
       if (!create()) {
         record = null
-        throw failure(tool, "saving_elsewhere", "Send exactly this call again: another Desk server is saving it, and this one wrote nothing.")
+        throw savingElsewhere()
       }
       tell()
     },
@@ -250,6 +259,11 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
       store()
     },
 
+    /** Throws when another server has taken the earlier save since this one looked, so what this one knows of it is out of date. */
+    assertCurrent() {
+      if (load()?.id !== prior.id) throw savingElsewhere()
+    },
+
     /** This call's answer is the last word on the earlier save. */
     settle() {
       settled = true
@@ -260,16 +274,23 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
       if (!yes) late = true
       if (late) return
       if (record !== null && shared) remove(callFile(stateDir, key))
-      const over = record === null ? settled && prior : record.complete && record
-      if (over && load()?.id === over.id) forget()
+      const over = record === null ? settled && prior : (record.complete || record.final) && record
+      if (!over || load()?.id !== over.id) return
+      try {
+        writeFileSync(overFile(), over.id)
+      } catch {
+        // Only a server that looked before this moment needs it.
+      }
+      forget()
     },
 
     /** What to answer when the time is up. From here on a call that has not begun never writes. */
     expire(budgetMs) {
       const seconds = Math.round(budgetMs / 1000)
       expired = true
-      if (record === null) return notSaved(seconds, waiting, tool)
+      // Whatever this call found or wrote, its caller gets this answer and not the save's own.
       late = true
+      if (record === null) return notSaved(seconds, waiting, tool)
       return saving(seconds, waiting, saved(), tool)
     },
   }

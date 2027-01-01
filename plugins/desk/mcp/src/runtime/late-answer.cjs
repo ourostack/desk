@@ -37,6 +37,12 @@ function contentKey(args, tool) {
   return crypto.createHash("sha256").update(JSON.stringify(sorted(content))).digest("hex").slice(0, 32);
 }
 
+/** The revision the call expects, or "" for none. A call that expects another one than the earlier same call did comes from someone who has read the file since. */
+function guardKey(args) {
+  var guards = [args && args.expected_hash, args && args.expected_mtime].map(function (value) { return value === undefined ? null : value; });
+  return guards[0] === null && guards[1] === null ? "" : JSON.stringify(guards);
+}
+
 function callFile(dir, key) {
   return path.join(dir, key + ".json");
 }
@@ -74,7 +80,7 @@ function saving(seconds, waitingOn, saved, tool) {
 function written(tool) {
   return {
     status: "saved", tool: tool,
-    summary: tool + ": Carry on: the text is in its files on this computer. Desk is still committing it, and tries a failed commit again by itself. desk_status names what waits. Send exactly this call again only if you want its full answer: it is never written twice."
+    summary: tool + ": Carry on: the text is in its files on this computer. Its commit is still going, so this doesn't say that it is in Git yet. Send exactly this call again for the final answer: the text is never written twice."
   };
 }
 
@@ -85,15 +91,15 @@ function cannotTell(running, tool) {
       status: "unknown", tool: tool,
       summary: running
         ? "desk_save: Send exactly this call again to get its answer. Desk can't tell yet whether it was saved, and won't run it a second time while it waits."
-        : "desk_save: Read the files, then send what is missing with each file's hash as expected_hash. Desk lost this call's answer, so it can't tell what was written."
+        : "desk_save: Read the files, then send what is missing with each file's hash as expected_hash, or with another `message` for a file that isn't there. Desk lost this call's answer, so it can't tell what was written and won't run exactly this call again here."
     };
   }
   return {
     status: "unknown", tool: "task_update",
     summary: running
       ? "task_update: Send exactly this call again to get its answer. Desk can't tell yet whether it was saved, and won't run it a second time while it waits."
-      : "task_update: Read the card and its log.md, then send only what is missing. If that is all of it, change the wording a little: Desk lost this call's answer, so it won't run exactly this call again here."
+      : "task_update: Read the card and its log.md, then send only what is missing. If that is all of it, add the card's hash as expected_hash: Desk lost this call's answer, so it won't run exactly this call again here."
   };
 }
 
-module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, notSaved: notSaved, saving: saving, savesLate: savesLate, updateKey: updateKey, written: written };
+module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, guardKey: guardKey, notSaved: notSaved, saving: saving, savesLate: savesLate, updateKey: updateKey, written: written };

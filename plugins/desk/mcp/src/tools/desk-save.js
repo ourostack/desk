@@ -189,10 +189,25 @@ function newerThanEarlierSave(prior, files) {
   if (!prior) return []
   const step = prior.steps.find(({ part }) => part === "files")
   return files.filter(({ file, written, guarded }) => {
-    if (written || guarded) return false
+    // A file that isn't there holds nobody's text.
+    if (written || guarded || !existsSync(file)) return false
     const earlier = step?.files.find((one) => one.file === file)
     return !(step && !step.done && earlier && fileHash(file) === earlier.before)
   }).map(({ path: shown }) => shown)
+}
+
+const changedSince = (files) => Object.assign(new Error(`desk_save: Read ${files.join(", ")} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote. Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
+
+// `accepted` is the hash each file had when the same call sent again was let through. Git calls since can have taken seconds, so each is looked at again, and written with nothing awaited between.
+function writeAgain(checked, deskRoot, search, accepted) {
+  for (const { absolute } of checked) beforeWrite(absolute, { rewrite: true })
+  const newer = checked.filter(({ absolute }, i) => fileHash(absolute) !== accepted[i])
+  if (newer.length > 0) throw changedSince(newer.map(({ relativePath }) => relativePath))
+  for (const { absolute, content } of checked) {
+    mkdirSync(path.dirname(absolute), { recursive: true })
+    writeFileSync(absolute, content, { flag: fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW })
+    search?.noteChange(path.relative(deskRoot, absolute))
+  }
 }
 
 async function writeFiles(checked, deskRoot, search) {
@@ -785,9 +800,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     }
   }
   const guarded = (file) => [file.expected_hash, file.expected_mtime, values.expected_hash, values.expected_mtime].some((value) => value !== undefined)
+  const accepted = saveReceipt?.prior ? checked.map(({ absolute }) => fileHash(absolute)) : null
   const newer = newerThanEarlierSave(saveReceipt?.prior, files.map((file, i) => ({ path: file.path, file: checked[i].absolute, written: written[i], guarded: guarded(file) })))
   if (newer.length > 0) {
-    throw Object.assign(new Error(`desk_save: Read ${newer.join(", ")} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote. Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
+    throw changedSince(newer)
   }
   const contentAdmission = admitContent({
     deskRoot,
@@ -820,8 +836,9 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // Every write here is recorded first, so a caller is never told that nothing was written when it was.
   const write = async () => {
     saveReceipt?.begin({ part: "files", files: checked.map(({ absolute }) => ({ file: absolute, before: fileHash(absolute) })) })
-    if (checked.length) await writeFiles(checked, deskRoot, search)
-    saveReceipt?.onlyThis()
+    if (accepted) writeAgain(checked, deskRoot, search, accepted)
+    else if (checked.length) await writeFiles(checked, deskRoot, search)
+    saveReceipt?.endsWith("files")
     saveReceipt?.wrote("files", "committing the files")
   }
   const repository = gitRepositoryState(deskRoot, spawnGit)

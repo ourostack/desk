@@ -666,6 +666,9 @@ function createIdleProxy(options) {
         if (update.answered) return;
         if (update.gen.lateSaves === null) {
           calls.lost(key);
+          // It may have written, so the same call is never run as new.
+          keepUnsure(update, {});
+          unsure[update.content].gone = true;
           return answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
         }
       }
@@ -870,7 +873,7 @@ function createIdleProxy(options) {
   function watchUpdate(entry) {
     var key = JSON.stringify(entry.message.id);
     dropUpdate(key);
-    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), entry: entry, timer: null, early: null, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
+    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), guard: lateAnswer.guardKey(entry.message.params.arguments), entry: entry, timer: null, early: null, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
     update.timer = options.setTimer(function () {
       update.timer = null;
       answerLate(update);
@@ -951,7 +954,7 @@ function createIdleProxy(options) {
   }
 
   function keepUnsure(update, fields) {
-    unsure[update.content] = { gen: update.gen, message: fields.message || null, gone: false, asked: fields.asked === true, at: options.now() };
+    unsure[update.content] = { gen: update.gen, guard: update.guard, message: fields.message || null, gone: false, asked: fields.asked === true, at: options.now() };
   }
 
   // The answer to an earlier call won't come: says so to whoever asked for it, or to the next that does.
@@ -1006,14 +1009,9 @@ function createIdleProxy(options) {
       update.earlier = earlier;
       return true;
     }
-    // A server that keeps records looks for the text itself before it writes any.
-    if (earlier.message === null && gen !== null && gen.lateSaves !== null) {
+    // Its sender has read the card since, and says at which revision.
+    if (earlier.message === null && update.guard !== "" && update.guard !== earlier.guard) {
       delete unsure[update.content];
-      var params = update.entry.message.params;
-      var meta = Object.assign({}, params._meta);
-      meta["desk/unsure"] = true;
-      update.entry.message.params = Object.assign({}, params, { _meta: meta });
-      update.entry.line = JSON.stringify(update.entry.message);
       return false;
     }
     withdraw(update.id);
@@ -1113,8 +1111,6 @@ function createIdleProxy(options) {
     if (message !== null && hasId(message) && message.method === "tools/call" && message.params && lateAnswer.savesLate(message.params.name)) {
       var update = watchUpdate({ line: line, message: message });
       if (answerFromEarlier(update)) return;
-      // It can have been told that an earlier answer to it was lost.
-      line = update.entry.line;
     }
     if (child === null || stopping || resuming) {
       if (!answerKnownList(message)) queue.push({ line: line, message: message, at: options.now() });

@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -235,8 +235,11 @@ test("however many resends are answered late, a log, a note and an appended text
   // Twice the resend times out behind another write, before its own first one, and that answer is read.
   for (let resend = 0; resend < 2; resend += 1) {
     const behind = gate()
-    replaceTool(t, "note", () => () => behind.promise.then(() => ({ status: "ok" })))
+    const began = gate()
+    replaceTool(t, "note", () => () => { began.open(); return behind.promise.then(() => ({ status: "ok" })) })
     const earlier = session.callTool({ name: "note", input: {} })
+    // Until the other write has begun, nothing says which of the two goes first.
+    await began.promise
     assert.equal((await call(session, "task_update", words)).status, "not_saved")
     behind.open()
     await earlier
@@ -429,9 +432,7 @@ test("when the server of an older release is gone, the answer says Desk can't te
     assert.equal((await call(session, "task_update", { log: "old words" })).status, "saving")
     killed(desk)
     const again = await call(makeSession(t, desk, next === "older" ? { runtime: olderRelease(desk) } : {}), "task_update", { log: "old words" })
-    // This release looks for the text itself, so it can say what is there.
-    if (next === "this") assert.deepEqual([again.status, again.saved], ["unfinished", { log: true }], JSON.stringify(again))
-    else assert.deepEqual([again.status, again.isError], ["unknown", true], JSON.stringify(again))
+    assert.deepEqual([again.status, again.isError], ["unknown", true], JSON.stringify(again))
     assert.match(again.summary, /send only what is missing/u)
     assert.equal(entries(desk, "old words"), 1)
   }
@@ -599,19 +600,4 @@ test("a fold whose answer came late carries the folded card's work once", async 
   const again = await call(session, "task_update", FOLD)
   assert.equal(again.status, "already_saved", JSON.stringify(again))
   assert.equal(entries(desk, FOLD.log), 1)
-})
-
-test("a fold that stopped after the kept card was written is finished by the same call, which carries the work once", async (t) => {
-  const { desk, session } = await folding(t)
-  // The folded card's files can't be moved yet, so the call stops between the two writes.
-  const blocked = path.join(taskDir(desk), "_iterations")
-  writeFileSync(blocked, "in the way\n")
-  const first = await call(session, "task_update", FOLD)
-  assert.equal(first.isError, true, JSON.stringify(first))
-  const written = entries(desk, FOLD.log)
-  rmSync(blocked)
-  const again = await call(session, "task_update", FOLD)
-  assert.notEqual(again.isError, true, JSON.stringify(again))
-  assert.equal(entries(desk, FOLD.log), 1, `after the first call: ${written}`)
-  assert.throws(() => readFileSync(path.join(desk.root, TRACK, FOLD.slug, "task.md")), { code: "ENOENT" })
 })

@@ -3043,24 +3043,26 @@ test("a call whose text is in its files is answered after 12 seconds, while the 
   }
 })
 
-test("a call lost by a server without records is looked up by a server that keeps them, and never run again by one that doesn't", async (t) => {
-  const { h, child, dir } = await updating(t, { announced: false })
-  await h.advance(WAIT)
-  child.leave(1)
-  await h.flush()
-  await h.host(CALL(3))
-  const next = h.last()
-  next.say(RESUMED)
-  // It never says hello, so the host's messages wait two seconds for it.
-  await h.advance(2000)
-  await h.host(UPDATE(4))
-  assert.equal(answerOf(h.sees().at(-1)).status, "unknown")
-  await h.host(UPDATE(5))
-  assert.equal(answerOf(h.sees().at(-1)).status, "unknown")
-  assert.deepEqual(toolCalls(next).map((message) => message.id), [3])
-  next.ipc("updates", { dir })
-  await h.host(UPDATE(6))
-  const sent = toolCalls(next).at(-1)
-  assert.equal(sent.id, 6)
-  assert.equal(sent.params._meta["desk/unsure"], true)
+test("a call lost by a server without records is never run again as new, until its sender has read the card", async (t) => {
+  for (const wait of [0, 13000, WAIT]) {
+    const { h, child, dir } = await updating(t, { announced: false })
+    await h.advance(wait)
+    child.leave(1)
+    await h.flush()
+    assert.equal(answerOf(h.sees().filter((message) => message.id === 2).at(-1)).status, "unknown")
+    await h.host(CALL(3))
+    const next = h.last()
+    next.say(RESUMED)
+    // It never says hello, so the host's messages wait two seconds for it.
+    await h.advance(2000)
+    await h.host(UPDATE(4))
+    assert.equal(answerOf(h.sees().at(-1)).status, "unknown")
+    next.ipc("updates", { dir })
+    await h.host(UPDATE(5))
+    assert.equal(answerOf(h.sees().at(-1)).status, "unknown")
+    const informed = UPDATE(6)
+    informed.params = { ...informed.params, arguments: { ...informed.params.arguments, expected_hash: "a".repeat(64) } }
+    await h.host(informed)
+    assert.deepEqual(toolCalls(next).map((message) => message.id), [3, 6])
+  }
 })

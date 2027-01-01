@@ -1197,16 +1197,21 @@ export function createDeskSession(deps) {
   async function saveCall(name, saveReceipt, run) {
     const prior = await saveReceipt.find({ deskRoot: context.root.root, person: context.person })
     const reports = (context.runtimeServer.SAVE_RECEIPT ?? 0) >= (name === "desk_save" ? 2 : 1)
-    if (reports && !(prior?.complete && prior.steps.some(({ part }) => part === "unknown"))) {
+    // A release that kept no list of its writes leaves one part, "unknown".
+    const known = prior === null || prior.steps.every(({ part }) => part !== "unknown")
+    if (reports && (known || (!prior.complete && saveReceipt.informed))) {
       if (name === "task_update") return run()
+      let complete = false
       try {
-        return await run()
+        const answer = await run()
+        complete = answer.isError !== true && !/"status":\s*"commit_/u.test(answer.content?.[0]?.text ?? "")
+        return answer
       } finally {
         // The same desk_save runs again, and looks at what this one wrote. Once the caller has this answer, nothing of it is needed.
-        saveReceipt.ended({ complete: true })
+        saveReceipt.ended({ complete, final: true })
       }
     }
-    if (prior !== null) {
+    if (prior !== null && (prior.complete || !saveReceipt.informed)) {
       // Kept until the save's answer is known: the same call must not run again on a guess.
       if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false, name), true)
       saveReceipt.settle()
@@ -1296,7 +1301,6 @@ export function createDeskSession(deps) {
       stateDir: path.join(deskStateDir, "late-saves"),
       input: call.input,
       signal: call.signal,
-      unsure: call.unsure === true,
       ...(key === undefined ? {} : { key, shared: true, report: (progress) => updates.report(key, progress) }),
     })
     if (key !== undefined) unread.set(key, saveReceipt)
