@@ -391,9 +391,11 @@ function waitPage(comments, next) {
   for (const { id, author_association, body } of comments) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
     if (typeof body !== "string") return { incomplete: true }
-    const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
-    if (/^waiting on/iu.test(line)) marks.push({ hold: String(id) })
-    else if (/^no longer waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
+    const [first, blank, time] = body.split(/\r?\n/u, 3)
+    const line = first.replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
+    // People also write "Waiting for CI" with no hold in mind, so those words need the time `gh ouro-pr wait` puts below them.
+    if (/^waiting on/iu.test(line) || (/^waiting for\s/iu.test(line) && blank === "" && /^Look again by: [\dT:-]+Z\s*$/u.test(time ?? ""))) marks.push({ hold: String(id) })
+    else if (/^no longer waiting( on| for|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
   }
   return { marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
 }

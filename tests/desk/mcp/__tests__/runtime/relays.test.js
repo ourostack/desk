@@ -474,6 +474,25 @@ test("merge-when-green: a comment that can't be read holds the merge", async () 
   assert.match(comments(world)[0].body.body, /every comment/u)
 })
 
+test("merge-when-green: a wait holds the merge in either word, and a remark about waiting doesn't", async () => {
+  const time = "\n\nLook again by: 2027-01-03T10:00Z\nMore."
+  for (const [thread, merges] of [
+    [["Waiting on #12 to merge"], false],
+    [[`Waiting for #12 to merge, because this needs its change${time}`], false],
+    [[`**Waiting for** a person: a reader${time.replaceAll("\n", "\r\n")}`], false],
+    [[`Waiting for #12${time}`, "No longer waiting for #12"], true],
+    [[`Waiting for #12${time}`, "No longer waiting on #12"], true],
+    [["Waiting for CI"], true],
+    [["Waiting for CI\nLook again by: 2027-01-03T10:00Z"], true],
+  ]) {
+    const { world, poll } = await setup([MERGE])
+    mergeWorld(world, { pr: { comments: thread.length } })
+    world.thread = thread.map((body, i) => ({ id: i + 1, ...waitComment(body) }))
+    assert.deepEqual((await poll()).errors, [])
+    assert.equal(prWrites(world).length > 0, merges, thread.join(" | "))
+  }
+})
+
 test("merge-when-green: a stale extra resolution on the final page cannot end a wait", async () => {
   const { world, poll } = await setup([MERGE])
   mergeWorld(world, { pr: { comments: 101 } })

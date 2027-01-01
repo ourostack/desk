@@ -4427,7 +4427,7 @@ test("a peer's wait made earlier counts only that long, and one that never count
   const back = await waitWorld([[0.5, waitFor(line, 20)], [1, waitFor(line, 4)], [1.5, waitFor(line, 20)]])
   assert.deepEqual(await back.offered(5.9), [])
   assert.deepEqual(await back.offered(6.1), [7])
-  for (const on of ["Waiting on a date: x", "Waiting on #12"]) {
+  for (const on of ["Waiting on a date: x", "Waiting on #12", "Waiting for #12 to merge, because this needs its change", "Waiting for a person: a reader, because nobody else has read it"]) {
     const w = await waitWorld([[1, waitFor(on, 20)]], { things: { "issues/12": { state: "open" } } })
     assert.deepEqual(await w.offered(19), [], on)
   }
