@@ -61,17 +61,28 @@ export function readWait(text, repo) {
   return { waits, names: refsOf(waits ? words.slice(0, from) : words, own) }
 }
 
-/** The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Pass comments as separate bodies. Null without a time. */
+/** What the newest body waits for that has a readable `Waits for` line, read as in a card's step. In a body the last such line counts. */
+function ownLine(bodies, repo) {
+  for (const body of bodies.toReversed()) {
+    const line = (body ?? "").split("\n").map(plain).findLast((one) => /^waits for /iu.test(one))
+    const waits = line && readWait(line, repo).waits
+    if (waits) return waits
+  }
+  return null
+}
+
+/** The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Without a time in any body, a line of its own says it. Pass comments as separate bodies. */
 export function readIssueWait(text, repo) {
-  const bodies = (Array.isArray(text) ? text : [text]).map((body) => plain((body ?? "").replace(/\s*\n\s*/gu, ". ")))
+  const said = [text].flat()
+  const bodies = said.map((body) => plain((body ?? "").replace(/\s*\n\s*/gu, ". ")))
   const words = bodies.findLast((body) => lookAgain(body))
-  if (words === undefined) return null
+  if (words === undefined) return ownLine(said, repo)
   const again = lookAgain(words)
   const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
   const prior = before.split(/[.!?;]\s+/u).at(-1)
   const after = words.slice(again.end).replace(/^[\s.,;]+/u, "").split(/[.!?;]\s+/u)[0]
-  const said = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
-  return readWait(said, repo).waits
+  const wait = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
+  return readWait(wait, repo).waits
 }
 
 /** When the last date in `waits` comes, if that is after `now`, or null. */

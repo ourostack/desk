@@ -194,6 +194,46 @@ test("an issue or pull request is claimed first: a predecessor's claim is taken 
   assert.equal(box.status, 1, "without a seat nobody can tell that the holder is gone")
 })
 
+test("a claim taken while looking for predecessor pushes prevents launch even without a handoff", { skip }, () => {
+  const { dir, bin, host, publish, refs } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  const later = path.join(dir, "later.json")
+  writeFileSync(later, JSON.stringify({ refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }))
+  const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case " $* " in *" ls-remote origin refs/pushes/${hashOf(ID)}/* "*) mv '${later}' '${dir}/github.json' ;; esac
+exec '${git}' "$@"
+`, { mode: 0o755 })
+  const run = host("oak", { claims: "refs/ouro-claims/", agent: ["echo", "started"] }).work("run", ID)
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
+test("a claimed card leaves predecessor pushes alone, and a claim during handoff prevents launch", { skip }, () => {
+  const { dir, desk, git, host, publish, refs, github } = world()
+  publish({ shed: card("shed", { next: "Finish https://github.com/o/r/pull/1." }) })
+  const push = `refs/pushes/${hashOf(ID)}/earlier/topic`
+  const note = git("commit-tree", "HEAD^{tree}", "-m", JSON.stringify({ repo: desk, branch: "topic", fresh: true }))
+  git("update-ref", push, note)
+  const claimed = { refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["echo", "started"] })
+  github(claimed)
+  assert.match(oak.work("run", ID).stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(git("for-each-ref", "refs/heads/topic"), "")
+  assert.equal(git("rev-parse", push), note)
+  assert.equal(refs(), "")
+  github({})
+  const later = path.join(dir, "later.json")
+  writeFileSync(later, JSON.stringify(claimed))
+  writeFileSync(path.join(desk, "hooks", "post-receive"), `#!/bin/sh\nif grep -q ' refs/heads/topic$'; then mv '${later}' '${dir}/github.json'; fi\n`, { mode: 0o755 })
+  const run = oak.work("run", ID)
+  assert.equal(git("log", "-1", "--format=%s", "topic"), "Hand this branch to its next worker")
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
 test("a wait renewed on another machine while claiming an issue starts no agent and gives back the claim and seat", { skip }, () => {
   const id = "o/r#1"
   const wait = (runs) => `Waits for ${runs.map((run) => `https://github.com/o/r/actions/runs/${run}`).join(" and ")}.\nLook again by: 2099-01-05`

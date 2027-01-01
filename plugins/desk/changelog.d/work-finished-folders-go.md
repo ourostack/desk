@@ -1,1 +1,0 @@
-- **`work serve` removes the folders of finished work.** They used to pile up, about 30 GB in a day on one busy machine. A folder stays while a process works in it, or while it has uncommitted or stashed changes or commits that are on no remote, and the log says which.

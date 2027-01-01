@@ -206,6 +206,11 @@ test("a save that main already contains is forgotten, and a failed close keeps i
   const head = await appendTo(desk, "- landed", "save")
   assert.throws(() => publish({ desk, env, gh, head, onto }), /checks still missing or pending/u)
   const url = "https://github.example/team/workspace/pull/1"
+  const interrupted = (cmd, args, opts) => args.includes("--is-ancestor") && args.includes(head)
+    ? { status: 0, error: { code: "ETIMEDOUT" }, stdout: "" }
+    : gh(cmd, args, opts)
+  assert.deepEqual(settleSaves({ root: desk, env, spawnGit: interrupted, clock: clockOf() }).waiting, [url])
+  assert.equal(readSyncStatus({ root: desk, env }).unmerged_saves[0].head, head)
   await appendTo(seed, "- landed", "another save said it first")
   git(seed, ["push", "-q", "origin", "HEAD:main"])
   const refusing = (command, args, options) => (command === "gh" && args[1] === "close" ? { status: 1, stdout: "", stderr: "" } : gh(command, args, options))
@@ -247,6 +252,11 @@ test("a deleted file and re-set frontmatter count as superseded only when main a
   git(seed, ["rm", "-q", "gone.md"])
   git(seed, ["commit", "-q", "-m", "gone"])
   git(seed, ["push", "-q", "origin", "HEAD:main"])
+  const noTime = (cmd, args, opts) => args.includes("log") && args.includes("--format=%ct") && args.includes(head)
+    ? { status: 0, error: { code: "ETIMEDOUT" }, stdout: "" }
+    : gh(cmd, args, opts)
+  assert.deepEqual(settleSaves({ root: desk, env, spawnGit: noTime, clock: clockOf() }).waiting, [url])
+  assert.equal(gh.prs.get(1).state, "OPEN")
   const outcome = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
   assert.deepEqual(outcome.closed, [url])
   assert.match(gh.prs.get(1).closedWith, /gone\.md is absent on main/u)
