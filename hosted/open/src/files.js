@@ -46,11 +46,8 @@ export function sqlFiles(storage) {
         return options === "utf8" || options?.encoding === "utf8" ? new TextDecoder().decode(bytes) : bytes;
       },
       async writeFile(path, data) {
-        // A failed ref replacement must leave the old tip in place. A partial object
-        // must never look like a complete one when Git retries the write.
-        const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-        if (typeof data === "string" || bytes.byteLength > PART) storage.transactionSync(() => put(path, bytes));
-        else put(path, bytes);
+        // Keep the old ref or object on failure, and never let Git retry with half an object.
+        storage.transactionSync(() => put(path, typeof data === "string" ? new TextEncoder().encode(data) : data));
       },
       async mkdir(path) {
         if (sql.exec("SELECT 1 FROM files WHERE path = ? LIMIT 1", path).toArray().length) throw fail("EEXIST", path);

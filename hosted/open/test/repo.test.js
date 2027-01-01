@@ -362,6 +362,22 @@ for (const failure of ["branch", "second part"]) test(`a failed write of the ${f
   assert.equal(git("fsck", "--strict"), "");
 });
 
+test("a failed download replacing a one-part object leaves the previous history readable", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Sam", [], { "one.md": "One\n" });
+  desk.push(first);
+  await desk.look();
+  const exec = desk.store.exec;
+  desk.store.exec = (query, ...values) => {
+    if (query.startsWith("INSERT INTO files") && values[0] === `/git/objects/${first.slice(0, 2)}/${first.slice(2)}`) throw new Error("Write failed");
+    return exec(query, ...values);
+  };
+  await assert.rejects(desk.repo.restore(desk.remote), /Write failed/);
+  desk.repo.rest();
+  assert.equal(await desk.repo.has(first), true);
+  assert.equal(await desk.repo.find(first, "one.md"), desk.git("rev-parse", "main:one.md"));
+});
+
 test("a folder's names come as Git has them, and one that isn't safe on a computer is refused", async (t) => {
   const desk = begin(t, false);
   const first = desk.commit("Old", [], { "a b/caf\u00e9 \u2615.md": "# X\n", ":x.md": "# Y\n", ".github/z.md": "# Z\n" }, null);
