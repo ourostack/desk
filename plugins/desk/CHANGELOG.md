@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1671 — 2027-01-01
+
+Released work is offered to a drain even when Desk read the issue just before it was unassigned. `gh ouro-pr release` posts the release first and unassigns after it. A poll between the two took whoever was leaving for somebody new and kept the issue out for as long as that release stood. Desk now goes by GitHub's events: once nobody is assigned, only an assignment made after the release keeps the work out, or one in the same second that Desk couldn't put in order. An issue hidden this way before is judged again the next time it's read. See [issue drains](docs/issue-drains.md).
+
+- **More folders of finished work go by themselves.** `work serve` kept a folder when its branch was deleted after the merge and its pull request had got more commits elsewhere, such as from GitHub's "Update branch". It said the commits were on no remote, though GitHub keeps them in the pull request. Now it asks GitHub which pull request has them, fetches that and looks again. Commits that are in no pull request, or that somebody pushed over, still keep the folder.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1670 — 2027-01-01
 
 **Claiming an issue no longer makes shared pickup offer that issue again.** A claim assigns the issue to whoever made it, and Desk took that for news, so the runner started a second session for work somebody already had. Claims, renewals and takeovers are now quiet, whoever makes them, and so is a mention by whoever has the issue at the time, such as their own pull request or follow-up issue. If somebody claims an issue before its pickup has reached a worker, the check before dispatch answers `drains_pickup_claimed` until that claim is released or two hours after it was last renewed. Comments, edits, mentions by others, assignments made by others and releases still come through.
