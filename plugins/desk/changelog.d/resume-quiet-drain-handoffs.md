@@ -1,0 +1,1 @@
+Issue drains can pick up handed-on work even when an older progress note starts with "Blocked" or "Waiting for". Current holds still stop pickup, and `drains status` names handoffs that are not offered.

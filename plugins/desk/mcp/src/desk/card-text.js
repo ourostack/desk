@@ -29,3 +29,12 @@ export function nextStepText(content) {
   return line === "" ? null : line
 }
 
+
+const sectionOf = (content, heading) => new RegExp(String.raw`^##[ \t]+${heading}[ \t]*$([\s\S]*?)(?=^##?[ \t]|$(?![\s\S]))`, "imu").exec(withoutFences(content))?.[1] ?? ""
+
+/** What people asked for: `open` are the unticked items under `## Asked for`, `quotes` their quoted words there and under `## Outcome`. */
+export function askedFor(content) {
+  const asked = sectionOf(content, "Asked for")
+  const found = (text, line) => [...text.matchAll(line)].map((match) => match[1].trim())
+  return { open: found(asked, /^\s*[-*+] \[ \][ \t]*(.*)$/gmu), quotes: found(`${sectionOf(content, "Outcome")}\n${asked}`, /^\s*>[ \t]*(.+)$/gmu) }
+}
