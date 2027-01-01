@@ -17,6 +17,7 @@ const TEMPLATE = fileURLToPath(new URL("../../../../../plugins/crew/skills/share
 const NOW = () => Date.UTC(2026, 10, 13)
 
 const WORKSPACE = {
+  "_meta/crew.json": "{\"schema_version\":1}\n",
   "desks/alex/notes.md": "# Notes\n",
   "_shared/tracks/README.md": "# Tracks\n",
   "_shared/tracks/engineering-needs/track.md": "# Engineering needs\n",

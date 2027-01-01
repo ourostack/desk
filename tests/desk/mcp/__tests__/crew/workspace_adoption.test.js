@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { lstatSync, mkdirSync, mkdtempSync, promises as fs, symlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -230,12 +230,31 @@ test("conflicting reservations and pending claims block adoption, and say what t
   assert.match(unclear.message, /has an unverifiable pending adoption claim; reconcile that claim first/u)
 })
 
-test("a registry that is a link is never followed", linkTest, async () => {
+test("a linked registry never looks empty to ordinary join or adoption", linkTest, async () => {
   const registry = await withDesk()
   const lnk = path.join(registry.clone, "_meta", "desks.md")
   await fs.rename(lnk, `${lnk}.real`)
   makeLink(`${lnk}.real`, lnk)
-  assert.match((await joinWorkspace(join(registry, { adoptExisting: git(registry.clone, ["rev-parse", "HEAD"]) }))).message, /adoption never follows registry links/u)
+  for (const args of [{ identity: "test-founder-placeholder" }, { adoptExisting: git(registry.clone, ["rev-parse", "HEAD"]) }]) {
+    const result = await joinWorkspace(join(registry, args))
+    assert.equal(result.state, "refused")
+    assert.match(result.message, /Check _meta\/desks\.md.*regular, readable.*status again/u)
+  }
+})
+
+test("adoption rechecks a registry replaced by a link after status", linkTest, async () => {
+  const repo = await withDesk()
+  const revision = git(repo.clone, ["rev-parse", "HEAD"])
+  const file = path.join(repo.clone, "_meta", "desks.md")
+  const spawnGit = (cmd, args, options) => {
+    if (args.includes(`${revision}:${DESK}`)) {
+      renameSync(file, `${file}.real`)
+      makeLink(`${file}.real`, file)
+    }
+    return repo.spawnGit(cmd, args, options)
+  }
+  const result = await joinWorkspace(join(repo, { adoptExisting: revision, spawnGit }))
+  assert.match(result.message, /adoption never follows registry links/u)
 })
 
 test("an unfinished explicit adoption by someone else blocks a plain join and points to --adopt-existing for the owner", async () => {
