@@ -1620,6 +1620,14 @@ contract("question guidance asks in chat and treats a blocked form as no answer"
   assert.match(questions, /A blocked form is not a human answer, refusal or consent: recheck the request and the existing go, then continue already-authorized work without reapproval/u);
   assert.match(text("plugins/desk/skills/session-start/SKILL.md"), /the one question \(resume which, or start new\), written as a sentence in the reply and never put through the host's question form/u);
 });
+contract("a physical condition is not a human step in the first reply or the plan", () => {
+  const style = text("plugins/desk/skills/interaction-style/SKILL.md");
+  assert.match(style, /^description: .*leaving.*what they have to do.*first reply.*camera.*leave now, reply before tools.*checks whose outcome could require them.*neither applies, say you need nothing/mu);
+  const replies = style.split("## Replies that must carry something specific\n")[1].split("\n## ")[0];
+  assert.match(replies, /machine notes.*camera.*even if the device itself can't tell/u);
+  assert.match(replies, /reply before looking.*I'm checking.*first reply through the saved plan.*recheck are yours.*don't ask them to watch or report changes/u);
+  assert.match(replies, /Ask at once for work only they can do.*If no route settles a necessary check.*ask only for the part you couldn't see/u);
+});
 contract("interaction-style opens the reply to a human who is leaving with what it needs, or that it needs nothing", () => {
   const leaving = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human");
   for (const promise of [
