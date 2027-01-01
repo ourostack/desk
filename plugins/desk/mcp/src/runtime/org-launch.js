@@ -2633,7 +2633,9 @@ export async function runOrgLaunch({
           })
           const postAudit = auditCritic()
           const roleDrift = postAudit.desk.readable && postAudit.desk.headCommit != null && !rolesUnchanged(postAudit)
-          const verdictMatches = inspectOrgCriticLog(postAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === (crit.verified ? "verified" : "rejected")
+          const verdictMatches = crit.verified
+            ? inspectOrgCriticLog(postAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "verified"
+            : postAudit.desk.logText.includes(criticLogEntry)
           const persistedOk = pushed.pushed && postAudit.desk.readable && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged && !roleDrift && verdictMatches
           const postPublishError = pushed.reason || (!postAudit.target.unchanged ? primitives.targetProblem(postAudit.target)
             : !postAudit.desk.readable ? "desk_fetch_failed" : roleDrift ? "role_card_modified_concurrently"
