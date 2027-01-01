@@ -3028,6 +3028,8 @@ test("a due quiet handoff reviews the wait without granting pickup and still exp
     assert.match(wake.message, /A hold needs a source outside you:.*Waiting only for your own review has none: do it now\./u)
     // Desk doesn't read every way of holding publication, so the wake says to look before a push.
     assert.match(wake.message, /Before any push, read the issue, all its comments and the pull request\. If any of them holds publication, or you can't read them all, push nothing and keep the source private\./u)
+    assert.match(wake.message, /only if your own records show you set it just to await your review or go-ahead;.*If it passes on a person's words, a rule or a risk, or you can't tell, keep it\./u)
+    assert.match(wake.message, /Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too\. The same words from anyone else, or from a source you can't trace, still count\./u)
     assert.match(wake.message, /what can start now.*remove the passed times and the `waiting` label/u)
   }
 })
@@ -5526,7 +5528,7 @@ test("a wake with only quiet claims has the drain check each one, and release wh
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
     "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
     "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
-    "Keep a claim that waits for something you follow up yourself, such as an answer you asked for.",
+    "Keep a claim that waits for something you follow up yourself, such as an answer a person or a live worker owes you.",
   ]) assert.ok(message.includes(said), said)
 
   w.released = 8
@@ -5975,6 +5977,33 @@ test("an ended publication hold tells the drain to carry on, not only to tidy th
 test("a drain that stops keeps its claim on work a model provider refused", () => {
   assert.match(wakeMessage(DRAIN.repo, [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }], owner.claimAs),
     /release <issue link> --as widget-drain, unless it waits for something you follow up yourself or a model provider refused the work on content grounds/u)
+})
+
+test("a passed time never sends a drain back to ask a worker who has gone", () => {
+  for (const [name, event] of [
+    ["a wait alone", { why: "look-again time passed" }],
+    ["a wait with news", { why: "issue changed" }],
+    ["a wait on a claim that lapsed", { why: "claim lapsed", lapsed: "c1" }],
+    ["a wait that kept the issue off the list", { why: "look-again time passed", pickupHeld: "waiting" }],
+  ]) {
+    const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), lookAgain: [T(1)], ...event }], owner.claimAs)
+    assert.doesNotMatch(message, /ask its owner/u, name)
+    assert.match(message, /Leave live work to its owner\./u, name)
+    assert.match(message, /only an agent who has stopped could give is not a wait.*Ask nobody for it.*set no new time for it/u, name)
+    for (const live of ["shows their claim as live", "if they pushed to it in the last two hours", "a comment of theirs from the last day, other than a claim, says they are on it", "assigned the issue to them other than through a claim", "If you can't read one of these, treat them as live", "has stopped, even while you hold the claim yourself"]) assert.ok(message.includes(live), `${name}: ${live}`)
+    for (const wait of ["a person's stop or decision", "a rule", "pull request, release, check or run", "an answer from a live agent", "an active review", "a note says isn't free to take", "a model provider refused", "saved on only one machine"]) {
+      assert.ok(message.slice(message.indexOf("Every other stop or wait still stands")).includes(wait), `${name}: ${wait}`)
+    }
+    assert.match(message, /Only if nothing else waits, also remove the `waiting` label/u, name)
+    assert.match(message, /continues the open pull request, or the saved branch/u, name)
+    if (event.pickupHeld) assert.match(message, /Do not start these issues from this wake, unless the review below finds that one only waits for an agent who has stopped\./u)
+  }
+  const held = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "issue changed", pickupHeld: "waiting" }], owner.claimAs)
+  assert.match(held, /Do not start these issues from this wake\./u)
+  const local = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), lookAgain: [T(1)], why: "look-again time passed", localOnly: true }], owner.claimAs)
+  assert.doesNotMatch(local, /only an agent who has stopped/u, "an issue held for local work keeps its own instructions")
+  const lapsed = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "claim lapsed", lapsed: "c1" }], owner.claimAs)
+  assert.match(lapsed, /Don't ask its old worker first/u)
 })
 
 test("a separate publication restriction suppresses ordinary claim offers without disclosing its reason", async () => {
@@ -7404,9 +7433,9 @@ test("a stale first sighting never says new issue, and a passed time still calls
   assert.match(due.message, /a reminder to check/u)
   assert.doesNotMatch(due.message, /open the pull request|Drain them/u)
   // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
-  // shepherd#1162, 31 December: three released issues and one of the drain's own waited for proof nobody was making, and each got a new time because none had been posted. One worker on its own claim covers them all. "Taken", because a quiet agent who said it would do the test is asked first.
+  // shepherd#1162, 31 December: three released issues and one of the drain's own waited for proof nobody was making, and each got a new time because none had been posted. One worker on its own claim covers them all. "Taken", because somebody may already be doing the test.
   // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
-  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*nobody has taken can usually start now.*ends no hold.*part of it could start now.*hand the issue on.*--as <your claim's name>.*an answer you asked for, keep the claim and offer the work to nobody.*set the new time.*a person put it on hold or a rule stops everyone.*release your claim too.*Otherwise, write what you found/u)
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*nobody has taken can usually start now.*ends no hold.*part of it could start now.*hand the issue on.*--as <your claim's name>.*an answer a person or a live worker owes you, keep the claim and offer the work to nobody.*set the new time.*a person put it on hold or a rule stops everyone.*release your claim too.*Otherwise, write what you found/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {
