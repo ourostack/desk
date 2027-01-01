@@ -4350,6 +4350,8 @@ async function waitWorld(texts, { things = {}, notes = [], renewals = [], when =
     ...renewals.map((hour, i) => ({ ...claimPost(8 - i, "peer", when(hour)) }))].sort((a, b) => a.created_at < b.created_at ? -1 : 1)
   const w = await peerWorld({ 7: notes }, { 7: commits })
   w.issues[0].assignees = []
+  // GitHub dates an issue no earlier than its newest comment, and Desk waits for the rest until it does.
+  w.issues[0].updated_at = when(0)
   const { get } = w.api
   w.things = things
   w.api.get = async (route, ...rest) => {
@@ -4394,6 +4396,9 @@ test("a peer's wait for an issue, pull request or run counts only while that is 
       const dark = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: unread } })
       assert.deepEqual(await dark.offered(10), [], `${line}, can't be read`)
       assert.equal(dark.state().lastErrorCode, "drains_claim_unverified")
+      dark.reads.length = 0
+      assert.deepEqual(await dark.offered(10.1), [])
+      assert.deepEqual(dark.reads, [], "it isn't asked for again on every poll")
       assert.deepEqual(await dark.offered(22.1), [7], `${line}, can't be read, and its time is over`)
     }
   }
@@ -4417,16 +4422,40 @@ test("a peer's wait for its own worker, for nothing named or for its own issue k
   assert.deepEqual(await renewed.offered(3.6), [7])
 })
 
+test("a peer's wait that is taken out stops counting at once", async () => {
+  const commits = [claimPost(1, "peer", waitHour(0)), about(2, "says", 1, waitHour(1), `${claimPost(1, "peer", waitHour(0)).body}${waitFor("Waiting for a date: x", 20)}`)]
+  const w = await peerWorld({ 7: [] }, { 7: commits })
+  w.issues[0].assignees = []
+  const offered = async hour => (await w.poll(Date.parse(waitHour(hour)))).wakes.flatMap(wake => wake.events.map(event => event.number))
+  await offered(1.1)
+  assert.deepEqual(await offered(3), [])
+  commits.push(about(3, "says", 1, waitHour(4), claimPost(1, "peer", waitHour(0)).body))
+  await offered(4.1)
+  assert.deepEqual([...await offered(4.2), ...w.state().history.filter(event => event.lapsed || event.why === "claim lapsed").map(event => event.number)].includes(7), true)
+})
+
 test("a hold, a stop or a time that isn't in the peer's claim still keeps the issue, and so does a wait from before the rule", async () => {
   const line = "Waiting for the author."
   const note = (id, body) => ({ id, body, created_at: waitHour(0), updated_at: waitHour(0), user: { login: "maintainer" }, author_association: "MEMBER" })
   for (const [why, texts, options] of [
     ["a hold", [[1, waitFor(line, 20, "Hold: h7:build")]]],
+    ["a hold further down", [[1, waitFor(line, 20, "Checked: no.\nHold: h7:build")]]],
     ["a stop", [[1, waitFor(line, 20)]], { notes: [note(91, "Stop work on this.")] }],
+    ["another person's time", [[1, waitFor(line, 20)]], { notes: [{ ...note(91, `Ask the owner.\nLook again by: ${waitHour(20).slice(0, 16)}Z`), user: { login: "somebody" } }] }],
     ["another note's time", [[1, waitFor(line, 20)]], { notes: [note(91, `Ask the owner.\nLook again by: ${waitHour(20).slice(0, 16)}Z`)] }],
     ["another note's wait", [[1, waitFor(line, 20)]], { notes: [note(91, "Waiting for the owner.")] }],
-  ]) assert.deepEqual(await (await waitWorld(texts, options)).offered(10), [], why)
+  ]) {
+    const w = await waitWorld(texts, options)
+    assert.deepEqual(await w.offered(10), [], why)
+    assert.equal(w.state().lastErrorCode, undefined, `${why}: the issue was read`)
+    assert.equal(w.state().seen[7].claimed, true, `${why}: and so was its claim`)
+  }
   const before = hour => new Date(Date.parse("2027-01-02T00:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+  const lost = { ...claimPost(91, "earlier", waitHour(-9)), author_association: "MEMBER" }
+  lost.body = `Waiting for #12\nLook again by: ${waitHour(20).slice(0, 16)}Z\n\n${lost.body}`
+  const after = await waitWorld([], { notes: [lost], things: { "issues/12": { state: "open" } } })
+  assert.deepEqual(await after.offered(1.9), [])
+  assert.deepEqual(await after.offered(2.1), [7], "a wait of somebody who lost the issue keeps nothing")
   const old = await waitWorld([[1, `\n\n${line}\nLook again by: 2027-01-02T20:00Z`]], { when: before })
   assert.deepEqual(await old.offered(19), [])
 })

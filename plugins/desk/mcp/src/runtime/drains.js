@@ -1466,9 +1466,10 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
       await afterWaits(peer, now, async ({ kind, repo, number: id }) => {
         check()
         const { body } = await api.get(`/repos/${repo}/${kind === "run" ? "actions/runs" : "issues"}/${id}`, { observe: true })
+          .catch(error => { throw Object.assign(error, { looked: true }) })
         const [over, at] = kind === "run" ? [body?.status === "completed", body?.updated_at] : [body?.state === "closed", body?.closed_at]
         if (!isText(kind === "run" ? body?.status : body?.state) || (over && !validTime(at))) {
-          throw Object.assign(new Error("Wait for the next poll: GitHub didn't say whether what the claim waits for has ended."), { code: "drains_claim_unverified" })
+          throw Object.assign(new Error("Wait for the next poll: GitHub didn't say whether what the claim waits for has ended."), { code: "drains_claim_unverified", looked: true })
         }
         return over ? Date.parse(at) : undefined
       })
@@ -2507,7 +2508,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
             seen[key].peer ??= null
             if (claim.peer) claim.peer.revision = peerRevision(issue, comments)
             if (claim.peer && (stale || unlisted)) claim.peer.unverified = true
-            if (claim.peer && before?.peer?.id === claim.peer.id && before.peer.renewed === claim.peer.renewed) {
+            if (claim.peer && before?.peer?.id === claim.peer.id && before.peer.renewed === claim.peer.renewed &&
+                JSON.stringify(before.peer.waits) === JSON.stringify(claim.peer.waits)) {
               claim.peer.due = Math.max(before.peer.due, claim.peer.due)
             }
           }

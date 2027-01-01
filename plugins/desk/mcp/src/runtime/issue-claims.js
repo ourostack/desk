@@ -401,11 +401,12 @@ export const branchesIn = (repo, texts) => texts.flatMap(text => [
 function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySource) {
   const { comment } = history.at(-1)
   const login = comment.user?.login?.toLowerCase()
-  // What these claims themselves wait for is judged by its own rules, so here it's left out of what keeps the issue from everybody.
-  const judged = new Set(history.filter(item => Date.parse(item.comment.updated_at) >= STRICT_FROM).map(item => item.comment))
-  const own_ = issueWaits({}, [...judged], drain.account, undefined, judged)
-  if (own_.holds?.length || own_.invalidHold) return null
-  const others = judged.size ? issueWaits(issue, replies.filter(reply => !judged.has(reply)), drain.account, undefined, notes) : waits
+  // What a claim itself waits for is judged by its own rules, and counts only for whoever has the issue, so here it's left out of what keeps
+  // the issue from everybody. A hold in it still does, wherever it stands, and so does a time in anybody else's note.
+  const strict = claims.filter(item => Date.parse(item.comment.updated_at) >= STRICT_FROM)
+  if (strict.some(({ text }) => /^ {0,3}Hold:/mu.test(text))) return null
+  const judged = new Set(strict.map(item => item.comment))
+  const others = judged.size ? issueWaits(issue, replies.filter(reply => !judged.has(reply)), drain.account, undefined, trustedIssueNotes(drain, replies)) : waits
   if (!login || issue.state !== "open" || !Array.isArray(issue.assignees) || !Array.isArray(issue.labels) ||
       issue.assignees.some(who => who?.login?.toLowerCase() !== login) ||
       issue.labels.some(label => held.test(label?.name ?? label) || /^(?:drain:\s*)?(?:paused|hold)\b/iu.test(label?.name ?? label)) ||
@@ -445,7 +446,14 @@ export async function afterWaits(peer, now, endedAt) {
   for (const { until, thing } of peer.waits ?? []) {
     const due = until + LAPSE_MS + 1
     if (due <= Math.max(now, peer.due)) continue
-    const ended = thing && await endedAt(thing)
+    let ended
+    try {
+      ended = thing && await endedAt(thing)
+    } catch (error) {
+      // What can't be read keeps the claim, and is asked for again within the hour, not on every poll.
+      if (error.looked) peer.due = Math.min(due, now + LOOK_MS)
+      throw error
+    }
     const kept = ended === undefined ? due : Math.min(due, ended + LAPSE_MS + 1)
     peer.due = Math.max(peer.due, thing && ended === undefined ? Math.min(kept, now + LOOK_MS) : kept)
   }
