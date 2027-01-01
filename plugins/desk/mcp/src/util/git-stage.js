@@ -549,7 +549,7 @@ function folderAt(root, file, entry) {
 }
 
 /** The files of `files` that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. One a sparse checkout leaves off the disk is left out. Null when Git fails. */
-function unwatched(root, files, specs, spawnGit) {
+export function unwatched(root, files, specs, spawnGit) {
   const listed = run(spawnGit, root, ["ls-files", "-v", "-z", "--", ...specs])
   if (listed.error || listed.status !== 0) return null
   const wanted = new Set(files)
@@ -559,7 +559,7 @@ function unwatched(root, files, specs, spawnGit) {
 }
 
 /** The Git blob each of `files` would be stored as, read from disk. A file Git can't read has none. Null when Git can't place `root`. */
-function diskHashes(root, files, spawnGit) {
+export function diskHashes(root, files, spawnGit) {
   const found = new Map()
   const lines = files.filter((file) => !/["\r\n]/u.test(file) && entryOnDisk(path.join(root, file))?.isFile())
   if (lines.length === 0) return found
