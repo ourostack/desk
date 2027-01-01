@@ -505,7 +505,7 @@ async function judgeIssue(issue, pulls, known) {
   // A required check has failed already, so neither that pull request nor the rest of its run is worth waiting for.
   const its = ({ ref }) => ref?.toLowerCase() === refOf(stopped).toLowerCase() || known.refs.get(ref)?.head === stopped.headRefOid
   // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
-  const said = issue.comments.nodes.findLast((comment) => issueWaits({ ...issue, body: null, comments: { nodes: [comment] } }))?.updatedAt
+  const said = issue.comments.nodes.findLast((comment) => JSON.stringify(issueWaits({ ...issue, body: null, comments: { nodes: [comment] } })) === JSON.stringify(waits))?.updatedAt
   const stoppedSince = waits.every(({ ref }) => !ref) && pulls.find((pull) => pull?.autoMergeRequest && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > Date.parse(said)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
   if (left.length > 0 && !stoppedSince && !(stopped?.requiredFailure && waits.some(its))) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }

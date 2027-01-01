@@ -557,7 +557,7 @@ test("a wait that is only a time ends when the issue's own pull request, set to 
   const checks = { 5: [red("14"), red("13")], 6: [red("14"), red("11")], 7: [{ isRequired: true, state: "FAILURE", createdAt: at("13") }], 8: [red("13")], 9: [red()], 10: [red("13")], 11: [red("13")], 12: [red("13")] }
   const issues = [
     waits(1, time), waits(2, time), waits(3, time, { label: "blocked" }), waits(4, `Waits for o/r#90 to close. ${time}`),
-    waits(5, time), waits(6, time), waits(7, time), waits(8, `Waits for o/r#90 to close. ${time}`), waits(9, time), waits(10, "Kept in the text.", { body: time }),
+    waits(5, time), waits(6, time), waits(7, time), waits(8, `Waits for o/r#90 to close. ${time}`), waits(9, time), waits(10, "Waits for o/r#90 to close", { body: time }),
     waits(11, `Waits for ${AHEAD}`), waits(12, time, { comments: [{ body: time, updatedAt: at(12) }, { body: "I'll look again by Friday", updatedAt: at(15) }] }),
     waits(13, time, { closedByPullRequestsReferences: { nodes: [56, 51].map((number) => ({ number, repository: { nameWithOwner: "o/r" } })) } }),
   ]
