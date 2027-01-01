@@ -418,3 +418,14 @@ test("join stops safely when a declared crew loses its template meanwhile", asyn
   assert.match(result.message, /template/u)
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
+
+test("join stops before copying a template that gained a sparse-hidden file on refresh", async () => {
+  const repo = await started()
+  git(repo.clone, ["sparse-checkout", "set", "--no-cone", "/*", "!/desks/_template/new.md"])
+  await pushFromElsewhere(repo, { "desks/_template/new.md": "More instructions\n" })
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /sparse-checkout disable.*new.md/u)
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), null)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
