@@ -164,14 +164,15 @@ export class Desk extends DurableObject {
 
   // Every save that waits goes in one turn: they read the repository once and are pushed together. Each is a commit of its own and gets an answer of its own.
   async #together() {
-    let all = [];
+    let all;
     try {
       await this.#ready();
       if (this.#fact("github")) await this.#room();
-      all = this.#waiting.splice(0);
+      // The look takes as long as anything here, so whoever asks during it goes along.
       if (this.#fact("github")) await this.#look();
+      all = this.#waiting.splice(0);
     } catch (error) {
-      for (const { reject } of all.length ? all : this.#waiting.splice(0)) reject(error);
+      for (const { reject } of this.#waiting.splice(0)) reject(error);
       return;
     }
     const made = [];

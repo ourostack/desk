@@ -360,6 +360,19 @@ test("a desk held whole that has lost something fails before it sends the rest",
   assert.equal(sends, 0);
 });
 
+test("fifty small saves go to GitHub in one push", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Old", [], { "x.md": "# X\n" }, null);
+  desk.push(first);
+  await desk.look();
+  for (let i = 0; i < 50; i += 1) await desk.repo.commit([{ path: `small-${i}.md`, content: `Small ${i}\n` }], "Save", { name: "Loc" });
+  let sends = 0;
+  globalThis.fetch = (url, options) => { sends += url.endsWith("/git-receive-pack"); return answer(url, options); };
+  await desk.repo.push(desk.remote, { from: first });
+  assert.equal(sends, 1);
+  assert.equal(desk.git("rev-list", "--count", "main"), "51");
+});
+
 for (const part of [true, false]) test(`someone who pulls before they push isn't said to have made what others saved, on a desk held ${part ? "in part" : "whole"}`, async (t) => {
   const desk = begin(t, part);
   const start = desk.commit("Dan", [], { "start.md": "one\n" }, null);
