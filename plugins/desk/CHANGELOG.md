@@ -1,5 +1,56 @@
 # desk plugin — changelog
 
+## 3.2.1665 — 2027-01-01
+
+**A drain no longer keeps asking after a worker who has gone.** When a `Look again by:` time passed on an issue somebody else had claimed, the wake told the drain to ask that claim's owner, even if the claim had lapsed long ago. The drain asked, heard nothing, set a new time and asked again, and its own reminder kept everybody else off the work. The wake now says that a missing answer from a worker who has stopped is the next step of the work, not a wait: start somebody on the existing pull request or saved branch in the same turn, or leave it free with a note of where to start. Live work and every other stop or wait are left alone, for the part they cover. Shared pickups, and issues held for local work only, don't change. See [issue drains](docs/issue-drains.md#review-a-wait).
+
+**An issue's run or pull request wait works on either side of `Look again by:`.** Desk can resume when its prerequisites finish early, or at the deadline if they do not. A wait in an older comment is never paired with a later comment's deadline.
+
+Desk's MCP server now vendors Ouro UI core v1.18.38 and Ouro UI v1.3.1505, moved by Ouro Current.
+
+- **A step handed to another card with `task:<track>/<slug>` no longer stops its whole card.** In `work` and `desk_ready`, only that step and the steps that depend on it wait until the other card is finished. The card's other steps, and the issues they name, can go on. `depends_on` and `blocked_by` in a card's frontmatter still make the whole card wait. See [`docs/work.md`](docs/work.md).
+
+- **[`work ready`](docs/work.md) offers an issue again when the pull request it waits for is its own and stops.** That failed when a cloud agent had made the pull request on its own branch: the issue waited until its date, even after a required check had failed. A card's step in review that names one pull request before its `Waits for` no longer has that gap either.
+
+Citing a pull request comment, discussion thread or review now leaves a step in the state you set. Desk no longer starts work on that pull request just because you cited it. Links to the pull request itself, its files or its commits still track delivery.
+
+- **`work`: on a machine without desks, an agent whose issue somebody else took over is now ended.** With `claim` and `holder` in the config, `run` asks who has the claim as soon as the machine wakes up, and otherwise every `staleSeconds`. Before, only the agent's pushes were refused, so it could go on commenting, merging and releasing. On Windows it can still act for the seconds that noticing and asking take, and elsewhere it's paused meanwhile. See [`docs/work.md`](docs/work.md).
+
+- **`work`: two agents that start at the same moment on a new machine both start.** They made the same small folder at once, and then one of them was refused.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1664 — 2027-01-01
+
+**`work` no longer opens an agent for a draft pull request whose earlier steps aren't finished.** Desk shows a step with an open pull request as `in review`, even a draft, so a card whose tests were still running got an agent that could do nothing.
+
+- **Ready work: a claim on any of your pull requests for an issue makes the issue wait, also when the issue doesn't list it, and a card whose repository is in a folder gets its next agent.** GitHub's list on an issue was read up to five pull requests, so a claim on a sixth was missed. A machine without a desk still sees only those five, because it doesn't search for pull requests. And when an agent was replaced, the next one couldn't open if the branch was in a repository in a plain folder, because Git can't leave files out of a fetch from there.
+
+**[`work`](docs/work.md) leaves a pull request with its maintainers.** In a repository where you can't merge, auto-merge can't be turned on, and `work` took that for a pull request that had stopped. It opened an agent for the card again and again, with nothing to do. Now the card waits until the pull request is merged or closed, gets a conflict, a failed check, an open review comment or a review that requests changes. A draft still gets an agent.
+
+- **[`work run`](docs/work.md) checks an issue again after claiming it.** If another machine renewed its wait, `run` gives the claim back instead of starting an agent with nothing to do. With `gh ouro-pr claim` this works without a config change. For another claim command, set `release` too.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1663 — 2027-01-01
+
+An issue drain is now told not to hold finished work for its own yes. When a released issue still had a wait, the drain's wake called it "release on hold" and said to keep the source private, whatever the wait was for. A drain read that as needing somebody's permission: it kept a green, reviewed draft waiting for hours, and told a worker not to push a reviewed fix. The wake now says "released, not on offer". It lists what makes a hold real: a named fault or risk, a check that hasn't passed, a written rule, a person's words, a named test or another agent's run, or a change that merges first. It also says to do its own review now. Reviewed work may go to its draft's branch once the issue, its comments and the pull request show nothing holding publication. Where Desk knows publication is held, the wake names those issues.
+
+`work` now treats a GitHub cloud agent's draft and the issue it was started on as one job. They used to be two: an agent sent to the issue wasn't told of the draft and could build it again, while the draft waited further back in the line. GitHub doesn't link them, so `work` reads the line `> This is for <issue links>` that such a draft quotes from its prompt. The issue waits for two hours after the draft's last push, because the cloud agent may still be at work.
+
+- **A card whose steps are all settled can wait.** Its next step is then what's left, as on a card without steps: with `Look again by: 2027-01-05T10:00Z` or `Waits for owner/repo#12 to merge` in it, `work` leaves the card until then, and `desk_ready` leaves it out until its date. An issue that next step names belongs to the card. Before, such a card was ready at once. See [`docs/work.md`](docs/work.md).
+- **`work`: an issue or pull request that was refused waits until GitHub has been read again.** With a long `githubSeconds`, one that had been closed was opened and refused several times from the old list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1662 — 2027-01-01
+
+- **`work`: a replaced agent's pushes are refused on machines without a desk too.** For an issue or pull request, `work` can ask who has its claim before every push: add `"holder": ["gh", "ouro-pr", "status", "{issue}"]` to the config on every machine that takes the same issues. A refused push says whether another worker has the work, nobody has it or it couldn't be seen, and `pushes.log` keeps that. See [`docs/work.md`](docs/work.md#when-a-replaced-agent-wakes-up).
+
+- **`work`: an agent that was replaced while its machine slept can't push any more.** Before the next agent opens, `work run` puts an empty commit on every branch the one before was pushing to, so Git refuses a push that was on its way, and it refuses every later one. This needs Git 2.54 or newer on each machine that runs `work`; with an older one it starts no agent and says so. See [`docs/work.md`](docs/work.md#when-a-replaced-agent-wakes-up).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1661 — 2027-01-01
 
 When a card somebody asked for waits for a pull request that stopped, an issue that pull request fixes now takes the card's place in `work`. Before, it kept its usual place, often behind hundreds of others.
