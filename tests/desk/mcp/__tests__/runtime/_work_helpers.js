@@ -76,6 +76,7 @@ if (query.includes("search(")) {
 } else if (query.includes("comments(last:100,before:")) {
   const data = {}
   for (const [, alias, id, cursor] of query.matchAll(/(a\\d+):node\\(id:"([^"]+)"\\).*?comments\\(last:100,before:"(\\d+)"/g)) {
+    if (world.noMore) { data[alias] = null; continue }
     const nodes = world.issues.find(issue => issue.id === id).comments.nodes
     const start = Math.max(0, Number(cursor) - 100)
     data[alias] = { comments: { nodes: nodes.slice(start, Number(cursor)), pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) } } }

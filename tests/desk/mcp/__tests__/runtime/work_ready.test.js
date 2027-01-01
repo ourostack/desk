@@ -1162,10 +1162,10 @@ test("a saved branch still counts past the comment window, and another push coun
   const { host, github } = world()
   const box = host("box", { desks: [], issues: "org:o" })
   const look = (count, oid) => {
-    const comments = ["[work](https://github.com/o/r/tree/fix(foo))", ...Array(count).fill("Still looking.")]
+    const comments = ["[work](https://github.com/o/r/tree/fix(foo(bar)))", ...Array(count).fill("Still looking.")]
     github({
       issues: [issue(id, { id: "first", comments }), issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z" })],
-      branches: { "o/r#fix(foo)": { ahead: 1, oid }, "o/r#fix(foo": { ahead: 0 } },
+      branches: { "o/r#fix(foo(bar))": { ahead: 1, oid }, "o/r#fix": { ahead: 0 } },
     })
     return lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
   }
@@ -1173,10 +1173,28 @@ test("a saved branch still counts past the comment window, and another push coun
   assert.equal(recent.ready[0].id, id)
   const before = await look(130, "a".repeat(40))
   assert.equal(before.ready[0].id, id)
-  assert.match(before.ready[0].reason, /fix\(foo\)/u)
+  assert.match(before.ready[0].reason, /fix\(foo\(bar\)\)/u)
   const after = await look(130, "b".repeat(40))
   assert.notEqual(after.prints.get(id), before.prints.get(id))
   assert.equal(after.prints.get("o/r#2"), before.prints.get("o/r#2"))
+})
+
+test("another issue's branch link or missing comments don't change this issue's progress", { skip }, async () => {
+  const id = "o/r#1"
+  const own = issue(id, { comments: ["Branch: topic/a\nBranch: topic/b"] })
+  const { host, github } = world()
+  const box = host("box", { desks: [], issues: "org:o" })
+  const look = (comments) => {
+    const newer = issue("o/r#2", { id: "second", createdAt: "2026-12-02T00:00:00Z", comments })
+    github({ issues: [own, newer], noMore: true, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { ahead: 1 } } })
+    return lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  }
+  const before = await look([])
+  const shared = await look(["Branch: topic/b"])
+  assert.equal(shared.prints.get(id), before.prints.get(id))
+  const partial = await look(Array(31).fill("Still looking."))
+  assert.match(partial.problems.join(" "), /earlier comments on o\/r#2/u)
+  assert.deepEqual(partial.ready, before.ready)
 })
 
 test("one unreadable branch reports a problem without hiding another issue's saved work", { skip }, async () => {

@@ -513,7 +513,7 @@ const waitRefs = (issue) => (issueWaits(issue) ?? []).flatMap(({ ref }) => ref ?
 const fixing = (names, refs) => [...names].map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN")
 
 /** Older comments can still link to work. Read only their text, without adding old claims or waits to the search. */
-async function linkedBranches(issues, env) {
+async function linkedBranches(issues, env, problems) {
   const linked = new Map()
   const pending = []
   const collect = (issue, { nodes, pageInfo }, first = []) => {
@@ -536,10 +536,16 @@ async function linkedBranches(issues, env) {
     const some = pending.slice(at, at + 40)
     at += some.length
     const asked = some.map(({ issue, before }, index) => `a${index}:node(id:${JSON.stringify(issue.id)}){... on Issue{comments(last:100,before:${JSON.stringify(before)}){pageInfo{hasPreviousPage startCursor} nodes{body}}}}`)
-    const { data } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env)
+    const { data } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env, { partial: true }).catch((error) => {
+      problems.push(error.message)
+      return {}
+    })
     some.forEach(({ issue, before }, index) => {
-      const page = data[`a${index}`]?.comments
-      if (!page || (page.pageInfo.hasPreviousPage && page.pageInfo.startCursor === before)) throw new Error(`GitHub didn't return earlier comments on ${refOf(issue)}`)
+      const page = data?.[`a${index}`]?.comments
+      if (!page || (page.pageInfo.hasPreviousPage && page.pageInfo.startCursor === before)) {
+        problems.push(`GitHub didn't return earlier comments on ${refOf(issue)}`)
+        return
+      }
       collect(issue, page)
     })
   }
@@ -549,7 +555,7 @@ async function linkedBranches(issues, env) {
 /** Read each linked branch once per GitHub poll. The pull search misses other authors' work and doesn't run on machines without desks. */
 async function savedBranches(issues, env, problems) {
   const saved = new Map()
-  const all = await linkedBranches(issues, env)
+  const all = await linkedBranches(issues, env, problems)
   for (let at = 0; at < all.length; at += 40) {
     const some = all.slice(at, at + 40)
     const asked = some.map(({ repo, name }, index) => {
@@ -557,7 +563,7 @@ async function savedBranches(issues, env, problems) {
       const ref = JSON.stringify(`refs/heads/${name}`)
       return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(project)}){ref(qualifiedName:${ref}){target{oid} associatedPullRequests(first:1,states:[OPEN]){totalCount}} defaultBranchRef{compare(headRef:${ref}){aheadBy}}}`
     })
-    const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env, { partial: true })
+    const { data, message, errors = data ? [] : [{ message }] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env, { partial: true })
     // A deleted branch makes compare report NOT_FOUND beside the other branches' answers.
     const failures = errors.filter(({ type }) => type !== "NOT_FOUND")
     for (const error of failures) problems.push(`GitHub couldn't compare saved branches: ${error.message}`)
@@ -572,6 +578,8 @@ async function savedBranches(issues, env, problems) {
       }
     })
   }
+  // A second issue linking the same branch mustn't change the first one's progress record.
+  for (const branches of saved.values()) branches.sort((a, b) => a.url.localeCompare(b.url))
   return saved
 }
 
@@ -789,7 +797,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
       const saved = github.saved.get(issue)
-      const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...saved ?? []])
+      const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
