@@ -76,6 +76,47 @@ test("no overlap is one line, and own branch is skipped only in this repository"
   const other = overlapFixture({ files: ["source.txt"], pages: [[fork]] })
   assert.match(overlapAdvice(other.entries, other.root, other.run)[0], /#12 changes sources/u)
   assert.deepEqual(overlapAdvice([], fixture.root, () => assert.fail("empty selection must not read GitHub")), ["Eval overlap: no selected suites overlap an open pull request."])
+  assert.deepEqual(overlapAdvice([], fixture.root), ["Eval overlap: no selected suites overlap an open pull request."])
+})
+
+test("missing checkout identity or malformed GitHub identities and paths remain unavailable", () => {
+  const fixture = overlapFixture({ files: ["source.txt"] })
+  for (const remote of [{ status: 1 }, { status: 0, stdout: "https://example.invalid/desk.git" }]) {
+    assert.match(overlapAdvice(fixture.entries, fixture.root, (command, args, opts) =>
+      command === "git" && args[0] === "remote" ? remote : fixture.run(command, args, opts))[0], /unavailable: cannot identify/u)
+  }
+  const pull = { number: 12, state: "open", head: { sha: "a".repeat(40), ref: "peer", repo: { full_name: "ourostack/desk" } } }
+  for (const invalid of [{ ...pull, number: 0 }, { ...pull, state: "closed" }, { ...pull, head: null },
+    { ...pull, head: { ...pull.head, repo: null } }]) {
+    const malformed = overlapFixture({ pages: [[invalid]] })
+    assert.match(overlapAdvice(malformed.entries, malformed.root, malformed.run)[0], /unavailable/u)
+  }
+  for (const file of [{ filename: "../outside" }, { filename: "source.txt", previous_filename: "../outside" }]) {
+    const malformed = overlapFixture({ files: [file] })
+    assert.match(overlapAdvice(malformed.entries, malformed.root, malformed.run)[0], /unavailable/u)
+  }
+  for (const pages of [[], [{}]]) {
+    const malformed = overlapFixture({ pages })
+    assert.match(overlapAdvice(malformed.entries, malformed.root, malformed.run)[0], /unavailable/u)
+  }
+})
+
+test("an SSH origin and detached HEAD still check peers without guessing an own branch", () => {
+  const fixture = overlapFixture({ files: ["source.txt"], own: true })
+  const lines = overlapAdvice(fixture.entries, fixture.root, (command, args, opts) => {
+    if (command === "git") return args[0] === "remote" ? { status: 0, stdout: "git@github.com:ourostack/desk.git\n" } : { status: 1 }
+    return fixture.run(command, args, opts)
+  })
+  assert.match(lines[0], /#12 changes sources/u)
+})
+
+test("the advisory stops reading after its total time budget without reporting no overlap", t => {
+  const fixture = overlapFixture()
+  let calls = 0
+  t.mock.method(Date, "now", () => calls++ ? 60000 : 0)
+  const lines = overlapAdvice(fixture.entries, fixture.root, fixture.run)
+  assert.match(lines[0], /unavailable: the read exceeded one minute/u)
+  assert.equal(fixture.calls.filter(([command]) => command === "gh").length, 0)
 })
 
 test("unreadable, failed, truncated and moving GitHub reads stay unavailable, not no overlap", () => {
