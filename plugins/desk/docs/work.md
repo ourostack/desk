@@ -41,9 +41,9 @@ A JSON file on each machine:
 | `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. A claim holds the issue or pull request for two hours. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. On a card, only the step that has it waits. A claim by the card's own earlier worker lets it go on. `ready` says who holds it and until when. `run` checks again before starting an agent. If the claim can't be read, that step waits. Left out: only claims your own account wrote as comments count. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
-| `agent` | The agent. `{brief}` is one argument with [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
+| `agent` | The agent. Keep `{brief}` as one argument. It tells the agent to read a private file in its working folder in full before doing anything else. The file contains [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
 | `brief` | A file with what else your agents should know. |
-| `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
+| `open` | A command that opens a terminal, with `{title}` (the `card-…` folder name) and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
 | `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. Without `takeOver`, the next agent waits until the earlier claim has lapsed. |
 | `release` | How to give back a claim when the issue no longer needs an agent. With `gh ouro-pr claim`, `run` uses `gh ouro-pr release` as the same worker automatically. For a custom claim command, give its counterpart here, with `{issue}` and `{worker}`. It must release only that worker's claim. |
 | `holder` | A command that says who has the claim on an issue or pull request, in the words of `gh ouro-pr status`. With it and `claim`, a replaced agent is stopped and its pushes are refused on a machine without desks too. |
@@ -85,6 +85,10 @@ Before starting an agent, `run` reads the published card again. For an issue it 
 Link unfinished work on the issue as `https://github.com/owner/repo/tree/branch`. An issue with saved work goes first in its group alongside work whose agent was cut off. `ready` checks the issue text and comments for branches in that repository. Only branches with commits the default branch lacks and no open pull request count. `run` checks again before telling the agent which branches to inspect.
 
 Work whose last agent got no further still goes last in its group. After two tries in a row that changed nothing the agent is told that too, so that it first finds out why.
+
+`serve` keeps the card's name and the reason for starting off the command line. In `open` and in an `agent` command with `{brief}`, `{id}` gives the `card-…` folder name too. If an agent takes only `{id}`, it gets the instruction to read the brief for a card and the usual `owner/repo#number` for an issue or pull request.
+
+The brief names the work. Each run gets its own file, readable only by your user, which goes with the [folder of finished work](#folders-of-finished-work). Keep checkouts inside that folder: `work` won't put a brief in a Git checkout. When starting `run` by hand, remember that arguments you supply, including the id and `--reason`, are visible on the command line.
 
 ## Stop everything
 

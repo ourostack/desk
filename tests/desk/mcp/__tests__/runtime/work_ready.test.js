@@ -4,7 +4,7 @@ import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
-import { card, issue, pull, redPull, world } from "./_work_helpers.js"
+import { card, issue, pull, redPull, reportBrief, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const AHEAD = "2099-01-05"
@@ -1078,7 +1078,7 @@ test("one inaccessible repository leaves other steps' claims readable, including
     shed: card("shed", { steps: [["lost", "pending", "Fix gone/private#8"], ["build", "pending", "Fix o/r#20"]] }),
     tree: card("tree", { next: "Fix o/r#21" }),
   })
-  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
   const { ready, waiting, problems } = oak.ready()
   assert.match(why(ready, "home/garden/shed"), /^step build is pending.*step lost.*couldn't be read/u)
   assert.match(problems.join(), /incomplete answer for claims on gone\/private#8/u)
@@ -1098,7 +1098,7 @@ test("a readable claim does not stand in for the status of a review GitHub omitt
 
 test("work run reads card claims again before dispatch, even without an issue search", { skip }, () => {
   const { host, publish, github, refs } = world()
-  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
   const id = "home/garden/shed"
   const build = ["build", "pending", "Fix #1"]
   publish({ shed: card("shed", { steps: [build] }) })
@@ -1227,7 +1227,7 @@ test("at the deadline the worker knows which replacement to check, whether or no
     stopped: card("stopped", { steps: [["land", "in review", `o/r#3. ${wait}`]] }),
     lost: card("lost", { next: combined("merge") }),
   })
-  const oak = host("oak", { issues: "org:o", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { issues: "org:o", agent: reportBrief })
   for (const status of ["queued", "completed"]) {
     const next = { ...run, id: 35, run_number: 9, status, conclusion: status === "queued" ? null : "failure" }
     github({ issues: [held, lost, closed], refs, runs: { 34: run }, workflows: { "/repos/o/r/actions/workflows/7/runs push main": [next, run] } })
@@ -1384,7 +1384,7 @@ test("an older issue with saved work leads its group and the worker sees only br
   const branches = { "o/r#topic/one": { ahead: 1 }, "o/r#topic/two": { ahead: 2 }, "o/r#merged": { ahead: 0 }, "o/r#in-review": { ahead: 3, open: 1 }, "other/r#topic/one": { ahead: 1 } }
   const state = { issues: [saved, newer, other, issue("o/r#4", { labels: ["priority"] })], branches, refs: { [id]: saved } }
   const { host, github } = world(state)
-  const box = host("box", { desks: [], issues: "org:o", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const box = host("box", { desks: [], issues: "org:o", agent: reportBrief })
   const options = { config: readConfig(box.config), env: box.env, memory: {}, github: notRead() }
   const first = await lookAt(options)
   assert.deepEqual(first.problems, [])
@@ -1398,7 +1398,7 @@ test("an older issue with saved work leads its group and the worker sees only br
   assert.match(reason, /Check .*topic\/one.*topic\/two.*before/u)
   assert.equal(reason.split("topic/one").length, 2)
   assert.doesNotMatch(reason, /merged|in-review|deleted/u)
-  const manual = host("manual", { desks: [], agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const manual = host("manual", { desks: [], agent: reportBrief })
   assert.match(manual.work("run", id, "--reason", "Check the draft first").stdout, /Check the draft first.*topic\/one/u)
   assert.match(manual.work("run", id).stdout, /Why you were opened:.*open issue.*topic\/one/u)
 
