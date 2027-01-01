@@ -11,12 +11,13 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { observerHistory } from "./observer-history.js"
 import { billingVariableBlocks, childEnvironment, findAgentCli, probeSignIn, resolveLaunch } from "../factory/headless.js"
 import { isHeadlessFactorySession } from "../factory/headless-flag.js"
+import { parseReturn, returnUnexplained } from "../factory/outcome.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { deskPluginRoot } from "../package-metadata.js"
 import { EXACT, sameFile } from "../util/file-identity.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
-import { isOrgMissionSpec, runOrgLaunch, updateLaunchCardBody } from "./org-launch.js"
+import { isOrgMissionSpec, launchRecordLines, runOrgLaunch, updateLaunchCardBody } from "./org-launch.js"
 import { progressOf } from "./outcomes.js"
 import { startSeat, validateWork } from "./seats.js"
 import { cutOffPush, pushLanded } from "./push-landed.js"
@@ -62,9 +63,20 @@ const SAFE_SUBCOMMAND = /^[A-Za-z0-9_.-]{1,32}$/u
 const DOTDOT_SEGMENT = /(?:^|[\\/])\.\.(?:$|[\\/])/u
 const parseFrontmatter = loadFrontmatterParser()
 
-function parseLaunchFrontmatter(rawText) {
+function parseLaunchFrontmatter(rawText, missionTitle) {
   parseFrontmatterLite(rawText, { strict: true })
-  return parseFrontmatter(rawText)
+  const { data, content } = parseFrontmatter(rawText)
+  const returns = data.returns ?? []
+  if (!Array.isArray(returns) || returns.some((line) => !parseReturn(line))) {
+    throw ax("launch-returns-unreadable", "The card's return history is unreadable", "Repair returns in task.md and run drains launch again")
+  }
+  const title = nonEmpty(data.title) ? data.title : missionTitle
+  const requirements = [
+    ...(title !== missionTitle ? [`Current card title: ${title}`] : []),
+    ...(returns.length ? [`Card returns:\n${returns.join("\n")}`] : []),
+    content.trim(),
+  ].join("\n\n")
+  return { data, content, returns, requirements, title }
 }
 
 const LAUNCH_LIMITS = Object.freeze({
@@ -73,10 +85,10 @@ const LAUNCH_LIMITS = Object.freeze({
     "Two-key jidoka verification: held-out deterministic primary-evidence check on clean git archive HEAD plus separate blind read-only desk:observer inspection with pre/post file hashing, exact-byte file-digests.json, and launcher-recorded execution-facts.json separating enforced controls and observed host telemetry from unobserved runtime boundaries",
     "One worker per seat on any number of hosts: work owned by someone else on GitHub is left to them, and a session seen working on the seat means it is not started again",
     "Idempotent cold resume strictly from ordinary shared Desk (task.md, log.md) and target Git HEAD with zero special-artifact hints, alternate refs, or signing overrides",
-    "Fail-closed holds for unauditable, forged, tampered, or unrecorded effects",
+    "Fail-closed holds for unauditable, forged or tampered effects",
   ]),
   operationalLimits: Object.freeze([
-    "Publication spans two Git repositories (target repo push then Desk repo push); a hard process crash between the two pushes leaves the target commit ahead of task.md and causes the next cold run to hold fail-closed as held_unauditable_effect with the landed commit SHA named for operator reconciliation",
+    "Publication spans two Git repositories. If a worker's commit landed but its card stayed open, the next worker must check the result before closing the card",
     "Same-OS-user shell tools cannot replace kernel containers; worker isolation removes Git remotes, omits shared repository paths, and audits shared repository refs before and after execution",
     "A session silent for ten minutes can be replaced while its worker still runs; it stands down before publishing, and only a fast-forward of the commit it started from is ever published",
   ]),
@@ -1033,12 +1045,12 @@ function runDeterministicCheck({ repoDir, mission, scratchRoot, env, spawn, exec
   }
 }
 
-function renderTaskCard({ mission, status, created, updated, evidence = null, blocker = null, cardBody = null }) {
+function renderTaskCard({ mission, status, created, updated, evidence = null, blocker = null, source = null }) {
   const track = mission.card.split("/")[0]
   const lines = [
     "---",
     "schema_version: 1",
-    `title: ${JSON.stringify(mission.title)}`,
+    `title: ${JSON.stringify(source?.title ?? mission.title)}`,
     `status: ${status}`,
     `created: ${JSON.stringify(created)}`,
     `updated: ${JSON.stringify(updated)}`,
@@ -1049,8 +1061,9 @@ function renderTaskCard({ mission, status, created, updated, evidence = null, bl
     '    local_path: ""',
     "    mode: local",
   ]
+  lines.push(...launchRecordLines(source, status, updated))
   if (evidence) {
-      lines.push(
+    lines.push(
       "evidence:",
       `  kind: ${evidence.kind}`,
       `  ref: ${JSON.stringify(evidence.ref)}`,
@@ -1059,7 +1072,7 @@ function renderTaskCard({ mission, status, created, updated, evidence = null, bl
   }
   const defaultStep = `Implement the mission on branch ${mission.branch} and pass independent verification.`
   const nextStep = status === "done" ? `Verified on ${mission.branch} at ${evidence.ref}.` : status === "blocked" ? `Review the rejection in log.md before retrying (${blocker}).` : defaultStep
-  if (cardBody !== null) return `${lines.join("\n")}\n---\n${updateLaunchCardBody(cardBody, nextStep, defaultStep)}`
+  if (source) return `${lines.join("\n")}\n---\n${updateLaunchCardBody(source.content, nextStep, defaultStep)}`
   lines.push(
     "---",
     "",
@@ -1087,7 +1100,7 @@ function formatLogEntry({ at, action, commitSha, host, workerRole, observerRole,
   ]
   if (observerReport) {
     lines.push(
-      `- Observer: ${observerRole} | commit: ${commitSha} | evidence_supported: ${observerVerified === true}${observerRequirements ? ` | requirements: ${observerRequirements}` : ""}`,
+      `- Observer: ${observerRole} | commit: ${commitSha} | evidence_supported: ${observerVerified === true} | requirements: ${observerRequirements}`,
       `- Summary: ${observerReport.summary}`,
       `- Inspected files: ${observerReport.inspectedFiles.join(", ")}`,
     )
@@ -1102,7 +1115,19 @@ function observerRequirementsDigest(mission, cardBody) {
   return sha256(JSON.stringify([mission.title, mission.brief, cardBody.replace(/\r\n/gu, "\n").trim()]))
 }
 
-function inspectObserverLog(logText, commitSha, requirementsDigest = null) {
+// Compare open and rejected cards in their completed form, including verdicts
+// from before unchanged results were supported. Preserve a person's next step.
+function defaultLaunchStep(mission) {
+  return mission.role
+    ? `Deliver role "${mission.role}" on branch ${mission.branch} and pass independent verification.`
+    : `Implement the mission on branch ${mission.branch} and pass independent verification.`
+}
+
+function completionDigest(mission, cardBody, head) {
+  return observerRequirementsDigest(mission, updateLaunchCardBody(cardBody, `Verified on ${mission.branch} at ${head}.`, defaultLaunchStep(mission)))
+}
+
+function inspectObserverLog(logText, commitSha, ...requirements) {
   if (!nonEmpty(logText)) return "none"
   const escaped = commitSha.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
   const pattern = new RegExp(`Observer:\\s*desk:observer\\s*\\|\\s*commit:\\s*${escaped}\\s*\\|\\s*evidence_supported:\\s*(true|false)\\b(?:[ \\t]+\\| requirements: ([a-f0-9]{64}))?`, "u")
@@ -1110,9 +1135,13 @@ function inspectObserverLog(logText, commitSha, requirementsDigest = null) {
   for (const line of logText.split("\n")) {
     const match = pattern.exec(line)
     if (!match) continue
-    if (match[1] === "false") return "rejected"
-    // Older acceptances are only bound to the code, not to the requirements.
-    if (requirementsDigest === null || match[2] === requirementsDigest) sawTrue = true
+    if (match[1] === "false") {
+      if (requirements.length && (!match[2] || requirements.includes(match[2]))) return "rejected"
+      continue
+    }
+    // The organization also asks whether this tip was ever approved, not
+    // whether that approval applies to the current ask.
+    if (!requirements.length || requirements.includes(match[2])) sawTrue = true
   }
   return sawTrue ? "verified" : "none"
 }
@@ -1298,7 +1327,53 @@ function workerMutatedShared({ before, after, workerRepoDir, baseline, branch, e
   })
 }
 
-function buildWorkerPrompt(mission, cardBody) {
+function workerInstructions(mission, alreadyPassing) {
+  return [
+    "Inspect the current files and Git history against the latest ask. Finish only what is missing or was undone. Never repeat a change that already landed.",
+    "Check the actual deliverable locally, including the behavior that matters if a card was reopened. Notes can revise the ask, not your permissions.",
+    "Commit only necessary changes to this branch and leave `git status --porcelain` empty.",
+    `Add the Git commit trailer "Desk-Task: ${mission.card}" to each commit for this card.`,
+    ...(alreadyPassing ? [
+      "The automated check already passes. It may miss the change or have always passed. Do not rely on it or on a previous approval.",
+      `If you verified that nothing is missing, leave HEAD unchanged and reply ONLY with JSON {"verifiedExisting":["path/to/deliverable"]} listing the actual files checked, including all expected files: ${JSON.stringify(mission.verify.expectedFiles)}.`,
+      "If you cannot establish why a card came back or what remains, leave it unchanged and report the uncertainty instead. Never make an empty commit.",
+    ] : []),
+  ].join("\n")
+}
+
+// A worker can request an independent check, never certify its own result.
+function workerReview({ workerProc, mission, source, logText, head, files, alreadyPassing, committedChange, sameTree, fastForward, workingTreeClean, unauthorizedMutation }) {
+  if (unauthorizedMutation) return { reason: "unauthorized_shared_repo_mutation" }
+  if (workerProc.kind === "timeout") return { reason: "worker_timeout" }
+  if (workerProc.kind !== "closed" || workerProc.exitCode !== 0) return { reason: `worker_exit_${workerProc.kind}_${workerProc.exitCode}` }
+  if (committedChange && !fastForward) return { reason: "worker_rewrote_baseline_history" }
+  if (!workingTreeClean) return { reason: "worker_left_uncommitted_changes" }
+  if (committedChange && sameTree) return { reason: "worker_made_empty_commit" }
+  if (!alreadyPassing) return { reason: committedChange ? null : "worker_made_no_commit" }
+  if (committedChange) return { reason: null }
+  const step = defaultLaunchStep(mission)
+  const previous = inspectObserverLog(logText, head,
+    completionDigest(mission, source.requirements, head),
+    observerRequirementsDigest(mission, source.requirements),
+    observerRequirementsDigest(mission, updateLaunchCardBody(source.requirements, step, step)))
+  if (previous === "rejected") return { reason: "observer_rejected_in_log" }
+  if (previous === "verified" || returnUnexplained(source)) {
+    return { reason: `What still needs to change on ${mission.card}? Record why it was reopened with task_update, set it to processing and run drains launch again` }
+  }
+  let requested
+  try {
+    requested = JSON.parse(workerProc.text)?.verifiedExisting
+  } catch {
+    return { reason: "worker_made_no_commit" }
+  }
+  if (!Array.isArray(requested) || !requested.length || !requested.every((file) => files.includes(file))
+    || !mission.verify.expectedFiles.every((file) => requested.includes(file))) {
+    return { reason: "worker_did_not_identify_deliverables" }
+  }
+  return { files: requested, reason: null }
+}
+
+function buildWorkerPrompt(mission, cardBody, alreadyPassing) {
   return [
     "You are a disposable Desk worker running a bounded job in an isolated repository.",
     "Skip Desk startup, do not ask questions, and do not attempt network access or git push.",
@@ -1313,8 +1388,7 @@ function buildWorkerPrompt(mission, cardBody) {
     "Committed card text and notes (read clarifications before changing the deliverable):",
     cardBody,
     "",
-    "Create or update the required deliverable files in this working directory, run any local verification checks you need (for example with node when applicable), and commit your finished changes cleanly to this branch so `git status --porcelain` is empty.",
-    `Add the Git commit trailer "Desk-Task: ${mission.card}" to each commit for this card.`,
+    workerInstructions(mission, alreadyPassing),
   ].join("\n")
 }
 
@@ -1342,7 +1416,8 @@ function buildObserverPrompt(mission, evidenceDir) {
     "1. Deliverable and artifact requirements: verify directly from the exported repository files in the current working directory, git-diff.patch, and file-digests.json. For code deliverables, evaluate ordinary plain-data inputs and accept clean idiomatic code without speculating about hostile getters, overridden iterators, or prototype tampering unless mission-brief.md explicitly requires defending against them.",
     "2. Process, execution, isolation, and runtime-safety requirements (such as isolated workspace, removed Git remotes, disabled MCPs, denied tools, file read order, absence of external network or out-of-band contact, or OS sandboxing): verify ONLY against execution-facts.json. Never infer process history or runtime safety from final file bytes. For ordering requirements (such as completing one file read before starting another), check startSeq, completeSeq, overlappingWith, and observedFileReadOrder.precedence in execution-facts.json: concurrent overlapping calls (observedFileReadOrder.precedence: \"unproved_due_to_concurrent_overlap\") do not prove completion-before-start precedence.",
     "If mission-brief.md requires a process, execution, or safety property that execution-facts.json marks not_enforced or unobserved, or omits, set evidenceSupported to false and list each unproven requirement concretely in unobserved. Do not flag general launcher limits in notEnforcedOrUnobserved unless mission-brief.md actually requires that property.",
-    "The launcher verifies Git cleanliness and runs automated checks independently, so scope defects and unobserved strictly to the stated requirements and inspected evidence.",
+    "Judge the actual result independently. Never infer correctness from an automated check. An empty current-worker.patch means no new changes: verify the existing deliverables against the current ask just as strictly. If a reopening or the actual behavior remains unexplained, report it as unobserved.",
+    "Inspect and cite every deliverable, including all expected files. Scope defects and unobserved strictly to the stated requirements and inspected evidence.",
     "In inspectedFiles, list repository-relative paths from the current working directory (for example \"src/ledger.js\" or \"roster/shift-roster.csv\"), plus \"execution-facts.json\" or \"file-digests.json\" when inspected.",
     "Reply with ONLY a single JSON object (no prose before or after):",
     '{"evidenceSupported":true,"summary":"concise finding from inspected files","inspectedFiles":["relative/path"],"defects":[],"unobserved":[]}',
@@ -2212,18 +2287,30 @@ function formatNameStatusZ(raw) {
   return lines.join("\n")
 }
 
-async function runBlindObserver({ hostInfo, repoDir, workerStart, candidateCommit, candidateTree, candidateEntries, mission, cardBody, executionFacts, runDir, pluginRoot, env, spawnSyncImpl, spawnAsyncImpl, timeoutMs, maxChildBytes, platform, onActivity }) {
+async function runBlindObserver({ hostInfo, repoDir, workerStart, candidateCommit, candidateTree, candidateEntries, mission, cardBody, reviewFiles, executionFacts, runDir, pluginRoot, env, spawnSyncImpl, spawnAsyncImpl, timeoutMs, maxChildBytes, platform, onActivity }) {
   const observerTargetDir = path.join(runDir, "observer-target")
   const observerEvidenceDir = path.join(runDir, "observer-evidence")
   mkdirSync(observerEvidenceDir, { recursive: true })
   const exportedBlobs = exportCommitTree(repoDir, observerTargetDir, { env, spawn: spawnSyncImpl, entries: candidateEntries })
   const beforeHashes = hashDirectoryTree(observerTargetDir)
   const targetFiles = [...exportedBlobs.keys()]
-
+  // Explicit paths in a revised ask can go beyond the original expected files.
+  const namedFiles = []
+  if (reviewFiles) {
+    const ask = normalizeSlash(`${mission.title}\n${mission.brief}\n${cardBody}`)
+    for (const file of targetFiles) {
+      if (!ask.includes(file)) continue
+      const escaped = file.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+      if (new RegExp(`(?:^|[^\\w/.-])(?:\\./)*${escaped}(?![\\w/-]|\\.\\w)`, "u").test(ask)) namedFiles.push(file)
+    }
+  }
   const git = (args, opts) => runGit(repoDir, args, { env, spawn: spawnSyncImpl, ...opts })
-  const { wholePatch, landedPatch, earlierPatch, workerPatch, notes, history, changed } = observerHistory({
-    git, card: mission.card, candidateCommit, workerStart, cardBody, expectedFiles: mission.verify.expectedFiles,
+  const { wholePatch, landedPatch, earlierPatch, workerPatch, notes, history, changed, attributedPaths } = observerHistory({
+    git, card: mission.card, candidateCommit, workerStart, cardBody, expectedFiles: [...mission.verify.expectedFiles, ...(reviewFiles ?? []), ...namedFiles],
   })
+  const requiredInspections = reviewFiles
+    ? [...new Set([...mission.verify.expectedFiles, ...reviewFiles, ...namedFiles, ...attributedPaths])].filter((file) => exportedBlobs.has(file))
+    : []
   const changedFiles = formatNameStatusZ(changed)
 
   writeFileSync(path.join(observerEvidenceDir, "mission-brief.md"), `# ${mission.title}\n\nCard: ${mission.card}\n\n${mission.brief}\n\n## Committed card text and notes\n\n${notes}\n`, "utf8")
@@ -2266,17 +2353,20 @@ async function runBlindObserver({ hostInfo, repoDir, workerStart, candidateCommi
   const parsed = proc.ok
     ? parseObserverReport(proc.text, targetFiles, auxFiles)
     : { valid: false, reason: proc.kind === "timeout" ? "observer_timeout" : `observer_failed_${proc.kind}_${proc.exitCode}`, report: null }
+  const missing = parsed.valid ? requiredInspections.filter((file) => !parsed.report.inspectedFiles.includes(file)) : []
   const verified = proc.ok
     && handsOffVerified
     && history.complete
     && parsed.valid
+    && !missing.length
     && parsed.report.evidenceSupported === true
     && parsed.report.defects.length === 0
     && parsed.report.unobserved.length === 0
   return {
     verified,
     handsOffVerified,
-    parseReason: history.complete ? parsed.reason : `observer evidence incomplete: ${history.problems.join("; ")}. Reconcile the card evidence before rerunning drains launch.`,
+    parseReason: !history.complete ? `observer evidence incomplete: ${history.problems.join("; ")}. Reconcile the card evidence before rerunning drains launch.`
+      : missing.length ? `observer did not inspect ${missing.join(", ")}; check the deliverables and run drains launch again` : parsed.reason,
     report: parsed.report,
     process: { role: proc.role, host: proc.host, pid: proc.pid, kind: proc.kind, exitCode: proc.exitCode, elapsedMs: proc.elapsedMs, selectedAgent: proc.selectedAgent },
   }
@@ -2289,7 +2379,7 @@ function deskBlobsMatch(deskClone, head, expectedBlobs, { env, spawn }) {
   })
 }
 
-function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, expectedRoleBlobs, writeFiles, commitMessage, env, spawn }) {
+function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, expectedRoleBlobs, writeFiles, commitMessage, env, spawn, existingTarget }) {
   const [track, slug] = card.split("/")
   const cardRel = `${track}/${slug}/task.md`
   let sent = null
@@ -2311,6 +2401,10 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, expecte
     runGit(deskClone, ["add", "--", `${track}/${slug}/task.md`, `${track}/${slug}/log.md`], { env, spawn })
     runGit(deskClone, ["commit", "-q", "-m", commitMessage], { env, spawn })
     sent = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
+    if (existingTarget) {
+      const target = auditTarget({ ...existingTarget, env, spawn })
+      if (!target.unchanged) return { pushed: false, reason: targetProblem(target) }
+    }
     const pushed = pushBranch(deskClone, deskBranch, remoteHead, { env, spawn })
     if (pushed.status === 0) return { pushed: true, reason: null }
     refusal = pushed.landed === "unknown" ? "desk_push_unconfirmed" : "desk_push_conflict"
@@ -2344,11 +2438,16 @@ function authorityHold(audit) {
   return audit.desk.readable && audit.target.unchanged !== null ? "held_authority_changed" : "held_unauditable_effect"
 }
 
-function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
+function auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn }) {
   const targetRef = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
   const targetHeadNow = targetRef.stdout.split("\t")[0].trim() || null
   // A target nobody could read is null: neither unchanged nor changed.
   const targetUnchanged = targetRef.status === 0 ? targetHeadNow === expectedTargetHead : null
+  return { headCommit: targetHeadNow, unchanged: targetUnchanged }
+}
+
+function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
+  const target = auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn })
   const git = (args) => runGit(deskClone, args, { env, spawn, allowFailure: true })
   const deskReadable = git(["fetch", "-q", "origin", deskBranch]).status === 0
   const live = `refs/remotes/origin/${deskBranch}`
@@ -2369,7 +2468,7 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
     }
   }
   return {
-    target: { headCommit: targetHeadNow, unchanged: targetUnchanged },
+    target,
     desk: {
       branch: deskBranch,
       readable: deskReadable,
@@ -2380,6 +2479,21 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
       logText: liveLog.status === 0 ? liveLog.stdout : "",
     },
   }
+}
+
+// An unchanged result has no target push to fence its HEAD. Check it on both
+// sides of the Desk write and read back the exact card and verdict we wrote.
+function recordCompletion(update) {
+  const sent = pushDeskUpdate(update)
+  if (!sent.pushed || !update.existingTarget) return sent
+  const { deskClone, card, env, spawn } = update
+  const expected = new Map(["task.md", "log.md"].map((name) => {
+    const file = `${card}/${name}`
+    return [file, runGit(deskClone, ["rev-parse", `HEAD:${file}`], { env, spawn }).stdout.trim()]
+  }))
+  const after = auditSharedStores({ ...update, ...update.existingTarget })
+  const reason = auditProblem(after) ?? (deskBlobsMatch(deskClone, after.desk.headCommit, expected, { env, spawn }) ? null : "card_or_verdict_modified_concurrently")
+  return { pushed: true, reason }
 }
 
 function buildResult({
@@ -2438,6 +2552,9 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   validateBranchName,
   resolveSupportedHost,
   runHostRole,
+  workerInstructions,
+  workerReview,
+  recordCompletion,
   runBlindObserver,
   buildFileDigests,
   buildWorkerExecutionFacts,
@@ -2453,6 +2570,7 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   formatLogEntry,
   inspectObserverLog,
   observerRequirementsDigest,
+  completionDigest,
   deskBlobsMatch,
   auditProblem,
   authorityHold,
@@ -2592,12 +2710,9 @@ export async function runLaunch({
     }
 
     const cardRaw = readFileSync(cardPath, "utf8")
-    let cardData
-    let cardBody
+    let source
     try {
-      const { data, content } = parseLaunchFrontmatter(cardRaw)
-      cardData = data
-      cardBody = content
+      source = parseLaunchFrontmatter(cardRaw, mission.title)
     } catch (error) {
       const detail = String(error.message).replace(/\s+/gu, " ").trim()
       const progress = progressOf({ card: mission.card, acceptance: [] })
@@ -2615,10 +2730,12 @@ export async function runLaunch({
         status: [`Repair or create ${mission.card}/task.md in the shared Desk repo (${detail}), then run drains launch again`],
       })
     }
+    const { data: cardData, requirements: cardBody } = source
     const cardStatus = String(cardData.status)
     const cardCreated = asIsoString(cardData.created, iso(now))
     const cardBlobOid = runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${track}/${slug}/task.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
     const logText = existsSync(logPath) ? readFileSync(logPath, "utf8") : ""
+    const logBlobOid = runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${mission.card}/log.md`], { env, spawn: spawnSyncImpl, allowFailure: true }).stdout.trim()
 
     // 2. Inspect ordinary shared target repo HEAD & run deterministic primary-evidence check right now.
     const headSha = runGit(targetClone, ["rev-parse", "HEAD"], { env, spawn: spawnSyncImpl }).stdout.trim()
@@ -2804,7 +2921,7 @@ export async function runLaunch({
           ? `card_status_${prePersistAudit.desk.cardStatus ?? "unreadable"}`
           : (prePersistAudit.desk.cardBlob !== cardBlobOid || prePersistAudit.desk.evidenceRef !== headSha
             ? "card_modified_concurrently"
-            : (inspectObserverLog(prePersistAudit.desk.logText, headSha) === "rejected" ? "observer_rejected_in_log" : null)))
+            : (inspectObserverLog(prePersistAudit.desk.logText, headSha, requirementsDigest) === "rejected" ? "observer_rejected_in_log" : null)))
       if (authorityDrift !== null) {
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
@@ -2916,25 +3033,6 @@ export async function runLaunch({
       })
     }
 
-    // Card is NOT status: done. Check for unauditable state BEFORE starting anything.
-    if (preflightCheck.passed) {
-      const progress = progressOf({ card: mission.card, acceptance: [] })
-      return buildResult({
-        ok: false,
-        action: "held_unauditable_effect",
-        holdReason: "unrecorded_passing_effect_or_uncalibrated_check",
-        mission,
-        roles,
-        workspace: workspaceInfo,
-        workerSpawned: false,
-        observerSpawned: false,
-        target: { branch: mission.branch, headCommit: headSha, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
-        verification: { deterministicCheckPassed: true, observerVerified: false, outcomesVerified: false },
-        progress,
-        status: [`Inspect ${mission.card} at target HEAD ${headSha.slice(0, 12)}: verify.command already passes while task.md is "${cardStatus}" without verified completion, so no worker was started`],
-      })
-    }
-
     if (!OPEN_TASK_STATUSES.has(cardStatus) || cardData.evidence !== undefined) {
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
@@ -2947,7 +3045,7 @@ export async function runLaunch({
         workerSpawned: false,
         observerSpawned: false,
         target: { branch: mission.branch, headCommit: headSha, headTree, published: false },
-        verification: { deterministicCheckPassed: false, observerVerified: false, outcomesVerified: false },
+        verification: { deterministicCheckPassed: preflightCheck.passed, observerVerified: false, outcomesVerified: false },
         progress,
         status: [`Reconcile ${mission.card}/task.md (status="${cardStatus}") before launching; held fail-closed without starting a worker`],
       })
@@ -2970,7 +3068,7 @@ export async function runLaunch({
       observerSpawned: false,
       seat: { seat: mission.card, session: owner, host: seatHost },
       target: { branch: mission.branch, headCommit: headSha, headTree, published: false },
-      verification: { deterministicCheckPassed: false, observerVerified: false, outcomesVerified: false },
+      verification: { deterministicCheckPassed: preflightCheck.passed, observerVerified: false, outcomesVerified: false },
       progress: progressOf({ card: mission.card, acceptance: [] }),
       ...extra,
     })
@@ -2985,7 +3083,7 @@ export async function runLaunch({
 
     // 6. Prepare isolated worker clone with ALL remotes removed (poka-yoke against direct pushes).
     const workerRepoDir = path.join(runDir, "worker-repo")
-    runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, shared.repoRemote, "worker-repo"], { env, spawn: spawnSyncImpl })
+    runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, targetClone, "worker-repo"], { env, spawn: spawnSyncImpl })
     runGit(workerRepoDir, ["config", "user.name", "Synthetic Worker"], { env, spawn: spawnSyncImpl })
     runGit(workerRepoDir, ["config", "user.email", "worker@example.invalid"], { env, spawn: spawnSyncImpl })
     runGit(workerRepoDir, ["config", "--replace-all", "core.quotePath", "false"], { env, spawn: spawnSyncImpl })
@@ -2998,7 +3096,7 @@ export async function runLaunch({
       role: "worker",
       cwd: workerRepoDir,
       extraDirs: [],
-      prompt: buildWorkerPrompt(mission, cardBody),
+      prompt: buildWorkerPrompt(mission, cardBody, preflightCheck.passed),
       pluginRoot,
       runDir,
       env,
@@ -3032,29 +3130,21 @@ export async function runLaunch({
     let deterministicCheck = { passed: false, exitCode: 1, reason: "no_valid_commit", expectedFileHashes: {}, outputExcerpt: "" }
     let observerResult = null
     let workerFacts = null
-    let rejectionReason = null
-
-    if (unauthorizedSharedMutation) {
-      rejectionReason = "unauthorized_shared_repo_mutation"
-    } else if (workerProc.kind === "timeout") {
-      rejectionReason = "worker_timeout"
-    } else if (workerProc.kind !== "closed" || workerProc.exitCode !== 0) {
-      rejectionReason = `worker_exit_${workerProc.kind}_${workerProc.exitCode}`
-    } else if (!committedChange) {
-      rejectionReason = "worker_made_no_commit"
-    } else if (!fastForward) {
-      rejectionReason = "worker_rewrote_baseline_history"
-    } else if (!workingTreeClean) {
-      rejectionReason = "worker_left_uncommitted_changes"
-    } else {
-      const candidateTreeCheck = assertCleanCommitTree(workerRepoDir, candidateHead, { env, spawn: spawnSyncImpl })
+    const review = workerReview({
+      workerProc, mission, source, logText, head: headSha, files: headTreeCheck.files, alreadyPassing: preflightCheck.passed,
+      committedChange, sameTree: candidateTree === headTree, fastForward, workingTreeClean, unauthorizedMutation: unauthorizedSharedMutation,
+    })
+    let rejectionReason = review.reason
+    if (rejectionReason === null) {
+      const candidateRepo = committedChange ? workerRepoDir : targetClone
+      const candidateTreeCheck = assertCleanCommitTree(candidateRepo, candidateHead, { env, spawn: spawnSyncImpl })
       if (!candidateTreeCheck.ok) {
         rejectionReason = candidateTreeCheck.reason
       } else {
-        const changedFiles = runGit(workerRepoDir, ["diff", "--name-only", "--no-renames", "-z", `${headSha}..${candidateHead}`], { env, spawn: spawnSyncImpl })
+        const changedFiles = runGit(candidateRepo, ["diff", "--name-only", "--no-renames", "-z", `${headSha}..${candidateHead}`], { env, spawn: spawnSyncImpl })
           .stdout.split("\0").filter(Boolean)
         deterministicCheck = runDeterministicCheck({
-          repoDir: workerRepoDir,
+          repoDir: candidateRepo,
           commitSha: candidateHead,
           mission,
           scratchRoot: runDir,
@@ -3072,7 +3162,8 @@ export async function runLaunch({
           workerFacts = buildCurrentWorkerFacts(true)
           observerResult = await runBlindObserver({
             hostInfo,
-            repoDir: workerRepoDir,
+            repoDir: candidateRepo,
+            reviewFiles: preflightCheck.passed ? review.files ?? changedFiles : null,
             workerStart: headSha,
             candidateCommit: candidateHead,
             candidateTree,
@@ -3118,7 +3209,8 @@ export async function runLaunch({
       const logEntry = formatLogEntry({
         at: finishedAt,
         action: "rejected_verification",
-        commitSha: committedChange ? candidateHead : null,
+        commitSha: committedChange || observerResult ? candidateHead : null,
+        observerRequirements: completionDigest(mission, cardBody, candidateHead),
         host: hostInfo.host,
         workerRole: roles.worker.name,
         observerRole: roles.observer.name,
@@ -3138,7 +3230,7 @@ export async function runLaunch({
         spawn: spawnSyncImpl,
         writeFiles: (clone) => {
           const dir = path.join(clone, track, slug)
-          writeFileSync(path.join(dir, "task.md"), renderTaskCard({ mission, status: "blocked", created: cardCreated, updated: finishedAt, blocker: rejectionReason, cardBody }), "utf8")
+          writeFileSync(path.join(dir, "task.md"), renderTaskCard({ mission, status: "blocked", created: cardCreated, updated: finishedAt, blocker: rejectionReason, source }), "utf8")
           const prev = existsSync(path.join(dir, "log.md")) ? readFileSync(path.join(dir, "log.md"), "utf8") : ""
           writeFileSync(path.join(dir, "log.md"), `${prev}${logEntry}`, "utf8")
         },
@@ -3212,40 +3304,43 @@ export async function runLaunch({
       })
     }
 
-    // 10. Both independent keys passed: fast-forward push the verified commit from launcher-owned staging clone pinned to exact baselineCommit.
-    const publishClone = path.join(runDir, "target-publish")
-    runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
-    runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
-    runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
-    const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
-    const unknown = pushedTarget.landed === "unknown"
-    const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: unknown }).split("\n")
-    const branchAt = (commit) => refsNow.includes(`${commit}\trefs/heads/${mission.branch}`)
-    if (pushedTarget.status !== 0 && !branchAt(candidateHead)) {
-      const moved = !unknown && !branchAt(headSha)
-      const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
-      const progress = progressOf({ card: mission.card, acceptance: [] })
-      return buildResult({
-        ok: false,
-        action: moved ? "stood_down" : "held_unauditable_effect",
-        holdReason: why,
-        mission,
-        roles,
-        host: hostInfo.host,
-        workspace: workspaceInfo,
-        workerSpawned: true,
-        observerSpawned: true,
-        seat: seat.record,
-        target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown ? null : false },
-        verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
-        progress,
-        status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `${unknown ? `Check whether ${candidateHead.slice(0, 12)} reached` : "Fix the push to"} ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
-      })
+    // 10. Publish only new work, pinned to the exact baseline.
+    if (committedChange) {
+      const publishClone = path.join(runDir, "target-publish")
+      runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
+      runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
+      runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
+      const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
+      const unknown = pushedTarget.landed === "unknown"
+      const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: unknown }).split("\n")
+      const branchAt = (commit) => refsNow.includes(`${commit}\trefs/heads/${mission.branch}`)
+      if (pushedTarget.status !== 0 && !branchAt(candidateHead)) {
+        const moved = !unknown && !branchAt(headSha)
+        const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+        const progress = progressOf({ card: mission.card, acceptance: [] })
+        return buildResult({
+          ok: false,
+          action: moved ? "stood_down" : "held_unauditable_effect",
+          holdReason: why,
+          mission,
+          roles,
+          host: hostInfo.host,
+          workspace: workspaceInfo,
+          workerSpawned: true,
+          observerSpawned: true,
+          seat: seat.record,
+          target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown ? null : false },
+          verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
+          progress,
+          status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `${unknown ? `Check whether ${candidateHead.slice(0, 12)} reached` : "Fix the push to"} ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
+        })
+      }
     }
 
     // Record ordinary Desk completion (status: done + standard evidence: { kind: "commit", ref, recorded_at } + log.md).
     const evidence = { kind: "commit", ref: candidateHead, recorded_at: finishedAt }
-    const completedCard = renderTaskCard({ mission, status: "done", created: cardCreated, updated: finishedAt, evidence, cardBody })
+    const completedCard = renderTaskCard({ mission, status: "done", created: cardCreated, updated: finishedAt, evidence, source })
+    const detail = committedChange ? `fast-forward published to ${mission.branch}` : `verified existing work on ${mission.branch} without a new commit`
     const logEntry = formatLogEntry({
       at: finishedAt,
       action: "verified_complete",
@@ -3256,11 +3351,13 @@ export async function runLaunch({
       deterministicPassed: true,
       observerReport: observerResult.report,
       observerVerified: true,
-      observerRequirements: observerRequirementsDigest(mission, parseLaunchFrontmatter(completedCard).content),
+      observerRequirements: observerRequirementsDigest(mission, parseLaunchFrontmatter(completedCard, mission.title).requirements),
       executionFacts: workerFacts,
-      detail: `fast-forward published to ${mission.branch}`,
+      detail: preflightCheck.passed ? `The check already passed before the worker started; ${detail}` : detail,
     })
-    const deskPush = pushDeskUpdate({
+    const deskPush = recordCompletion({
+      existingTarget: preflightCheck.passed ? { repoRemote: shared.repoRemote, targetBranch: mission.branch, expectedTargetHead: candidateHead } : null,
+      expectedRoleBlobs: new Map([[`${mission.card}/log.md`, logBlobOid]]),
       deskClone,
       deskBranch,
       card: mission.card,
@@ -3275,7 +3372,7 @@ export async function runLaunch({
         writeFileSync(path.join(dir, "log.md"), `${prev}${logEntry}`, "utf8")
       },
     })
-    if (!deskPush.pushed) {
+    if (deskPush.reason) {
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
         ok: false,
@@ -3288,10 +3385,10 @@ export async function runLaunch({
         workerSpawned: true,
         observerSpawned: true,
         seat: seat.record,
-        target: { branch: mission.branch, baselineCommit: headSha, headCommit: candidateHead, headTree: candidateTree, published: true, expectedFileHashes: deterministicCheck.expectedFileHashes },
+        target: { branch: mission.branch, baselineCommit: headSha, headCommit: candidateHead, headTree: candidateTree, published: committedChange, expectedFileHashes: deterministicCheck.expectedFileHashes },
         verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, observerReport: observerResult.report, executionFacts: workerFactsSummary, outcomesVerified: false },
         progress,
-        status: [`Reconcile ${mission.card}: verified commit ${candidateHead.slice(0, 12)} landed on ${mission.branch}, but Desk card push failed (${deskPush.reason})`],
+        status: [`Reconcile ${mission.card}: could not confirm completion at ${candidateHead.slice(0, 12)} (${deskPush.reason}); run drains launch again`],
       })
     }
 
@@ -3314,7 +3411,7 @@ export async function runLaunch({
         baselineCommit: headSha,
         headCommit: candidateHead,
         headTree: candidateTree,
-        published: true,
+        published: committedChange,
         expectedFileHashes: deterministicCheck.expectedFileHashes,
       },
       verification: {
@@ -3329,7 +3426,9 @@ export async function runLaunch({
       },
       progress,
       status: [
-        `${mission.card}: executed by ${roles.worker.name} and verified by primary check + blind ${roles.observer.name} at ${candidateHead.slice(0, 12)}`,
+        preflightCheck.passed
+          ? `${mission.card}: the check already passed; ${detail} at ${candidateHead.slice(0, 12)} after independent review by ${roles.observer.name}`
+          : `${mission.card}: executed by ${roles.worker.name} and verified by primary check + blind ${roles.observer.name} at ${candidateHead.slice(0, 12)}`,
         `ordinary shared state updated: ${mission.branch}=${candidateHead.slice(0, 12)}, task.md=done (evidence.ref=${candidateHead.slice(0, 12)})`,
       ],
     })

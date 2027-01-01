@@ -13,7 +13,7 @@
 // is never treated as a string, exactly as under gray-matter), integers are
 // numbers, `true`/`false`/`null`/`~` are what YAML says they are, and a `|`
 // or `>` block scalar is read as YAML folds or keeps it. `operating_files`
-// also reads scalar lists. Other nested values are not parsed; `matter`
+// and `returns` also read scalar lists. Other nested values are not parsed; `matter`
 // keeps the raw frontmatter text, which is where the
 // checks look for pull request URLs.
 //
@@ -321,7 +321,7 @@ function parseMapping(matterLines, startIndent, strict) {
     } else if (value.startsWith("[") || value.startsWith("{")) {
       let depth = flowDepth(value)
       let collection = value
-      while (depth > 0 && index + 1 < matterLines.length && (matterLines[index + 1].trim() === "" || leadingIndent(matterLines[index + 1]) > startIndent)) {
+      while (depth > 0 && index + 1 < matterLines.length && (matterLines[index + 1].trim() === "" || leadingIndent(matterLines[index + 1]) > startIndent || /^\s*\]/u.test(matterLines[index + 1]))) {
         index += 1
         depth = flowDepth(matterLines[index], depth)
         collection += `\n${matterLines[index]}`
@@ -331,7 +331,8 @@ function parseMapping(matterLines, startIndent, strict) {
         data[key] = operatingFlowList(collection)
       } else {
         if (!flowClosedCleanly(collection)) throw malformed("trailing text after flow collection")
-        data[key] = value.startsWith("{") ? parseFlowMapping(collection) : parseFlowSequence(collection)
+        data[key] = value.startsWith("{") ? parseFlowMapping(collection)
+          : parseFlowSequence(key === "returns" ? withoutFlowComments(collection).replace(/[ \t]*\n\s*/gu, " ") : collection)
       }
     } else if (value === "" || value.startsWith("#")) {
       const body = []
@@ -343,6 +344,18 @@ function parseMapping(matterLines, startIndent, strict) {
       const hasSameIndentSequence = rows.some((l) => leadingIndent(l) === childIndent && /^[ \t]*-(?:[ \t]|$)/u.test(l))
       if (rows.length > 0 && INDENTED_KEY_RE.test(rows[0]) && (strict || !hasSameIndentSequence)) {
         data[key] = parseMapping(body, childIndent, strict)
+      } else if (hasSameIndentSequence && (key === "returns" || key === "existing_files")) {
+        // Desk's YAML writer folds long returns (notably human refusals).
+        validateStrictSequence(body, childIndent)
+        const items = []
+        for (let i = 0; i < rows.length; i++) {
+          const value = rows[i].trim().slice(1).trim()
+          const block = BLOCK_SCALAR_RE.exec(value)
+          const continuation = []
+          while (i + 1 < rows.length && leadingIndent(rows[i + 1]) > childIndent) continuation.push(rows[++i])
+          items.push(block ? blockScalar(block[1], block[2], continuation) : scalar([value, ...continuation.map((line) => line.trim())].join(" ")))
+        }
+        data[key] = items
       } else if (strict && rows.length > 0) {
         validateStrictSequence(body, childIndent)
         data[key] = null

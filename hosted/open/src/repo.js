@@ -5,6 +5,7 @@ import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
 import { EACH, objectsIn, sha1, TOO_MUCH } from "./pack.js";
+import { MIN_LOOSE, sharedTrees } from "./trees.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
@@ -106,7 +107,8 @@ function treeOf(entries) {
 /** `away` gives where the rest is of a repository held in part, or null. With `folders` a whole desk can also ask for a lost folder. */
 export function openRepo(storage, away = async () => null) {
   const { sql } = storage;
-  const files = sqlFiles(storage);
+  const trees = sharedTrees(sql);
+  const files = sqlFiles(storage, trees.loose);
   // What the last download brought, by path, and how much more fits.
   const fresh = new Map();
   let room = KEPT;
@@ -114,6 +116,13 @@ export function openRepo(storage, away = async () => null) {
   // to the checked tip preserves its ancestry; taking another history does not.
   let checked;
   const at = { fs: { ...files, promises: { ...files.promises, readFile: async (path, options) => fresh.get(path) ?? files.promises.readFile(path, options) } }, gitdir };
+  // Keep the pieces and the listing in one transaction, including on a Git retry.
+  const share = (path, split, loose) => storage.transactionSync(() => {
+    const ids = split();
+    if (ids || loose) files.put(path, ids ?? loose);
+    return Boolean(ids);
+  });
+  const treeFs = { promises: { ...at.fs.promises, async writeFile(path, data) { share(path, () => trees.compact(path, data), data); } } };
   // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
   // What a download that was stopped left behind, before 2026-12-26.
@@ -125,10 +134,11 @@ export function openRepo(storage, away = async () => null) {
   // stream for each object made a save yield between each of its writes.
   const write = (type, object) => {
     const oid = sha1(`${type} ${object.byteLength}\0`, object);
-    return git.writeObject({ ...at, type, oid, format: "deflated", object: loose(type, object) });
+    return git.writeObject({ ...at, fs: type === "tree" ? treeFs : at.fs, type, oid, format: "deflated", object: loose(type, object) });
   };
   const keep = async (oid, type, object, packed) => {
     const path = objectPath(oid);
+    if (type === "tree" && share(path, () => trees.split(object))) return path;
     const data = loose(type, object, packed);
     await at.fs.promises.writeFile(path, data);
     if (data.byteLength < MOST && (room -= data.byteLength + EACH) > 0) fresh.set(path, data);
@@ -150,7 +160,14 @@ export function openRepo(storage, away = async () => null) {
       while (remote && oids.length) {
         if (time() <= 0) await late;
         const some = oids.splice(0, BATCH);
-        await unpack(await packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }), keep);
+        const pack = await packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }).catch((error) => {
+          // A missing piece can affect a folder on GitHub and a newer one only
+          // here. Restore the former first: that can repair both.
+          const lost = /not our ref (\w+)/.exec(error.message)?.[1];
+          if (!options?.folders || some.length === 1 || !some.includes(lost)) throw error;
+          oids.unshift(...some.filter((oid) => oid !== lost));
+        });
+        if (pack) await unpack(pack, keep);
       }
     } finally {
       clearTimeout(timer);
@@ -169,7 +186,8 @@ export function openRepo(storage, away = async () => null) {
   // What is in the folder `oid`. isomorphic-git takes twice as long, and a search can open thousands (measured 2026-12-25).
   async function folder(oid) {
     if (oid === NOTHING) return [];
-    const bytes = inflateSync(await at.fs.promises.readFile(objectPath(oid)).catch((error) => { throw Object.assign(error, { code: "NotFoundError" }); }));
+    const data = await at.fs.promises.readFile(objectPath(oid), { raw: true }).catch((error) => { throw Object.assign(error, { code: "NotFoundError" }); });
+    const bytes = typeof data === "string" ? trees.open(data) : inflateSync(data);
     if (sha1(bytes) !== oid || bytes.toString("latin1", 0, 5) !== "tree ") throw new Error(`The folder ${oid} is damaged`);
     const found = [];
     for (let start = bytes.indexOf(0) + 1; start < bytes.byteLength; ) {
@@ -251,7 +269,7 @@ export function openRepo(storage, away = async () => null) {
     if (next) kept.push(rest.length ? { mode: "040000", path: name, oid: next, type: "tree" } : { mode: "100644", path: name, oid: next, type: "blob" });
     if (!kept.length) return null;
     // Leave normalization of non-standard modes from another writer to Git.
-    if (kept.some(({ mode }) => !/^(040000|100644|100755|120000|160000)$/.test(mode))) return git.writeTree({ ...at, tree: kept });
+    if (kept.some(({ mode }) => !/^(040000|100644|100755|120000|160000)$/.test(mode))) return git.writeTree({ ...at, fs: treeFs, tree: kept });
     return write("tree", treeOf(kept));
   }
 
@@ -371,14 +389,28 @@ export function openRepo(storage, away = async () => null) {
 
   return {
     head: last,
+    /** Make room on desks whose old folder listings are still loose. Each replacement stands alone. */
+    async compact() {
+      let size = 0;
+      for (const { path } of sql.exec("SELECT path FROM files WHERE path LIKE '/git/objects/%' AND typeof(data) = 'blob' GROUP BY path HAVING sum(length(data)) BETWEEN ? AND ?", MIN_LOOSE, MOST).toArray()) {
+        const data = files.read(path);
+        if (!share(path, () => trees.compact(path, data, true))) continue;
+        if ((size += data.byteLength) >= LOT) {
+          await storage.sync();
+          size = 0;
+        }
+      }
+    },
     /** The repository as a folder Git can clone, up to `commit`: each file's path, and a function that reads it. */
     folder(commit) {
       const objects = sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ? ORDER BY path", `${gitdir}/objects/%`).toArray();
       const read = (path) => {
-        const parts = sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path).toArray();
-        // Gone since it was listed, so the copy must fail and not look whole.
-        if (!parts.length) throw new Error("The repository changed while it was being copied");
-        return joined(parts.map(({ data }) => new Uint8Array(data)));
+        try {
+          return files.read(path);
+        } catch (error) {
+          if (error.code === "ENOENT") throw new Error("The repository changed while it was being copied");
+          throw error;
+        }
       };
       return [
         ["HEAD", () => `ref: ${MAIN}\n`],
@@ -650,7 +682,10 @@ export function openRepo(storage, away = async () => null) {
             return;
           }
           for (const oid of pending) objects.add(objectPath(oid));
-          if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
+          if (whole) {
+            for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
+            trees.prune();
+          }
           at.fs.writeText(`${gitdir}/${MAIN}`, `${there}\n`);
         },
       };

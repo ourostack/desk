@@ -12,7 +12,7 @@ import { searchRouter } from "../search/files-router.js"
 import { readDesks } from "../desk/read-desks.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { runGitRead } from "../runtime/git-read-worker.js"
-import { searchFiles } from "../search/read-files.js"
+import { answerWithin, searchFiles } from "../search/read-files.js"
 import { readableFile } from "../indexer/discover.js"
 import { fileRevision } from "../util/revision.js"
 import { objectInput } from "../util/object-input.js"
@@ -33,6 +33,7 @@ import {
 } from "../desk/freshness.js"
 
 const DEFAULT_LIMIT = 10
+const LONG_WAIT_MS = 10_000
 export const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
@@ -620,18 +621,32 @@ async function acrossDesks(context, desks, kind, input) {
   const request = timeline ? { ...input, from: input.filters?.since, to: input.filters?.until }
     : targets.length > 1 ? { ...input, coverageFirst: true } : input
   const answers = []
+  const withinMs = answerWithin(statusContext?.waitedMs)
+  // The other desks are read on their own thread at the same time. Once this desk can answer, they may not hold it up.
+  const stop = new AbortController()
+  const reading = others.length ? searchFiles(others, { ...request, kind, now: opts?.now }, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, {
+    // Desks searched without this one get all the time they need, unless a long wait for Desk to start has used it up: sent again, the call has its full time.
+    withinMs: current || statusContext?.waitedMs > LONG_WAIT_MS ? context.othersWithinMs ?? withinMs : undefined,
+  }) : null
+  reading?.catch(() => {})
   if (current) {
     const router = queryRouter ?? searchRouter(search)
-    const result = timeline
-      ? await newestDocuments({ ...context, input: request })
-      : recall
-        ? await router.semantic({ ...request, deskRoot, opts, signal, kind })
-        : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
-    answers.push({ target: current, result })
+    try {
+      const result = timeline
+        ? await newestDocuments({ ...context, input: request })
+        : recall
+          ? await router.semantic({ ...request, answerWithinMs: withinMs, deskRoot, opts, signal, kind })
+          : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
+      answers.push({ target: current, result })
+    } catch (error) {
+      stop.abort()
+      throw error
+    }
   }
-  if (others.length) {
-    const pages = await searchFiles(others, { ...request, kind, now: opts?.now }, signal)
-    for (const page of pages) {
+  const late = []
+  if (reading) {
+    for (const { late: tooLate, ...page } of await reading) {
+      if (tooLate) late.push(page.desk)
       if (page.reason) skipped.push(page)
       else answers.push(page)
     }
@@ -662,6 +677,7 @@ async function acrossDesks(context, desks, kind, input) {
   if (recall && files.length) {
     reply.note = [reply.note, `Exact words only: ${files.map(({ target }) => target.name).join(", ")}.`].filter(Boolean).join(" ")
   }
+  if (late.length) reply.note = [reply.note, `Not read in time: ${late.join(", ")}; see skipped_desks.`].filter(Boolean).join(" ")
   const page = results.slice(0, clampLimit(input.limit)).map(row => row.hit)
   if (page.some(hit => hit.task_log)) {
     reply.note = [reply.note, "Before asking again, read the archived task's log with desk_search (desks: [hit.desk], path: hit.task_log). Check the owner's dated words, scope and later changes; a card's status is not their answer."].filter(Boolean).join(" ")

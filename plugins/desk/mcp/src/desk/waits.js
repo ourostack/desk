@@ -1,5 +1,5 @@
 // What a step or a next step waits for, in the words cards use. The last sentence says it: `Waits for owner/repo#12 to merge` (or `to close`,
-// or `to be released in v2-*`), `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
+// or `to be released in v2-*`), `Waits for https://github.com/owner/repo/actions/runs/34` to end, `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
 // A wait Desk can't read is no wait: the work is ready, and whoever takes it does it or puts the wait in words Desk can read.
 
 const TIME = String.raw`(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?))?(?: ?(?:Z|UTC))?`
@@ -7,6 +7,8 @@ const LOOK_AGAIN = new RegExp(String.raw`\blook again by:? ${TIME}(?![\w:+])`, "
 const DATE = new RegExp(`^${TIME}$`, "iu")
 const REF = /([\w.-]+\/[\w.-]+)?#(\d+)/gu
 const REF_WAIT = /^([\w.-]+\/[\w.-]+)?#(\d+)(?: to (?:be )?(?:merged?|(closed?)|(released) in (\S+)))?$/iu
+
+const RUN = /^<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/actions\/runs\/\d+)(?:[/?#][^\s>]*)?>?(?: to (?:end|finish))?$/iu
 
 const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
 const plain = (text) => text
@@ -25,6 +27,7 @@ function lookAgain(text) {
 
 /**
  * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag, closes, by }`, or null when it names no wait Desk can read.
+ * A workflow run's `ref` is `owner/repo/actions/runs/34`.
  * All of them have to be over, or the time `by` has to come: `Waits for #12. Look again by: 2027-01-05` ends with whichever is first.
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
  */
@@ -36,6 +39,8 @@ export function readWait(text, repo) {
     const waits = /^waits for (.+?)\.?$/iu.exec(said)?.[1].split(/,? and |, /u).map((part) => {
       const date = DATE.exec(part)
       if (date) return Number.isNaN(timeOf(date)) ? null : { at: timeOf(date) }
+      const run = RUN.exec(part)
+      if (run) return { ref: run[1] }
       const [, named = own, number, closes, , tag] = REF_WAIT.exec(part) ?? []
       return named && number ? { ref: `${named}#${number}`, ...(tag && { tag }), ...(closes && { closes: true }) } : null
     })

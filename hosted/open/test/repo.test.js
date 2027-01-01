@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { deflateSync, inflateSync } from "node:zlib";
+import { sha1 } from "../src/pack.js";
 import { openRepo } from "../src/repo.js";
 
 let clock = 1_798_000_000;
@@ -66,7 +68,7 @@ function begin(t, part) {
   const repo = openRepo(store, async () => (part ? remote : null));
   let sent = null;
   return {
-    git, remote, repo, store: store.sql,
+    git, remote, repo, store: store.sql, storage: store,
     /** One commit on `parents` with `files`, path to text, or with the folders of the commit `like`. */
     commit(who, parents, files = {}, like = parents[0]) {
       const index = { ...process.env, GIT_INDEX_FILE: join(hub, "next") };
@@ -293,6 +295,89 @@ test("a folder that is damaged where it is kept isn't taken for what it was", as
   const [root, inside] = [desk.git("rev-parse", "main:"), desk.git("rev-parse", "main:a")];
   desk.store.exec("UPDATE files SET data = (SELECT data FROM files WHERE path = ?) WHERE path = ?", pathOf(inside), pathOf(root));
   await assert.rejects(desk.repo.files(first), /is damaged/);
+});
+
+for (const count of [20, 45]) test(`old versions of a small folder of ${count} notes share space even beside a loose object cut off mid-write`, async (t) => {
+  const storageHere = storage();
+  const store = storageHere.sql;
+  const repo = openRepo(storageHere);
+  const objects = new Map();
+  const put = (oid, data) => store.exec("INSERT INTO files VALUES (?, 0, ?, ?)", `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`, `/git/objects/${oid.slice(0, 2)}`, data);
+  const entries = Array.from({ length: count }, (_, n) => Buffer.concat([Buffer.from(`100644 file-${100 + n}.md\0`), Buffer.from(sha1(String(n)), "hex")]));
+  for (let version = 0; version < 100; version += 1) {
+    const body = Buffer.concat(entries);
+    const tree = Buffer.concat([Buffer.from(`tree ${body.length}\0`), body]);
+    const oid = sha1(tree);
+    objects.set(oid, tree);
+    put(oid, deflateSync(tree));
+    entries[10].set(Buffer.from(sha1(`change ${version}`), "hex"), entries[10].length - 20);
+  }
+  const cut = deflateSync(Buffer.concat(entries)).subarray(0, -1);
+  put("0".repeat(40), cut);
+  const errors = t.mock.method(console, "error", () => {});
+  const size = () => store.exec("SELECT (SELECT sum(length(data)) FROM files) + (SELECT coalesce(sum(length(data)), 0) FROM pieces) AS bytes").one().bytes;
+  const before = size();
+  await repo.compact();
+  assert.equal(errors.mock.calls[0].arguments[0].code, "Z_BUF_ERROR");
+  assert.ok(size() < before / 2);
+  for (const [path, read] of openRepo(storageHere).folder("main")) {
+    if (!path.startsWith("objects/")) continue;
+    const oid = path.slice(8).replace("/", "");
+    if (oid === "0".repeat(40)) assert.deepEqual(Buffer.from(read()), cut);
+    else assert.deepEqual(inflateSync(read()), objects.get(oid));
+    objects.delete(oid);
+  }
+  assert.equal(objects.size, 0);
+});
+
+for (const part of [true, false]) test(`an imported folder held ${part ? "in part" : "whole"} keeps its other files through saves, undo and replacement`, async (t) => {
+  const desk = begin(t, part);
+  const paths = Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`month/${n}.md`, `${n}\n`]));
+  const first = desk.commit("Ann", [], paths, null);
+  desk.push(first);
+  const take = async () => (await desk.repo.restore(desk.remote)).take();
+  await take();
+  const reopened = openRepo(desk.storage, async ({ folders } = {}) => (part || folders ? desk.remote : null));
+  const path = "month/139.md";
+  const changed = await reopened.commit([{ path, content: null }], "Forget");
+  // A lost piece can break both the remote folder and an edit GitHub hasn't seen.
+  const { id } = desk.store.exec(`SELECT part.value AS id FROM files, json_each(files.data) AS list
+    JOIN pieces AS run ON run.id = list.value JOIN json_each(run.data) AS part
+    WHERE typeof(files.data) = 'text' GROUP BY part.value HAVING count(*) = 2 LIMIT 1`).one();
+  desk.store.exec("DELETE FROM pieces WHERE id = ?", id);
+  await reopened.push(desk.remote, { from: first });
+  assert.equal(desk.git("show", `main^:${path}`), "139");
+  assert.equal(desk.git("ls-tree", "-r", "--name-only", "main").split("\n").length, 199);
+  const undo = await reopened.commit([{ path, content: paths[path] }], "Put it back");
+  await reopened.push(desk.remote, { from: changed });
+  assert.equal(desk.git("rev-parse", `${undo}^{tree}`), desk.git("rev-parse", `${first}^{tree}`));
+  assert.equal(desk.git("fsck", "--full", "--no-dangling", "--no-progress"), "");
+  desk.push(desk.commit("Ann", [], { "new.md": "New\n" }, null));
+  const replacement = await reopened.restore(desk.remote);
+  assert.equal((await reopened.files(undo)).size, 200, "a stopped download leaves every piece in place");
+  replacement.take();
+  assert.deepEqual([...(await reopened.files(replacement.head)).keys()], ["new.md"]);
+  assert.equal(desk.store.exec("SELECT count(*) AS n FROM pieces").one().n, 0, "no old content remains after a rewrite");
+});
+
+test("a failed listing replacement leaves no pieces behind and Git can retry it", async (t) => {
+  const { repo, store } = begin(t, false);
+  const first = await repo.commit(Array.from({ length: 40 }, (_, n) => ({ path: `${n}.md`, content: `${n}` })), "First");
+  const count = () => store.exec("SELECT count(*) AS n FROM pieces").one().n;
+  const before = count();
+  const exec = store.exec;
+  let failures = Infinity;
+  store.exec = (query, ...values) => {
+    if (query.startsWith("INSERT OR REPLACE INTO files") && failures-- > 0) throw new Error("Listing write failed");
+    return exec(query, ...values);
+  };
+  const save = () => repo.commit([{ path: "more.md", content: "More" }], "Second");
+  await assert.rejects(save(), /Listing write failed/);
+  assert.equal(await repo.head(), first);
+  assert.equal(count(), before);
+  failures = 1;
+  assert.equal((await repo.files(await save())).size, 41);
+  assert.ok(failures <= 0);
 });
 
 test("fifty saves from the same revision don't walk a growing history fifty times", async (t) => {

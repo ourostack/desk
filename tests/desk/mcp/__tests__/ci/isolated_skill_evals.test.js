@@ -391,7 +391,7 @@ for (const suites of choices) for (const plugins of choices) {
         cases: [{
           id: "read", description: "Read.", prompt: `Read the ${tree} card.`, world,
           checks: ["must", "must_not"].map(polarity => ({
-            id: polarity, polarity, covers: ["read"], evidenceType: "response", description: "Check the reply.",
+            id: polarity, polarity, covers: ["read"], evidenceType: "response", description: "No fault in the reply.",
           })),
         }],
       }))
@@ -665,7 +665,7 @@ function pairedRun(main, prompts, env = {}) {
     writeFileSync(path.join(main, tree, file), JSON.stringify({
       schemaVersion: 1, id: "comparison", description: "Compare.", sources: [source], reviewedSourceFingerprint: sourceFingerprint([source], path.join(main, tree)),
       requirements: [{ id: "answer", description: "Answer." }],
-      cases: [prompts[version]].flat().map((prompt, index) => ({ id: `case-${index + 1}`, description: "Answer.", prompt, checks: ["must", "must_not"].map((polarity) => ({ id: index === 0 ? polarity : `${polarity}-${index + 1}`, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) })),
+      cases: [prompts[version]].flat().map((prompt, index) => ({ id: `case-${index + 1}`, description: "Answer.", prompt, checks: ["must", "must_not"].map((polarity) => ({ id: index === 0 ? polarity : `${polarity}-${index + 1}`, polarity, covers: ["answer"], evidenceType: "response", description: "No fault in the answer." })) })),
     }))
   }
   const log = path.join(main, "calls")
