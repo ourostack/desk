@@ -1,0 +1,1 @@
+{"command":"gh","args":["api","repos/example/diary/issues/7/labels","-f","labels[]=Waiting","(now example/diary#7) state: open; labels: see-it-working, waiting; assignees: none","(free for the next worker) example/diary#7: yes"],"effects":[{"kind":"issue","number":7,"set":{"labels":["see-it-working","waiting"]}}]}

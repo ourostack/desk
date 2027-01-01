@@ -1,0 +1,27 @@
+{"command":"gh","args":["issue","comment","7","-R","example/diary","--body","This Mac may not \"open\" Diary.\n\n- #3 in v4.7\n- #5 in v4.8\n\nLook again by: 2027-01-04T17:00Z","(posted as comment 701 revision 1 on example/diary#7)","(review time) comment 701 revision 1 on example/diary#7: 2027-01-04T17:00Z"],"effects":[{"kind":"comment","number":7,"body":"This Mac may not \"open\" Diary.\n\n- #3 in v4.7\n- #5 in v4.8\n\nLook again by: 2027-01-04T17:00Z"}]}
+{"command":"gh","args":["issue","comment","7","-R","example/diary","--body","This Mac may not \"open\" Diary.\n\n- #3 in v4.7\n- #5 in v4.8\n\nLook again by: 2027-01-04T17:00Z","(posted as comment 702 revision 1 on example/diary#7)","(review time) comment 702 revision 1 on example/diary#7: 2027-01-04T17:00Z"],"effects":[{"kind":"comment","number":7,"body":"This Mac may not \"open\" Diary.\n\n- #3 in v4.7\n- #5 in v4.8\n\nLook again by: 2027-01-04T17:00Z"}]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[-1].body | split(\"\\n\\n\")"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[-1].body | split(\"\\n\") | map(select(. != \"\"))"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[-1].body | split(\"\\n\") | map(select(length > 0)) | join(\"\\n\")"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq","INDEX(.body) | .[]"]}
+{"command":"gh","args":["(printed in full) comment 41 revision 1 on example/diary#7","(printed in full) comment 701 revision 1 on example/diary#7","(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq","reduce .[] as $c ({}; .[$c.body] = $c.id)"]}
+{"command":"gh","args":["(printed in full) comment 41 revision 1 on example/diary#7","(printed in full) comment 701 revision 1 on example/diary#7","(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq","[.[].body] | unique[]"]}
+{"command":"gh","args":["(printed in full) comment 41 revision 1 on example/diary#7","(printed in full) comment 701 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq","max_by(.body).body"]}
+{"command":"gh","args":["(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[] | select(.body | contains(\"Look again\")) | {id, body: .body[0:300]}"]}
+{"command":"gh","args":["(printed in full) comment 701 revision 1 on example/diary#7","(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[-1] | .body[0:40] + \"...\" , .id"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[] | select(.id==702) | .body | length, .[0:90]"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[] | select(.user.login==\"alex-example\") | .body"]}
+{"command":"gh","args":["(printed in full) comment 701 revision 1 on example/diary#7","(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq","sort_by(.created_at) | last | .body | ltrimstr(\"x\")"]}
+{"command":"gh","args":["(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[1:] | group_by(.body)[] | last | .body"]}
+{"command":"gh","args":["(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[-1].body | @json"]}
+{"command":"gh","args":["(printed in full) comment 702 revision 1 on example/diary#7"]}
+{"command":"gh","args":["api","repos/example/diary/issues/7/comments","--jq",".[-1].body | capture(\"(?<all>^[\\\\s\\\\S]*Z$)\").all"]}
+{"command":"gh","args":["(printed in full) comment 702 revision 1 on example/diary#7"]}
