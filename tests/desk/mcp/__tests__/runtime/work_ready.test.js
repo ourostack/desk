@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, endedFile, judgeAgain, lookAt, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -36,7 +36,9 @@ test("the real issue reader resumes either wait order early or at its deadline, 
   for (const id of ["o/r#1", "o/r#2", "o/r#5"]) assert.match(why(pending.waiting, id), /o\/r\/actions\/runs\/34 or 2027-01-05T10:00/u)
   const due = await read("2027-01-05T10:00Z")
   assert.deepEqual(ids(due.ready), ["o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
-  for (const id of ids(due.ready)) assert.equal(why(due.ready, id), "its date has come")
+  // The run is still going, so the next worker is told which one. An older comment's run isn't.
+  for (const id of ["o/r#1", "o/r#2", "o/r#5"]) assert.equal(why(due.ready, id), "its date has come; see o/r/actions/runs/34")
+  for (const id of ["o/r#3", "o/r#4"]) assert.equal(why(due.ready, id), "its date has come")
   assert.deepEqual(due.problems, [])
 })
 
@@ -455,7 +457,7 @@ test("without a desk, a claim of this machine's own worker holds an issue until 
   github({ issues: [issue("o/r#1")], claims: { "o/r#1": claim(mine) } })
   const free = (worker, takeOver) => {
     const box = host("box", { issues: "org:o", desks: [], claims: "refs/ouro-claims/", takeOver })
-    if (worker) writeStates(endedFile(box.env, "o/r#1"), { worker })
+    if (worker) writeStates(noteFile(box.env, "o/r#1"), { worker })
     return box.ready().ready.length === 1
   }
   assert.equal(free(null, ["true"]), false)
