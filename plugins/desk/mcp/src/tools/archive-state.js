@@ -11,7 +11,7 @@ import { clearDeadLock, copyIndex, lockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, changedBetween, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
 import { archiveRef, checkoutOf } from "../runtime/log-entries.js"
 import { clearOldFolder } from "../runtime/append-lane.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
@@ -262,13 +262,13 @@ function differsRoute(git, paths, message) {
 // A failure before the commit dispatch carries the admitted entries themselves (R3): their modes and blobs, on the HEAD
 // preflight read and the branch it is on. The route's finish-commit check requalifies them, and commits exactly them only when
 // the shared index already holds exactly them; it never commits what disk holds, so a link kept as a placeholder stays a link.
-function admittedRoute(git, paths, expected, message, move) {
+function admittedRoute(git, paths, expected, message, move, retryStaged = false) {
   const branch = git.spawnGit("git", ["-C", git.root, "symbolic-ref", "--short", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
   const capture = name && name === git.branch && git.head ? { before: git.unsavedHead ?? git.head, branch: name, expected: entryLines(expected) } : null
   // A lost staging reply can leave the whole move staged. Keep the hand finish then, but not when the index holds the source, or a card an earlier run staged.
   const staged = move && expected.has(`${paths[1]}/task.md`) ? indexEntries(git.root, paths.slice(0, 2), git.spawnGit) : null
-  const unstagedArchive = staged?.length && !indexMatches(staged, new Map([...expected].filter(([file]) => file.startsWith(`${paths[1]}/`))))
+  const unstagedArchive = retryStaged || (staged?.length && !indexMatches(staged, new Map([...expected].filter(([file]) => file.startsWith(`${paths[1]}/`)))))
     ? { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } : null
   // The check needs Desk's record to accept moved files whose content the archive changed.
   const captureId = unstagedArchive && capture && move.versions().some(line => line.includes(`\t${paths[1]}/`)) ? move.recordId : null
@@ -370,10 +370,26 @@ async function publishExpected(git, files, expected, message, move, before) {
     }
     return undefined
   }
-  const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  let committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   if (committed.overtaken && firstMove && !committed.landed) {
     const retry = await matchingLogRetry(git, move)
-    if (retry) committed.archiveRetry = retry
+    if (retry) {
+      const changed = changedBetween(git.root, paths, git.head, retry.head, null, git.spawnGit)
+      const staged = indexEntries(git.root, paths, git.spawnGit)
+      const log = expected.get(retry.log)
+      const rewroteCard = move.wrote.some(line => line.endsWith(`\t${paths[1]}/task.md`))
+      if (rewroteCard && changed?.length === 1 && changed[0] === retry.log && log &&
+          entriesAgree([retry.saved], new Map([[retry.log, log]])) && indexMatches(staged, expected)) {
+        committed = commitIndexPaths(git.root, paths, staged, message, git.spawnGit, undefined, { head: retry.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+        if (!committed.ok) {
+          committed.archiveRetry = retry
+          const failure = commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
+          const route = admittedRoute(git, paths, expected, message, move, true)
+          if (route.steps.some(step => step.tool === "task_archive")) route.summary = `The archive's commit returned: ${failure.reason}. Read back the captured move, then only on exit 3 let task_archive finish it.`
+          return withNext({ ...failure, route_around: route })
+        }
+      } else if (!rewroteCard) committed.archiveRetry = retry
+    }
   }
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
@@ -389,7 +405,7 @@ async function matchingLogRetry(git, move) {
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
     if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null
-    return { head: current, branch: git.branch, log, paths: retry.git.scope.filter(file => !retry.linkedFiles.has(file)), track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
+    return { head: current, branch: git.branch, log, saved: saved[0], paths: retry.git.scope.filter(file => !retry.linkedFiles.has(file)), track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
   } catch {
     return null
   }

@@ -551,11 +551,7 @@ for (const [operation, value, refused] of [
       const since = Date.now()
       await desk.statusUntil((state) => state.state === "ready" &&
         statusObservedSince(state, { root: mcpRoot, since }), { deadlineMs: 15000 })
-      let direct = await desk.call(operation, value)
-      if (operation === "task_create" && !refused) {
-        assert.equal(direct.payload.status, "not_created", "an agent is shown the cards already there; a recovery goes on by itself")
-        direct = await desk.call(operation, value)
-      }
+      const direct = await desk.call(operation, value)
       const local = await recover(localRoot, value, [], launch, operation)
       assert.equal(direct.isError, refused, JSON.stringify(direct.payload))
       assert.equal(local.exitCode === 0, !refused, JSON.stringify(local.report))

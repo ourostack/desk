@@ -170,14 +170,10 @@ test("a move or rename carries the other updates in the same call, and says whic
   assert.equal(half.isError, true)
   assert.match(parseResult(half).message, /^task_update: Send only the update again, for the task at old-track\/book-flights: the move is saved\. It failed with: ./u)
 
-  const create = async (input) => {
-    assert.equal(parseResult(await call("task_create", input)).status, "not_created")
-    assert.equal(parseResult(await call("task_create", input)).status, "created")
-  }
-  await create({ track: "old-track", slug: "book-trip", title: "T" })
+  await call("task_create", { track: "old-track", slug: "book-trip", title: "Trip" })
   const merged = parseResult(await call("task_update", { track: "old-track", slug: "book-trip", into_task: "book-flights", note: "Same trip." }))
   assert.match(await fs.readFile(path.join(root, ...merged.to.split("/"), "merged-task.md"), "utf8"), /Same trip\./u)
-  await call("task_create", { track: "old-track", slug: "book-trip", title: "T" })
+  await call("task_create", { track: "old-track", slug: "book-trip", title: "Trip" })
   const lost = await call("task_update", { track: "old-track", slug: "book-trip", into_task: "no-such-task", note: "Same trip." })
   assert.match(parseResult(lost).message, /the task to merge into doesn't exist/u)
   assert.doesNotMatch(await fs.readFile(path.join(root, "old-track", "book-trip", "task.md"), "utf8"), /Same trip\./u, "a merge that can't work writes nothing")

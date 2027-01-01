@@ -97,9 +97,7 @@ test("an explicit --person wins in a Crew workspace under the default policy, an
   assert.equal((await explicit.statusUntil((payload) => payload.write_scope !== undefined)).write_scope.source, "launch-argument")
 
   const named = await start(t, { root, env: { GH_CONFIG_DIR: await ghConfig("stranger"), DESK_PERSON: "bob" } })
-  const card = { track: "ops", slug: "named", title: "DESK_PERSON" }
-  assert.equal((await named.call("task_create", card)).payload.status, "not_created")
-  const viaEnv = await named.call("task_create", card)
+  const viaEnv = await named.call("task_create", { track: "ops", slug: "named", title: "DESK_PERSON" })
   assert.equal(viaEnv.payload.path, "desks/bob/ops/named/task.md", JSON.stringify(viaEnv.payload))
   assert.equal((await named.statusUntil((payload) => payload.write_scope !== undefined)).write_scope.source, "env:DESK_PERSON")
 })

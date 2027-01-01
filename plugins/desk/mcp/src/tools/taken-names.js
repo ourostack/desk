@@ -8,17 +8,13 @@ import { describeNameRejection, validateScope } from "../desk/naming.js"
 const WORKABLE = /^[A-Za-z0-9]+(?:[._-]+[A-Za-z0-9]+)*$/u
 
 // Hashes only, so the name itself is held nowhere. This process's memory is enough: after a restart the note is shown once more.
-const shown = new Map()
-const keyOf = (parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex")
-
-/** Whether something was shown about these values after `since` in this process. */
-export const shownSince = (since, ...parts) => (shown.get(keyOf(parts)) ?? -Infinity) > since
-export const noteShown = (at, ...parts) => { shown.set(keyOf(parts), at) }
+const shown = new Set()
 
 /** Whether this is the first time these values were asked about in this process. */
 export function firstTime(...parts) {
-  if (shownSince(-Infinity, ...parts)) return false
-  noteShown(Date.now(), ...parts)
+  const key = createHash("sha256").update(JSON.stringify(parts)).digest("hex")
+  if (shown.has(key)) return false
+  shown.add(key)
   return true
 }
 

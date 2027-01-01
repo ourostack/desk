@@ -17,7 +17,7 @@ For overlays with their own work-item tracker (and a work-item ID), consumer ove
 
 ## Is it a new task?
 
-One job is one task (`task-lifecycle`). The first `task_create` call makes nothing when the desks already hold cards: it shows the closest ones and says how to tell whether one is meant for this outcome, how to go on with it, and how to make the new card. Read what it shows before you call again. A follow-up, a re-review or a retry of the same outcome is a new iteration of the existing task, even a finished or archived one.
+One job is one task (`task-lifecycle`). `task_create` makes the card and shows the closest ones already there. Read them before you start: when one was already meant for this outcome, make the `task_update` call its answer gives, which folds the new card into that one and brings it back if it was finished or archived. Then go on with that card. A follow-up, a re-review or a retry of the same outcome is a new iteration of the existing task, even a finished or archived one.
 
 An iteration goes where `directory-structure` puts it: `<task>/<repo>/<YYYY-MM-DD>-<slug>/` for each repository the task touches, or `<task>/_iterations/<YYYY-MM-DD>-<slug>/` for a task with no repositories (`repos: []`).
 
@@ -40,7 +40,7 @@ Triggers: "start a new task: …", "work on …", "I need to add X to Y", "let's
 Write “Done means” (`completion_checks`) from the person's request, applying their later changes. For each outcome and constraint, say what to inspect and what to expect. If you draft a brief, copy every check for the work it covers **into the brief** in the same words, including any its instructions already cover, because whoever does the work checks it against that list. Shorten something else instead. If you split the work, each check goes in a brief or stays with you. Then read just the brief's checks: could any one requirement fail while they all pass? Add the check that would catch it, on the card too. Name any exclusion alongside the checks and give the reason from the request or agreed scope.
 
 1. **Name the task and route it**, as above.
-2. **Create the task** with `task_create` at `$DESK/<track>/<slug>/`, or go on with a card it shows that is already meant for this outcome, as above. Follow `desk:task-card-format`, and pass these fields:
+2. **Create the task** with `task_create` at `$DESK/<track>/<slug>/`, then fold it into the card already meant for this outcome if there is one, as above. Follow `desk:task-card-format`, and pass these fields:
    - `title: <slug>`
    - `status: drafting` for an outcome still needing agreement; use `processing` when the operator already supplied implementation Go. Do not undo supplied authority by defaulting to drafting.
    - `track: <track-slug>`
@@ -57,7 +57,7 @@ Write “Done means” (`completion_checks`) from the person's request, applying
 
 Triggers: the agent notices mid-conversation that it's doing something worth tracking ("I'm digging into Z — this is a real task, not a one-shot answer"), OR the operator mentions something in passing that's clearly task-shaped ("oh, worth tracking that").
 
-1. **Create it and announce it in one line.** Name it and route it as above, create it (or go on with the card already meant for it) with `focus: true` unless you will not work on it now, and tell the human in one line, for example "Tracking this as `flaky-login-test` in the `auth-hardening` track." Do not wait for a reply. An explicit instruction not to write overrides this path (`using-desk` "Authority").
+1. **Create it and announce it in one line.** Name it and route it as above, create it with `focus: true` unless you will not work on it now, fold it into the card already meant for it if there is one, and tell the human in one line, for example "Tracking this as `flaky-login-test` in the `auth-hardening` track." Do not wait for a reply. An explicit instruction not to write overrides this path (`using-desk` "Authority").
 2. **Same task.md shape as Path A**, except:
    - `initiated_by: agent`
    - Include a one-line `origin_note:` field summarizing what the agent was doing when it noticed (e.g. "spawned from investigation in `<other-task>` on 2026-05-18").

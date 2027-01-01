@@ -450,9 +450,7 @@ test("a missing root recovers in place once the desk appears: ready, same tool l
     assert.equal(ready.admission.state, "ready")
     const after = await session.request("tools/list")
     assert.deepEqual(after.result.tools, before)
-    const card = { track: "ops", slug: "recovered-write-check", title: "After recovery" }
-    assert.equal((await session.call("task_create", card)).payload.status, "not_created")
-    const write = await session.call("task_create", card)
+    const write = await session.call("task_create", { track: "ops", slug: "recovered-write-check", title: "After recovery" })
     assert.equal(write.isError, false, JSON.stringify(write.payload))
     assert.equal(existsSync(path.join(pending, "ops", "recovered-write-check", "task.md")), true)
     assert.equal((await lastStartUntil(fixture, (record) => record.state === "ready")).state, "ready")
@@ -490,9 +488,7 @@ test("a saved binding to a missing folder never binds a home-folder desk and rec
     assert.equal(ready.root.path, pending)
     assert.equal(ready.root.source, "activation-config")
     assert.deepEqual((await session.request("tools/list")).result.tools, before)
-    const card = { track: "ops", slug: "recovered-binding-check", title: "After recovery" }
-    assert.equal((await session.call("task_create", card)).payload.status, "not_created")
-    const landed = await session.call("task_create", card)
+    const landed = await session.call("task_create", { track: "ops", slug: "recovered-binding-check", title: "After recovery" })
     assert.equal(landed.isError, false, JSON.stringify(landed.payload))
     assert.equal(existsSync(path.join(pending, "ops", "recovered-binding-check", "task.md")), true)
     for (const home of ["desk", "ms-desk"]) {

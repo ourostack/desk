@@ -126,4 +126,4 @@ search reaches every surface — the active desk and the back-of-the-room shelve
 
 the archive is the historical record. to add something it lacks, such as evidence, a pointer or a correction, call `task_update` on the archived task: the card is changed where it is and stays archived.
 
-when the same outcome is asked for again, delivered or cancelled, bring its own card back with `task_update` and `unarchive: true` instead of making a new one, and put who asked, when and their words in `log`. `task_create` shows such cards and gives the call.
+when the same outcome is asked for again, delivered or cancelled, its own card comes back. `task_create` shows that card and gives the `task_update` call that folds the new ask into it.

@@ -36,7 +36,7 @@ import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/ro
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
-import { validateName } from "../desk/naming.js"
+import { titleKey, validateName } from "../desk/naming.js"
 import { takeName } from "./taken-names.js"
 import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory/outbox.js"
 import { jobId } from "../factory/binding.js"
@@ -54,17 +54,18 @@ import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { askAboutLog, cardName, clearReturnedFolder, prepareArchiveState, takeInOldFolder, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
-import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendProgressNote, askedAgainStep, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
+import { nextStepText } from "../desk/card-text.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
 import { stepRuns } from "./settled-links.js"
 import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
-import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
+import { applyResource, cleanupAnswer, dueResources, openResources, readResources } from "../desk/resources.js"
 import { unpushedAnswer, unpushedWork } from "../desk/unpushed-work.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
@@ -74,7 +75,8 @@ import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
-import { prepareCardLog } from "./task-log.js"
+import { prepareCardLog, stepsFor, wordsOf } from "./task-log.js"
+import { moveTask } from "./move.js"
 import { archivedAnswer, assertKnownStatus, assertOneStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -880,6 +882,127 @@ function splitAbsolutePath(candidate) {
 
 const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recommended_decisions: "Recommended decisions", completion_checks: "Completion checks" }
 
+// A session's time is read from the card its call named, so a focus asked for with another name needs a call that names the right card.
+const focusElsewhere = (card, { desk }) => (desk !== undefined
+  ? "`focus` was not used: this session can't focus a card on another desk."
+  : `Call task_focus ${JSON.stringify(card)} now: this call named another card, so its \`focus\` was left as it was.`)
+
+/** `slug`, or with a number after it when a card in this track has that name, live or archived. `shown` says the answer shows the cards already there: then one in an archived track counts too, since the answer says how to move it back here. */
+async function freeName({ deskRoot, person, track, slug, shown }) {
+  const taken = async (name) => {
+    for (const segments of [[track, name, "task.md"], [track, "_archive", name], ...(shown ? [["_archive", track, name], ["_archive", track, "_archive", name]] : [])]) {
+      const file = await resolveWriteTarget({ deskRoot, person, segments })
+      if (await pathExists(file) || worktreePublication()?.listing(file)) return true
+    }
+    return false
+  }
+  let name = slug
+  for (let n = 2; await taken(name); n += 1) name = `${slug}-${n}`
+  return name
+}
+
+// Letters and digits, a space between words, so "1 lamp" isn't found in "11 lamps".
+const plainWords = (text) => ` ${(String(text).normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(" ")} `
+
+// Headings Desk and the engine write themselves, which are no part of what was asked.
+const OWN_HEADINGS = ["Outcome", "The ask", "Asked for", "Steps", "Resources"].map(plainWords)
+
+const BULLET = /^\s*(?:[-*+•]|\d+[.)])\s/u
+const OPENS = /^(?:#{1,6}\s.*|\*\*.+\*\*|.*[:：][\s*_]*)$/u
+
+/**
+ * What an ask says, in pieces that can be on a card in any order. Each line is one, its label with it, since "Month: April" isn't on a card for March that mentions April.
+ * For the same reason a heading, or a label alone on its line, keeps everything after it, and a line keeps its bullets and what is indented under it. `names` are who asked: their name in front is no part of it, unless the card itself uses it as a label.
+ */
+function piecesOf(text, names) {
+  const pieces = []
+  let last
+  for (const raw of text.split("\n")) {
+    let line = raw.replace(/^\s*(?:>\s?)+/u, "")
+    const [, label = line, after = ""] = /^(.*?)[:：](?=[\s*_]|$)(.*)$/su.exec(line) ?? []
+    if (last?.open ? /^##?\s/u.test(line) && OWN_HEADINGS.includes(plainWords(line)) : [...OWN_HEADINGS, ...names].includes(plainWords(label))) {
+      last = undefined
+      line = after
+    }
+    if (plainWords(line).trim() === "") continue
+    const bullet = BULLET.test(line)
+    if (last && (last.open || /^\s/u.test(line) || (bullet && last.lead))) last.text += `\n${line}`
+    else pieces.push(last = { text: line.trim(), lead: !bullet, open: false })
+    last.open ||= OPENS.test(line.trim())
+  }
+  return pieces.map((piece) => plainWords(piece.text))
+}
+
+/** The first of `targets` with this very title that already has everything the call says: its words, or with none its steps. The same title with something new can be a new occasion, so that is never one. */
+async function alreadySaid({ deskRoot, person = null, input }, targets, body) {
+  const key = titleKey(input.title)
+  for (const { track, slug } of key === "" ? [] : targets) {
+    const found = await findCard({ deskRoot, person, track, slug })
+    const there = found && !found.trackArchived && await readMarkdown(found.file).catch(() => null)
+    if (!there || titleKey(there.data.title) !== key) continue
+    const log = await fs.readFile(path.join(path.dirname(found.file), "log.md"), "utf8").catch(() => "")
+    const words = wordsOf(there.content)
+    const names = [there.data.requester ?? "", ...[...words.matchAll(/^\W*Who:(.*)$/gmu)].map(([, who]) => who)].map(plainWords).filter((name) => name.trim() !== "")
+    const labels = words.split("\n").map((line) => plainWords(line.split(/[:：]/u)[0]))
+    const pieces = piecesOf(wordsOf(body, "$&"), names.filter((name) => !labels.includes(name)))
+    const texts = [there.data.title, words, log, ...names].map(plainWords)
+    const nothingNew = pieces.length === 0
+      ? (readSteps(body).rows ?? []).every(({ id }) => readSteps(there.content).rows?.some((row) => row.id === id))
+      : pieces.every((piece) => texts.some((text) => text.includes(piece)))
+    if (nothingNew) return { track, slug, found, there }
+  }
+  return undefined
+}
+
+/**
+ * Puts an ask that says nothing new on its card, and answers for that. A finished or archived one comes back. Nothing when that card can't take it.
+ * A card in an archived track stays there, since no tool brings a track back.
+ */
+async function askedAgain(args, { track, slug, found, there }, { body, stepNotes, proposalNote }) {
+  const { deskRoot, person = null, input } = args
+  const back = { ...args, input: { track, slug, unarchive: true } }
+  // The card can be in no state to take the ask, such as in a worktree that must be brought up to date first. The ask then gets a card of its own.
+  const lane = worktreePublication()
+  if (lane && ![found.file, path.join(path.dirname(found.file), "log.md")].every(lane.free)) return undefined
+  if (found.archived) {
+    if (!await moveTask({ ...back, checkOnly: true }).catch(() => null)) return undefined
+    const moved = await moveTask(back)
+    if (moved.commit) return { ...moved, next: `${moved.next} Then send the same call again: what it said isn't saved yet.` }
+  }
+  const finished = TERMINAL_STATES.includes(there.data.status)
+  const { steps: carriedSteps, told, answer: notAdded } = stepsFor(there.content, readSteps(body).rows ?? [], { ...(args.statusContext.desk !== undefined && { desk: args.statusContext.desk }), track, slug })
+  const updated = await task_update({
+    ...args,
+    input: {
+      track, slug,
+      ...(finished && { status: "processing" }),
+      next_step: askedAgainStep(nextStepText(there.content), localDate()),
+      log: [`Asked for again on ${localDate()}, as "${input.title}".`, wordsOf(body), told].filter(Boolean).join("\n\n"),
+    },
+    carriedSteps,
+  })
+  const unused = Object.keys(input).filter((field) => input[field] !== undefined && !["track", "slug", "title", "body", "steps", "intake_proposal", "focus", "desk"].includes(field)).map((field) => `\`${field}\``)
+  if (readResources(body).rows?.length > 0) unused.push("the rows of its `## Resources` table")
+  const notes = [...stepNotes, ...(updated.steps_notes ?? [])]
+  const elsewhere = input.focus === true && (args.statusContext.desk !== undefined || track !== input.track || slug !== input.slug)
+  if (input.focus === true && !elsewhere && args.statusContext.focus) {
+    args.statusContext.focus.set({ track, slug })
+    updated.focused = true
+    delete updated.focus_note
+  }
+  const was = [finished && there.data.status, found.archived && "archived"].filter(Boolean).join(" and ")
+  return withNext({
+    ...updated,
+    path: relPath(deskRoot, await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })),
+    ...(notes.length > 0 && { steps_notes: notes }),
+    ...(proposalNote !== undefined && { proposal_note: proposalNote }),
+    ...notAdded,
+    work_context: { status: finished ? "processing" : there.data.status, planning_complete: there.data.planning_complete === true },
+    asked_again: `Carry on with the card at \`path\`: it has this same title and this call brings no new words, so no second card was made. ${carriedSteps.length > 0 ? `It had no steps, so it got this call's: ${carriedSteps.map(({ id }) => id).join(", ")}. ` : ""}${was ? `It was ${was}, and came back; what was delivered stays delivered. ` : ""}${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this is a ${was ? "new occasion or a " : ""}different thing, call task_create again and say in the \`body\` what is different${was ? ", and close this one again" : ""}.`,
+    ...(elsewhere && { focus_note: focusElsewhere({ track, slug }, args.statusContext) }),
+  })
+}
+
 /**
  * task_create
  *
@@ -898,22 +1021,25 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  * and stages + commits it on a Git desk (M4-6 Part 2).
  *
  * Errors:
- *   - refuses if the target task.md already exists.
  *   - refuses a `slug` that can't be a folder name; one that looks like it
  *     holds a secret is shown once first (`taken-names.js`).
  *
- * Over MCP the first call answers with the cards already there and makes nothing (`cards-first.js`).
+ * Asking under the very title of a card goes on that card instead of making a second one, and brings it back if it was finished or archived. A name another card has is not used twice: the new card gets the next free one.
+ *
+ * Over MCP the answer also shows the cards already there, with the call that folds this one into each (`cards-first.js`).
  *
  * On a Git desk, commits exactly the file it wrote right after staging it. A
  * commit failure never loses the write: it comes back as `commit: { status:
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * Returns: task_update's answer with `asked_again` when a card of the same title already has its words, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
-export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal }) {
+export async function task_create(args) {
+  const { deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal } = args
   const values = input ?? {}
-  const { track, slug, title } = values
+  const { track, title } = values
+  let { slug } = values
   if (!Object.hasOwn(values, "track")) {
     throw Object.assign(new Error("task_create: Pass `track` as a string: `track` is required (string)"), { code: "task_create_track_is_required_string" })
   }
@@ -980,28 +1106,22 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     body = [body.trimEnd(), section].filter(Boolean).join("\n\n")
   }
 
-  const filePath = await resolveWriteTarget({
-    deskRoot,
-    person,
-    segments: [track, slug, "task.md"],
-  })
+  const cardFile = (name) => resolveWriteTarget({ deskRoot, person, segments: [track, name, "task.md"] })
+  await cardFile(slug)
 
   // Path/segment/alias safety (above) is a tool-misuse concern and takes
   // precedence over naming content rules, which are business rules
   // evaluated once the target path itself is known-safe.
-  const nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
-  if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
-    throw Object.assign(new Error(
-      `task_create: Use task_update on the task that has this name if it is the same work, or choose another slug if it isn't: task already exists at ${relPath(deskRoot, filePath)}. For the same work, call task_update ${JSON.stringify({ track, slug })} with a \`log\` of what they said now; if it is done, add "status":"processing" and a \`return_reason\`.`), { code: "task_create_task_already_exists_at" })
-  }
-  // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
-  const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
-  if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
-    throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back if it is the same work, or choose another slug if it isn't: ${track}/${slug} already exists in the archive. To bring it back, call task_update ${JSON.stringify({ track, slug, unarchive: true, status: "processing", return_reason: "agent_error" })} with a \`log\` of what they said now; \`return_reason\` is "changed_ask" if they now want something different.`), { code: "task_create_true_to_bring_it_back" })
-  }
-  // Only a call over MCP brings `cardsFirst`: code that imports this function makes its card at once.
+  let nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
+  // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
   const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
-  if (look?.answer) return look.answer
+  const same = await alreadySaid(args, [...(look?.same ?? []), { track, slug }], body)
+  const again = same && await askedAgain({ ...args, statusContext }, same, { body, stepNotes, proposalNote })
+  if (again) return again
+  slug = await freeName({ deskRoot, person, track, slug, shown: look !== undefined })
+  if (slug !== values.slug) nameNote = ["Use the name in `path` from here on: another card has the one you gave.", nameNote].filter(Boolean).join(" ")
+  const filePath = await cardFile(slug)
+  const shown = look?.answer(slug)
 
   const ts = nowIso()
   const data = {
@@ -1035,7 +1155,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const place = await chatPlace(env, deskRoot)
   await writeMarkdown(filePath, data, body)
   const companions = savePlace(place, filePath, "task", { lane: worktreePublication() })
-  const result = { status: "created", path: relPath(deskRoot, filePath) }
+  const result = { status: "created", path: relPath(deskRoot, filePath), ...(shown && { cards_already_there: shown }) }
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
     const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
@@ -1046,7 +1166,6 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
-  if (look?.notRead?.length > 0) result.desks_not_read = look.notRead
   if (nameNote !== undefined) result.name_note = nameNote
   if (proposalNote !== undefined) result.proposal_note = proposalNote
   if (stepNotes.length > 0) result.steps_notes = stepNotes
@@ -1072,7 +1191,9 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   // The focus moves only once the card exists: a create that threw above never reaches this line. A create without
   // `focus` (a parked follow-up) leaves the focus alone and, with nothing focused, carries the no-focus hint.
-  if (values.focus === true && statusContext.focus) {
+  const named = slug === values.slug && statusContext.desk === undefined
+  if (values.focus === true && !named) result.focus_note = focusElsewhere({ track, slug }, statusContext)
+  else if (values.focus === true && statusContext.focus) {
     statusContext.focus.set({ track, slug })
     result.focused = true
   }
@@ -1332,7 +1453,7 @@ async function otherOpenCards(root, own, everyDesk) {
   return cards.flat()
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [] }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1373,7 +1494,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const lane = worktreePublication()
   const logCompanions = []
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
-  if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
+  if (logText !== undefined && carriedSteps.length === 0 && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = (await prepareLog())()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
@@ -1477,9 +1598,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The card's own text is edited first, so a section or a correction and a step, resource or finish in the same call all see one table.
   const editText = (content) => {
     const corrected = corrections === undefined ? { body: content } : correctBody(content, corrections, localDate())
-    return { ...corrected, body: section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown) }
+    const replaced = section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown)
+    const kept = new Set((readSteps(replaced).rows ?? []).map(({ id }) => id))
+    const asGiven = ({ id, depends_on, repo, state, evidence }) => ({ id, depends_on, state, ...(repo !== null && { repo }), ...(evidence !== "" && { evidence }) })
+    return { ...corrected, body: inOrder(carriedSteps.filter(({ id }) => !kept.has(id)).map(asGiven)).reduce((body, item) => applyStep(body, item, "task_update", [], () => null).body, replaced) }
   }
-  const tablesEdited = step !== undefined || section !== undefined || corrections !== undefined
+  const tablesEdited = carriedSteps.length > 0 || step !== undefined || section !== undefined || corrections !== undefined
   const seenBody = editText(seen.content).body
   step = sentBackStep(step, seenBody, values.return_reason)
   const withStep = step === undefined ? seenBody : applyStep(seenBody, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body

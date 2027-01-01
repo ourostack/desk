@@ -144,6 +144,38 @@
       ]
     },
     {
+      "id": "cli:work ready",
+      "group": "desk-work",
+      "when": "Wondering what a fresh agent could start on now across this machine's desks and GitHub, in order, and what each other card or issue waits for",
+      "effect": "read",
+      "errors": [
+        { "code": "work-config-unreadable", "means": "The file given with --config is missing or is not JSON, so nothing was looked at", "fix": "Pass --config with the path of this machine's work config, as plugins/desk/docs/work.md describes" },
+        { "code": "work-desk-unreadable", "means": "Git could not reach a desk repository the config lists", "fix": "Run git ls-remote on the repository named in the message and repair its address or sign-in" }
+      ]
+    },
+    {
+      "id": "cli:work serve",
+      "group": "desk-work",
+      "when": "Setting up a machine whose service manager should keep one agent working on every ready card, issue or stopped pull request while it has room",
+      "effect": "consequential",
+      "confirm": "This starts agents on this machine by itself, one after another, and they work with your sign-ins until you stop it; go ahead?",
+      "errors": [
+        { "code": "work-already-serving", "means": "Another work serve answers on this machine, so this one ended without opening anybody", "fix": "Leave that one running, or stop it before you start this one" },
+        { "code": "work-config-unreadable", "means": "Its config file is missing or is not JSON, so it never began", "fix": "Correct the file named in the message against plugins/desk/docs/work.md, then start it again" }
+      ]
+    },
+    {
+      "id": "cli:work run",
+      "group": "desk-work",
+      "when": "Putting one agent on a card, issue or pull request you name, and being told who has it when somebody already works on it",
+      "effect": "consequential",
+      "confirm": "This starts an agent on that card or issue, and it works with your sign-ins until it ends; go ahead?",
+      "errors": [
+        { "code": "work-refused", "means": "Somebody else has this card or issue, or it is not ready, so no agent was started", "fix": "Leave it to whoever the message names and pick another from work ready" },
+        { "code": "work-config-unreadable", "means": "The config file is missing or is not JSON, so no agent was started", "fix": "Name an existing work config with --config, then run it again" }
+      ]
+    },
+    {
       "id": "cli:drains poll",
       "group": "drains-issues",
       "when": "Watching issues or taking shared pickups. Runners use --pickup-receipts to retry unsaved work and add --resume to recheck one saved offer before dispatch.",

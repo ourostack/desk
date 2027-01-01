@@ -110,7 +110,7 @@ import * as path from "node:path"
 
 import { hostFlagsFor } from "./host-flags.js"
 import { toolKind } from "./tool-kinds.js"
-import { addNullable, addUnavailable, applyLimits, createHumanTurns, dedupePrRefs, declaredFocus, deskCallStatus, deskSavePaths, flagEmptyUsage, madeNoCard, sanitizePlugins, shellBinding, usageAbsent, usageOrNull, withRequestedModel } from "./derive-common.js"
+import { addNullable, addUnavailable, applyLimits, createHumanTurns, dedupePrRefs, declaredFocus, deskCallStatus, deskSavePaths, flagEmptyUsage, sanitizePlugins, shellBinding, usageAbsent, usageOrNull, withRequestedModel } from "./derive-common.js"
 import { ENUMS, LIMITS, LOCAL_SCHEMA, PATTERNS } from "./schema.js"
 import { parseDeskTaskLine } from "./desk-task-line.js"
 import { normalizeTimestamp } from "./time.js"
@@ -454,9 +454,8 @@ function createAgentProcessor({ agentIndex }) {
       for (const match of text.matchAll(COMMIT_SHA_PATTERN)) commitShas.add(match[0])
     }
 
-    const didIt = outcome === "ok" && !(deskCall && madeNoCard(block.content))
-    if (deskCall) deskToolCalls.push({ ...deskCall, agent: agentIndex, ok: didIt })
-    if (focus && didIt) focusCalls.push({ agent: agentIndex, ...focus })
+    if (deskCall) deskToolCalls.push({ ...deskCall, agent: agentIndex, ok: outcome === "ok" })
+    if (focus && outcome === "ok") focusCalls.push({ agent: agentIndex, ...focus })
     if (writes && outcome === "ok") for (const write of writes) fileWrites.push({ ...write, agent: agentIndex })
     if (gitCommit && outcome === "ok" && !exitedNonZero(block)) {
       for (const { cwd, paths } of gitCommit.commits) shellGitCommits.push({ start: gitCommit.start, end: ts, cwd, paths, agent: agentIndex })

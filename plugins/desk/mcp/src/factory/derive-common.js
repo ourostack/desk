@@ -186,11 +186,6 @@ export function declaredFocus(verb, input) {
   return isTaskSegment(input.track) && isTaskSegment(input.slug) ? { track: input.track, slug: input.slug } : null
 }
 
-/** Whether a Desk call's result is `task_create` only showing the cards already there: it made no card, so it is no focus and no work on one. `result` is the host's own shape, which may hold the answer as JSON inside JSON. */
-export function madeNoCard(result) {
-  return /\\*"status\\*":\s*\\*"not_created\\*"/u.test(JSON.stringify(result ?? null))
-}
-
 /** The string entries of a `desk_save` input's `paths`. */
 export function deskSavePaths(input) {
   return Array.isArray(input.paths) ? input.paths.filter((entry) => typeof entry === "string") : []

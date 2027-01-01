@@ -804,7 +804,7 @@ test("a job whose owner or activity cannot be read is held, and says which", asy
   const mission = { ...defaultLaunchMission(), work: "https://github.com/o/r/issues/12" }
   for (const [spawnSyncImpl, reason, status] of [
     [failing((cmd) => cmd === "gh"), /^owner_unreadable:unreachable/u, /gh could not read https:\/\/github\.com\/o\/r\/issues\/12/u],
-    [(cmd, args, opts) => (cmd === "gh" ? { status: 0, stdout: "" } : failing((_, a) => a.some((arg) => arg.startsWith("+refs/seats/")))(cmd, args, opts)), /^activity_unreadable:/u, /git could not fetch or push the Desk/u],
+    [(cmd, args, opts) => (cmd === "gh" ? { status: 0, stdout: "" } : failing((_, a) => a.some((arg) => arg.includes(":refs/seats/")))(cmd, args, opts)), /^activity_unreadable:/u, /git could not fetch or push the Desk/u],
   ]) {
     const held = await runLaunch({ mission, host: "copilot", now: NOW, env, spawnSyncImpl })
     assert.equal(held.action, "held_owner_unreadable")

@@ -70,9 +70,9 @@ Code: [outcomes.js](../mcp/src/runtime/outcomes.js), tests in [outcomes.test.js]
 Code: [seats.js](../mcp/src/runtime/seats.js), tests in [seats.test.js](../../../tests/desk/mcp/__tests__/runtime/seats.test.js). Nothing is claimed, held or waited out. A seat's id is its Desk card (`<track>/<slug>`), and any host may run `drains launch` at any time. Before starting a seat it looks, in this order:
 
 1. **Who owns the work on GitHub.** A seat's `work` is an issue or pull request URL. The host starts the seat only when the issue's assignees or the pull request's author include its own `gh` login, or when nobody is assigned.
-2. **Who is working on it now.** For work nobody owns, and for hosts that share one login, each running session pushes a note of its last activity to `refs/seats/<seat>/<session>` in the shared Desk while its worker or observer prints output. (A host CLI that prints nothing until it finishes is noted for as long as it runs.) The host that looks remembers when it first saw each note, so only its own clock counts: a session whose note is new to it, or changed in the last 10 minutes, is on the seat, and the host starts nothing. A session with no newer note since, or whose process is gone on this host, is not, so the seat starts again.
+2. **Who is working on it now.** A seat is one ref in the shared Desk, `refs/seats/<sha256 of its id>`, holding who is there and since when. A running session updates it while its worker or observer prints output. (A host CLI that prints nothing until it finishes is noted for as long as it runs.) The host that looks remembers when it first saw each update, so only its own clock counts: a session whose update is new to it, or changed in the last 10 minutes, is on the seat, and the host starts nothing. A session with no newer update since, or whose process is gone on this host, is not, so the seat starts again.
 
-Two hosts that start a seat in the same moment both see each other's note. The later one stands down before it starts, or before it publishes, because the other is plainly there. A session also publishes nothing when the seat's card changed while it worked, because someone else may have finished it. Nothing depends on holding a token.
+Every push to a seat names the commit the host last saw there (`git push --force-with-lease`). When two hosts take one seat in the same moment, Git lets one through and refuses the other before its worker starts. A session that finds someone else's commit on its seat was replaced: it publishes nothing. It also publishes nothing when the seat's card changed while it worked, because someone else may have finished it. A session deletes the ref when it ends, and nothing waits on one that couldn't.
 
 ## 4. The keeper outside agent sessions
 
@@ -178,5 +178,4 @@ Each seat shows its planned placement (`plannedHost`, `plannedFailureDomain`) ap
 ### Limits
 
 - Publishing touches two repositories, the target and then the Desk. A crash between the pushes leaves the commit ahead of its card, and the next run reports it as `held_unauditable_effect` with the commit to reconcile.
-- Two hosts that start a seat within seconds of each other can both run a worker for a while. Only one publishes.
 - The launcher removes tokens and remotes from a worker and audits the shared refs, but it is not an operating-system sandbox.

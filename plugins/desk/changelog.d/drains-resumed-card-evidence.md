@@ -1,0 +1,1 @@
+`drains launch` and `drains launch-org` now give the independent observer the committed card notes, the cumulative result from before earlier work attributed to the card, and a separate patch for the current worker. Unattributed work is not guessed, and incomplete evidence cannot pass as a complete review. An open card whose check already passes still waits for reconciliation.

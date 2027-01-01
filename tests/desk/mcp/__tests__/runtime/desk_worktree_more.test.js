@@ -210,11 +210,50 @@ test("an explicit linked root remains PR-bound from another folder, and sparse c
   assert.equal(resolve().root.worktree?.primary, join(options.homeDir, "personal-desk"))
   git(lane, "sparse-checkout", "set", "--no-cone", "/_archive/old")
   const created = await call("task_create", { ...task, title: "Replacement" })
-  assert.equal(created.code, "task_create_task_already_exists_at", JSON.stringify(created))
+  assert.equal(created.path, "track/existing-2/task.md", JSON.stringify(created))
   const track = await call("track_create", { slug: "track", title: "Replacement", scope: "Test the cards; not the project." })
   assert.equal(track.code, "track_create_track_already_exists_at", JSON.stringify(track))
-  assert.equal(git(lane, "rev-parse", "HEAD"), base)
-  assert.equal(provider.pushes.length, 0)
+  assert.equal(git(lane, "rev-parse", "HEAD~1"), base)
+  assert.equal(provider.pushes.length, 1)
+})
+
+for (const [why, file, steps] of [
+  ["its log changed on main", "track/existing/log.md"],
+  ["it changed on main", card],
+  ["it has an edit of its own", null, [{ id: "look" }]],
+]) test(`an ask for an open card that can't take it here gets a card of its own: ${why}`, async t => {
+  const { lane, primary, origin, provider, call } = fixture(t)
+  if (file) {
+    const other = `${primary}-other`
+    git(primary, "clone", "-q", origin, other)
+    git(other, "config", "user.name", "Fixture")
+    git(other, "config", "user.email", "fixture@example.test")
+    writeFileSync(join(other, file), file === card ? `${readFileSync(join(other, card), "utf8")}\nTheirs.\n` : "# Log\n")
+    git(other, "add", ".")
+    git(other, "commit", "-qm", "Theirs")
+    git(other, "push", "-q", "origin", "main")
+    provider.main = git(origin, "rev-parse", "main")
+  } else writeFileSync(join(lane, card), `${readFileSync(join(lane, card), "utf8")}\nMine.\n`)
+  const made = await call("task_create", { track: "track", slug: "second-ask", title: "Existing", body: "Existing.", ...(steps && { steps }) })
+  assert.deepEqual([made.status, made.path], ["created", "track/second-ask/task.md"], JSON.stringify(made))
+  assert.equal(made.cards_already_there.cards[0].path, card)
+  assert.equal(provider.pushes.length, 1)
+})
+
+test("an ask under the title of a card archived in this worktree brings it back on this branch", async t => {
+  const { lane, provider, call } = fixture(t, true)
+  mkdirSync(join(lane, "track/_archive"), { recursive: true })
+  git(lane, "mv", "track/existing", "track/_archive/existing")
+  writeFileSync(join(lane, "track/_archive/existing/task.md"), readFileSync(join(lane, "track/_archive/existing/task.md"), "utf8").replace("processing", "done"))
+  git(lane, "add", "track/_archive/existing/task.md")
+  git(lane, "commit", "-qm", "Archive it")
+  const answer = await call("task_create", { track: "track", slug: "second-ask", title: "Existing", body: "Existing." })
+  assert.equal(answer.path, card, JSON.stringify(answer))
+  assert.match(answer.asked_again, /It was done and archived, and came back/u)
+  assert.match(git(lane, "show", `HEAD:${card}`), /status: processing[\s\S]*Asked for again on/u)
+  assert.match(git(lane, "show", "HEAD:track/existing/log.md"), /Asked for again on/u)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.ok(provider.pushes.length > 0)
 })
 
 for (const commit of [false, true]) test(`preserve a card edit while preparing a log, committed: ${commit}`, async t => {
@@ -705,9 +744,7 @@ for (const staged of [false, true]) test(`track_update leaves another session's 
 
 test("a stopped update can be compared, then saved by itself, after another card and a staged file moved on", async t => {
   const { provider, call, origin, lane, base, options: { env } } = fixture(t)
-  const second = { track: "track", slug: "second", title: "Second" }
-  assert.equal((await call("task_create", second)).status, "not_created")
-  assert.equal((await call("task_create", second)).status, "created")
+  assert.equal((await call("task_create", { track: "track", slug: "second", title: "Second" })).status, "created")
   const before = git(lane, "rev-parse", "HEAD")
   const ref = `refs/heads/${branch}`
   const stop = provider.remoteChecks + 2

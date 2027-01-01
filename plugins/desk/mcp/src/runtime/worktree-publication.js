@@ -174,7 +174,7 @@ function prepare(root, binding, env) {
   const base = read(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).replace(/^refs\/remotes\/origin\//u, "")
   requireSafe(isStateBranchName(branch) && branch !== base && isStateBranchName(base),
     "Switch to a named feature branch: Desk cannot open a pull request from the default branch.")
-  const head = read(["rev-parse", "--verify", "HEAD"])
+  let head = read(["rev-parse", "--verify", "HEAD"])
   const target = read(["rev-parse", "--verify", `refs/remotes/origin/${base}`])
   const checkLocal = () => {
     const location = read(["rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD"]).split("\n")
@@ -197,7 +197,9 @@ function prepare(root, binding, env) {
     `Check gh pr list --head ${branch}: Desk could not verify one open pull request from this branch to ${base}.`)
     return pr.url
   }
-  const { tip, remoteHead } = remoteSnapshot(read, { branch, base })
+  const snapshot = remoteSnapshot(read, { branch, base })
+  const { tip } = snapshot
+  let { remoteHead } = snapshot
   requireSafe(tip === target || fetchBase(git, base), remoteFailure(branch))
   const within = (older, newer) => git(["merge-base", "--is-ancestor", older, newer]).status === 0
   requireSafe(!remoteHead || within(remoteHead, head),
@@ -217,12 +219,12 @@ function prepare(root, binding, env) {
   }
   const known = readToolCommits(root)
   // The commits this write is the first to put in the pull request, other than the ones Desk's own tools made.
-  const own = read(["rev-list", head, `^${prior ? remoteHead : baseHead}`, `^${tip}`]).split("\n").filter(sha => sha && !known.has(sha)).length
+  let own = read(["rev-list", head, `^${prior ? remoteHead : baseHead}`, `^${tip}`]).split("\n").filter(sha => sha && !known.has(sha)).length
   checkLocal()
   const expected = new Map()
   const relative = file => path.relative(root, file).split(path.sep).join("/")
   const listing = file => read(["--literal-pathspecs", "ls-files", "-v", "--", relative(file)])
-  function capture(file, text) {
+  function checkFree(file) {
     const rel = relative(file)
     const entry = listing(file)
     requireSafe(!entry || entry.startsWith("H "), `Include ${rel} in this worktree's sparse checkout and verify the original before editing it.`)
@@ -230,7 +232,15 @@ function prepare(root, binding, env) {
       `Commit or restore ${rel}, then retry: it holds a change this call didn't make. If an earlier Desk write stopped, follow its answer first.`)
     requireSafe(!changedOnBase([rel]), `Pull origin/${base} into this worktree, then retry: ${rel} changed there since this branch left it.`)
     checkLocal()
+  }
+  function capture(file, text) {
+    checkFree(file)
     expected.set(file, text)
+  }
+  /** Whether this call may write to `file`, for a caller that has somewhere else to put its text. */
+  const free = file => {
+    try { checkFree(file) } catch { return false }
+    return true
   }
   // A merge moves the edited card and log and can rewrite the track row. Check the original capture
   // before advancing it to the exact bytes the move intends to publish.
@@ -255,7 +265,7 @@ function prepare(root, binding, env) {
   function beforeStage(files) {
     requireSafe(!holdsStaged(files), "Commit or restore the staged changes to this card first: this call didn't make them.")
   }
-  const lane = { head, base, publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
+  const lane = { head, base, landed: [], publish, capture, free, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
     leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
   function publish(top, commit) {
     const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }
@@ -287,6 +297,12 @@ function prepare(root, binding, env) {
         "Inspect the pull request and run git status: the pull request or local branch changed.")
       recordToolCommit(root, process.env, commit)
       lane.receipt = { branch, base, head: commit, url }
+      lane.landed.push(commit)
+      // A task folded into another is several saves in one call: each builds on the one just verified.
+      lane.head = head = remoteHead = commit
+      prior = url
+      own = 0
+      expected.clear()
       return { ok: true, stderr: "", published: true, commit }
     } catch (error) {
       if (!pushStarted) return stopped(error, false)
@@ -441,18 +457,33 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
   return `sync-push.js: reconciled ${branch} with ${head} on the ${merged ? "merged" : "open"} pull request ${pr.url}. ${publishSaved ? "Desk pushed the saved commit." : "Nothing was pushed."} ${next}`
 }
 
+const withoutPush = (answer) => Object.fromEntries(Object.entries(answer).filter(([field]) => !/^desk_(?:push|pushed|note|commit|commit_note)$/u.test(field)))
+
 export async function withWorktreePublication(root, binding, env, invoke) {
   requireSafe(!publicationDeferred(env), `Open this worktree with publication enabled: this session cannot push a pull request.${liftHoldHint(env)}`)
   const lane = prepare(root, binding, env)
-  const result = await calls.run(lane, invoke)
-  if (!lane.receipt) return { ...result, desk_root: root }
-  const { branch, url, head } = lane.receipt
-  try {
-    updateSyncStatus(root, env, { worktree_pr: lane.receipt })
-    clearCheckout({ root, env, save: { kind: "linked", head } })
-  } catch {
-    // The verified receipt still belongs in this reply if status storage is unavailable.
+  const settle = () => {
+    try {
+      updateSyncStatus(root, env, { worktree_pr: lane.receipt })
+      for (const landed of lane.landed) clearCheckout({ root, env, save: { kind: "linked", head: landed } })
+    } catch {
+      // The verified receipt still belongs in this reply if status storage is unavailable.
+    }
+    return `An earlier part of this call is in pull request ${lane.receipt.url}, at ${lane.receipt.head}`
   }
+  let result
+  try { result = await calls.run(lane, invoke) } catch (error) {
+    if (lane.receipt) error.message = `${error.message} ${settle()}.`
+    throw error
+  }
+  if (!lane.receipt) return { ...result, desk_root: root }
+  // One pull request holds the whole call, so no single save in it says where its own part went.
+  if (result.kept_task) result = { ...result, kept_task: withoutPush(result.kept_task) }
+  const partly = settle()
+  // What a move or rename was sent with is saved after it, and answers in `update`.
+  const unsaved = result.commit?.status ? "commit" : result.update?.commit?.status ? "update.commit" : undefined
+  if (unsaved) return { ...withoutPush(result), desk_root: root, desk_pr: lane.receipt, desk_note: `${partly}; \`${unsaved}\` says what isn't there yet and what to do.` }
+  const { branch, url, head } = lane.receipt
   const { own, opened } = lane
   const notes = [`Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`]
   if (own) notes.push(`That push also carried ${own === 1 ? "a commit" : `${own} commits`} of yours already on this branch.`)

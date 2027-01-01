@@ -802,7 +802,7 @@ contract("start-task reopens a finished task for another round of the same job",
 });
 contract("start-task leaves finding and reopening a card to task_create's answer, never a hand-run git mv", () => {
   const skill = text("plugins/desk/skills/start-task/SKILL.md");
-  assert.match(skill, /first `task_create` call makes nothing when the desks already hold cards[\s\S]{0,300}Read what it shows before you call again/u);
+  assert.match(skill, /`task_create` makes the card and shows the closest ones already there\. Read them before you start[\s\S]{0,200}folds the new card into that one/u);
   assert.doesNotMatch(skill, /git mv/u);
 });
 contract("task_update and track_update document refusing another session's unstaged work unless allow_dirty", () => {
@@ -811,7 +811,7 @@ contract("task_update and track_update document refusing another session's unsta
   const description = (tool) => new RegExp(`\\n  ${tool}:\\n    "([^\\n]+)",`, "u").exec(names)[1];
   assert.match(schemas, /allow_dirty: flag\("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses\."\)/u);
   assert.match(schemas, /allow_dirty: flag\("With rename_to: rename even though the track has unstaged changes or untracked, non-ignored files, which a Git desk otherwise refuses because another session may be working there\."\)/u);
-  assert.match(schemas, /Merging live work into a done or cancelled task takes it off the active list, so reopen that task if work is left\./u);
+  assert.match(schemas, /the named task comes back, archived or not/u);
   assert.match(schemas, /stages those cards and commits the moved directory/u);
   assert.match(description("task_update"), /pass `to_track`, `to_slug`, `unarchive` or `into_task`, with or without other changes/u);
   assert.match(description("track_update"), /pass `rename_to`, with or without other changes/u);
