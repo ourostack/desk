@@ -45,6 +45,7 @@ if (query.includes("search(")) {
   const listed = ({ number, createdAt, updatedAt = new Date().toISOString(), repository, closedByPullRequestsReferences }) => ({ id: repository.nameWithOwner + "#" + number, number, createdAt, updatedAt, repository, closedByPullRequestsReferences })
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000).map(args.at(-1).includes("is:pr") ? (node) => node : listed) } } }]))
 } else if (query.includes("nodes(ids:")) {
+  if (world.refused) { console.log(JSON.stringify({ message: world.refused })); process.exit(1) }
   const ids = args.filter((arg) => arg.startsWith("ids[]=")).map((arg) => arg.slice(6))
   appendFileSync(${JSON.stringify("@WORLD@.log")}, "read in full: " + ids.join(" ") + "\\n")
   const found = ids.map((id) => world.issues.find((issue) => issue.repository.nameWithOwner + "#" + issue.number === id))

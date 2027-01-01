@@ -165,7 +165,8 @@ async function readIssues(q, env, problems) {
   for (let at = 0; at < changed.length; at += 100) {
     const readAt = Date.now()
     const some = changed.slice(at, at + 100)
-    const { data, errors = [] } = await gh(["graphql", "-f", `query=${ISSUES}`, ...some.flatMap(({ id }) => ["-f", `ids[]=${id}`])], env, { partial: true })
+    // A refusal, such as for a used-up allowance, has only a message.
+    const { data, message, errors = data ? [] : [{ message }] } = await gh(["graphql", "-f", `query=${ISSUES}`, ...some.flatMap(({ id }) => ["-f", `ids[]=${id}`])], env, { partial: true })
     const failed = errors.find(({ type }) => type !== "NOT_FOUND")
     if (failed) throw new Error(`GitHub couldn't be read: ${failed.message}`)
     // The search can still list an issue that was deleted or moved. That one has no state, so it's left out below.

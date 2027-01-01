@@ -238,6 +238,8 @@ test("an issue that is gone but still listed is left out, and any other failed r
   const failed = oak.ready()
   assert.deepEqual(ids(failed.ready), [])
   assert.match(failed.problems.join(), /couldn't be read: no o\/r#2/u)
+  github({ issues, refused: "rate limit exceeded" })
+  assert.match(oak.ready().problems.join(), /couldn't be read: rate limit exceeded/u)
 })
 
 test("issues are still offered when they can't be kept", { skip }, () => {
