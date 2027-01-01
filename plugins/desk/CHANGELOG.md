@@ -1,5 +1,27 @@
 # desk plugin — changelog
 
+## 3.2.1670 — 2027-01-01
+
+**Claiming an issue no longer makes shared pickup offer that issue again.** A claim assigns the issue to whoever made it, and Desk took that for news, so the runner started a second session for work somebody already had. Claims, renewals and takeovers are now quiet, whoever makes them, and so is a mention by whoever has the issue at the time, such as their own pull request or follow-up issue. If somebody claims an issue before its pickup has reached a worker, the check before dispatch answers `drains_pickup_claimed` until that claim is released or two hours after it was last renewed. Comments, edits, mentions by others, assignments made by others and releases still come through.
+
+When Git runs out of time while Desk is replaying saves onto newer remote work, Desk now tries the replay again by itself, as it does for other Git timeouts, instead of stopping until the next sync. It also no longer publishes a merge whose file reads never finished, which could empty a file that two computers had both changed. `desk_status` names the step that ran out of time, and if the retries run out too, every save stays pending. A desk that uses Git replacement refs is not retried this way, so a commit they hide is never published.
+
+The [git guard](hooks/lib/git-guard.cjs) now adds a note when `git pull`, `git rebase` or `git stash` runs in a registered desk's shared main checkout. The command still runs. The note says to save desk files with `desk_save`, which commits only the named paths, catches up and pushes, and says how to check for a stuck rebase or stash without popping another session's entry. Three times (October 2026 twice, and 1 January 2027) a hand-run `git pull --rebase --autostash` there left `main` detached mid-rebase with other sessions' unsaved files in a stash. A lane's own worktree, a desk clone nobody registered, and the note's own recovery steps (`git rebase --continue`, `git stash pop`) get no note.
+
+[`fleet-stewardship`](skills/fleet-stewardship/SKILL.md) now says to save desk work with `desk_save` instead of `git pull --rebase --autostash`.
+
+With `claims` set, [work](docs/work.md) checks who has a card's issue or pull request before opening another agent. `work ready` shows when the claim expires. Independent steps can go ahead.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1669 — 2027-01-01
+
+A named drain is offered an issue again when its worker has gone, even if the issue was assigned before. When another worker's claim lapsed, Desk took any older assignment on the issue for a person's, including ones that had ended or that an earlier claim had made. Such an issue was never offered. A separate assignment that still stands keeps the issue out, as far back as Desk reads the issue's events. See [issue drains](docs/issue-drains.md).
+
+- **An issue labelled `waiting` needs no time anymore.** `Waits for owner/repo#12 to merge` on a line of its own, in its text or a comment, counts as it does in a card's step. `work` gives the issue an agent once that has happened, or once its own pull request stops. Before, it waited until somebody took the label off. A `Look again by:` anywhere on the issue still decides. An issue also gets its agent as soon as its own pull request has failed a required check, instead of when the whole run has ended. And an agent that ends while `work` reads who is working no longer makes that look fail.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1668 — 2027-01-01
 
 In a busy repository, an issue drain now catches up in a few checks when it can't read everything in one. It no longer rereads the edit history of notes that haven't changed, and it checks claims that ran out a few at a time instead of all of them on every poll. Each offer is still checked first.
