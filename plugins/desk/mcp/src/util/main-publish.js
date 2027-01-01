@@ -456,7 +456,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // A move removes the entire source tree. The staged paths alone cannot name everything it would delete.
   const linkedPaths = new Set(linkedBefore.map(line => detailsAndPath(line)[1]))
-  const folders = movedFolders && [...movedFolders.map(folder => path.posix.join(prefix, folder)), ...linkedPaths]
+  const folders = movedFolders?.map(folder => path.posix.join(prefix, folder))
+  folders?.push(...linkedPaths)
   // Only the source can be removed. A staged deletion can hide a still-occupied destination on disk.
   const beforeMove = folders && treeLines(spawnGit, top, cardBase, [folders[0]])
   if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
