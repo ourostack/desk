@@ -329,6 +329,7 @@ test("when GitHub can't be read, a card and a claimed issue both wait, even if g
   assert.doesNotMatch(check(ID), /claimed/u)
   assert.match(check("o/r#1", ["echo", "released", "{worker}", "{issue}"]), /claimed (oak-card-\S+)\nreleased \1 o\/r#1/u)
   assert.match(check("o/r#1", ["false"]), /claim couldn't be released: the release command failed.*retry .* as oak-card-/u)
+  assert.match(check("o/r#1", ["/no/such/release"]), /claim couldn't be released: .*ENOENT.*retry .* as oak-card-/u)
   assert.match(check("o/r#1"), /no release command is configured.*release oak-card-/u)
 })
 

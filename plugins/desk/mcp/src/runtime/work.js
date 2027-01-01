@@ -306,7 +306,8 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
     const done = spawnSync(file, args, { cwd: folder, env, encoding: "utf8", timeout: 5 * MINUTE, windowsHide: true })
-    return { ok: done.status === 0, said: done.error?.message ?? `${done.stdout}${done.stderr}`.trim() }
+    if (done.error) throw done.error
+    return { ok: done.status === 0, said: `${done.stdout}${done.stderr}`.trim() }
   }
   let done = run(config.claim)
   const holder = done.said.match(new RegExp(`[\\w.-]+-${cardName(id)}-[0-9a-f]{4}(?![\\w-])`, "gu"))?.find((name) => name !== worker)
@@ -317,7 +318,8 @@ function claim({ id, config, worker, folder, env, seat, err }) {
     const standard = config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
     const release = config.release ?? (standard && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "nothing was started"])
     if (!release) return { why: "no release command is configured", fix: `release ${worker}'s claim on ${id} and set release in the work config` }
-    const result = run(release)
+    let result
+    try { result = run(release) } catch (error) { result = { ok: false, said: error.message } }
     err.write(result.said && `${result.said}\n`)
     if (!result.ok) return { why: result.said.split("\n")[0] || "the release command failed", fix: `retry the release command for ${id} as ${worker}` }
   }
