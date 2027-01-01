@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 
+import { osEnv } from "../_os_env.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { bootstrapPath } from "./_mcp_handshake.js"
 import { fileDeskProblem } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-file.js"
@@ -33,7 +34,7 @@ function session(base, { clock = { now: START }, env = {}, index = path.join(mcp
   const children = []
   let id = 0
   const tick = () => new Promise((resolve) => setImmediate(resolve))
-  const fullEnv = { HOME: base, XDG_STATE_HOME: path.join(base, "state"), COPILOT_AGENT_SESSION_ID: SESSION, ...env }
+  const fullEnv = osEnv({ HOME: base, XDG_STATE_HOME: path.join(base, "state"), COPILOT_AGENT_SESSION_ID: SESSION, ...env })
   const proxied = runIdleProxy({
     node: "/node", indexFile: index, args: [], idleMs: 0, env: fullEnv, stdin, stdout: { write() {} }, stderr: { write() {} },
     exit() {}, signals: new EventEmitter(), kill() {}, compact() {}, watchParent() {}, now: () => clock.now, setTimer: () => 1, clearTimer() {},
