@@ -14,8 +14,8 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, trustedIssueNotes } from "./issue-claims.js"
-import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts, settleDraft } from "./held-drafts.js"
+import { afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, trustedIssueNotes } from "./issue-claims.js"
+import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, priorReviewEdit, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -66,6 +66,8 @@ const DRAFTS_MS = 20_000
 /** How long a drain without a name waits for the list of claims kept in git, which it can do without. */
 const LIST_ANSWER_MS = 5_000
 const READ_PAUSE = { kind: "deferred", message: "Wait for the next poll to finish this check. There was too little time for another read.", code: "drains_issues_deferred" }
+/** What the edit histories leave of a poll's time, so the issues they settle can still be judged in it. */
+const JUDGING_MS = 10_000
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
 const QUOTA_RESERVE = 25
@@ -328,8 +330,9 @@ const CARRY_ACTION = [
 ].join(" ")
 
 const READY_PICKUP = "ready for pickup"
+const LAPSED = "claim lapsed"
 const UNVERIFIED_HANDOFF = "handoff not verified"
-const pickupOffer = event => event.released || event.why === READY_PICKUP
+const pickupOffer = event => event.released || event.lapsed || event.why === READY_PICKUP
 
 export function wakeMessage(repo, events, claimAs) {
   const claims = events.filter(event => event.carryOn && !event.carryOn.localReview && !event.carryOn.publicationHeld)
@@ -337,17 +340,17 @@ export function wakeMessage(repo, events, claimAs) {
   const restricted = events.filter(event => event.carryOn ? event.carryOn.waiting && (event.carryOn.localReview || event.carryOn.publicationHeld) : event.localOnly && !event.pickupHeld)
   const ordinary = events.filter(event => !event.carryOn && !event.localOnly && !event.pickupHeld)
   const stopped = events.filter(event => event.pickupHeld)
-  const reason = event => [event.why !== CARRY && !reviewReason(event.why) && event.why, event.released && event.why !== RELEASED && RELEASED, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
+  const reason = event => [event.why !== CARRY && !reviewReason(event.why) && event.why, event.released && event.why !== RELEASED && RELEASED, event.lapsed && event.why !== LAPSED && LAPSED, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
   const describe = (event, title) => {
     const why = reason(event)
     return `#${event.number}${title}${why ? ` (${why})` : ""}`
   }
   const shown = ordinary.slice(0, MAX_TITLES).map(event => describe(event, ` ${oneLine(event.title)}`))
   const overflow = ordinary.slice(MAX_TITLES)
-  const reviews = overflow.filter(event => event.lookAgain && !event.endedHolds && !event.released).map(event => `#${event.number}`)
+  const reviews = overflow.filter(event => event.lookAgain && !event.endedHolds && !event.released && !event.lapsed).map(event => `#${event.number}`)
   if (reviews.length) shown.push(`${reviews.join(", ")} (${REVIEW})`)
-  for (const event of overflow) if (event.endedHolds || event.released) shown.push(describe(event, ""))
-  const extra = overflow.filter(event => !hasReview(event) && !event.released).length
+  for (const event of overflow) if (event.endedHolds || event.released || event.lapsed) shown.push(describe(event, ""))
+  const extra = overflow.filter(event => !hasReview(event) && !event.released && !event.lapsed).length
   const more = extra ? `, and ${extra} more` : ""
   const describeClaim = event => claimText(repo, event, span, reason(event))
   const first = claims.length ? `Carry on first: ${claims.map(describeClaim).join(", ")}. ${CARRY_ACTION}` : ""
@@ -367,8 +370,10 @@ export function wakeMessage(repo, events, claimAs) {
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
-  const work = ordinary.some(event => !reviewReason(event.why) || event.released)
-  const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
+  const work = ordinary.some(event => !reviewReason(event.why) || event.released || event.lapsed)
+  const action = [work && DRAIN_ACTION,
+    ordinary.some(event => event.lapsed) && "For a lapsed claim, check who is working and what is on hold before claiming. Continue from any existing branch or pull request.",
+    ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
@@ -720,6 +725,10 @@ async function attribute(api, drain, state, needs, now, supplement, canRead, def
   const scans = state.scans ?? (state.scans = {})
   const wanted = new Set(needs.map(({ issue }) => String(issue.number)))
   for (const item of deferred) wanted.add(String(item.number))
+  // The issues an earlier poll left are read after this listing, and may not be in it.
+  for (const number of state.leftovers ?? []) wanted.add(String(number))
+  // Released work is read again later in the poll, whether or not it's listed.
+  for (const key of Object.keys(scans)) if (state.seen[key] && releasedWork(state.seen[key])) wanted.add(key)
   if (!supplement) for (const key of Object.keys(scans)) if (!wanted.has(key)) delete scans[key]
   const pending = new Set()
   // A fresh edit on an issue just settled must join behind waiting scans, even if every poll has only one page to spend.
@@ -730,9 +739,10 @@ async function attribute(api, drain, state, needs, now, supplement, canRead, def
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
+  let pages = 0
   while (pending.size > 0 && !halted) {
     for (const item of [...pending].sort((a, b) => a.scan.served - b.scan.served || a.issue.number - b.issue.number)) {
-      if (!canRead()) {
+      if (!canRead(1, pages ? JUDGING_MS : 0)) {
         halted = READ_PAUSE
         break
       }
@@ -741,6 +751,7 @@ async function attribute(api, drain, state, needs, now, supplement, canRead, def
         halted = { message: `Wait for the quota to reset: GitHub's GraphQL limit leaves ${quota.remaining}/${quota.limit} calls until ${new Date(quota.reset * 1000).toISOString()}`, code: "drains_rate_limited" }
         break
       }
+      pages++
       item.scan.served = state.scanTurn = (state.scanTurn ?? 0) + 1
       try {
         const verdict = await advance(api, drain.repo, item.issue, item.scan)
@@ -931,7 +942,8 @@ async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
     return { full: true, issues: second.issues }
   }
   // Older records have no wait inventory. One full listing also finds waits older than the delta cursor.
-  const backfill = (!drain.pickupJournal && !state.releaseInventory) || Object.values(state.seen).some(needsWaitInventory)
+  const leftovers = new Set(state.leftovers)
+  const backfill = (!drain.pickupJournal && !state.releaseInventory) || Object.entries(state.seen).some(([key, marker]) => needsWaitInventory(marker) && !leftovers.has(Number(key)))
   const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS && !backfill && !state.refresh
   if (!delta && state.seeded && !drain.pickupJournal && (drain.claimAs || !state.claimOwner)) {
     return listInventory(api, drain, state, now, progress, canRead)
@@ -956,7 +968,7 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   const refresh = state.refresh ?? { owner, page: 1, started: now, done: {}, releaseInventory: true }
   const resumed = refresh.page > 1
   for (const key of Object.keys(refresh.done)) {
-    if (refresh.done[key] && (needsWaitInventory(state.seen[key]) || releasedWork(state.seen[key]) || (drain.claimAs && carriable(state.seen[key])))) refresh.done[key] = false
+    if (refresh.done[key] && (needsWaitInventory(state.seen[key]) || releasedWork(state.seen[key]) || (drain.claimAs && (carriable(state.seen[key]) || peerDue(state.seen[key], now))))) refresh.done[key] = false
   }
   // Keep a claim's decision and its fresh ownership check in the same turn.
   if (drain.claimAs || Object.values(state.seen).some(releasedWork) || state.pending.some(pickupOffer)) {
@@ -971,8 +983,8 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   }
   Object.assign(progress, { refresh, completed: {}, recorded: [] })
   const deferred = []
-  const recordPage = async (issues, releaseCheck = false) => {
-    await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, releaseCheck, progress })
+  const recordPage = async issues => {
+    await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, page: true, progress })
     for (const { number, updated_at, state } of issues) earlier.set(String(number), { number, updated_at, state })
   }
   for (;;) {
@@ -983,36 +995,12 @@ async function listInventory(api, drain, state, now, progress, canRead) {
     const issues = body.filter(issue => !issue.pull_request)
     if (!next) {
       const present = new Set(issues.map(issue => String(issue.number)))
-      if (refresh.page > 1) {
-        const missing = [...new Set([...Object.keys(state.seen), ...Object.keys(refresh.done)])].filter(key =>
-          !present.has(key) && !earlier.has(key) && !(state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false))
-        const start = Math.max(0, missing.indexOf(refresh.missing))
-        const defer = key => {
-          if (state.seen[key]) earlier.set(key, { number: Number(key), updated_at: state.seen[key].updatedAt })
-          deferred.push({ number: Number(key), message: READ_PAUSE.message, code: READ_PAUSE.code })
-        }
-        for (const key of missing.slice(0, start)) defer(key)
-        delete refresh.missing
-        for (const [index, key] of missing.entries()) {
-          if (index < start) continue
-          if (!canRead(4)) {
-            refresh.missing = key
-            state.refresh = refresh
-            for (const key of missing.slice(index)) defer(key)
-            break
-          }
-          await recordPage([await currentIssue(api, drain, state, key, now)], true)
-        }
-        if (refresh.missing === undefined) {
-          const unread = missing.find(key => !state.seen[key] && refresh.done[key] === false)
-          if (unread) {
-            refresh.missing = unread
-            state.refresh = refresh
-          }
-        }
-      }
+      // Issues on no page read since this listing began may have moved ahead of it, so each is read by itself before it counts as closed.
+      const missing = refresh.page === 1 ? [] : [...new Set([...Object.keys(state.seen), ...Object.keys(refresh.done), ...(state.leftovers ?? []).map(String)])].filter(key =>
+        !present.has(key) && !earlier.has(key) && !(state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false))
+      for (const key of missing) if (state.seen[key]) earlier.set(key, { number: Number(key), updated_at: state.seen[key].updatedAt })
       const prior = [...earlier.values()].filter(issue => !present.has(String(issue.number)))
-      return { full: true, issues: [...issues, ...prior], prior: new Set(prior), deferred, inventoryComplete: refresh.missing === undefined }
+      return { full: true, issues: [...issues, ...prior], prior: new Set(prior), deferred, missing: missing.map(Number) }
     }
     await recordPage(issues)
     refresh.page++
@@ -1027,9 +1015,14 @@ function checkReserve(api, now) {
 async function currentIssue(api, drain, state, key, now) {
   checkReserve(api, now)
   const { body } = await api.get(`/repos/${drain.repo}/issues/${key}`, { observe: true })
+  // GitHub answers for an issue moved to another repository with the one it became there.
+  if (isText(body?.repository_url) && Number.isSafeInteger(body.number) && body.number !== Number(key) &&
+      !body.repository_url.toLowerCase().endsWith(`/${drain.repo.toLowerCase()}`)) {
+    throw Object.assign(new Error(`Look for #${key} in the repository it was moved to: it is no longer in ${drain.repo}.`), { code: "drains_issues_deferred", status: 410 })
+  }
   if (body?.number !== Number(key) || body.pull_request || !["open", "closed"].includes(body.state) || !validTime(body.updated_at) ||
       beforeTime(body.updated_at, state.seen[key]?.updatedAt) || (drain.claimAs && !completeClaimIssue(body)) ||
-      (state.seen[key]?.released && !Array.isArray(body.assignees))) {
+      ((state.seen[key]?.released || state.seen[key]?.peer) && !Array.isArray(body.assignees))) {
     throw Object.assign(new Error(`Check #${key} on the next poll before finishing the inventory.`), { code: "drains_issues_deferred" })
   }
   return body
@@ -1092,10 +1085,91 @@ async function refreshReviews(api, drain, state, listed, progress, recorded, def
   if (!state.reviewChecks.length) delete state.reviewChecks
 }
 
+/**
+ * Reads the issues an earlier poll left, each by number, so nobody has to list the whole repository or replay its changes to find them.
+ * An issue not reached, or not answered, stays left. It goes before the claims and releases every poll reads again.
+ */
+async function readLeftovers(api, drain, state, listed, recorded, deferred, now, canRead, progress) {
+  const left = new Set(deferred.map(item => item.number))
+  const rows = new Map(listed.issues.map((issue, index) => [issue.number, index]))
+  const unread = ((listed.full ? listed.missing : state.leftovers) ?? []).filter(number => {
+    const row = listed.issues[rows.get(number)]
+    return !left.has(number) && (!row || listed.prior?.has(row))
+  })
+  for (let at = 0; at < unread.length; at += NEWS_BATCH) {
+    if (!canRead()) {
+      for (const number of unread.slice(at)) deferred.push({ number, message: READ_PAUSE.message, code: READ_PAUSE.code })
+      return
+    }
+    const issues = []
+    await Promise.all(unread.slice(at, at + NEWS_BATCH).map(async number => {
+      try {
+        issues.push(await currentIssue(api, drain, state, number, now))
+      } catch (error) {
+        if (error.code === "drains_gh_token_refused") throw error
+        // An issue that was deleted or moved away has nothing left to read.
+        if ([404, 410].includes(error.status)) issues.push({ number, state: "closed", updated_at: state.seen[number]?.updatedAt ?? isoSeconds(now) })
+        else deferred.push({ number, message: error.message, code: error.code })
+      }
+    }))
+    if (!issues.length) continue
+    issues.sort((a, b) => a.number - b.number)
+    const result = await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, releaseCheck: true, progress })
+    // Judging a batch takes many reads, so its time can't count as the pace of one.
+    canRead.begin()
+    if (result.recorded !== recorded) recorded.push(...result.recorded)
+    for (const issue of issues) {
+      const index = rows.get(issue.number) ?? listed.issues.length
+      listed.issues[index] = issue
+      rows.set(issue.number, index)
+    }
+    listed.untouched = false
+  }
+}
+
+/** Takes out of a delta the issues its two minutes of overlap list again exactly as they were read, so they can't hold up what nobody has read. */
+function takeReread(drain, state, listed) {
+  if (listed.full) return []
+  const left = new Set([...(state.leftovers ?? []), ...state.pending.map(event => event.number)])
+  const reread = listed.issues.filter(issue => {
+    const before = seenIssue(state.seen[issue.number])
+    return !issue.pull_request && issue.state !== "closed" && !left.has(issue.number) && before && before.goneAt === undefined && !before.released && before.updatedAt === issue.updated_at &&
+      before.digest === digestOf(issue, drain.ignoredBodyTrailers ?? []) && (before.lookAgain?.count ?? 0) === (issue.comments ?? 0)
+  })
+  const again = new Set(reread)
+  listed.issues = listed.issues.filter(issue => !again.has(issue))
+  return reread
+}
+
+/** An edit in the second of the last one shows in neither the time nor the comment count, so the overlap is read again last, while there's time. What isn't was read before, and the hourly listing reads it once more. */
+async function readAgain(api, drain, state, listed, reread, recorded, deferred, now, canRead) {
+  const read = new Set([...listed.issues, ...deferred].map(item => item.number))
+  const again = reread.filter(issue => !read.has(issue.number))
+  let found = false
+  for (let at = 0; at < again.length && canRead(); at += NEWS_BATCH) {
+    const issues = again.slice(at, at + NEWS_BATCH)
+    const result = await recordChanges(api, drain, state, { issues }, { now, canRead, supplement: true })
+    canRead.begin()
+    recorded.push(...result.recorded)
+    const unread = new Set(result.deferred.filter(item => item.message === READ_PAUSE.message).map(item => item.number))
+    deferred.push(...result.deferred.filter(item => !unread.has(item.number)))
+    listed.issues.push(...issues.filter(issue => !unread.has(issue.number)))
+    found ||= result.recorded.length > 0 || issues.some(issue => claimDue(state.seen[issue.number]) || dueReviews(drain, state, String(issue.number), now).length > 0)
+  }
+  return found
+}
+
+/** What the next poll reads by number: first what this one had no time for, then what GitHub didn't answer. Released work is read again on every poll that reads only changes. */
+function leftoversOf(state, deferred) {
+  const unreached = deferred.filter(item => item.message === READ_PAUSE.message)
+  const numbers = new Set([...unreached, ...deferred].map(item => item.number))
+  return [...numbers].filter(number => !(state.seen[number] && releasedWork(state.seen[number])))
+}
+
 // Deadlines and claim retries can fall outside the delta. Re-read those issues without moving
 // the repository cursor; a failure holds only that issue.
-async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups }) {
-  const present = new Set(listed.issues.map(issue => issue.number))
+async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups, canRead, left = [] }) {
+  const present = new Set([...listed.issues, ...left].map(issue => issue.number))
   // The claim supplement must not undo the review batch limit.
   if (extra) for (const number of state.reviewChecks ?? []) present.add(number)
   const deferred = []
@@ -1103,13 +1177,17 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
     const number = Number(key)
     if (present.has(number) || (!extra?.has(number) && !((pickups || drain.claimAs) && dueReviews(drain, state, key, now, pickups).length))) continue
     listed.untouched = false
+    if (canRead && !canRead()) {
+      deferred.push({ number, message: READ_PAUSE.message, code: READ_PAUSE.code })
+      continue
+    }
     try {
       const hold = quotaHold(api.quota?.(), null, now)
       if (hold) throw Object.assign(new Error(hold), { code: "drains_rate_limited" })
       const { body } = await api.get(`/repos/${drain.repo}/issues/${key}`, { observe: true })
       if (body?.number !== number || body.pull_request || beforeTime(body.updated_at, marker.updatedAt) ||
           (extra && (!validTime(body.updated_at) || !["open", "closed"].includes(body.state) || !completeClaimIssue(body))) ||
-          (marker.released && (!Array.isArray(body.assignees) || !completeClaimIssue(body)))) {
+          ((marker.released || marker.peer) && (!Array.isArray(body.assignees) || !completeClaimIssue(body)))) {
         throw Object.assign(new Error(`Check #${key} on the next poll before offering its review.`), { code: "drains_pickup_stale" })
       }
       listed.issues.push(body)
@@ -1126,18 +1204,148 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
   const extra = new Set(state.pending.filter(event => !event.released && (drain.claimAs || pickupOffer(event))).map(event => event.number))
   const entries = Object.entries(state.seen)
   const listing = await claimRefs(api, drain, state, now)
-  for (const [key, marker] of entries) if (marker.goneAt === undefined && (marker.releaseUnread || claimsMoved(listing, key, marker))) extra.add(Number(key))
+  for (const [key, marker] of entries) if (marker.goneAt === undefined && (marker.releaseUnread || claimsMoved(listing, key, marker) ||
+    (drain.claimAs && peerDue(marker, now)))) extra.add(Number(key))
   if (released || extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       ((claimDue(marker) && !claimAtRest(marker, now)) || dueReviews(drain, state, key, now).length))) {
     for (const [key, marker] of entries) if (carriable(marker) && marker.goneAt === undefined && !claimAtRest(marker, now)) extra.add(Number(key))
   }
   const offset = listed.issues.length
-  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra }))
+  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra, canRead, left: deferred }))
   if (listed.issues.length > offset) {
     const supplement = { issues: listed.issues.slice(offset), full: false, deferred }
     const result = await recordChanges(api, drain, state, supplement, { now, supplement: true, canRead })
     recorded.push(...result.recorded)
   }
+}
+
+// Before Desk kept a clock, a peer left just `claimed`. Revisit those markers once,
+// without making an upgrade wait for the next hourly inventory.
+const peerDue = (marker, now) => marker?.peer ? marker.peer.due <= now && marker.notifiedLapse !== marker.peer.id :
+  marker?.peer === undefined && marker?.claimed && !marker.claim && !marker.released && !marker.claimUnread
+
+const peerRevision = (issue, comments) => createHash("sha256").update(JSON.stringify([
+  issue.state, issue.updated_at, issue.comments, issue.body, issue.labels.map(label => label.name ?? label), issue.assignees.map(user => user.login),
+  comments.map(reply => [reply.id, reply.updated_at, reply.body]).sort(([a], [b]) => a - b),
+])).digest("hex")
+
+async function lastClaimPush(api, peer, pulls, linked, check) {
+  const refs = new Set(peer.branches)
+  for (const name of new Set(linked)) {
+    const [where, id] = name.split("#")
+    let pull = pulls.get(name)
+    if (!pull) {
+      check()
+      pull = await api.pull(where, Number(id))
+      if (pull?.state === "closed") continue
+    }
+    if (pull?.state !== "open" || !isText(pull.head?.repo?.full_name) || !isText(pull.head?.ref)) {
+      throw Object.assign(new Error("Check the pull request's branch before offering this issue."), { code: "drains_claim_unverified" })
+    }
+    refs.add(`${pull.head.repo.full_name}#${pull.head.ref}`)
+  }
+  let pushed = 0
+  for (const ref of refs) {
+    check()
+    const at = ref.indexOf("#")
+    const { body } = await api.get(`/repos/${ref.slice(0, at)}/activity?ref=${encodeURIComponent(`refs/heads/${ref.slice(at + 1)}`)}&per_page=1`)
+    if (!Array.isArray(body) || (body.length && !validTime(body[0]?.timestamp))) {
+      throw Object.assign(new Error("Check the last push before offering this issue."), { code: "drains_claim_unverified" })
+    }
+    if (body.length) pushed = Math.max(pushed, Date.parse(body[0].timestamp))
+  }
+  return pushed
+}
+
+// Only a fresh issue and claim can qualify. Check the repository's open PRs once:
+// a body saying "Relates to" need not appear among GitHub's closing references.
+async function checkPeerClaims(api, drain, state, before, unread, deferred, now, canRead) {
+  const lapses = new Map()
+  const left = new Set([...unread.map(item => item.number), ...(state.reviewChecks ?? [])])
+  const candidates = []
+  for (const [key, marker] of Object.entries(state.seen)) {
+    if (!marker.peer || marker === before[key] || marker.goneAt !== undefined || !peerDue(marker, now) || left.has(Number(key))) continue
+    if (marker.claimUnread || marker.peer.unverified || state.claimRefs.unlisted) {
+      deferred.push({ number: Number(key), code: "drains_claims_unread", message: "Wait for the next poll: GitHub did not return the current claims in git." })
+      continue
+    }
+    candidates.push({ number: Number(key), updatedAt: marker.updatedAt, claim: marker.peer, pulls: marker.peer.pulls, peer: true })
+  }
+  if (!candidates.length) return lapses
+  const start = candidates.findIndex(item => item.number === state.nextPeer)
+  if (start > 0) candidates.push(...candidates.splice(0, start))
+  delete state.nextPeer
+  const check = () => {
+    if (!canRead()) throw Object.assign(new Error(READ_PAUSE.message), { code: READ_PAUSE.code })
+    checkReserve(api, now)
+  }
+  const pulls = new Map()
+  const named = new Map()
+  let links
+  try {
+    check()
+    for (const pull of await api.openPulls(drain.repo)) {
+      const ref = `${drain.repo.toLowerCase()}#${pull.number}`
+      pulls.set(ref, pull)
+      for (const issue of issuesNamed(drain.repo, pull.number, pull.body?.replace(/\s+/gu, " "))) {
+        if (!named.has(issue)) named.set(issue, [])
+        named.get(issue).push(ref)
+      }
+    }
+    links = await api.claimChecks(drain.repo, candidates, drain.account, () => canRead() && canSpend(api, state, now), deferred)
+  } catch (error) {
+    if (error.status === 401 || error.code === "drains_claim_account" || error.code === "drains_gh_token_refused") throw error
+    for (const { number } of candidates) deferred.push({ number, message: error.message, code: error.code })
+    return lapses
+  }
+  for (const [index, { number, claim: peer }] of candidates.entries()) {
+    if (!links.has(number)) continue
+    try {
+      if (peer.assignment) {
+        check()
+        const events = await api.issueEvents(drain.repo, number, isoSeconds(peer.since))
+        // A replacement can assign itself too. A person's assignment between the
+        // two hand-outs isn't part of either one, even on the same GitHub login.
+        const separate = events.some(event => {
+          if (event.event !== "assigned") return false
+          const by = (event.assigner ?? event.actor)?.login?.toLowerCase()
+          const at = Date.parse(event.created_at)
+          return (by && by !== peer.assignment.login) || !peer.assignment.claims.some(time => Math.abs(at - time) <= CLAIM_SLACK_MS)
+        })
+        if (separate) {
+          state.seen[number].peer = null
+          continue
+        }
+      }
+      const linked = [...(links.get(number) || []), ...(named.get(number) ?? [])]
+      afterPush(peer, await lastClaimPush(api, peer, pulls, linked, check))
+      if (peer.due > now) continue
+      check()
+      // The worker can start in a comment while we're checking its branches.
+      const issue = await currentIssue(api, drain, state, number, now)
+      const comments = issue.comments ? await api.comments(drain.repo, number, ALL_COMMENTS_SINCE) : []
+      if (peerRevision(issue, comments) !== peer.revision) {
+        deferred.push({ number, code: "drains_claim_unverified", message: "Wait for the next poll: the issue changed while Desk checked the claim." })
+        continue
+      }
+      lapses.set(number, peer.id)
+    } catch (error) {
+      if (error.status === 401 || error.code === "drains_gh_token_refused") throw error
+      // If even the first issue couldn't finish, give its neighbour the next turn.
+      if (error.code === READ_PAUSE.code) state.nextPeer ??= candidates[Math.max(1, index) % candidates.length].number
+      deferred.push({ number, message: error.message, code: error.code })
+    }
+  }
+  if (lapses.size) {
+    const latest = await claimRefs(api, drain, state, now)
+    for (const number of lapses.keys()) {
+      if (latest.unlisted || claimsMoved(latest, number, state.seen[number])) {
+        lapses.delete(number)
+        deferred.push({ number, code: "drains_claims_unread", message: "Wait for the next poll: GitHub no longer confirms the same claim in git." })
+      }
+    }
+  }
+  return lapses
 }
 
 async function refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead) {
@@ -1193,15 +1401,20 @@ function tokenHold({ useGhToken }, { tokenPause }, env, now) {
 }
 
 // Budget a whole history page or pickup check at the slowest pace seen this turn. Leave time to save the result, including a journal swap.
+// `judging` keeps its own pace, so one slow history page doesn't stop the much quicker reads that judge an issue.
 function readBudget(remaining) {
-  let start
-  let longest = 0
-  return (reads = 1) => {
-    const left = remaining()
-    if (start !== undefined) longest = Math.max(longest, start - left)
-    start = left
-    return left > reads * longest + CHECKPOINT_MS
+  const pace = () => {
+    let start
+    let longest = 0
+    const canRead = (reads = 1, room = 0) => {
+      const left = remaining()
+      if (start !== undefined) longest = Math.max(longest, start - left)
+      start = left
+      return left > reads * longest + CHECKPOINT_MS + room
+    }
+    return Object.assign(canRead, { begin: () => { start = remaining() } })
   }
+  return Object.assign(pace(), { judging: pace() })
 }
 
 // Whatever becomes of the drafts, the poll goes on to save and deliver its issues.
@@ -1253,27 +1466,36 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups && (state.waitLogin !== api.login || state.claimOwner !== claimOwner(drain))) delete state.syncedAt
     const previous = new Map(state.pending.filter(event => event.carryOn).map(event => [event.number, event]))
+    const before = state.seen
     const upgrade = state.seeded && !state.releaseInventory
     const releases = new Map(Object.entries(state.seen).filter(([, marker]) => marker.released).map(([key, marker]) => [Number(key), marker.released]))
     const canRead = readBudget(remaining)
     const listed = await listIssues(api, drain, state, now, saveSeed, progress, canRead)
     if (pickups && !listed.full) listed.deferred = await includeWakeIssues(api, drain, state, listed, now, { pickups })
+    const reread = pickups ? [] : takeReread(drain, state, listed)
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead, progress })
     found = recorded
+    if (!pickups) await readLeftovers(api, drain, state, listed, recorded, deferred, now, canRead, progress)
     if (!pickups && (state.refresh || state.reviewChecks)) {
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
-    if (!deferred.length || (listed.inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code))) delete state.refresh
+    // The listing is done. What it left is kept by number.
+    delete state.refresh
     if (!pickups && !listed.full) await refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (!pickups && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead,
       [...releases.keys()].some(number => releasedWork(state.seen[number]) && !releaseRests(state.seen[number], now) && !deferred.some(item => item.number === number)))
-    if (!pickups && listed.full && !deferred.length) state.releaseInventory = true
+    const again = await readAgain(api, drain, state, listed, reread, recorded, deferred, now, canRead)
+    // Every wake carries the drain's own claims. If the overlap brought the first reason for one, they still need their check.
+    if (again && drain.claimAs) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead)
+    if (!pickups && listed.full) state.releaseInventory = true
     if (upgrade) for (const [key, marker] of Object.entries(state.seen)) if (marker.released) releases.set(Number(key), marker.released)
-    if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
+    if (!pickups) state.waitLogin = api.login
     recoverReviewOffers(state, pickups, now)
-    if (!pickups || (state.seeded && !listed.untouched)) recordEvents(state, recorded, deferred, now, desk, pickups, drain, releases)
+    const activity = []
+    const lapses = drain.claimAs && !pickups ? await checkPeerClaims(api, drain, state, before, deferred, activity, now, canRead) : undefined
+    if (!pickups || (state.seeded && !listed.untouched)) recordEvents(state, recorded, deferred, now, desk, pickups, drain, releases, lapses)
     if (drain.claimAs) {
       await includeClaims(api, drain, state, previous, deferred, now, desk, () => canSpend(api, state, now))
       state.history = state.history.slice(-HISTORY)
@@ -1285,13 +1507,12 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (progress.deferDrafts) progress.draftListing = listed
     const unread = progress.deferDrafts ? null : await readDrafts(api, drain, state, listed, now, remaining, canRead)
     if (!listed.untouched || deferred.length) {
-      if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
+      if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, [...deferred, ...activity])
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
       if (deferred.length > 0) {
-        if (pickups || (drain.claimAs && deferred.some(item => !state.seen[item.number]?.released)) ||
-            deferred.some(item => state.seen[item.number]?.lookAgain?.times)) delete state.syncedAt
+        if (pickups) delete state.syncedAt
         const refusal = drain.useGhToken && deferred.find(item => item.code === "drains_gh_token_refused")
         const examples = refusal && !deferred.slice(0, 3).includes(refusal) ? [...deferred.slice(0, 2), refusal] : deferred.slice(0, 3)
         const shown = examples.map((item) => `#${item.number} (${item.message})`).join(", ")
@@ -1300,6 +1521,10 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
         if (specific) left.code = specific
       }
     } else if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = { cycle: "unchanged" }
+    if (activity.length && !left) {
+      left = { message: `Check #${activity[0].number} before taking it. ${activity[0].message}`, code: "drains_claim_unverified" }
+      if (isText(activity[0].code)) left.code = activity[0].code
+    }
     if (unread && (!left || unread.code === "drains_gh_token_refused")) left = { message: unread.message, code: unread.code }
     if (!state.refresh && (!pickups || state.seeded)) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
@@ -1308,7 +1533,11 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastError = left.message
       state.lastErrorCode = left.code
     }
-    progress.unread = deferred.map(item => item.number)
+    if (!pickups) {
+      state.leftovers = leftoversOf(state, deferred)
+      if (!state.leftovers.length) delete state.leftovers
+    }
+    progress.unread = [...deferred, ...activity].map(item => item.number)
   } catch (error) {
     if (progress.refresh) keepInventory(state, progress, now, desk)
     else if (started) keepUntold(state, started, found)
@@ -1362,7 +1591,8 @@ function keepInventory(state, progress, now, desk) {
 function failedPoll(drain, state, error) {
   const needsRead = event => hasReview(event) || event.carryOn || pickupOffer(event) || (drain.claimAs && event.why === "new issue")
   if (!drain.pickupJournal && state.pending.some(needsRead)) {
-    delete state.syncedAt
+    // Each needs a fresh read before it's offered. Releases get one on every poll; the rest are read by number.
+    state.leftovers = [...new Set([...(state.leftovers ?? []), ...state.pending.filter(event => needsRead(event) && !event.released).map(event => event.number)])]
     state.pending = state.pending.map(event => needsRead(event) ? { ...event, waitForRead: true } : event)
   }
   noteError(state, error)
@@ -1686,7 +1916,7 @@ function holdNewClaims({ had, claims, read, state }) {
   return held
 }
 
-async function recordChanges(api, drain, state, { full, issues, prior, deferred = [], inventoryComplete }, { now, pickups, supplement, releaseCheck, canRead, progress }) {
+async function recordChanges(api, drain, state, { full, issues, prior, deferred = [] }, { now, pickups, supplement, releaseCheck, page, canRead, progress }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
@@ -1696,6 +1926,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   if (seed?.deferred.length) return seed
   const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state, now)
   const { refs, unlisted } = listing
+  // What an earlier poll left may have been left before the polling account changed, so its comments are read whole.
+  const left = new Set(state.leftovers)
   const seen = full ? {} : { ...state.seen }
   const recorded = progress?.recorded ?? []
   const recording = recorded.length
@@ -1727,7 +1959,6 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     }
     if (prior?.has(issue)) {
       if (before) seen[key] = before
-      if (refresh.done[key] === false && (!held || issue.updated_at < held)) held = issue.updated_at
       if (issue.updated_at > cursor) cursor = issue.updated_at
       continue
     }
@@ -1737,6 +1968,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (refresh) progress.completed[key] = seen[key]
       }
       if (refresh) delete refresh.done[key]
+      delete state.scans?.[key]
       continue
     }
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
@@ -1751,6 +1983,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
     if (before?.notifiedHandoffs) seen[key].notifiedHandoffs = before.notifiedHandoffs
     if (before?.notifiedMerges) seen[key].notifiedMerges = before.notifiedMerges
+    if (before?.notifiedLapse) seen[key].notifiedLapse = before.notifiedLapse
     if (typeof before?.pull === "string") seen[key].pull = before.pull
     if (before?.dailyOffer) seen[key].dailyOffer = before.dailyOffer
     // To a drain without a name, a claim commit is no news in itself.
@@ -1805,8 +2038,25 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   let nextRead = 0
   let kept = new Map()
   let keptThrough = 0
+  let paused = false
+  const leave = ({ issue, key, before, baseline, heldBack }, error) => {
+    // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
+    if (before) seen[key] = before
+    else if (heldBack) seen[key] = heldBack
+    else if (!baseline) delete seen[key]
+    deferred.push({ number: issue.number, message: error.message, code: error.code })
+    if (!held || issue.updated_at < held) held = issue.updated_at
+  }
+  const canJudge = pickups || page || (refresh && !supplement) || !state.seeded ? null : canRead.judging
+  canJudge?.begin()
   for (const [index, item] of todo.entries()) {
     const { issue, key, before } = item
+    // A page of a listing saves each issue it finishes, and the first listing has to read them all. Any other read stops while there's still time to save.
+    paused ||= Boolean(canJudge) && !canJudge()
+    if (paused) {
+      leave(item, READ_PAUSE)
+      continue
+    }
     if (!pickups && index === keptThrough) {
       const batch = todo.slice(index, index + NEWS_BATCH)
       keptThrough += batch.length
@@ -1839,7 +2089,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
         // comment by reading the whole set. Otherwise the normal updated-comments window is sufficient.
         const previousCount = before?.lookAgain?.count ?? 0
-        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || item.baseline || !previousCount || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
+        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || left.has(issue.number) || item.baseline || !previousCount || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
         const since = whole && issue.comments > 0 ? ALL_COMMENTS_SINCE : before?.updatedAt
         let replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
         // The update window includes the cutoff itself and edits of old comments. Only
@@ -1929,8 +2179,19 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         if (judgesClaims()) {
           const { releaseBodyCheck, ...claim } = readClaim(self, issue, replies, seen[key].lookAgain, source)
+          if (claim.peer !== undefined && issue.state === "open" && (!Array.isArray(issue.assignees) || issue.assignees.some(user => !isText(user?.login)))) {
+            throw Object.assign(new Error("Check the issue's assignees before offering a lapsed claim."), { code: "drains_claim_unverified" })
+          }
           // Somebody can have claimed the issue since the release, in a commit Desk couldn't read or doesn't know of.
           Object.assign(seen[key], claim, stale && claim.released ? { releaseHeld: true, releaseUnread: true } : {})
+          if (drain.claimAs && claim.claimed) {
+            seen[key].peer ??= null
+            if (claim.peer) claim.peer.revision = peerRevision(issue, comments)
+            if (claim.peer && (stale || unlisted)) claim.peer.unverified = true
+            if (claim.peer && before?.peer?.id === claim.peer.id && before.peer.renewed === claim.peer.renewed) {
+              claim.peer.due = Math.max(before.peer.due, claim.peer.due)
+            }
+          }
         }
         if (seen[key].released) {
           const release = seen[key].released
@@ -1981,12 +2242,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)
     } catch (error) {
-      // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
-      if (before) seen[key] = before
-      else if (item.heldBack) seen[key] = item.heldBack
-      else if (!item.baseline) delete seen[key]
-      deferred.push({ number: issue.number, message: error.message, code: error.code })
-      if (!held || issue.updated_at < held) held = issue.updated_at
+      leave(item, error)
     }
   }
   for (const [key, entry] of Object.entries(state.seen)) {
@@ -1997,8 +2253,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   state.seen = seen
   state.seeded = true
   state.openCount = Object.values(seen).filter((entry) => !seenIssue(entry).goneAt).length
-  if (held && (!cursor || held < cursor)) cursor = held
-  if (!supplement && (!(state.refresh && deferred.length) || (inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code)))) {
+  // A shared pickup finds what it left through the next delta. Any other drain keeps those issues by number.
+  if (pickups && held && (!cursor || held < cursor)) cursor = held
+  if (!supplement) {
     // A change can move into a page we already read. The next delta must overlap the start of the listing.
     if (state.refresh && cursor > isoSeconds(refresh.started)) cursor = isoSeconds(refresh.started)
     state.cursor = cursor || isoSeconds(now)
@@ -2010,7 +2267,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   return { recorded, deferred }
 }
 
-function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {}, releases = new Map()) {
+function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {}, releases = new Map(), lapses = new Map()) {
   const order = new Map(state.pending.map((event, index) => [event.number, index]))
   const retryingRelease = state.pending.some(event => event.released)
   const left = new Set([...deferred.map(item => item.number), ...(state.reviewChecks ?? [])])
@@ -2018,6 +2275,16 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
   for (let event of state.pending) {
     const marker = state.seen[event.number]
     if (!marker || marker.goneAt !== undefined) continue
+    if (event.lapsed && event.lapsed !== lapses.get(event.number)) {
+      // An unanswered read isn't a withdrawal. Keep a rejected wake's original id.
+      if (drain.claimAs && event.why === LAPSED && (left.has(event.number) || (marker.peer?.id === event.lapsed && peerDue(marker, now)))) {
+        pending.set(event.number, { ...event, waitForRead: true })
+        continue
+      }
+      const { lapsed, ...rest } = event
+      event = event.why === LAPSED ? remainingReview(rest) : rest
+      if (!event) continue
+    }
     if (event.released && (!releasedWork(marker) || event.released.id !== marker.released.id || event.released.at !== marker.released.at)) {
       const { released, ...rest } = event
       event = event.why === RELEASED ? remainingReview(rest) : rest
@@ -2102,6 +2369,13 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
       }
     }
     news.set(number, event)
+  }
+  for (const [number, id] of lapses) {
+    const marker = state.seen[number]
+    delete marker.quietHandoff
+    const event = news.get(number) ?? pending.get(number)
+    if (event) event.lapsed = id
+    else news.set(number, { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: LAPSED, lapsed: id })
   }
   for (const event of news.values()) {
     const prior = pending.get(event.number)
@@ -2739,7 +3013,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     events = events.filter(event => offered.has(event.number))
   }
   if (wakeId(repo, events) !== wake) return { ok: true, changed: false, ...(over && { over }), reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
-  if (events.some(event => event.carryOn) && (!paths.config || claimOwner(readDrainConfig(paths.config).find(item => item.repo === repo)) !== state.claimOwner)) return { ok: true, changed: false, reason: "the claim owner changed; run drains poll again" }
+  if (events.some(event => event.carryOn || event.lapsed) && (!paths.config || claimOwner(readDrainConfig(paths.config).find(item => item.repo === repo)) !== state.claimOwner)) return { ok: true, changed: false, reason: "the claim owner changed; run drains poll again" }
   if (claimed) {
     const watch = state.wakeWatch
     if (watch?.id === wake && watch.offeredSession === session) {
@@ -2760,6 +3034,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     recoverReviewOffers(state, undefined, now)
     for (const event of events) {
       if (event.lookAgain) recordReviewOffer(state, event.number, event.lookAgain, now)
+      if (event.lapsed) state.seen[event.number].notifiedLapse = event.lapsed
       if (offeredDaily(event.carryOn)) {
         const { id, at } = event.carryOn
         state.seen[event.number].dailyOffer = { id, at, offeredAt: new Date(now).toISOString() }

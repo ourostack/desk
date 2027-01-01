@@ -1,7 +1,6 @@
 // #4249: once an interrupted update can never land, Desk undoes the files it wrote, and only those. Text somebody put back stays,
 // even when it is the same as what Desk wrote.
 
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -9,6 +8,7 @@ import * as path from "node:path"
 import { commit, git, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
+export function tests(test) {
 const STOPS = ["read-tree", "update-ref"]
 
 // Ends Desk before or right after Git writes the files, or just before the branch moves.
@@ -388,4 +388,5 @@ async function heldBackByLock(desk) {
   const lock = path.join(desk, ".git", "refs", "heads", "main.lock")
   writeFileSync(lock, "")
   try { catchUpBehind({ root: desk }) } finally { rmSync(lock) }
+}
 }

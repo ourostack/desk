@@ -251,22 +251,24 @@ export function openRepo(storage, away = async () => null) {
   }
   const entries = async (tree = null) => (await lists([tree])).get(tree);
 
-  // The tree `oid` with `bytes` at `path`, or without that file when `bytes` is null. Null when nothing is left in it.
-  async function edit(oid, [name, ...rest], bytes) {
+  // A null entry.oid removes only an entry of the requested kind, never a folder in place of a note.
+  async function edit(oid, [name, ...rest], entry) {
     checkName(name);
     const others = await entries(oid);
     const old = others.find((entry) => entry.path === name);
     const kept = others.filter((entry) => entry !== old);
     // On GitHub someone can have made a file where a folder goes, or the other way round. Theirs stays, under another name.
-    const theirs = old && (old.type === "tree") !== rest.length > 0 && old;
-    if (theirs && !bytes) return oid;
+    const theirs = old && (old.type === "tree") !== (rest.length > 0 || entry.type === "tree") && old;
+    if (theirs && !entry.oid) return oid;
     if (theirs) {
       let path = `${name}-${theirs.oid.slice(0, 12)}`;
       while (kept.some((entry) => entry.path === path)) path += "-2";
       kept.push({ ...theirs, path });
     }
-    const next = rest.length ? await edit(theirs ? null : old?.oid, rest, bytes) : bytes && (await write("blob", bytes));
-    if (next) kept.push(rest.length ? { mode: "040000", path: name, oid: next, type: "tree" } : { mode: "100644", path: name, oid: next, type: "blob" });
+    if (rest.length) {
+      const next = await edit(theirs ? null : old?.oid, rest, entry);
+      if (next) kept.push({ mode: "040000", path: name, oid: next, type: "tree" });
+    } else if (entry.oid) kept.push({ ...entry, path: name });
     if (!kept.length) return null;
     // Leave normalization of non-standard modes from another writer to Git.
     if (kept.some(({ mode }) => !/^(040000|100644|100755|120000|160000)$/.test(mode))) return git.writeTree({ ...at, fs: treeFs, tree: kept });
@@ -349,10 +351,13 @@ export function openRepo(storage, away = async () => null) {
     await storage.sync();
   }
 
-  // The blob at `path` in `tree`, or null.
-  async function blobAt(tree, path) {
+  async function entryAt(tree, path) {
     let one = { type: "tree", oid: tree };
     for (const name of path.split("/")) one = one?.type === "tree" && (await entries(one.oid)).find((entry) => entry.path === name);
+    return one;
+  }
+  async function blobAt(tree, path) {
+    const one = await entryAt(tree, path);
     return one?.type === "blob" ? one.oid : null;
   }
 
@@ -386,6 +391,13 @@ export function openRepo(storage, away = async () => null) {
     const all = await git.listServerRefs({ http: within(20, signal), url, protocolVersion: 1, headers: { authorization } });
     return new Map(all.filter(({ ref }) => ref.startsWith("refs/")).map(({ ref, oid }) => [ref, oid]));
   };
+
+  async function revision(parent, tree, message, by) {
+    const body = message.replaceAll("\r", "").replace(/^\n+|\n+$/g, "");
+    const when = by?.at || Date.now();
+    const header = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author ${authorOf(by?.name, when)}\ncommitter ${authorOf(null, when)}\n`;
+    return write("commit", text.encode(`${header}\n${body}\n`));
+  }
 
   return {
     head: last,
@@ -466,15 +478,52 @@ export function openRepo(storage, away = async () => null) {
     async commit(files, message, by) {
       const parent = await last();
       let tree = parent && (await commitAt(parent)).tree;
-      for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
+      for (const { path, content } of files) tree = await edit(tree, path.split("/"), { mode: "100644", oid: content === null ? null : await write("blob", text.encode(content)), type: "blob" });
       tree ??= await write("tree", new Uint8Array());
-      const body = message.replaceAll("\r", "").replace(/^\n+|\n+$/g, "");
-      const when = by?.at || Date.now();
-      const header = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author ${authorOf(by?.name, when)}\ncommitter ${authorOf(null, when)}\n`;
-      const head = await write("commit", text.encode(`${header}\n${body}\n`));
+      const head = await revision(parent, tree, message, by);
       await git.writeRef({ ...at, ref: MAIN, value: head, force: true });
       if (checked && checked.head === parent) checked.head = head;
       return head;
+    },
+
+    /** Includes folders and modes: a destination occupied by even one unindexed file isn't free. */
+    async entries(head) {
+      const found = new Map();
+      await walk(null, (await commitAt(head)).tree, (path, _, entry) => found.set(path, entry));
+      return found;
+    },
+
+    /** An edit can follow a lost reply; a task which left and was replaced isn't the one we moved. */
+    async stayed(path, since) {
+      const seen = new Set();
+      const next = [await last()];
+      for (const oid of next) {
+        if (oid === since) return true;
+        if (seen.has(oid)) continue;
+        seen.add(oid);
+        const commit = await commitAt(oid).catch(missing);
+        if (commit && await blobAt(commit.tree, path)) next.push(...commit.parent);
+      }
+      return false;
+    },
+
+    /** Keep the exact rename visible to git log --follow even for a one-line log whose only link changes.
+     * Both revisions go in one guarded ref update. Neither enters the per-note replay queue. */
+    async move(parent, from, to, edits, by) {
+      let tree = (await commitAt(parent)).tree;
+      const source = await entryAt(tree, from);
+      if (source?.type !== "tree" || (await entryAt(tree, to))) throw new Error("The folder cannot move there");
+      tree = await edit(tree, from.split("/"), { type: "tree", oid: null });
+      tree = await edit(tree, to.split("/"), source);
+      let head = await revision(parent, tree, `Move ${from} to ${to}`, by);
+      for (const { path, content } of edits) {
+        const next = path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+        const old = await entryAt(tree, next);
+        if (!/^(100644|100755|120000)$/.test(old?.mode)) throw new Error("Only files and links can be rewritten");
+        tree = await edit(tree, next.split("/"), { ...old, oid: await write("blob", text.encode(content)) });
+      }
+      if (edits.length) head = await revision(head, tree, `Update the card and links for ${to}`, by);
+      return { head, take: () => at.fs.writeText(`${gitdir}/${MAIN}`, `${head}\n`) };
     },
 
     /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`, as far as it can find out in time: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
@@ -561,8 +610,8 @@ export function openRepo(storage, away = async () => null) {
     },
 
     // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
-    async push(remote, { from = null, batch = 20, refill } = {}) {
-      const to = await last();
+    async push(remote, { from = null, batch = 20, refill, candidate, known } = {}) {
+      const to = candidate ?? await last();
       const refused = (why) => Object.assign(new Error(why), { code: "GitPushError" });
       // An earlier try can have landed some of it.
       let there = from ?? (await refs(remote)).get(MAIN);
@@ -580,6 +629,8 @@ export function openRepo(storage, away = async () => null) {
         for await (const [oid, { tree, parent: [parent] }] of history(next, sent)) {
           objects.add(oid).add(tree);
           await walk(parent && (await commitAt(parent)).tree, tree, (path, _was, is) => {
+            // A moved folder can contain large attachments that only the repository has.
+            if (known?.has(is?.oid)) return;
             if (is && is.type !== "commit") objects.add(is.oid);
             if (is?.type === "blob" && !path.endsWith(".md")) other.add(is.oid);
           });
