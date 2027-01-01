@@ -351,7 +351,7 @@ const CAME = "its date has come"
 /** Tell the next worker which run to look at, even when the deadline came first. */
 function replacements(waits, { refs }) {
   const runs = waits.map(({ ref }) => refs.get(ref)?.replacement).filter(Boolean)
-  return runs.length ? `: ${runs.join(" and ")}` : ""
+  return runs.length ? `; see ${runs.join(" and ")}` : ""
 }
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
@@ -417,15 +417,22 @@ async function judgeSteps(card, known) {
         }
       }
     }
-    const stopped = blocker ?? pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
-    if (left.length > 0) waits.push(`${what} waits for ${left.join(" and ")}`)
-    else if (lost.length > 0) ready.push({ names, reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` })
-    else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}${replacements(named, known)}` })
-    else {
-      const over = named ? `its wait is over${replacements(named, known)}` : ""
-      const action = id === null ? `${what} can be done${over ? `, ${over}` : ""}` : `${what} is ${state}${over ? ` and ${over}` : ""}`
-      ready.push({ names, reason: stopped ? `${action}: ${stopped.ref} ${stoppedBy(stopped.pull)}` : action })
+    if (left.length > 0) {
+      waits.push(`${what} waits for ${left.join(" and ")}`)
+      continue
     }
+    const runs = replacements(named ?? [], known)
+    const stopped = blocker ?? pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
+    let reason
+    if (lost.length > 0) {
+      reason = `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself`
+      if (look && runs) reason += `; ${CAME}`
+    } else {
+      if (look && (!stopped || runs)) reason = `${what} waited, and ${CAME}`
+      else reason = id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}`
+      if (stopped) reason += `: ${stopped.ref} ${stoppedBy(stopped.pull)}`
+    }
+    ready.push({ names, reason: reason + runs })
   }
   if (ready.length > 0) return { reason: ready[0].reason, names: ready.flatMap(({ names }) => names) }
   const dates = rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean)
