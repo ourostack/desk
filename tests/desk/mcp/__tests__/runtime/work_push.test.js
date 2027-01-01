@@ -14,16 +14,23 @@ const skip = process.platform === "win32" && "the stand-in gh is a script with a
 const ID = "home/garden/shed"
 const HAND = "Hand this branch to its next worker"
 
+function addGitConfig(env, key, value) {
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0)
+  env[`GIT_CONFIG_KEY_${at}`] = key
+  env[`GIT_CONFIG_VALUE_${at}`] = value
+  env.GIT_CONFIG_COUNT = String(at + 1)
+}
+
 /** A desk with one open card, and a repository `app` with the branches main, old and gone. */
 function shed(name = "app.git") {
   const it = world()
   it.publish({ shed: card("shed", { steps: [["build", "pending", "—"]] }) })
   const app = path.join(it.dir, name)
-  const git = (...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8" }).trim()
+  const made = (input, ...args) => execFileSync("git", ["--git-dir", app, ...args], { encoding: "utf8", input, env: { ...process.env, GIT_CONFIG: undefined } }).trim()
+  const git = (...args) => made(undefined, ...args)
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", app])
   // As GitHub does, it can leave files out of a fetch, and it has one to leave out.
   git("config", "uploadpack.allowFilter", "true")
-  const made = (input, ...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8", input }).trim()
   const tree = made(`100644 blob ${made("seeds", "hash-object", "-w", "--stdin")}\tseeds.txt\n`, "mktree")
   const first = git("-c", "user.name=A", "-c", "user.email=a@localhost", "commit-tree", tree, "-m", "first")
   for (const branch of ["main", "old", "gone"]) git("update-ref", `refs/heads/${branch}`, first)
@@ -157,7 +164,13 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const { dir, app, desk, notes, tops } = shed()
   const home = path.join(dir, "it's home")
   mkdirSync(home)
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Robin", GIT_CONFIG_KEY_1: "safe.bareRepository", GIT_CONFIG_VALUE_1: "explicit" }
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home }
+  delete env.GIT_AUTHOR_NAME // The commit author must come from Git config, not the session.
+  addGitConfig(env, "user.name", "Robin")
+  addGitConfig(env, "author.name", "Robin")
+  // Git reads inherited -c options after the numbered entries.
+  if (env.GIT_CONFIG_PARAMETERS) env.GIT_CONFIG_PARAMETERS += " 'author.name'='Robin'"
+  addGitConfig(env, "safe.bareRepository", "explicit")
   const desks = [{ name: "home", repo: desk, branch: "main" }]
   const { git } = openDesk(desks[0], env)
   const take = (worker) => startSeat({ seat: ID, session: worker, host: worker, deskBranch: "", pid: process.pid, git, env, staleMs: 60_000 })
@@ -178,7 +191,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const empty = path.join(dir, "empty.git")
   execFileSync("git", ["init", "-q", "--bare", empty])
   assert.equal(inClone("push", empty, "HEAD:refs/heads/first").status, 0)
-  execFileSync("git", ["-C", empty, "update-ref", "-d", "refs/heads/first"])
+  execFileSync("git", ["--git-dir", empty, "update-ref", "-d", "refs/heads/first"])
   assert.equal(notes().length, 3)
   seat.leave()
   const elm = take("elm")
@@ -197,7 +210,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   assert.equal(late.status, 1)
   assert.match(late.stderr, /another worker has home\/garden\/shed now/u)
   assert.deepEqual(tops("new"), [HAND, "more work", "first"])
-  assert.equal(execFileSync("git", ["-C", empty, "log", "--format=%s", "first"], { encoding: "utf8" }).trim(), HAND)
+  assert.equal(execFileSync("git", ["--git-dir", empty, "log", "--format=%s", "first"], { encoding: "utf8" }).trim(), HAND)
   assert.deepEqual(notes(), [])
   // The seat changes hands right after the branch was noted.
   elm.leave()
@@ -257,9 +270,18 @@ while (!existsSync("end")) {
 }
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
+  const url = "https://github.com/robin/garden.git"
+  execFileSync("git", ["--git-dir", app, "remote", "add", "fixture", url])
   const box = (name) => {
     const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), release: tool("release") })
-    Object.assign(it.env, { TEMP: it.home, TMP: it.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${slashes(app)}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
+    Object.assign(it.env, { TEMP: it.home, TMP: it.home })
+    addGitConfig(it.env, `url.${slashes(app)}.insteadOf`, url)
+    addGitConfig(it.env, `url.${slashes(app)}.pushInsteadOf`, url)
+    // An equally specific rewrite inherited from the session can win. Check before any transfer.
+    for (const flags of [[], ["--push"]]) {
+      const args = ["--git-dir", app, "remote", "get-url", "--all", ...flags, "fixture"]
+      assert.ok(execFileSync("git", args, { env: it.env, encoding: "utf8" }).trim() === slashes(app), "the issue repository must be the local fixture")
+    }
     return it
   }
   const oak = box("oak")
@@ -271,7 +293,7 @@ while (!existsSync("end")) {
     renameSync(at(`new-${name}`), at(`do-${name}`))
     return until(() => existsSync(at(`done-${name}`)) && JSON.parse(read(at(`done-${name}`))), { ms: 60_000, say })
   }
-  const notes = () => execFileSync("git", ["-C", app, "for-each-ref", "--format=%(subject)", "refs/pushes/"], { encoding: "utf8" }).split("\n").filter(Boolean)
+  const notes = () => execFileSync("git", ["--git-dir", app, "for-each-ref", "--format=%(subject)", "refs/pushes/"], { encoding: "utf8" }).split("\n").filter(Boolean)
   const refusedFor = (result, why) => { assert.equal(result.code, 1, result.said); assert.match(result.said, why) }
 
   claim({ down: true })

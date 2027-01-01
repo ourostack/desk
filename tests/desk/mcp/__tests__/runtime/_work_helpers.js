@@ -124,9 +124,11 @@ export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds
 export function world(state = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "work-"))
   owned.push(dir)
+  const desk = path.join(dir, "desk.git")
+  const bare = (...args) => git(dir, ["--git-dir", desk, ...args], { GIT_CONFIG: undefined })
   git(dir, ["init", "-q", "--bare", "-b", "main", "desk.git"])
-  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowFilter", "true"])
-  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowAnySHA1InWant", "true"])
+  bare("config", "uploadpack.allowFilter", "true")
+  bare("config", "uploadpack.allowAnySHA1InWant", "true")
   git(dir, ["clone", "-q", "desk.git", "seed"])
   const seed = path.join(dir, "seed")
   const bin = path.join(dir, "bin")
@@ -153,7 +155,7 @@ export function world(state = {}) {
     const home = path.join(dir, name)
     mkdirSync(home, { recursive: true })
     const config = path.join(home, "work.json")
-    const values = { host: name, desks: [{ name: "home", repo: path.join(dir, "desk.git"), branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
+    const values = { host: name, desks: [{ name: "home", repo: desk, branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
     writeFileSync(config, JSON.stringify(values))
     const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, "state"), TMPDIR: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
     const argv = ([command, ...args]) => {
@@ -177,8 +179,8 @@ export function world(state = {}) {
     }
     return { home, config, env, work, start, ready }
   }
-  const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
-  return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
+  const refs = () => bare("for-each-ref", "--format=%(refname)", "refs/seats/")
+  return { dir, bin, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
 }
 
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {
