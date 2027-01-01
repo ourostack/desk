@@ -723,6 +723,25 @@ test("together: one read GitHub didn't answer doesn't cost anybody their place o
   assert.deepEqual(world.untested, [])
 })
 
+test("together: one that GitHub won't answer for keeps its place a quarter of an hour, then the rest go on without it", async () => {
+  const world = fakeGithub()
+  for (let number = 1; number <= 3; number++) world.open(number, { [`f${number}`]: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 8)
+  let silent = true
+  onRead(world, (api, route, options) => {
+    if (silent && route.endsWith("/pulls/1")) throw Object.assign(new Error("Bad gateway"), { status: 502 })
+    return api.get(route, options)
+  })
+  for (let i = 0; i < 70; i++, world.now += MIN) await poll()
+  assert.deepEqual(landed(world), [2, 3])
+  silent = false
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [2, 3, 1])
+  assert.deepEqual(world.untested, [])
+})
+
 test("together: a scratch branch left at main's own commit is deleted without stopping main's checks", async () => {
   const world = fakeGithub()
   world.push({ base: "1" })
@@ -1216,16 +1235,17 @@ test("together: what changes after the line is laid out still stops the landing"
 })
 
 test("together: a failure on a main that was broken itself is forgotten once main is repaired", async () => {
-  const world = fakeGithub({ passes: (files) => files.base !== "broken" })
+  // One chance failure after the repair: with the one on the broken main it would be the second, and put the change out.
+  let unlucky = 1
+  const world = fakeGithub({ passes: (files, { branch }) => files.base !== "broken" && !(branch.startsWith("desk-relay/") && files.base === "fixed" && unlucky-- > 0) })
   world.open(1, { a: "new" })
   world.push({ base: "broken" })
   const poll = await machine(world)
   await run(world, poll, 36)
   world.push({ base: "fixed" })
-  // Main's own run on the repair comes first, then one test.
-  await run(world, poll, 70)
+  await run(world, poll, 120)
   assert.deepEqual(landed(world), [1])
-  assert.equal(world.runs.filter(({ branch }) => branch.startsWith("desk-relay/")).length, 2)
+  assert.equal(world.runs.filter(({ branch }) => branch.startsWith("desk-relay/")).length, 3)
   assert.deepEqual(world.untested, [])
 })
 
@@ -1277,6 +1297,10 @@ test("together: a run list saved by an older relay is read again", async () => {
   const saved = JSON.parse(readFileSync(poll.file, "utf8"))
   for (const [route, entry] of Object.entries(saved[RELAY.name].cache)) if (route.includes("/actions/runs?head_sha=")) for (const item of entry.value.runs) delete item.event
   writeFileSync(poll.file, JSON.stringify(saved))
+  await run(world, poll, 5)
+  const lists = Object.entries(poll.state().cache).filter(([route]) => route.includes("/actions/runs?head_sha=")).map(([, { value }]) => value.runs)
+  assert.ok(lists.some((list) => list.length > 0))
+  assert.ok(lists.flat().every(({ event }) => event !== undefined), "each says what started it")
   await run(world, poll, 35)
   assert.deepEqual(landed(world), [1])
 })

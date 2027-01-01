@@ -1866,7 +1866,7 @@ function brokenCommits(state, ctx, base) {
   const known = all[base] ?? []
   if (health?.branch !== base) return known
   const others = known.filter((sha) => sha !== health.tip)
-  all[base] = health.failures.length ? [...new Set([...others, ...health.failures.flatMap(({ red = [] }) => red), health.tip])].slice(-HISTORY) : others
+  all[base] = health.failures.length ? [...new Set([...others, ...health.failures.flatMap(({ red }) => red), health.tip])].slice(-HISTORY) : others
   return all[base]
 }
 
