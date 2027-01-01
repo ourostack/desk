@@ -366,12 +366,51 @@ for (const folder of ["", "desk/"]) {
     assert.equal(git(root, ["show", `:./${moved}`]), ours.trim())
   })
 
-  test(`${where} unreadable supplied content stops the commit before it can give a false receipt`, async () => {
+  test(`${where} a peer replacing supplied bytes during the file check gets no credit`, async () => {
+    const root = await desk(folder)
+    const files = [{ path: a, content: ours }, { path: b, content: "base\n" }]
+    let staged = false, checked = false, replaced = false
+    const answer = await desk_save({
+      deskRoot: root, input: { files, message: "ours" }, schedulePush() {},
+      spawnGit: (cmd, args, opts) => {
+        if (checked && !replaced && args.includes("rev-parse") && args.includes("HEAD")) {
+          write(root, { [b]: THEIRS })
+          assert.ok(commitHere(root, ["add", b]))
+          replaced = true
+        }
+        const result = realSpawn(cmd, args, opts)
+        if (add(args)) {
+          assert.ok(commitHere(root))
+          staged = true
+        }
+        if (staged && others(args)) checked = true
+        return result
+      },
+    })
+    assert.ok(replaced)
+    assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+    assert.match(answer.commit.reason, /notes\/b\.md/u)
+    assert.equal(git(root, ["show", `HEAD:./${b}`]), THEIRS.trim())
+  })
+
+  test(`${where} a partial save finishes after a peer restores the supplied version`, async () => {
+    const root = await desk(folder)
+    const files = [{ path: a, content: ours }, { path: b, content: "base\n" }, { path: moved, content: ours }]
+    const answer = await race(root, { files },
+      [listsStaged, () => landElsewhere(path.resolve(root, folder ? ".." : "."), { [folder + b]: THEIRS })],
+      [add, () => {
+        git(root, ["commit", "-qm", "peer", "--", a, b])
+      }])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    for (const file of files) assert.equal(git(root, ["show", `${answer.desk_commit}:./${file.path}`]), file.content.trim())
+  })
+
+  for (const failure of ["ls-tree", "hash-object"]) test(`${where} unreadable supplied content stops the commit before it can give a false receipt (${failure})`, async () => {
     const root = await desk(folder)
     const files = [{ path: a, content: ours }, { path: b, content: "base\n" }]
     const answer = await desk_save({
       deskRoot: root, input: { files, message: "ours" }, schedulePush() {},
-      spawnGit: (cmd, args, opts) => args.includes("ls-tree") ? FAILED : realSpawn(cmd, args, opts),
+      spawnGit: (cmd, args, opts) => args.includes(failure) ? FAILED : realSpawn(cmd, args, opts),
     })
     assert.equal(answer.status, "commit_unknown", JSON.stringify(answer))
     assert.equal(git(root, ["show", `HEAD:./${a}`]), "a")

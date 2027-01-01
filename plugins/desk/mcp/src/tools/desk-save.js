@@ -31,7 +31,7 @@ import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, saveIndexRefusal, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, heldFileRouteFor, withNext } from "../util/route-around.js"
-import { GIT_MAX_OUTPUT, operationAnswer, treeLines } from "../util/cas-commit.js"
+import { GIT_MAX_OUTPUT, detailsAndPath, git, operationAnswer, treeLines } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { isHosted } from "../runtime/hosted.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
@@ -995,10 +995,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const { unchanged, unsaved } = classifyPaths(deskRoot, included, new Set(changed), spawnGit)
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
-  if (completed) {
-    const conflicting = since.changed.filter((file) => supplied.has(file) && !since.current.has(file))
-    if (conflicting.length > 0) return beaten({ theirs: conflicting, now })
-  } else if (changed.length === 0) {
+  if (!completed && changed.length === 0) {
     const answer = { status: "nothing_to_commit" }
     if (unsaved.length > 0) answer.unsaved_paths = unsaved
     const notes = [...(replaced === "" ? [] : [replaced]), ...(unsaved.length > 0 ? [UNSAVED_NOTE] : [])]
@@ -1006,16 +1003,20 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     if (unsaved.length > 0 && unchanged.length > 0) answer.unchanged_paths = unchanged
     return answer
   }
-  // A supplied file may already be in the index. Include its version in the same branch comparison as the remaining edits.
-  const extra = [...supplied.keys()].filter((file) => !savedFiles.includes(file) && !unsaved.some((item) => item.path === file))
-  if (!completed && extra.length) {
-    const entries = treeLines(spawnGit, deskRoot, begun, extra.map(literalPath))
+  // A supplied file can look unchanged because a peer committed it. Compare the requested bytes with the actual
+  // snapshot, then keep that entry in the branch comparison while committing the rest.
+  const extra = unchanged.map((file) => listed[included.indexOf(file)]).filter((file) => supplied.has(file))
+  if (extra.length) {
+    const entries = treeLines(spawnGit, deskRoot, now, extra.map(literalPath))
     if (entries === null) return unknownPeer(deskRoot, extra)
-    for (const line of entries) {
-      const tab = line.indexOf("\t")
-      const file = line.slice(tab + 1)
+    const held = new Map(entries.map(detailsAndPath).map(([entry, file]) => [file, entry]))
+    for (const file of extra) {
+      const blob = git(spawnGit, deskRoot, ["hash-object", "--path", file, "--stdin"], { input: supplied.get(file) })
+      if (!blob.ok) return unknownPeer(deskRoot, extra)
+      const entry = held.get(file)
+      if (!entry?.endsWith(` ${blob.stdout.trim()}`)) return beaten({ theirs: [file], now })
       savedFiles.push(file)
-      saving.push({ path: prefix + file, entry: line.slice(0, tab) })
+      saving.push({ path: prefix + file, entry })
     }
   }
   const changes = everything.filter((change) => change.paths.some((p) => saved.has(p))).map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
