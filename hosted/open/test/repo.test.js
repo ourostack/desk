@@ -1,6 +1,7 @@
 // A desk's repository by itself, against real Git and what `git log` says, with each download counted.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,14 +30,28 @@ async function answer(url, { body, headers } = {}) {
   const line = `# service=git-${service}\n`;
   return new Response(first ? Buffer.concat([Buffer.from(`${(line.length + 4).toString(16).padStart(4, "0")}${line}0000`), sent]) : sent);
 }
-/** Cloudflare's SQL, on Node's. */
-function sql() {
+/** Cloudflare's storage, on Node's SQLite. */
+function storage() {
   const db = new DatabaseSync(":memory:");
-  return { exec(query, ...values) {
+  const sql = { exec(query, ...values) {
     const one = db.prepare(query);
     const rows = /^\s*SELECT/.test(query) ? one.all(...values).map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => [name, value instanceof Uint8Array ? value.slice().buffer : value]))) : (one.run(...values), []);
     return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() };
   } };
+  return {
+    sql, async sync() {},
+    transactionSync(work) {
+      db.exec("BEGIN");
+      try {
+        const result = work();
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
 }
 
 /** An empty repository on GitHub, and a desk that is in it, held in part or whole. */
@@ -47,11 +62,11 @@ function begin(t, part) {
   run(hub, "x", "", "init", "-q", "--bare", "-b", "main");
   const git = (...command) => run(hub, "x", "", ...command);
   const remote = { url: `http://hub${hub}`, authorization: "", part: part ? "1" : null };
-  const store = sql();
+  const store = storage();
   const repo = openRepo(store, async () => (part ? remote : null));
   let sent = null;
   return {
-    git, remote, repo, store,
+    git, remote, repo, store: store.sql,
     /** One commit on `parents` with `files`, path to text, or with the folders of the commit `like`. */
     commit(who, parents, files = {}, like = parents[0]) {
       const index = { ...process.env, GIT_INDEX_FILE: join(hub, "next") };
@@ -280,6 +295,73 @@ test("a folder that is damaged where it is kept isn't taken for what it was", as
   await assert.rejects(desk.repo.files(first), /is damaged/);
 });
 
+test("fifty saves from the same revision don't walk a growing history fifty times", async (t) => {
+  const desk = begin(t, false);
+  const { repo, store } = desk;
+  const first = await repo.commit([{ path: "first.md", content: "Start\n" }], "First");
+  const exec = store.exec;
+  let reads = 0;
+  store.exec = (query, ...values) => {
+    if (query.startsWith("SELECT data") && values[0]?.startsWith("/git/objects/")) reads += 1;
+    return exec(query, ...values);
+  };
+  let head;
+  for (let n = 0; n < 50; n += 1) {
+    assert.ok(await repo.has(first));
+    head = await repo.commit([{ path: `notes/${n}.md`, content: `Text ${n}\n` }], "Save");
+  }
+  t.diagnostic(`${reads} object reads for 50 saves`);
+  assert.ok(reads > 0 && reads < 50 * 6);
+  assert.equal(await repo.has(head, first), false);
+  assert.equal(await repo.has(first), true);
+  const other = desk.commit("Sam", [], { "unrelated.md": "Other\n" });
+  desk.push(other);
+  (await repo.restore(desk.remote)).take();
+  assert.equal(await repo.has(first), false);
+  assert.equal(await repo.has(other), true);
+});
+
+test("Git accepts the names, sort order, authors and empty tree left by edits", async (t) => {
+  const { repo, git, remote } = begin(t, false);
+  const paths = ["trip/z.md", "trip.md", "trip0.md", "\u{10000}.md", "\ue000.md", "caf\u00e9.md"];
+  const first = await repo.commit(paths.map((path) => ({ path, content: path })), "First", { name: "Jo", at: 1_798_000_000_000 });
+  for (const name of ["..", ".git", ".GIT ", "git~1", "a\\b", ".g\u200cit"]) {
+    await assert.rejects(repo.commit([{ path: `${name}/x.md`, content: "Not a note" }], "Unsafe"));
+    assert.equal(await repo.head(), first);
+  }
+  await repo.commit(paths.map((path) => ({ path, content: null })), "Last");
+  await repo.push(remote);
+  assert.equal(git("fsck", "--strict"), "");
+  assert.equal(git("log", "-1", "--format=%an %at %cn %ct %s", first), "Jo 1798000000 Desk 1798000000 First");
+  for (const path of paths) assert.equal(git("show", `${first}:${path}`), path);
+  assert.equal(git("ls-tree", "main"), "");
+});
+
+for (const failure of ["branch", "second part"]) test(`a failed write of the ${failure} keeps earlier saves and can be tried again`, async (t) => {
+  const { repo, store, git, remote } = begin(t, false);
+  const first = await repo.commit([{ path: "one.md", content: "One\n" }], "First");
+  const content = randomBytes(50_000).toString("hex");
+  const save = () => repo.commit([{ path: "two.md", content }], "Second");
+  const exec = store.exec;
+  let failures = Infinity;
+  store.exec = (query, ...values) => {
+    const [path, part] = values;
+    if (query.startsWith("INSERT INTO files") && (failure === "branch" ? path === "/git/refs/heads/main" : part === 1) && failures-- > 0) throw new Error("Write failed");
+    return exec(query, ...values);
+  };
+  await assert.rejects(save(), /Write failed/);
+  assert.equal(await repo.head(), first);
+  assert.equal(await repo.push(remote), first);
+  assert.equal(git("show", "main:one.md"), "One");
+  failures = 1;
+  const second = await save();
+  assert.ok(failures <= 0, "Git retried a transient failure");
+  assert.equal(await repo.push(remote, { from: first }), second);
+  assert.equal(git("show", "main:two.md"), content);
+  assert.equal(git("rev-list", "--count", "main"), "2");
+  assert.equal(git("fsck", "--strict"), "");
+});
+
 test("a folder's names come as Git has them, and one that isn't safe on a computer is refused", async (t) => {
   const desk = begin(t, false);
   const first = desk.commit("Old", [], { "a b/caf\u00e9 \u2615.md": "# X\n", ":x.md": "# Y\n", ".github/z.md": "# Z\n" }, null);
@@ -300,8 +382,11 @@ test("everything a download brought is stored before the desk goes on", async (t
   const desk = begin(t);
   desk.push(desk.commit("Ann", [], Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`${n}.md`, `# Note ${n}\n`])), null));
   let [written, stored] = [0, 0];
-  const store = sql();
-  const repo = openRepo({ exec(query, ...values) { if (/^\s*INSERT/.test(query)) written += 1; return store.exec(query, ...values); } }, async () => null, async () => { stored = written; });
+  const store = storage();
+  const exec = store.sql.exec;
+  store.sql.exec = (query, ...values) => { if (/^\s*INSERT/.test(query)) written += 1; return exec(query, ...values); };
+  store.sync = async () => { stored = written; };
+  const repo = openRepo(store);
   await repo.restore(desk.remote);
   assert.ok(written >= 32);
   assert.equal(stored, written);

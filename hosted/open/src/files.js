@@ -3,7 +3,8 @@
 const PART = 32_000;
 const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
 
-export function sqlFiles(sql) {
+export function sqlFiles(storage) {
+  const { sql } = storage;
   sql.exec("CREATE TABLE IF NOT EXISTS files (path TEXT NOT NULL, part INTEGER NOT NULL, folder TEXT NOT NULL, data BLOB, PRIMARY KEY (path, part)) WITHOUT ROWID");
   sql.exec("CREATE INDEX IF NOT EXISTS files_folder ON files (folder, path) WHERE part = 0");
   const remove = (path) => sql.exec("DELETE FROM files WHERE path = ?", path);
@@ -45,7 +46,11 @@ export function sqlFiles(sql) {
         return options === "utf8" || options?.encoding === "utf8" ? new TextDecoder().decode(bytes) : bytes;
       },
       async writeFile(path, data) {
-        put(path, typeof data === "string" ? new TextEncoder().encode(data) : data);
+        // A failed ref replacement must leave the old tip in place. A partial object
+        // must never look like a complete one when Git retries the write.
+        const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+        if (typeof data === "string" || bytes.byteLength > PART) storage.transactionSync(() => put(path, bytes));
+        else put(path, bytes);
       },
       async mkdir(path) {
         if (sql.exec("SELECT 1 FROM files WHERE path = ? LIMIT 1", path).toArray().length) throw fail("EEXIST", path);
