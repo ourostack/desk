@@ -907,8 +907,18 @@ const plainWords = (text) => ` ${(String(text).normalize("NFKC").toLowerCase().m
 // Headings Desk and the engine write themselves, which are no part of what was asked.
 const OWN_HEADINGS = ["Outcome", "The ask", "Asked for", "Steps", "Resources"].map(plainWords)
 
-/** What a text says, in pieces that can stand in any order: each heading, each line, and a label apart from what follows its colon. */
-const piecesOf = (text) => text.split("\n").flatMap((line) => line.split(/[:：](?=[\s*_]|$)(.*)/su, 2)).map(plainWords).filter((piece) => piece.trim() !== "" && !OWN_HEADINGS.includes(piece))
+/** What a text says, in pieces that can stand in any order: each heading, each line, and a label apart from what follows its colon. `under` is the label or heading a line stands under, "" for none. */
+function piecesOf(text) {
+  let heading = ""
+  return text.split("\n").flatMap((line) => {
+    const [label, after = ""] = line.split(/[:：](?=[\s*_]|$)(.*)/su, 2).map(plainWords)
+    const named = OWN_HEADINGS.includes(label) ? "" : label
+    if (after.trim() !== "") return [{ under: "", words: named }, { under: named || heading, words: after }]
+    if (!/^(?:#{1,6}\s.*|\*\*.+\*\*|.*[:：][\s*_]*)$/u.test(line.trim())) return [{ under: heading, words: label }]
+    heading = named
+    return [{ under: "", words: named }]
+  }).filter(({ words }) => words.trim() !== "")
+}
 
 /** The first of `targets` with this very title that already has everything the call says: its words, or with none its steps. The same title with something new can be a new occasion, so that is never one. */
 async function alreadySaid({ deskRoot, person = null, input }, targets, body) {
@@ -919,11 +929,17 @@ async function alreadySaid({ deskRoot, person = null, input }, targets, body) {
     const there = found && !found.trackArchived && await readMarkdown(found.file).catch(() => null)
     if (!there || titleKey(there.data.title) !== key) continue
     const log = await fs.readFile(path.join(path.dirname(found.file), "log.md"), "utf8").catch(() => "")
-    const texts = [there.data.title, there.data.requester ?? "", wordsOf(there.content), log].map(plainWords)
-    const has = pieces.length === 0
+    const texts = [there.data.title, there.data.requester ?? "", wordsOf(there.content), log].map(String)
+    const has = (words, among) => among.some((text) => plainWords(text).includes(words))
+    // Under a label the card has too, other words are something new even if the card has them elsewhere: "Month: April" isn't on a card for March that mentions April.
+    const sameLabel = (under) => (under === "" ? [] : texts.flatMap(piecesOf).filter((piece) => piece.under === under).map(({ words }) => words))
+    const nothingNew = pieces.length === 0
       ? (readSteps(body).rows ?? []).every(({ id }) => readSteps(there.content).rows?.some((row) => row.id === id))
-      : pieces.every((piece) => texts.some((text) => text.includes(piece)))
-    if (has) return { track, slug, found, there }
+      : pieces.every(({ under, words }) => {
+        const beside = sameLabel(under)
+        return has(words, beside.length > 0 ? [beside.join(" ")] : texts)
+      })
+    if (nothingNew) return { track, slug, found, there }
   }
   return undefined
 }

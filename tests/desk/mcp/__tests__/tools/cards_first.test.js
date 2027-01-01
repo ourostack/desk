@@ -400,6 +400,25 @@ for (const [rel, status] of [["house/lamp", "processing"], ["house/_archive/lamp
   })
 }
 
+test("what stands under a label or a heading has to stand under that one on the card too", async () => {
+  for (const [said, repeat, changed] of [
+    ["Month: March\nShelves: 4\n\nApril is counted separately.", "Shelves: 4\nMonth: March", "Month: April\nShelves: 4"],
+    ["Kitchen: paint it red\nHall: paint it blue", "Hall: paint it blue\nKitchen: paint it red", "Kitchen: paint it blue\nHall: paint it red"],
+    ["## Kitchen\n\nPaint it\nred.\n\n## Hall\n\nPaint it blue.", "**Hall**\n\nPaint it blue.\n\nKitchen: paint it red", "## Kitchen\n\nPaint it blue.\n\n## Hall\n\nPaint it red."],
+    ["Kitchen:\n- red\n\nHall:\n- blue", "Hall:\n- blue", "Hall:\n- red"],
+  ]) {
+    const here = await desk()
+    const env = await registered([["home", here]])
+    const file = await card(here, "house/rooms", { title: "The rooms are ready", status: "done", body: said })
+    const before = await fs.readFile(file)
+    const ask = { track: "house", slug: "new-rooms", title: "The rooms are ready" }
+    assert.equal((await call(here, "task_create", { ...ask, body: changed }, env)).path, "house/new-rooms/task.md", changed)
+    assert.deepEqual(await fs.readFile(file), before)
+    await fs.rm(path.join(here, "house/new-rooms"), { recursive: true })
+    assert.equal((await call(here, "task_create", { ...ask, body: repeat }, env)).path, "house/rooms/task.md", repeat)
+  }
+})
+
 test("a title alone, or with steps the card has, goes on the open card; words go on the card that has them", async () => {
   const here = await desk()
   const env = await registered([["home", here]])
