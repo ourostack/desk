@@ -1,11 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
-import { makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos, showSession } from "./_org_launch_helpers.js"
+import { commitElsewhere, launchWith, makeIsolatedEnv, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos, showSession } from "./_org_launch_helpers.js"
 
 test("blind observer and org critic receive exact-byte file-digests.json (no verify.files or verdict leaks), pass correct-digest claims, reject wrong-digest claims, and surface unobserved reasons", async () => {
   const { createHash } = await import("node:crypto")
@@ -164,25 +163,6 @@ if (agent === "desk:observer") {
   assert.match(rUnobs.status[0], /unobserved: cannot verify external checksum/u)
 })
 
-/** One launch of the default organization whose git and gh calls go through `intercept`, which returns a result to use instead of running them. */
-async function launchWith({ intercept = () => null, spec = defaultOrgLaunchMission(), workerBehaviors = {}, seeded = seedPreexistingLeaderRepos(spec) }) {
-  const run = await runLaunch({
-    mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, pluginRoot, env: makeIsolatedEnv(makeOrgMockCli({ workerBehaviors })),
-    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded) ?? spawnSync(cmd, args, opts),
-  })
-  return { run, seeded, seat: run.orgChart.find((s) => s.role === "parser-builder") }
-}
-
-/** Commits `content` to `file` on main of a shared repository, as another host would. */
-function commitElsewhere(bare, file, content) {
-  const dir = scratch("elsewhere-")
-  runGit(dir, ["clone", "-q", "-b", "main", bare, "r"])
-  writeFileSync(path.join(dir, "r", ...file.split("/")), content)
-  runGit(path.join(dir, "r"), ["add", "-A"])
-  runGit(path.join(dir, "r"), ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "theirs"])
-  runGit(path.join(dir, "r"), ["push", "-q", "origin", "main"])
-}
-
 test("a seat is left alone when its work is someone else's, cannot be read, or its card has just changed", async () => {
   const owned = () => {
     const spec = defaultOrgLaunchMission()
@@ -283,7 +263,7 @@ test("a push to the shared branch or the Desk that does not go through is report
     silent ||= toTarget(args)
     return silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null, stdout: "", stderr: "" } : null
   } })
-  assert.equal(outage.seat.holdReason, "target_push_rejected:the push did not finish, and the server could not be asked whether it arrived")
+  assert.equal(outage.seat.holdReason, "target_repo_unreadable")
 
   // The other host changed the same file, so this seat's commits cannot be carried onto it.
   let moved = false

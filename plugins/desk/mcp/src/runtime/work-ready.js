@@ -11,7 +11,7 @@ import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { branchesIn } from "./issue-claims.js"
-import { drainsHome, readStates } from "./poll-state.js"
+import { drainsHome, readStates, writeStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
@@ -123,12 +123,15 @@ const PULL = `fragment pull on PullRequest{id number title body state url create
  queued:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:30){pageInfo{hasPreviousPage} nodes{body createdAt updatedAt viewerDidAuthor author{__typename}}} reviewThreads(first:50){pageInfo{hasNextPage} nodes{isResolved}}
  commits(last:1){nodes{commit{committedDate statusCheckRollup{id state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
-const CHECKS = `query($id:ID!,$number:Int!,$endCursor:String){node(id:$id){... on StatusCheckRollup{
- contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
- ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion completedAt checkSuite{databaseId workflowRun{workflow{id}}}}
- ... on StatusContext{isRequired(pullRequestNumber:$number) state createdAt}}}}}}`
+const checksOf = (number, after = "") => `... on StatusCheckRollup{
+ contexts(first:100${after}){pageInfo{hasNextPage endCursor} nodes{
+ ... on CheckRun{isRequired(pullRequestNumber:${number}) conclusion completedAt checkSuite{databaseId workflowRun{workflow{id}}}}
+ ... on StatusContext{isRequired(pullRequestNumber:${number}) state createdAt}}}}`
+const CHECKS = `query($id:ID!,$number:Int!,$endCursor:String){node(id:$id){${checksOf("$number", ",after:$endCursor")}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
-const ISSUES = search(100, "... on Issue{id number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){pageInfo{hasPreviousPage startCursor} nodes{body updatedAt viewerDidAuthor author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
+// A page of this costs 1 point of GitHub's hourly allowance. With everything in ISSUES it would cost 5.
+const LISTED = search(100, "... on Issue{id number createdAt updatedAt repository{nameWithOwner} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}}}")
+const ISSUES = "query($ids:[ID!]!){nodes(ids:$ids){... on Issue{id updatedAt title body state url assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){pageInfo{hasPreviousPage startCursor} nodes{body updatedAt viewerDidAuthor author{__typename}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}}}"
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 /** When an issue or pull request was made, or last reopened. */
@@ -158,6 +161,33 @@ async function searched(query, q, env, problems) {
   // A few are closed while the search runs.
   if (total > found.size + 5) problems.push(`GitHub gave ${found.size} of ${total} for ${q}`)
   return [...found.values()]
+}
+
+/** The open issues of a search. Only those that changed since this machine last read them are read in full; the rest come from a file. */
+async function readIssues(q, env, problems) {
+  const file = path.join(workHome(env), "issues.json")
+  const saved = readStates(file)
+  const kept = saved.query === ISSUES ? saved.issues : {}
+  const listed = await searched(LISTED, `${q} is:issue is:open`, env, problems)
+  // A label put on within seconds of another change leaves the issue's date as it was, so one read that soon is read again. The day is for any other change that does.
+  const unchanged = ({ id, updatedAt }) => kept[id]?.updatedAt >= updatedAt && kept[id].readAt > Math.max(Date.parse(updatedAt) + 60_000, Date.now() - 86_400_000)
+  const changed = listed.filter((issue) => !unchanged(issue))
+  for (let at = 0; at < changed.length; at += 100) {
+    const readAt = Date.now()
+    const some = changed.slice(at, at + 100)
+    // A refusal, such as for a used-up allowance, has only a message.
+    const { data, message, errors = data ? [] : [{ message }] } = await gh(["graphql", "-f", `query=${ISSUES}`, ...some.flatMap(({ id }) => ["-f", `ids[]=${id}`])], env, { partial: true })
+    const failed = errors.find(({ type }) => type !== "NOT_FOUND")
+    if (failed) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub refused to give the issues in full: ${failed.message}`, fix: "try work ready again, after GitHub's hourly allowance resets if it was used up" })
+    // The search can still list an issue that was deleted or moved. That one has no state, so it's left out below.
+    some.forEach(({ id }, index) => { kept[id] = { ...data.nodes[index], readAt } })
+  }
+  try {
+    writeStates(file, { query: ISSUES, issues: Object.fromEntries(listed.map(({ id }) => [id, kept[id]])) })
+  } catch (error) {
+    problems.push(`what GitHub said couldn't be kept: ${error.message}`)
+  }
+  return listed.map((issue) => ({ ...issue, ...kept[issue.id] })).filter(({ state }) => state === "OPEN")
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
@@ -197,9 +227,7 @@ async function readIssue(id, env) {
 }
 
 /** When the first required check that is red now failed, or false. A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
-async function requiredFailure(id, number, env) {
-  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`], env)
-  const checks = pages.flatMap((page) => page.data.node.contexts.nodes)
+function requiredFailure(checks) {
   const workflow = (check) => check.checkSuite?.workflowRun?.workflow?.id
   const latest = new Map()
   for (const check of checks) {
@@ -209,6 +237,11 @@ async function requiredFailure(id, number, env) {
   const red = checks.filter((check) => check.isRequired && BAD_CHECK_STATES.includes(check.conclusion ?? check.state) &&
     (!workflow(check) || latest.get(workflow(check)) === check.checkSuite.databaseId))
   return red.length > 0 && Math.min(...red.map(({ completedAt, createdAt }) => Date.parse(completedAt ?? createdAt) || 1))
+}
+
+async function readChecks(id, number, env) {
+  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`], env)
+  return pages.flatMap((page) => page.data.node.contexts.nodes)
 }
 
 function failedRollup(pull) {
@@ -262,18 +295,22 @@ async function readInto(refs, names, env, attempt) {
   const runs = names.filter((name) => !name.includes("#"))
   for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env))) refs.set(ref, found)
   // Searches and direct reads share the verdict until the next GitHub poll.
-  for (const pull of refs.values()) {
-    if (pull?.__typename !== "PullRequest" || pull.state !== "OPEN" || pull.mergeQueueEntry || pull.mergeable === "CONFLICTING") continue
-    if (isTheirs(pull) && pull.reviewsRead === undefined) {
-      pull.reviewsRead = false
-      await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
+  const open = [...refs.values()].filter((pull) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && !pull.mergeQueueEntry && pull.mergeable !== "CONFLICTING")
+  for (const pull of open.filter((one) => isTheirs(one) && one.reviewsRead === undefined)) {
+    pull.reviewsRead = false
+    await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
+  }
+  const failed = open.filter((pull) => pull.autoMergeRequest && pull.requiredFailure === undefined && failedRollup(pull))
+  for (let at = 0; at < failed.length; at += 20) {
+    const some = failed.slice(at, at + 20)
+    // Together they cost as much as one. Those it can't tell, or that have more checks, are asked one by one.
+    const { data } = await gh(["graphql", "-f", `query=query{${some.map((pull, index) => `a${index}:node(id:${JSON.stringify(failedRollup(pull).id)}){${checksOf(pull.number)}}`).join(" ")}}`], env).catch(() => ({}))
+    for (const [index, pull] of some.entries()) {
+      const first = data?.[`a${index}`]?.contexts
+      // A failed read leaves the checks unknown for this poll, but not the rest of the pull request.
+      pull.requiredFailure = null
+      await attempt(async () => { pull.requiredFailure = requiredFailure(first && !first.pageInfo.hasNextPage ? first.nodes : await readChecks(failedRollup(pull).id, pull.number, env)) })
     }
-    if (!pull.autoMergeRequest || pull.requiredFailure !== undefined) continue
-    const rollup = failedRollup(pull)
-    if (!rollup) continue
-    // A failed read leaves the checks unknown for this poll, but not the rest of the pull request.
-    pull.requiredFailure = null
-    await attempt(async () => { pull.requiredFailure = await requiredFailure(rollup.id, pull.number, env) })
   }
   for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, env)))
 }
@@ -281,8 +318,8 @@ async function readInto(refs, names, env, attempt) {
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
 async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
   const previous = worker ? " parents(first:1){nodes{committedDate message}}" : ""
-  // A card can name work outside the search, so ask for its claim comments too.
-  const size = card ? 40 : 100
+  // A card can name work outside the search, so ask for its claim comments too. Windows allows 32,767 characters for a whole command: 150 claims alone are about 22,000.
+  const size = card ? 40 : 150
   const parts = Array.from({ length: Math.ceil(refs.length / size) }, (_, at) => refs.slice(at * size, at * size + size))
   return (await Promise.all(parts.map(async (some) => {
     const asked = some.map((ref, index) => {
@@ -799,7 +836,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   if (read && config.issues) {
     // Both or neither: with one of them missing, an issue and its pull request could each get an agent.
     await attempt(async () => {
-      [github.issues, github.pulls] = await Promise.all([searched(ISSUES, `${config.issues} is:issue is:open`, env, github.problems), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env, github.problems) : []])
+      [github.issues, github.pulls] = await Promise.all([readIssues(config.issues, env, github.problems), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env, github.problems) : []])
     })
     linkCloudWork(github.issues, github.pulls)
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)

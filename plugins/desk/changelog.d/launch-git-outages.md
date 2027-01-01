@@ -1,0 +1,1 @@
+`drains launch` now tells you when it cannot read a repository and leaves the card status unknown if the Desk fetch fails. An organization launch keeps completed roles in its results, stops before starting more work on a stale copy, and recognizes a push that landed late. If the branch moved again, Desk reports that separately and leaves the new tip unverified.
