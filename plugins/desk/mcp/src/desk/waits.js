@@ -1,5 +1,5 @@
 // What a step or a next step waits for, in the words cards use. The last sentence says it: `Waits for owner/repo#12 to merge` (or `to close`,
-// or `to be released in v2-*`), `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`.
+// or `to be released in v2-*`), `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
 // A wait Desk can't read is no wait: the work is ready, and whoever takes it does it or puts the wait in words Desk can read.
 
 const TIME = String.raw`(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?))?(?: ?(?:Z|UTC))?`
@@ -16,23 +16,24 @@ const plain = (text) => text
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
 const refsOf = (text, repo) => [...text.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
 
-/** The last `Look again by:` in `text`, in milliseconds, or null. */
-export const lookAgainBy = (text) => [...plain(text).matchAll(LOOK_AGAIN)].map(timeOf).at(-1) || null
+/** The last `Look again by:` in `text`, in milliseconds, and where it begins and ends, or null. */
+function lookAgain(text) {
+  const match = [...text.matchAll(LOOK_AGAIN)].at(-1)
+  const at = match && timeOf(match)
+  return at ? { at, start: match.index, end: match.index + match[0].length } : null
+}
 
 /**
- * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag, closes }`, or null when it names no wait Desk can read.
+ * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag, closes, by }`, or null when it names no wait Desk can read.
+ * All of them have to be over, or the time `by` has to come: `Waits for #12. Look again by: 2027-01-05` ends with whichever is first.
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
  */
 export function readWait(text, repo) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
   const words = plain(text ?? "")
-  const at = Math.max(0, ...[...words.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
-  const last = words.slice(at).replace(/\.$/u, "")
-  const read = () => {
-    const again = lookAgainBy(last)
-    if (again !== null) return [{ at: again }]
-    const asked = /^waits for (.+)$/iu.exec(last)
-    const waits = asked?.[1].split(/,? and |, /u).map((part) => {
+  const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
+  const waitsFor = (said) => {
+    const waits = /^waits for (.+?)\.?$/iu.exec(said)?.[1].split(/,? and |, /u).map((part) => {
       const date = DATE.exec(part)
       if (date) return Number.isNaN(timeOf(date)) ? null : { at: timeOf(date) }
       const [, named = own, number, closes, , tag] = REF_WAIT.exec(part) ?? []
@@ -40,12 +41,27 @@ export function readWait(text, repo) {
     })
     return waits && !waits.includes(null) ? waits : null
   }
-  const waits = read()
-  return { waits, names: refsOf(waits ? words.slice(0, at) : words, own) }
+  let from = lastSentence(words)
+  let waits = waitsFor(words.slice(from))
+  const again = lookAgain(words)
+  if (again && again.start >= from) {
+    const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
+    const first = waitsFor(before.slice(lastSentence(before)))
+    if (first) from = lastSentence(before)
+    waits = first?.map((wait) => (wait.ref ? { ...wait, by: again.at } : { at: Math.min(wait.at, again.at) })) ?? [{ at: again.at }]
+  }
+  return { waits, names: refsOf(waits ? words.slice(0, from) : words, own) }
+}
+
+/** What an issue's text and comments wait for: their last `Look again by:`, with the `Waits for` right before it. Null without a time. */
+export function readIssueWait(text, repo) {
+  const words = plain(text.replace(/\s*\n\s*/gu, ". "))
+  const again = lookAgain(words)
+  return again && readWait(words.slice(0, again.end), repo).waits
 }
 
 /** When the last date in `waits` comes, if that is after `now`, or null. */
 export const dateAhead = (waits, now) => {
-  const last = Math.max(0, ...(waits ?? []).map((wait) => wait.at ?? 0))
+  const last = Math.max(0, ...(waits ?? []).map((wait) => wait.at ?? wait.by ?? 0))
   return last > now ? last : null
 }

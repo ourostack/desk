@@ -93,7 +93,7 @@ export function openRows({ rows, next }) {
 
 function buildReason(item) {
   const parts = []
-  if (item.asked_for > 0) parts.push(`${item.asked_for} thing${item.asked_for === 1 ? "" : "s"} asked for`)
+  if (item.asked_for > 0) parts.push(`${item.asked_for} asked for`)
   if (item.blocks_count > 0) parts.push(`unblocks ${item.blocks_count} task${item.blocks_count === 1 ? "" : "s"}`)
   if (item.ready_steps.length > 0) parts.push(`${item.ready_steps.length} ready step${item.ready_steps.length === 1 ? "" : "s"}`)
   if (item.status) parts.push(`status ${item.status}`)
@@ -134,7 +134,7 @@ function validateInput(values) {
  * `waits_on` are the unfinished cards it waits for, `blocks` those that wait for it, `ready_steps` the steps to take now, and `date` when the
  * first step that waits for a date can go on, when nothing else on the card can.
  */
-export async function rankedCards(deskRoot, { env = process.env, includePauseReason = false, person = null, now = Date.now() } = {}) {
+export async function rankedCards(deskRoot, { env, includePauseReason = false, person = null, now = Date.now() }) {
   const listing = await activeTasks(deskRoot, { env, includePauseReason })
   const allActive = []
   for (const trackEntry of listing.tracks) {
@@ -168,7 +168,7 @@ export async function rankedCards(deskRoot, { env = process.env, includePauseRea
     const open = openRows(item).map((row) => ({ ...row, ...readWait(row.evidence, row.repo) })).map((row) => ({ ...row, date: dateAhead(row.waits, now) }))
     const dated = open.filter((row) => row.date !== null)
     // A blocked step whose only wait was for a date is ready once that has come.
-    const over = (row) => row.state === "blocked" && row.date === null && row.waits?.every((wait) => wait.at !== undefined)
+    const over = (row) => row.state === "blocked" && row.date === null && row.waits?.every((wait) => (wait.at ?? wait.by) !== undefined)
     item.ready_steps = open.filter((row) => row.id !== null && row.date === null && (row.state === "pending" || over(row))).map((row) => row.id)
     item.date = dated.length > 0 && open.every((row) => row.date !== null || (row.state === "blocked" && !over(row))) ? Math.min(...dated.map((row) => row.date)) : null
   }))

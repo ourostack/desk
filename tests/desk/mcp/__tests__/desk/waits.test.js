@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { askedFor } from "../../../../../plugins/desk/mcp/src/desk/card-text.js"
-import { dateAhead, lookAgainBy, readWait } from "../../../../../plugins/desk/mcp/src/desk/waits.js"
+import { dateAhead, readIssueWait, readWait } from "../../../../../plugins/desk/mcp/src/desk/waits.js"
 
 const at = (text) => ({ at: Date.parse(text) })
 
@@ -15,6 +15,9 @@ test("a wait is the last sentence, in the words cards use", () => {
     "Asked the bakery. Look again by: 2027-01-05T10:30Z": [at("2027-01-05T10:30Z")],
     "Look again by: 2027-01-05 10:30 UTC, then ask the bakery.": [at("2027-01-05T10:30Z")],
     "No key yet. Waits for acme/shop#3 to close (was: https://github.com/acme/shop/pull/9)": [{ ref: "acme/shop#3", closes: true }],
+    "Built. Waits for acme/shop#12 to merge. Look again by: 2027-01-05": [{ ref: "acme/shop#12", by: Date.parse("2027-01-05") }],
+    "Waits for #12 and 2027-01-09, or look again by 2027-01-05": [{ ref: "acme/shop#12", by: Date.parse("2027-01-05") }, at("2027-01-05")],
+    "Look again by: 2027-01-05. Then paint it.": null,
     "Waits for acme/shop#12 to merge. Then paint it.": null,
     "Waits for Robin to answer": null,
     "Waits for acme/shop#12 and Robin": null,
@@ -29,15 +32,17 @@ test("a wait is the last sentence, in the words cards use", () => {
 test("what a card names is not what it only waits for", () => {
   assert.deepEqual(readWait("Fixing acme/shop#4 in https://github.com/acme/shop/pull/5. Waits for acme/shop#6 to close").names, ["acme/shop#4", "acme/shop#5"])
   assert.deepEqual(readWait("Look at #4, then acme/other#6", "acme/shop").names, ["acme/shop#4", "acme/other#6"])
+  assert.deepEqual(readWait("Fixing #4. Waits for #6. Look again by: 2027-01-05", "acme/shop").names, ["acme/shop#4"])
 })
 
 test("the newest date counts", () => {
-  assert.equal(lookAgainBy("Look again by: 2027-01-05T10:00Z\n…\n**Look again by:** 2027-01-07"), Date.parse("2027-01-07"))
-  assert.equal(lookAgainBy("Look again by: 2027-01-07\n…\nLook again by: 2027-01-05"), Date.parse("2027-01-05"), "a later comment can bring it forward")
-  assert.equal(lookAgainBy("Look again soon"), null)
+  assert.deepEqual(readIssueWait("Look again by: 2027-01-05T10:00Z\n…\n**Look again by:** 2027-01-07\nThe bakery answers then."), [at("2027-01-07")])
+  assert.deepEqual(readIssueWait("Look again by: 2027-01-07\n…\nWaits for #6 to close\nLook again by: 2027-01-05 18:00Z\n", "acme/shop"), [{ ref: "acme/shop#6", closes: true, by: Date.parse("2027-01-05T18:00Z") }], "a later comment can bring it forward")
+  assert.equal(readIssueWait("Waits for acme/shop#6. Look again soon"), null)
   const { waits } = readWait("Waits for 2027-01-05 and 2027-01-07")
   assert.equal(dateAhead(waits, Date.parse("2027-01-06")), Date.parse("2027-01-07"))
   assert.equal(dateAhead(waits, Date.parse("2027-01-07")), null)
+  assert.equal(dateAhead(readWait("Waits for acme/shop#6. Look again by: 2027-01-05").waits, 0), Date.parse("2027-01-05"))
 })
 
 test("what is asked for: unticked items and people's own words, not the agent's notes", () => {

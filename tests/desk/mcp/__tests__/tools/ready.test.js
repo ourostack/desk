@@ -121,15 +121,16 @@ test("desk_ready gives asked-for cards first and leaves out steps whose date has
   const table = (...rows) => ["## Steps", "", "| Step | Depends on | Repo | State | Evidence |", "|---|---|---|---|---|", ...rows].join("\n")
   const later = `Look again by: ${new Date(Date.now() + 86_400_000).toISOString()}`
   await seedCard(root, "shop", "busy", { status: "processing", updated: "2026-12-09T00:00:00Z" })
-  await seedCard(root, "shop", "asked", { status: "processing" }, `${"Filler.\n".repeat(10_000)}\n## Asked for\n\n- [x] A blue door\n- [ ] A red roof\n`)
+  await seedCard(root, "shop", "asked", { status: "processing" }, `${"Filler.\n".repeat(10_000)}\n## Asked for\n\n- [x] A blue door\n- [ ] A red roof\n- [ ] A gate\n`)
   await seedCard(root, "shop", "one-of-two", { status: "validating" }, table(`| wait | — | — | pending | Sent. ${later} |`, "| go | — | — | pending | — |"))
   await seedCard(root, "shop", "all-wait", { status: "processing" }, table(`| wait | — | — | in progress | ${later} |`, "| after | wait | — | pending | — |"))
+  await seedCard(root, "shop", "one-came", { status: "drafting", updated: "2026-11-01T00:00:00Z" }, table(`| wait | — | — | in progress | ${later} |`, "| came | — | — | blocked | Waits for 2026-12-02. |"))
   await seedCard(root, "shop", "no-steps", { status: "processing" }, `**Next step:** Read the answer. ${later}\n`)
   await seedCard(root, "shop", "date-came", { status: "drafting" }, table("| wait | — | — | blocked | Shop is shut. Waits for 2026-12-02. |"))
 
   const { ready, skipped } = await desk_ready({ deskRoot: root })
-  assert.deepEqual(ready.map(({ slug, ready_steps }) => [slug, ready_steps]), [["asked", []], ["one-of-two", ["go"]], ["date-came", ["wait"]], ["busy", []]])
-  assert.match(ready[0].reason, /1 thing asked for/u)
+  assert.deepEqual(ready.map(({ slug, ready_steps }) => [slug, ready_steps]), [["asked", []], ["one-of-two", ["go"]], ["date-came", ["wait"]], ["one-came", ["came"]], ["busy", []]])
+  assert.match(ready[0].reason, /2 asked for/u)
   assert.equal(skipped.waiting_for_a_date, 2)
 })
 

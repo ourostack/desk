@@ -136,7 +136,7 @@ test("a session that was replaced while it was silent learns it, and doesn't tak
 
 test("a push that arrived without its answer still gives the seat, and one that didn't arrive isn't a replacement", () => {
   const { host } = shared()
-  const kept = { status: 1, stdout: "", stderr: "connection reset" }
+  let kept = { status: 1, stdout: "", stderr: "connection reset" }
   let lose = "answer"
   let at = NOW
   const session = host("a", { clock: () => (at += 1000), push: (run) => { if (lose === "push") return kept; const done = run(); return lose === "answer" ? kept : done } })()
@@ -144,9 +144,22 @@ test("a push that arrived without its answer still gives the seat, and one that 
   assert.equal(session.active(), true)
   lose = "push"
   assert.equal(session.active(), null)
+  for (const silent of [{ status: null, stderr: "", error: new Error("timed out") }, { status: 1, stderr: "" }]) {
+    kept = silent
+    assert.equal(session.active(), null)
+  }
   lose = null
   assert.equal(session.active(), true)
   assert.equal(session.overtaken(), null)
+})
+
+test("a seat whose release didn't arrive is released once more", () => {
+  const { host, refs } = shared()
+  let lost = 0
+  const session = host("a", { push: (run) => (lost-- > 0 ? { status: 1, stdout: "", stderr: "connection reset" } : run()) })()
+  lost = 1
+  session.leave()
+  assert.equal(refs(), "")
 })
 
 test("a push that arrives late is still this session's own", () => {

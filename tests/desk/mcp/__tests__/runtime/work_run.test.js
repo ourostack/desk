@@ -22,12 +22,13 @@ test("the agent gets its brief in the work's own folder, and the seat is free ag
   publish({ shed: OPEN })
   const notes = path.join(dir, "notes.md")
   writeFileSync(notes, "Speak softly, 'please' {worker}.\n")
-  const oak = host("oak", { brief: notes, agent: ["node", "-e", "console.log(process.cwd()); console.log(process.argv[1]); process.exit(3)", "{brief}"] })
+  const oak = host("oak", { brief: notes, agent: ["node", "-e", "console.log(process.cwd()); console.log(process.argv[1], process.argv[2]); process.exit(3)", "{brief}", "{other}"] })
   const run = oak.work("run", ID)
   assert.equal(run.status, 1)
   assert.match(run.stdout, new RegExp(`card-${HASH}\\n`, "u"))
   assert.equal(run.stdout.split(ID).length, 2, "the brief names the work once")
   assert.match(run.stdout, /Speak softly, 'please' oak-card-/u)
+  assert.match(run.stdout, /\{other\}/u)
   assert.match(run.stdout, /exit code 3/u)
   assert.equal(refs(), "")
   const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
@@ -192,5 +193,83 @@ test("an agent on a card or an issue is told to stop when everything is stopped"
   for (const run of runs) {
     assert.equal(await run.ended, 1)
     assert.match(run.text, /pushed[^]*Robin: stop/u)
+  }
+})
+
+test("work nobody can start is refused with what's wrong", { skip }, () => {
+  const { host, publish, desk, refs } = world()
+  publish({ shed: OPEN })
+  const say = (one, id) => { const run = one.work("run", id); assert.equal(run.status, id === "o/r#1" ? run.status : 1); assert.notEqual(run.status, 0); return run.stderr }
+  const oak = host("oak")
+  assert.match(say(oak, "elsewhere/garden/shed"), /no desk in the config has it/u)
+  assert.match(say(oak, "home/garden/none"), /not on the desk/u)
+  assert.match(say(host("elm", { claim: ["/no/such/claim"] }), "o/r#1"), /no\/such\/claim/u)
+  const ash = host("ash", { agent: ["/no/such/agent"] }).work("run", ID)
+  assert.equal(ash.status, 1)
+  assert.match(ash.stderr, /no\/such\/agent/u)
+  assert.match(ash.stdout, /exit code 127/u)
+  assert.equal(refs(), "")
+  renameSync(desk, `${desk}.away`)
+  assert.match(say(oak, ID), /nobody can tell who has it/u)
+})
+
+test("no agent starts when somebody took the seat during a slow claim", { skip }, () => {
+  const { host, publish, desk } = world()
+  publish({ shed: OPEN })
+  const take = `sleep 1; cd '${desk}'; new=$(git -c user.name=T -c user.email=t@example.invalid commit-tree 'main^{tree}' -m '{"session":"other","host":"elm"}'); git for-each-ref --format='%(refname)' refs/seats/ | while read -r ref; do git update-ref $ref $new; done`
+  assert.equal(host("elm", { claim: ["sh", "-c", "sleep 1"] }).work("run", "o/r#1").status, 0)
+  const run = host("oak", { claim: ["sh", "-c", take], agent: ["node", "-e", "console.log('ran')"] }).work("run", "o/r#1")
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /may have taken it before the agent started/u)
+  assert.doesNotMatch(run.stdout, /ran/u)
+})
+
+test("no agent starts when everything was stopped during a slow claim", { skip }, () => {
+  const { dir, host, publish, desk, refs } = world()
+  publish({ shed: OPEN })
+  const stop = `git clone -q '${desk}' '${dir}/other' && cd '${dir}/other' && mkdir _meta && echo 'Robin: stop' > _meta/work-stopped.md && git add -A && git -c user.name=T -c user.email=t@example.invalid commit -qm stop && git push -q`
+  const run = host("oak", { claim: ["sh", "-c", stop], agent: ["node", "-e", "console.log('ran')"] }).work("run", "o/r#1")
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /Robin: stop/u)
+  assert.doesNotMatch(run.stdout, /ran/u)
+  assert.equal(refs(), "")
+})
+
+test("an agent that prints nothing for too long is ended, and one told to stop keeps its seat and its time to save until it's gone", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: OPEN })
+  const quiet = host("oak", { silentSeconds: 1, agent: ["node", "-e", "setInterval(() => {}, 1000)"] }).work("run", ID)
+  assert.equal(quiet.status, 1)
+  assert.match(quiet.stdout, /printed nothing/u)
+  const run = host("elm").start("run", ID, "--", "node", "-e", "process.once('SIGTERM', () => { console.log('pushing'); process.on('SIGTERM', () => process.exit(7)); setInterval(() => { if (require('fs').existsSync(process.argv[1])) { console.log('pushed'); process.exit(0) } }, 100) }); console.log('up'); setInterval(() => {}, 1000)", path.join(dir, "through"))
+  await until(() => run.text.includes("up"), { say: () => run.text })
+  run.child.kill("SIGTERM")
+  await until(() => run.text.includes("pushing"), { say: () => run.text })
+  run.child.kill("SIGTERM")
+  const oak = host("oak")
+  oak.ready()
+  await sleep(4500)
+  assert.match(oak.work("run", ID, "--", "node", "-e", "0").stderr, /an agent on elm has it/u)
+  writeFileSync(path.join(dir, "through"), "")
+  assert.equal(await run.ended, 1)
+  assert.match(run.text, /pushed/u)
+})
+
+test("a worker stays until what its agent saved last is published, and otherwise every machine waits before the next try", { skip }, () => {
+  const { dir, host, publish, desk, git } = world()
+  publish({ shed: OPEN })
+  const local = path.join(dir, "local")
+  spawnSync("git", ["clone", "-q", desk, local])
+  const save = `cd '${local}' && echo More. >> garden/shed/task.md && git -c user.name=T -c user.email=t@example.invalid commit -qam more`
+  const own = { desks: [{ name: "home", repo: desk, branch: "main", local }], retrySeconds: 30 }
+  const late = host("oak", { ...own, savedSeconds: 30 }).work("run", ID, "--", "sh", "-c", `${save}; (sleep 1; git push -q) &`)
+  assert.equal(late.status, 0, late.stderr)
+  assert.match(git("show", "main:garden/shed/task.md"), /More/u)
+  const oak = host("oak", { ...own, savedSeconds: 1 })
+  for (const [end, said] of [["exit 0", /Stopped: it ended, and what it saved on its card last isn't published/u], ["kill -9 $$", /its agent was killed, and what it saved/u]]) {
+    const run = oak.work("run", ID, "--", "sh", "-c", `${save}; ${end}`)
+    assert.equal(run.status, 1)
+    assert.match(run.stdout, said)
+    assert.match(host("elm", { retrySeconds: 30 }).ready().waiting[0].reason, /retry at/u)
   }
 })

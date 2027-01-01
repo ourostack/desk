@@ -3,10 +3,11 @@
 // Nothing is handed out or kept for later: a worker that dies leaves its work ready, and the next look starts another one.
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, watchFile } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -15,22 +16,23 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { cardName, lookAt, notRead, openDesk, readConfig, stopOf, WORKED, workHome } from "./work-ready.js"
+import { asksOf, cardName, lookAt, notRead, openDesk, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
-const SILENT_MS = 120 * MINUTE
 const ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/u
 
 const parseCard = loadFrontmatterParser()
 const fill = (argv, values) => argv.map((arg) => arg.replace(/\{(\w+)\}/gu, (whole, name) => values[name] ?? whole))
-const quoted = (argv) => argv.map((arg) => (process.platform === "win32" ? `"${arg}"` : `'${arg.replaceAll("'", String.raw`'\''`)}'`)).join(" ")
+const quoted = (argv) => argv.map((arg) => (process.platform === "win32" ? /* istanbul ignore next -- Windows only, and coverage is measured on Linux */ `"${arg}"` : `'${arg.replaceAll("'", String.raw`'\''`)}'`)).join(" ")
+const noop = () => {}
 const minutes = (ms) => `${Math.round(ms / MINUTE)} min`
 
 /** Where `serve` listens. A socket's path has to be short, so a long one moves to the temp folder. */
 function socketPath(env) {
   const home = workHome(env)
   const short = `desk-work-${hashOf(home).slice(0, 12)}`
+  /* istanbul ignore next -- Windows only, and coverage is measured on Linux */ 
   if (process.platform === "win32") return `\\\\.\\pipe\\${short}`
   return [path.join(home, "serve.sock"), path.join(os.tmpdir(), short), `/tmp/${short}`].find((file) => Buffer.byteLength(file) < 100)
 }
@@ -41,7 +43,7 @@ function tellServe(env, id) {
   let over = false
   const line = (more) => `${JSON.stringify({ id, ...more })}\n`
   const open = () => new Promise((told) => {
-    socket = net.connect(socketPath(env)).on("error", () => {}).on("close", () => { if (!over) setTimeout(open, 1000).unref() })
+    socket = net.connect(socketPath(env)).on("error", noop).on("close", () => { if (!over) setTimeout(open, 1000).unref() })
     socket.write(line(), told)
   })
   return {
@@ -50,8 +52,8 @@ function tellServe(env, id) {
     end: (end) => new Promise((resolve) => {
       over = true
       if (socket.destroyed) return resolve()
-      const late = setTimeout(() => socket.destroy(), 2000)
-      socket.on("close", () => { clearTimeout(late); resolve() }).end(line({ end }))
+      // Once it's written `serve` gets it, also when it's too busy to answer.
+      socket.on("close", resolve).end(line({ end }), resolve)
     }),
   }
 }
@@ -65,16 +67,17 @@ const SIGNAL = `signal() {
 const signalAll = (root, name) => spawnSync("sh", ["-c", `${SIGNAL}signal ${name} ${root}`], { stdio: "ignore", timeout: MINUTE, windowsHide: true })
 /** Ends the agent it's told of when this process is gone, however that happened: only this process holds the other end of its input. */
 function guard() {
-  if (process.platform === "win32") return { pid: process.pid, watch: () => {}, end: () => {} }
+  /* istanbul ignore next -- Windows only, and coverage is measured on Linux */ 
+  if (process.platform === "win32") return { pid: process.pid, watch: noop, end: noop }
   const child = spawn("sh", ["-c", `${SIGNAL}read -r root; read -r _; [ -z "$root" ] || { signal STOP $root; signal KILL $root; }`], { detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true })
-  child.on("error", () => {}).stdin.on("error", () => {})
+  child.on("error", noop).stdin.on("error", noop)
   return { pid: child.pid, watch: (pid) => child.stdin.write(`${pid}\n`), end: () => child.kill("SIGKILL") }
 }
 
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
 
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
-async function runWork({ id, config, command, env = process.env, out = process.stdout, err = process.stderr, signals = process }) {
+async function runWork({ id, config, command, env, out, err, signals = process }) {
   const issue = ISSUE.test(id)
   const place = config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
@@ -94,11 +97,11 @@ async function runWork({ id, config, command, env = process.env, out = process.s
   try {
     const desks = config.desks.map((one) => openDesk(one, env, limit))
     const desk = desks[issue ? 0 : config.desks.indexOf(place)]
+    const file = place && `${id.slice(place.name.length + 1)}/task.md`
     const readCard = () => {
-      const text = desk.read(`${id.slice(place.name.length + 1)}/task.md`)
+      const text = desk.read(file)
       const { data, content } = parseCard(text ?? "")
-      const { open, quotes } = askedFor(content)
-      return { works: text !== null && WORKED.includes(data.status), status: text === null ? "not on the desk" : data.status, asked: [...open, ...quotes] }
+      return { works: text !== null && WORKED.includes(data.status), status: text === null ? "not on the desk" : data.status, asks: asksOf(askedFor(content)) }
     }
     if (desk) {
       seat = startSeat({ seat: id, session: worker, host: config.host, deskBranch: "", pid: guarded.pid, git: desk.git, env, staleMs: stale })
@@ -107,22 +110,30 @@ async function runWork({ id, config, command, env = process.env, out = process.s
         throw refused(id, seat.host === null ? `nobody can tell who has it: ${seat.reason}` : `an agent on ${seat.host} has it (${seat.owner})`)
       }
     }
-    const halted = stopOf(desks)
-    if (halted) throw refused(id, halted, "wait until _meta/work-stopped.md is gone from the desk")
-    // Read once the seat is ours, so what was published before that counts.
-    const before = issue ? null : readCard()
-    if (before && !before.works) throw refused(id, `the published card is ${before.status}, so there is nothing to do now`)
+    const mayStart = () => {
+      const halted = stopOf(desks)
+      if (halted) throw refused(id, halted, "wait until _meta/work-stopped.md is gone from the desk")
+    }
+    mayStart()
     const folder = path.join(workHome(env), cardName(id))
     mkdirSync(folder, { recursive: true })
     if (issue && config.claim) claim({ id, config, worker, folder, env, seat, err })
-    if (seat && Date.now() - shown > config.heartbeatSeconds * 1000) {
+    // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
+    const before = issue ? null : readCard()
+    const asked = before?.asks ?? []
+    if (before && !before.works) throw refused(id, `the published card is ${before.status}, so there is nothing to do now`)
+    if (seat) {
+      seat.record.asked = asked
+      // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
+      if (seat.before && sameWork(seat.before, asked)) seat.record.cuts = (seat.before.cuts ?? 0) + 1
       shown = Date.now()
       if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
     }
+    mayStart()
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker)
-    const [file, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
+    const [program, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
-    const child = spawn(file, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
+    const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
     const posix = process.platform !== "win32" && child.pid !== undefined
     if (posix) guarded.watch(child.pid)
     if (child.pid !== undefined) serve.started()
@@ -130,21 +141,25 @@ async function runWork({ id, config, command, env = process.env, out = process.s
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
       from.on("data", (data) => { heard = Date.now(); to.write(data) })
       // A terminal that closed takes no more output. That's no reason to leave the agent alone.
-      to.on("error", () => {})
+      to.on("error", noop)
     }
     let why = null
     // Whether somebody or something else ended it before it was through.
     let cut = false
+    // When it ended. Nothing said later changes how.
+    let over = 0
+    let unsaved = false
     let finish = () => {}
     // Windows can't pause a process.
-    const signal = (name) => { if (posix) signalAll(child.pid, name) }
+    const signal = (name) => posix && signalAll(child.pid, name)
     const stop = (reason, halfway = false) => {
-      if (why !== null) return
+      if (why !== null || over) return
       why = reason
       cut = halfway
-      // One that stands still has been replaced or can't tell, so it doesn't get to run again.
-      if (!posix) return void (finish = stopTree(child, () => {}, { graceMs: MINUTE }))
-      signal(still ? "KILL" : "TERM")
+      /* istanbul ignore next -- Windows only, and coverage is measured on Linux */ 
+      if (!posix) return void (finish = stopTree(child, noop, { graceMs: MINUTE }))
+      // One that stands still hears it when it may go on.
+      signal("TERM")
       const late = setTimeout(signal, MINUTE, "KILL")
       finish = () => clearTimeout(late)
     }
@@ -159,12 +174,16 @@ async function runWork({ id, config, command, env = process.env, out = process.s
       const now = Date.now()
       const late = () => { if (seat && Math.abs(Date.now() - shown) > 0.8 * stale) pause(true) }
       late()
-      if (why === null && seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
+      if (seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
         const there = seat.active()
-        if (there === false) return stop("another agent has it now")
+        if (there === false) {
+          stop("another agent has it now")
+          return signal("KILL")
+        }
         if (there) {
           shown = now
           pause(false)
+          if (why !== null || over) return
           let card = null
           let halt = null
           try {
@@ -173,27 +192,45 @@ async function runWork({ id, config, command, env = process.env, out = process.s
           } catch { /* the next beat reads it again */ }
           if (halt) return stop(halt, true)
           if (card && !card.works) return stop(`the published card is ${card.status}`)
-          if (card?.asked.some((words) => !before.asked.includes(words))) return stop("what the card asks for changed", true)
+          if (card && !sameWork(seat.record, card.asks)) return stop("what the card asks for changed", true)
         }
         late()
       }
-      if (!command?.length && now - heard > SILENT_MS) stop(`it printed nothing for ${minutes(SILENT_MS)}`)
+      if (!command?.length && now - heard > config.silentSeconds * 1000) stop(`it printed nothing for ${minutes(config.silentSeconds * 1000)}`)
     }
     const beats = setInterval(beat, Math.min(1000, config.heartbeatSeconds * 300))
     const names = ["SIGINT", "SIGTERM", "SIGHUP"]
     const told = (name) => stop(`it was told to stop (${name})`, true)
     for (const name of names) signals.on(name, told)
-    const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); resolve(127) }).on("exit", (exit) => {
+    // Desk publishes what an agent saved a while after it ended, from this machine's own copy of the desk. Until then others read the old card.
+    const saved = () => {
+      const left = desk.git(["-C", place.local, "log", "--format=%h", "--cherry-pick", "--right-only", "--no-merges", "@{upstream}...HEAD", "--", file], { allowFailure: true })
+      return left.status === 0 && left.stdout === ""
+    }
+    const closed = new Promise((resolve) => child.on("close", resolve))
+    const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); resolve(127) }).on("exit", async (exit) => {
+      over = Date.now()
+      finish()
       if (exit === null && why === null) [why, cut] = ["its agent was killed", true]
-      // Whatever it started ends with it. What it still had to say comes first.
+      if (place?.local && (why === null || cut)) {
+        while ((unsaved = !saved()) && Date.now() - over < config.savedSeconds * 1000) await sleep(1000)
+        if (unsaved) {
+          why = `${why ?? "it ended"}, and what it saved on its card last isn't published after ${config.savedSeconds} seconds`
+          // So that the others wait as well before they start from the old card.
+          cut = true
+          seat.record.cuts = (seat.record.cuts ?? 0) + 1
+        }
+      }
+      // Whatever it started ends with it, Desk's own push too, so only now. What it still had to say comes first.
       signal("KILL")
-      child.on("close", () => resolve(exit ?? 1))
       setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref()
+      await closed
+      resolve(exit ?? 1)
     }))
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
-    finish()
-    end = { why, cut, code, ms: Date.now() - started, failed: why === null && code !== 0 && Date.now() - started < MINUTE }
+    const ms = (over || Date.now()) - started
+    end = { why, cut, code, ms, failed: unsaved || (why === null && code !== 0 && ms < MINUTE) }
     return { code: why === null ? code : 1, why }
   } catch (error) {
     end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape?.code !== "work-refused" }
@@ -211,7 +248,7 @@ function claim({ id, config, worker, folder, env, seat, err }) {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
     const done = spawnSync(file, args, { cwd: folder, env, encoding: "utf8", timeout: 5 * MINUTE, windowsHide: true })
     if (done.error) throw done.error
-    return { ok: done.status === 0, said: `${done.stdout ?? ""}${done.stderr ?? ""}`.trim() }
+    return { ok: done.status === 0, said: `${done.stdout}${done.stderr}`.trim() }
   }
   let done = run(config.claim)
   const holder = done.said.match(new RegExp(`[\\w.-]+-${cardName(id)}-[0-9a-f]{4}(?![\\w-])`, "gu"))?.find((name) => name !== worker)
@@ -221,13 +258,13 @@ function claim({ id, config, worker, folder, env, seat, err }) {
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
-async function serveWork({ config, file, script, env = process.env, log, exit = process.exit }) {
+async function serveWork({ config, file, script, env, log, exit = process.exit }) {
   const home = workHome(env)
   mkdirSync(home, { recursive: true })
   const memoryFile = path.join(home, "serve.json")
   const memory = readStates(memoryFile)
   const seconds = (name) => config[`${name}Seconds`] * 1000
-  const wait = (fails) => Math.min(seconds("retryMax"), seconds("retry") * 2 ** (fails - 1))
+  const wait = (fails) => waitMs(config, fails)
   const connected = new Set()
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
@@ -247,7 +284,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
 
   const plan = () => {
     clearTimeout(timer)
-    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + MINUTE
+    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + seconds("start")
     if (!stepping) timer = setTimeout(step, Math.max(0, Math.min(nextLook, open) - Date.now()))
   }
   const event = () => {
@@ -311,11 +348,11 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     if (config.open) {
       const [opener, ...args] = fill(config.open, { title, id, command: quoted(command) })
       const done = spawnSync(opener, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
-      if (done.status !== 0) ended(id, { failed: true, refused: `its terminal didn't open: ${(done.stderr || done.error?.message || `exit ${done.status}`).trim()}` })
+      if (done.status !== 0) ended(id, { failed: true, refused: `its terminal didn't open: ${saidBy(done)}` })
       return
     }
     const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
-    spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", () => {}).on("exit", () => {
+    spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", noop).on("exit", () => {
       // What it said before it ended may still be on its way.
       setTimeout(() => { if (opening === mine && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
     }).unref()
@@ -324,7 +361,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
   async function step() {
     stepping = true
     try {
-      if (opening && !connected.has(opening.id) && Date.now() - opening.at >= MINUTE) ended(opening.id, { failed: true, refused: "its worker never started" })
+      if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
       // GitHub is only read when somebody could be opened.
       const due = Date.now() >= nextLook
       if (due || owed) {
@@ -359,7 +396,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     let id
     let end
     let started
-    socket.on("error", () => {}).on("data", (data) => {
+    socket.on("error", noop).on("data", (data) => {
       text += data
       for (let line; text.includes("\n"); text = text.slice(line.length + 1)) {
         line = text.slice(0, text.indexOf("\n"))
@@ -368,20 +405,26 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
         connected.add(id)
         if (!started) continue
         if (opening?.id === id) opening = null
-        openAt = Math.max(openAt, Date.now() + Math.max(seconds("settle"), quick >= 3 ? wait(quick - 2) : 0))
+        openAt = Math.max(openAt, Date.now() + seconds("settle"))
         plan()
       }
     }).on("close", () => { if (id) ended(id, end) })
   })
   const answers = await new Promise((resolve) => { const probe = net.connect(at).on("connect", () => { probe.destroy(); resolve(true) }).on("error", () => resolve(false)) })
   if (answers) throw new AxError({ code: "work-already-serving", exit: 1, thing: "work serve", problem: "it already runs on this machine", fix: "stop that one first, or leave it running" })
+  /* istanbul ignore else -- a Windows pipe is no file, and coverage is measured on Linux */
   if (process.platform !== "win32") rmSync(at, { force: true })
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
   const own = [file, "", "../work.js", "../work-ready.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
-  for (const name of own) watchFile(name, { interval: 2000 }, () => { log("ended itself: Desk or its config changed"); setTimeout(() => exit(0), 3000) })
+  const renew = () => {
+    for (const name of own) unwatchFile(name)
+    log("ended itself: Desk or its config changed")
+    setTimeout(() => exit(0), 3000)
+  }
+  for (const name of own) watchFile(name, { interval: 2000 }, renew)
   step()
   return new Promise(() => {})
 }
@@ -398,7 +441,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         summary: "Print what a worker could start on now, in order, and what everything else waits for. Starts nothing.",
         text: ({ ready, waiting }) => [`${ready.length} ready`, ...ready.map(({ id, reason }) => `  ${id}: ${reason}`), `${waiting.length} waiting`, ...waiting.map(({ id, reason }) => `  ${id}: ${reason}`)].join("\n"),
         run: async (input) => {
-          const { ready, waiting, problems } = await lookAt({ config: readConfig(input.config, env), env, memory: readStates(path.join(workHome(env), "serve.json")) })
+          const { ready, waiting, problems } = await lookAt({ config: readConfig(input.config), env, memory: readStates(path.join(workHome(env), "serve.json")) })
           for (const problem of problems) io.stderr.write(`${problem}\n`)
           return { ready, waiting, ...(problems.length > 0 && { problems }) }
         },
@@ -406,7 +449,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
       defineCommand({
         name: "serve", effect: "private", flags: CONFIG, output: "one line for each worker opened, refused, ended or stopped",
         summary: "Keep opening workers while something is ready and this machine has room. Runs until it is stopped, or Desk or the config changes.",
-        run: (input) => serveWork({ config: readConfig(input.config, env), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
+        run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
         name: "run", effect: "private", flags: CONFIG, output: "what the agent prints",
@@ -414,7 +457,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),
         exit: ({ code }) => (code === 0 ? "ok" : "error"),
-        run: (input) => runWork({ id: input.id, command: input.command, config: readConfig(input.config, env), env, out: io.stdout, err: io.stderr }),
+        run: (input) => runWork({ id: input.id, command: input.command, config: readConfig(input.config), env, out: io.stdout, err: io.stderr }),
       }),
     ],
   })

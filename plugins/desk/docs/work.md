@@ -21,7 +21,7 @@ A JSON file on each machine:
 ```json
 {
   "host": "oak",
-  "desks": [{ "name": "home", "repo": "https://github.com/example/desk.git", "branch": "main" }],
+  "desks": [{ "name": "home", "repo": "https://github.com/example/desk.git", "branch": "main", "local": "~/desk" }],
   "issues": "org:example -repo:example/archive",
   "watch": ["~/desk/.git/logs/HEAD"],
   "room": ["sh", "/opt/room.sh"],
@@ -34,7 +34,7 @@ A JSON file on each machine:
 | Key | What it is |
 |---|---|
 | `host` | This machine's name. Each machine needs its own. |
-| `desks` | The desks whose cards count, read as published. |
+| `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
@@ -43,7 +43,7 @@ A JSON file on each machine:
 | `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
 | `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. |
 
-These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), and `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again).
+These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing) and `savedSeconds` (180, how long to wait for an ended agent's last save to be published).
 
 ## What is ready
 
@@ -51,12 +51,13 @@ A card with status `processing` or `validating` is ready when one of its open st
 
 - `Waits for owner/repo#12 to merge`, `to close`, or `to be released in v2-*`
 - `Waits for 2027-01-05`
-- several of them joined by `and`
+- several of them joined by `and`, which ends when all of them are over
+- `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z`, which ends with whichever comes first
 - `Look again by: 2027-01-05T10:00Z`
 
-A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its comments. An assigned issue, or a pull request of yours that no card names, that changed in the last two hours is left to whoever changed it.
+A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its text or comments. Without a date it waits until the label is gone. An assigned issue, or a pull request of yours that no card names, that changed in the last two hours is left to whoever changed it.
 
-Cards with an open item under `## Asked for` come first, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first. Work whose agent was killed or told to stop goes first in its group, because it is half done, and work whose agent ended by itself goes last.
+Cards with an open item under `## Asked for` come first, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first. Work whose agent was killed or told to stop goes first in its group, because it is half done, and work whose agent ended by itself goes last. Work whose agents were cut off twice in a row or more waits `retrySeconds` first, twice as long each time.
 
 An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready.
 
@@ -66,4 +67,4 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 ## When an agent is ended
 
-`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output. If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. A machine that slept longer than `staleSeconds` can wake its agent a moment before `run`, and a push it was about to make then still goes to the work's own branch, so keep a machine awake while it has agents. On Windows an agent can't be paused, and it outlives a killed `run`.
+`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. A machine that slept longer than `staleSeconds` can wake its agent a moment before `run`, and a push it was about to make then still goes to the work's own branch, so keep a machine awake while it has agents. On Windows an agent can't be paused, and it outlives a killed `run`.

@@ -41,7 +41,7 @@ function ownedElsewhere(work, tools) {
 export const hashOf = (id) => createHash("sha256").update(id).digest("hex")
 
 /** Every seat somebody shows, or only `ref`'s, as a Map from ref to `{ sha, at, record, live }`. `at` is when this host first saw it like that. */
-export function readSeats({ git, host, env, clock = Date.now, staleMs = RECENT_MS, ref = "refs/seats/*" }) {
+export function readSeats({ git, host, env, clock = Date.now, staleMs, ref = "refs/seats/*" }) {
   const file = path.join(drainsHome({ env }), "seats-seen.json")
   const before = readStates(file)
   const shown = git(["ls-remote", "origin", ref]).stdout.split("\n").map((line) => line.split("\t")).filter(([, name]) => /^refs\/seats\/[0-9a-f]{64}$/u.test(name))
@@ -61,9 +61,9 @@ export function readSeats({ git, host, env, clock = Date.now, staleMs = RECENT_M
 
 /**
  * Takes `seat` for this session. Returns `{ reason, owner, host }` when its work is someone else's or another live session is on it, else
- * `{ record, active, overtaken, leave }`. Call `active` every so often while the session works (false once another session has the seat, null
+ * `{ record, before, active, overtaken, leave }`, `before` being the record of a session that didn't take its seat away. Call `active` every so often while the session works (false once another session has the seat, null
  * when it couldn't be sent), `overtaken` before publishing (`{ reason, owner, host }` when this session was replaced or the card is no longer
- * `cardBlob`, unless that's null), and `leave` at the end; `leave(true)` lets the seat show that the work was cut off halfway. `git(args, { allowFailure })` runs in a clone of the shared Desk.
+ * `cardBlob`), and `leave` at the end; `leave(true)` lets the seat show that the work was cut off halfway. `work` starts without `cardBlob` and never asks. `git(args, { allowFailure })` runs in a clone of the shared Desk.
  */
 export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, pid = process.pid, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
   const elsewhere = ownedElsewhere(work, { env, spawn })
@@ -71,10 +71,11 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
   const ref = `refs/seats/${hashOf(seat)}`
   const record = { seat, session, host, pid, startedAt: new Date(clock()).toISOString() }
   let mine = ""
+  let before = null
   const other = () => {
     const { sha = "", live = false, record: seen = null } = readSeats({ git, host, env, clock, staleMs, ref }).get(ref) ?? {}
     const ours = seen?.session === session
-    return { sha, ours, live: live && !ours, taken: { reason: `running_on:${seen?.host ?? "nobody"}`, owner: seen?.session ?? null, host: seen?.host ?? null } }
+    return { sha, ours, seen, live: live && !ours, taken: { reason: `running_on:${seen?.host ?? "nobody"}`, owner: seen?.session ?? null, host: seen?.host ?? null } }
   }
   /** Puts a new commit of ours where `expected` is. False means somebody else's is there. */
   const show = (expected) => {
@@ -96,7 +97,6 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
   const overtaken = () => look(() => {
     const seen = other()
     if (!seen.ours) return seen.taken
-    if (cardBlob === null) return null
     git(["fetch", "-q", "origin", deskBranch])
     const card = git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${deskBranch}:${seat}/task.md`], { allowFailure: true }).stdout.trim()
     return card === cardBlob ? null : { reason: "card_changed", owner: null, host: null }
@@ -106,16 +106,20 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
     if (unfinished) {
       record.unfinished = true
       try { show(mine) } catch { /* it's free anyway once it's stale */ }
-    } else git(["push", "-q", `--force-with-lease=${ref}:${mine}`, "origin", `:${ref}`], { allowFailure: true })
+      return
+    }
+    const gone = () => git(["push", "-q", `--force-with-lease=${ref}:${mine}`, "origin", `:${ref}`], { allowFailure: true }).status === 0
+    if (!gone()) gone()
   }
 
   const blocked = look(() => {
     const seen = other()
+    if (!seen.ours) before = seen.seen
     return seen.live || !show(seen.sha) ? other().taken : null
   }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {
     leave()
     return blocked
   }
-  return { record, overtaken, leave, active: () => { try { return show(mine) } catch { return null } } }
+  return { record, before, overtaken, leave, active: () => { try { return show(mine) } catch { return null } } }
 }

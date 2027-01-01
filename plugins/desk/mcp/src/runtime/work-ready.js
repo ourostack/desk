@@ -6,7 +6,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { promisify } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
-import { dateAhead, lookAgainBy, readWait } from "../desk/waits.js"
+import { dateAhead, readIssueWait, readWait } from "../desk/waits.js"
 import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
@@ -14,7 +14,7 @@ import { drainsHome } from "./poll-state.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
 
-const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120 }
+const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180 }
 export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
 const FIRST = ["priority", "fixes-main", "bug"]
@@ -23,13 +23,21 @@ const BUSY_MS = 2 * 3_600_000
 
 export const workHome = (env) => path.join(path.dirname(drainsHome({ env })), "work")
 export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
+/** What a program that failed had to say. */
+export const saidBy = ({ stderr, error, status }) => [stderr, error?.message, `exit ${status}`].find(Boolean).trim()
+/** How long work waits after `fails` tries in a row that got no further. */
+export const waitMs = (config, fails) => Math.min(config.retryMaxSeconds, config.retrySeconds * 2 ** (fails - 1)) * 1000
 const iso = (at) => new Date(at).toISOString()
 
+/** What a card asks for, short enough for a seat's record, and whether the worker of `record` was asked for all of it, so that it's still the same work. */
+export const asksOf = ({ open, quotes }) => [...open, ...quotes].map((words) => hashOf(words).slice(0, 8))
+export const sameWork = (record, asks) => asks.every((ask) => record?.asked?.includes(ask))
+
 /** The config in `file`, with `~/` written out and the times it leaves out filled in. */
-export function readConfig(file, env) {
+export function readConfig(file) {
   let config
   try {
-    config = JSON.parse(readFileSync(file, "utf8"), (_, value) => (typeof value === "string" ? value.replace(/^~(?=\/)/u, env.HOME ?? os.homedir()) : value))
+    config = JSON.parse(readFileSync(file, "utf8"), (_, value) => (typeof value === "string" ? value.replace(/^~(?=\/)/u, os.homedir()) : value))
   } catch (error) {
     throw new AxError({ code: "work-config-unreadable", exit: 2, thing: "work", problem: `${file} can't be read as JSON: ${error.message}`, fix: "pass --config <file>, as plugins/desk/docs/work.md describes" })
   }
@@ -41,7 +49,7 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
   const dir = path.join(workHome(env), `desk-${hashOf(`${repo} ${branch}`).slice(0, 12)}`)
   const run = (args, { allowFailure = false, extra = {}, timeout = limit() } = {}) => {
     const done = stoppable(spawnSync)("git", args, { encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0", ...extra }, timeout, maxBuffer: 1 << 28, windowsHide: true })
-    if (done.status !== 0 && !allowFailure) throw new AxError({ code: "work-desk-unreadable", exit: 2, thing: "work", problem: `${repo} can't be reached: ${(done.stderr || done.error?.message || "no answer").trim()}`, fix: `see that git ls-remote ${repo} works on this machine` })
+    if (done.status !== 0 && !allowFailure) throw new AxError({ code: "work-desk-unreadable", exit: 2, thing: "work", problem: `${repo} can't be reached: ${saidBy(done)}`, fix: `see that git ls-remote ${repo} works on this machine` })
     return done
   }
   if (!existsSync(dir)) {
@@ -90,7 +98,7 @@ const PULL = `fragment pull on PullRequest{number title state url createdAt upda
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:10){nodes{body}} reviewThreads(first:50){nodes{isResolved}}
  commits(last:1){nodes{commit{statusCheckRollup{state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
-const ISSUES = search(100, "... on Issue{number title state url createdAt updatedAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}}}")
+const ISSUES = search(100, "... on Issue{number title body state url createdAt updatedAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}}}")
 const PULLS = `${search(50, "...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 
@@ -99,7 +107,7 @@ async function gh(args, env, { partial = false } = {}) {
   const asked = promisify(execFile)("gh", ["api", ...args], { encoding: "utf8", env: ghLoopEnv(env, "work"), timeout: 120_000, maxBuffer: 1 << 28, windowsHide: true })
   asked.child.stdin?.end()
   const done = await asked.catch((error) => error)
-  if (done instanceof Error && !(partial && done.stdout?.startsWith("{"))) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read: ${(done.stderr || done.message).trim()}`, fix: "see that gh auth status is fine on this machine" })
+  if (done instanceof Error && !(partial && done.stdout?.startsWith("{"))) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read: ${saidBy({ stderr: done.stderr, error: done })}`, fix: "see that gh auth status is fine on this machine" })
   return JSON.parse(done.stdout)
 }
 /** Everything a search finds, newest first. GitHub gives 1,000 at most, so what's older is asked for again. */
@@ -169,6 +177,12 @@ async function ahead(wait, { refs, now, env, branch }) {
   }
 }
 
+/** What of `waits` isn't over yet, in words. */
+const stillAhead = async (waits, known) => (await Promise.all(waits.map(async (wait) => {
+  const left = wait.by <= known.now ? null : await ahead(wait, known)
+  return left && wait.by ? `${left} or ${iso(wait.by)}` : left
+}))).filter(Boolean)
+
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
 /** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for. Without a steps table its next step is its one step. */
@@ -190,7 +204,7 @@ async function judgeCard(card, known) {
       waits.push(`${what} is blocked: ${evidence}`)
       continue
     }
-    const left = (await Promise.all((named ?? []).map((wait) => ahead(wait, known)))).filter(Boolean)
+    const left = await stillAhead(named ?? [], known)
     const pulls = state === "in review" ? names.map((ref) => ({ ref, pull: known.refs.get(ref) })) : []
     for (const { ref, pull } of pulls) {
       if (pull === undefined) left.push(`${ref} (${UNREAD})`)
@@ -207,16 +221,20 @@ async function judgeCard(card, known) {
   return { waits: waits.join("; "), at: Math.min(...dates) }
 }
 
-function judgeIssue(issue, pulls, now) {
-  const labels = issue.labels.nodes.map(({ name }) => name)
+const labelsOf = (issue) => issue.labels.nodes.map(({ name }) => name)
+/** What an issue labelled `waiting` waits for. Without a time nobody can tell, so it stays. */
+const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)].join("\n"), issue.repository.nameWithOwner) : null)
+
+async function judgeIssue(issue, pulls, known) {
   if (pulls.includes(undefined)) return { waits: `a pull request fixes it, and ${UNREAD}` }
   const moving = pulls.find((pull) => stoppedBy(pull) === null)
   if (moving) return { waits: `${refOf(moving)} fixes it and merges by itself` }
-  const hold = HOLDS.find((label) => labels.includes(label))
+  const hold = HOLDS.find((label) => labelsOf(issue).includes(label))
   if (!hold) return { reason: pulls.length > 0 ? `${refOf(pulls[0])} for it ${stoppedBy(pulls[0])}` : "an open issue nobody has a card for" }
-  const at = hold === "waiting" ? lookAgainBy(issue.comments.nodes.map(({ body }) => body).join("\n")) : null
-  if (at !== null && at <= now) return { reason: "its Look again by date has come" }
-  return { waits: `it is labelled ${hold}${at === null ? "" : ` until ${iso(at)}`}`, at: at ?? Infinity }
+  const waits = hold === "waiting" ? issueWaits(issue) : null
+  if (waits === null) return { waits: `it is labelled ${hold}` }
+  const left = await stillAhead(waits, known)
+  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) ?? Infinity } : { reason: "what it waited for has come" }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
@@ -230,7 +248,7 @@ export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), p
  * Returns `{ ready, waiting, problems, prints, at }`: `prints` say what each id looked like, to tell whether a worker changed anything, and
  * `at` is the next time a date can change the answer.
  */
-export async function lookAt({ config, env, memory = {}, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
+export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
   const cards = []
   const seats = new Map()
   // Seats whose worker was cut off halfway. One that ends by itself takes its seat away.
@@ -254,7 +272,7 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
   }
   const { issues, pulls, refs, problems } = github
   // What cards name is read as soon as a card names it, and again with the rest.
-  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap(fixes)])].filter((ref) => !refs.has(ref))
+  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...(issueWaits(issue) ?? []).flatMap(({ ref }) => ref ?? [])])])].filter((ref) => !refs.has(ref))
   for (const [ref, found] of await attempt(() => readRefs(unread, env))) refs.set(ref, found)
 
   const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
@@ -267,14 +285,14 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
     return at > now && !claim?.body.includes(cardName(refOf(node))) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   const items = [
-    ...await Promise.all(cards.map(async (card) => ({ id: card.id, title: card.title ?? card.slug, group: card.asked.open.length > 0 ? 0 : 3, print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...(card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })) }))),
-    ...issues.map((issue) => {
+    ...await Promise.all(cards.map(async (card) => ({ id: card.id, title: card.title ?? card.slug, group: card.asked.open.length > 0 ? 0 : 3, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...(card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })) }))),
+    ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
       const own = [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(id))]
-      const labels = issue.labels.nodes.map(({ name }) => name)
+      const labels = labelsOf(issue)
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
-      return { id, title: issue.title, group: FIRST.some((label) => labels.includes(label)) ? 1 : 2, created: issue.createdAt, print: JSON.stringify([labels, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...((!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || (issue.assignees.totalCount > 0 && busy(issue)) || judgeIssue(issue, own, now)) }
-    }),
+      return { id, title: issue.title, group: FIRST.some((label) => labels.includes(label)) ? 1 : 2, created: issue.createdAt, print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...((!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || (issue.assignees.totalCount > 0 && busy(issue)) || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })) }
+    })),
     ...pulls.filter((pull) => free(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (!free(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
       return { id: refOf(pull), title: pull.title, group: 2, created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? busy(pull) || { reason: `our pull request ${stopped}` } : { waits: "it merges by itself" }) }
@@ -285,13 +303,19 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
   const ready = []
   const waiting = []
   let at = Infinity
-  for (const { id, title, group, created = "", reason, waits, at: date = Infinity } of items) {
-    const seat = seats.get(`refs/seats/${hashOf(id)}`)
+  for (const { id, title, group, created = "", reason, waits, asks = [], at: date = Infinity } of items) {
+    const ref = `refs/seats/${hashOf(id)}`
+    const seat = seats.get(ref)
+    // Work whose agent was cut off goes on at once, but when that happened before, too, something about it may be why.
+    // One that was asked for something else says nothing about this.
+    const cut = left.has(ref) && sameWork(left.get(ref).record, asks)
+    const cuts = cut ? left.get(ref).record?.cuts ?? 0 : 0
+    const again = cuts > 0 ? left.get(ref).at + waitMs(config, cuts) : 0
     const { fails, until = 0, look } = memory[id] ?? {}
-    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : null)
-    at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity)
+    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
+    at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) waiting.push({ id, title, reason: why })
-    else ready.push({ id, title, reason, group, created, cut: left.has(`refs/seats/${hashOf(id)}`) })
+    else ready.push({ id, title, reason, group, created, cut: cut && cuts === 0 })
   }
   const ended = ({ id }) => memory[id]?.ended ?? 0
   ready.sort((a, b) => a.group - b.group || b.cut - a.cut || ended(a) - ended(b) || b.created.localeCompare(a.created))

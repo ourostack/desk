@@ -1,6 +1,7 @@
 // A made-up desk on a local bare repository, a stand-in `gh` that answers from a JSON file, and `work` run as its own process.
 import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { once } from "node:events"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { after } from "node:test"
@@ -12,7 +13,11 @@ export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/ru
 const owned = []
 const children = []
 after(async () => {
-  for (const child of children) if (child.exitCode === null) child.kill("SIGKILL")
+  // Asked first, because only a process that ends by itself reports what it covered.
+  const left = children.filter((child) => child.exitCode === null && child.signalCode === null)
+  for (const child of left) child.kill("SIGTERM")
+  await Promise.race([Promise.all(left.map((child) => once(child, "exit"))), sleep(5000)])
+  for (const child of left) child.kill("SIGKILL")
   for (const dir of owned) await removeTree(dir)
 })
 
@@ -39,11 +44,15 @@ if (query.includes("search(")) {
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
+  const errors = []
   for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{issueOrPullRequest\\(number:(\\d+)\\)/g)) {
+    if (world.unsure?.includes(owner + "/" + name + "#" + number)) errors.push({ type: "FORBIDDEN", path: [alias] })
+    else if (!world.refs[owner + "/" + name + "#" + number]) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
     data[alias] = { issueOrPullRequest: world.refs[owner + "/" + name + "#" + number] ?? null, releases: { nodes: world.releases ?? [] } }
   }
-  console.log(JSON.stringify({ data }))
-} else console.log(JSON.stringify({ status: world.compare }))
+  console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
+  if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
+} else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
 `
 
 export const pull = (ref, extra = {}) => {
