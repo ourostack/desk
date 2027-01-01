@@ -1123,7 +1123,9 @@ function summarize(options, shared, wallMs) {
     entry.runs += 1
     entry[r.ok ? "passed" : "failed"] += 1
     entry.ms.push(r.ms)
-    if (r.error && (entry.errors.length < 3 || r.id === "task_update.slow_commit_finished")) entry.errors.push(r.error)
+    // Compare all three checkout readings even when a later repeat fails differently.
+    const checkout = ["git.commits_reach_remote", "task_update.slow_commit_finished", "git.sync_end_pushes_or_records"].includes(r.id)
+    if (r.error && (checkout || entry.errors.length < 3)) entry.errors.push(r.error)
   }
   const checkRows = Object.values(checks).map((c) => ({ ...c, p50_ms: median(c.ms), p95_ms: percentile(c.ms, 95), ms: undefined }))
   const metricRows = {}
