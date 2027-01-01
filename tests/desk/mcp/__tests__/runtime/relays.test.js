@@ -871,8 +871,8 @@ test("strict: pull requests are served in arrival order, and only the oldest beh
 })
 
 // Two consecutive red pushes. The repair branched from the first and restores its green parent's tree.
-async function brokenLine({ mainGate = false, shared = false, contend, requiredWorkflows = ["ci"] } = {}) {
-  const relay = { ...STRICT_RELAY, strict: { ...STRICT, requiredWorkflows }, requireMainWorkflowGreen: mainGate ? "ci.yml" : undefined }
+async function brokenLine({ mainGate = false, shared = false, contend, requiredWorkflows = ["ci"], skippedPasses } = {}) {
+  const relay = { ...STRICT_RELAY, ...(skippedPasses ? { skippedPasses } : {}), strict: { ...STRICT, requiredWorkflows }, requireMainWorkflowGreen: mainGate ? "ci.yml" : undefined }
   const w = shared ? await mergeQueueFixture({ relay, contend }) : await setup([relay])
   const { world } = w
   const good = "3".repeat(40)
@@ -1041,7 +1041,10 @@ test("strict: a misleading repair claim, a held repair or a stale red result can
       w.world.pull(17, { ...w.pulls.get(17), comments: 1 })
       w.world.on("GET", /\/issues\/17\/comments/u, () => [waitComment("Waiting on review")])
     }
-    if (reason === "stale") w.base.sha = "5".repeat(40)
+    if (reason === "stale") {
+      w.base.sha = "5".repeat(40)
+      w.history.unshift({ ...w.push(13, w.base.sha, null), status: "in_progress" })
+    }
     assert.deepEqual((await w.poll()).errors, [], reason)
     assert.deepEqual(w.turn(), [], reason)
   }
@@ -1138,6 +1141,59 @@ test("strict: find a required failure beyond unrelated workflows and an advisory
   w.world.on("GET", /\/actions\/runs\?branch=.*page=1$/u, () => ({ workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 200 + i, name: "other", path: "other.yml", workflow_id: 2 })) }))
   assert.deepEqual((await w.poll()).errors, [])
   assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: a newer base commit with no run coming still lets the repair go next, unless history was rewritten", async () => {
+  for (const status of ["ahead", "diverged"]) {
+    const w = await brokenLine()
+    w.base.sha = "5".repeat(40)
+    w.world.on("GET", /\/compare\/2+\.\.\.5+/u, () => ({ status }))
+    assert.deepEqual((await w.poll()).errors, [], status)
+    assert.deepEqual(w.turn(), status === "ahead" ? ["17/update-branch"] : [], status)
+  }
+})
+
+test("strict: the first failing commit is the oldest unfinished run since green, not the oldest red one", async () => {
+  const w = await brokenLine()
+  w.history[1].conclusion = "cancelled"
+  w.world.on("GET", /\/commits\/2{40}$/u, () => ({ parents: [{ sha: HEAD_A }], files: [{ filename: "docs" }] }))
+  w.forks.set(w.sha(8), HEAD_B)
+  w.edits.set(w.sha(8), [])
+  w.world.on("GET", /\/compare\/main\.\.\.0+8\?/u, () => ({ status: "diverged", base_commit: { sha: w.base.sha }, merge_base_commit: { sha: HEAD_B }, files: [{ filename: "docs" }] }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+  assert.match(w.state("pages merge").prs[8].waitingOn[0], /main.*ci.*failed/u)
+})
+
+test("strict: a run whose jobs were all skipped is neither a failure on the base nor red on the head", async () => {
+  const w = await brokenLine({ skippedPasses: true })
+  w.history[0].conclusion = "skipped"
+  w.history[1].conclusion = "success"
+  w.world.on("GET", /\/actions\/runs\/12\/jobs/u, () => ({ total_count: 1, jobs: [job("typecheck", "skipped")] }))
+  w.pulls.get(17).head.sha = SHA
+  w.candidate.conclusion = "skipped"
+  w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: 2, jobs: [job("typecheck", "skipped"), job("budget", "skipped")] }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["7/update-branch", "17/merge"])
+})
+
+test("strict: a fork's failing pull request run is not the main gate's result", async () => {
+  const w = await brokenLine({ mainGate: true })
+  for (const run of w.history) run.conclusion = "success"
+  const fork = run(20, { workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "pull_request", head_sha: "6".repeat(40), conclusion: "failure" })
+  w.world.on("GET", /\/workflows\/ci\.yml\/runs/u, () => ({ workflow_runs: [fork, ...w.history] }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["7/update-branch"])
+  assert.equal(w.world.reads.filter(read => read.route.includes("/actions/runs?branch=")).length, 1)
+})
+
+test("strict: a required workflow that never runs on the base costs a bounded read per poll", async () => {
+  const w = await brokenLine()
+  w.world.more = route => route.includes("runs?branch=") && !route.endsWith("page=10")
+  w.world.on("GET", /\/actions\/runs\?branch=/u, route => ({ workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 200 + i, name: "deploy", path: "deploy.yml", workflow_id: 2 })) }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["7/update-branch"])
+  assert.equal(w.world.reads.filter(read => read.route.includes("/actions/runs?branch=")).length, 3)
 })
 
 test("strict: an advisory failure does not interrupt ordinary update order", async () => {
