@@ -396,12 +396,51 @@ test("one person's other machine joining with the same alias while this one push
 test("a workspace the team took Crew out of meanwhile is not joined", async () => {
   const repo = await started()
   const other = await secondClone(repo)
-  git(other, ["rm", "-rq", "_meta/desks.md", "desks"])
+  git(other, ["rm", "-rq", "_meta/crew.json", "_meta/desks.md", "desks"])
   git(other, ["commit", "-qm", "no longer a crew"])
   git(other, ["push", "-q", "origin", "main"])
   const result = await joinWorkspace(join(repo, { apply: true }))
   assert.equal(result.state, "failed")
   assert.equal(result.stage, "roster")
-  assert.match(result.message, /the default branch on GitHub is no longer a Crew workspace: its roster and desks\/ are gone\)\.$/u)
+  assert.match(result.message, /no longer has a Crew declaration, roster or desk template; check with the team before joining/u)
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("join stops safely when a declared crew loses its template meanwhile", async () => {
+  const repo = await started()
+  const other = await secondClone(repo)
+  git(other, ["rm", "-rq", "desks/_template"])
+  git(other, ["commit", "-qm", "remove template"])
+  git(other, ["push", "-q", "origin", "main"])
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "failed")
+  assert.equal(result.stage, "desk")
+  assert.match(result.message, /template/u)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("join stops before copying a template that gained a sparse-hidden file on refresh", async () => {
+  const repo = await started()
+  git(repo.clone, ["sparse-checkout", "set", "--no-cone", "/*", "!/desks/_template/new.md"])
+  await pushFromElsewhere(repo, { "desks/_template/new.md": "More instructions\n" })
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /sparse-checkout disable.*new.md/u)
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), null)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("a partial template blocks a new join, but not a roster row that arrived on another machine", async () => {
+  const repo = await started()
+  git(repo.clone, ["sparse-checkout", "set", "--no-cone", "/*", "!/desks/_template/README.md"])
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /sparse-checkout disable.*desks\/_template\/README\.md/u)
+  }
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), null)
+  await pushFromElsewhere(repo, { "_meta/desks.md": `${rosterOnMain(repo)}| other | newbie_example | desks/other | acme/team | crew | desks/other |\n`, "desks/other/AGENTS.md": "# Other\n" })
+  const member = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(member.state, "member", member.message)
+  assert.equal(member.alias, "other")
 })
