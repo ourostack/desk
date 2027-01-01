@@ -4798,7 +4798,8 @@ test("a wake with only quiet claims has the drain check each one, and release wh
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
     "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
     "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
-    "Keep a claim that waits for something you follow up yourself, such as an answer you asked for.",
+    "Keep any open question on its own `drain: needs ari` issue without a review time.",
+    "Keep a claim for waits you follow up yourself, such as another agent's report.",
   ]) assert.ok(message.includes(said), said)
 
   w.released = 8
@@ -5176,6 +5177,23 @@ test("a drain that claims nothing is told about a publication hold too", async (
   assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), [[7, true]])
   assert.match(due.message, /Local waits: #7 .*do not publish/iu)
   assert.doesNotMatch(due.message, /hand the issue on/iu)
+})
+
+test("a decision reminder is retired even when publication is held separately", async () => {
+  for (const held of [false, true]) {
+    const decision = `Check the agenda time zone decision on #74.\nLook again by: ${publicationTime}`
+    const hold = "Check the CI run.\nLook again by: 2026-11-13T06:02Z\nDo not publish.\nLook again by: 2026-11-14T06:00Z\nHold: h7:publish"
+    const w = await acceptedWorld({ 7: claim(71, held ? `${decision}\n${hold}` : decision) }, DRAIN)
+    const [due] = (await w.poll(NOW + 2 * MINUTE)).wakes
+    assert.deepEqual(due.events.map(e => e.lookAgain), [held ? [publicationTime, "2026-11-13T06:02Z"] : [publicationTime]])
+    assert.match(due.message, /look for the answer first.*remove only the question's reminder.*never repeat a sent question/iu)
+    assert.equal(/do not publish/iu.test(due.message), held)
+    if (held) {
+      assert.match(due.message, /keep the hold.*its own due reminder/iu)
+      assert.match(due.message, /every other due wait separately.*clear resolved.*renew outstanding operational reminders in place.*leave future reminders alone/iu)
+      assert.deepEqual(w.state().seen[7].lookAgain.holds, [{ key: "h7:publish", time: "2026-11-14T06:00Z" }])
+    }
+  }
 })
 
 test("news saved by a listing that failed partway still says publication is held", async () => {
@@ -6675,7 +6693,9 @@ test("a stale first sighting never says new issue, and a passed time still calls
   // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
   // shepherd#1162, 31 December: three released issues and one of the drain's own waited for proof nobody was making, and each got a new time because none had been posted. One worker on its own claim covers them all. "Taken", because a quiet agent who said it would do the test is asked first.
   // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
-  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*nobody has taken can usually start now.*ends no hold.*part of it could start now.*hand the issue on.*--as <your claim's name>.*an answer you asked for, keep the claim and offer the work to nobody.*set the new time.*a person put it on hold or a rule stops everyone.*release your claim too.*Otherwise, write what you found/u)
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*nobody has taken can usually start now.*ends no hold.*part of it could start now.*hand the issue on.*--as <your claim's name>.*another agent's report, keep the claim and offer the work to nobody.*a person put it on hold or a rule stops everyone.*set the new time.*release your claim too.*Otherwise, write what you found/u)
+  assert.match(due.message, /look for the answer first.*`drain: needs ari`.*Never repeat a sent question/u)
+  assert.doesNotMatch(due.message, /ask again if the answer is late/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {
@@ -9591,7 +9611,13 @@ test("startSuccessor asks Shepherd to create the drain's session with a Succeeds
   assert.equal(seen[0][0], "shep")
   const args = seen[0][1]
   assert.deepEqual(args.slice(0, 5), ["create", "--project", "acme/widgets", "--name", "Drain: acme/widgets"])
-  assert.equal(args[args.indexOf("--prompt") + 1].split("\n")[0], `Succeeds: ${DRAIN.session}`)
+  const prompt = args[args.indexOf("--prompt") + 1]
+  assert.equal(prompt.split("\n")[0], `Succeeds: ${DRAIN.session}`)
+  assert.match(prompt, /`drain: needs ari` only on a separate issue for each open question/u)
+  assert.match(prompt, /answer first.*decision and source.*removes the label and closes the question.*without asking again/u)
+  assert.match(prompt, /never `waiting` or a review time.*who will ask.*when and where.*`Not asked yet`.*asked once/u)
+  assert.match(prompt, /agreed work on the original.*name the question issue.*No question.*not consent/u)
+  assert.match(prompt, /Wait for the first wake before acting/u)
   assert.match(args[args.indexOf("--why") + 1], /archived drain/u)
   assert.equal(args[args.indexOf("--idempotency-key") + 1], "the key")
   assert.match(successorKickoff({ repo: "a/b", predecessor: "x", account: "me" }), /Work on GitHub as me/u)

@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md#when-a-person-needs-to-decide) now check for an answer before asking. Each open question gets its own issue showing who will ask and whether it has reached the person, so the agreed work can go ahead.
