@@ -81,7 +81,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
  * Writes the tree `from` holds ("" for none) once `changes` are made: `[path, "<mode> <sha>"]`, or null to remove that file. Only the folders a
  * change is in are read and written, so one save costs the same on a desk of any size. Returns `{ tree }` ("" for a folder `inside` another with nothing left in it), or `{ failure }`.
  */
-function writeTree(run, from, changes, inside = false) {
+export function writeTree(run, from, changes, inside = false) {
   const listed = from === "" ? { ok: true, stdout: "" } : run(["ls-tree", "-z", "--full-tree", from])
   if (!listed.ok) return { failure: `git ls-tree failed: ${listed.stderr}` }
   const entries = new Map(listed.stdout.split("\0").filter(Boolean).map(detailsAndPath).map(([meta, name]) => [name, meta]))

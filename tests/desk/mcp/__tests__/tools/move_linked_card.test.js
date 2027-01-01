@@ -280,19 +280,20 @@ for (const kind of ["task", "track"]) {
     })
   }
 
+  test(`${kind} rename stops before moving if Git cannot locate the desk in its repository`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    const spawnGit = (cmd, args, options) => args.includes("--show-prefix")
+      ? { status: 128, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, options)
+    await assertRefused({ ...f, git: true, code: "move_commit_or_finish_that_work", run: () => run(f.root, {}, spawnGit) })
+  })
+
   for (const [what, fails] of [
     ["store the linked card's text", storingTarget],
-    ["say where the desk is in its repository", (args) => args.includes("--show-prefix")],
+    ["make the recovery trees", (args, options) => linkedUpdate(args, options) || args.includes("mktree")],
   ]) {
     test(`${kind} rename says to stop when Git can't ${what}`, async () => {
       const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
-      let moved = false
-      const result = await run(f.root, {}, (cmd, args, options) => {
-        if (moved && fails(args)) return { status: 128, stdout: "", stderr: "fatal: no" }
-        const result = spawnSync(cmd, args, options)
-        if (args.includes("mv") && result.status === 0) moved = true
-        return result
-      })
+      const result = await run(f.root, {}, (cmd, args, options) => fails(args, options) ? { status: 128, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, options))
       assert.equal(result.commit?.status, "failed")
       assert.equal(result.commit.route_around.held, true)
       assert.match(result.commit.route_around.steps.at(-1).step, /same call can't be made again/u)
