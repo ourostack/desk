@@ -14,7 +14,7 @@ import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/a
 import { logHeader, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { markLogsPending, readSyncStatus, retrySaves, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { blockDeliveredAsync, markLogsPending, readSyncStatus, retrySaves, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { finishWaitingSaves, hasWaitingSaves, patientGit, savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
@@ -233,6 +233,7 @@ test("#4811: a push from the private copy inherits the longer retry limit", asyn
 
 test("#4811: the worker extends fetch retries on a custom tracking ref too", async () => {
   const { root } = await desk()
+  git(root, ["config", "core.logAllRefUpdates", "always"])
   git(root, ["config", "remote.origin.fetch", "+refs/heads/*:refs/custom/origin/*"])
   git(root, ["fetch", "-q", "origin"])
   git(root, ["update-ref", "-d", "refs/remotes/origin/main"])
@@ -257,6 +258,9 @@ test("#4811: the worker extends fetch retries on a custom tracking ref too", asy
   assert.equal((await desk_status({ deskRoot: root })).sync.blocked, true)
   git(root, ["push", "-q", "origin", "main"])
   assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
+  await commit(root, "notes/later.md", "later\n", "new save")
+  const recorded = { ...readSyncStatus({ root, env: process.env }), at: "2020-01-01T00:00:00Z" }
+  assert.equal(await blockDeliveredAsync({ root, recorded }), true, "only the custom tracking ref's push explains the new local save")
 })
 
 function level({ root }, ...texts) {

@@ -911,9 +911,9 @@ export function blockDelivered({ root, spawnGit, recorded, pending }) {
 }
 
 // Whether this clone's last push to the upstream came after the block, from the reflog file, without starting Git.
-function pushedSince(root, recorded) {
+function pushedSince(root, recorded, tracking) {
   try {
-    const log = readFileSync(path.join(gitDirs(root).commonDir, "logs", readUpstreamRefs(root).tracking), "utf8")
+    const log = readFileSync(path.join(gitDirs(root).commonDir, "logs", tracking ?? readUpstreamRefs(root).tracking), "utf8")
     const pushed = log.split("\n").findLast((line) => line.endsWith("\tupdate by push"))
     return Number(/ (\d+) [+-]\d{4}\t/u.exec(pushed)?.[1]) * 1000 > Date.parse(recorded.at)
   } catch {
@@ -936,6 +936,7 @@ const allAfter = ({ status, stdout }, recorded) => status === 0 && stdout.trim()
 /** `blockDelivered` for desk_status, off the main thread. It counts a commit the remote has under another id as still here. */
 export async function blockDeliveredAsync({ root, recorded, signal }) {
   let range = "@{u}..HEAD"
+  let upstream
   if (recorded.reason === "deadline" && recorded.blocked_ref && !recorded.crew_delivery && !recorded.publication) {
     // The count can be unknown after a branch switch. Check the attempted refs, even with a custom fetch mapping.
     const refs = await runAsync(root, ["rev-parse", "--symbolic-full-name", "HEAD", "@{u}"], signal, NO_NETWORK)
@@ -943,11 +944,12 @@ export async function blockDeliveredAsync({ root, recorded, signal }) {
     const [branch, tracking] = refs.stdout.trim().split(/\r?\n/u)
     if (!tracking || `${branch} ${tracking}` !== `refs/heads/${recorded.blocked_ref}`) return false
     range = `${tracking}..${branch}`
+    upstream = tracking
   } else if (!countedHere(root, recorded)) return false
   const dates = await runAsync(root, ["log", "--format=%at", range], signal, NO_NETWORK)
   if (dates.error || dates.signal) return false
   if (dates.status === 0 && dates.stdout.trim() === "") return true
-  return allAfter(dates, recorded) && pushedSince(root, recorded)
+  return allAfter(dates, recorded) && pushedSince(root, recorded, upstream)
 }
 
 // Git's patch IDs can count a squash's old drafts or hide a whitespace change.
