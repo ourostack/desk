@@ -13,7 +13,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import {
   ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, drainReport, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
-  readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
+  openPull, readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
@@ -28,7 +28,7 @@ const NOW = Date.parse("2026-11-13T06:00:00Z")
 const HOUR = 3_600_000
 
 const issue = (number, updated_at, title = `Issue ${number}`, body = "body") => ({ number, title, updated_at, body })
-const ordinaryWake = issues => `New or changed issues in ${DRAIN.repo}: ${issues}. Drain them. Open the \`draining-issues\` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. "No action" in this chat reaches nobody.`
+const ordinaryWake = issues => `New or changed issues in ${DRAIN.repo}: ${issues}. Drain them. Open the \`draining-issues\` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. "No action" in this chat reaches nobody. ${openPull(DRAIN.repo)}`
 const T = (minute) => `2026-11-13T01:${String(minute).padStart(2, "0")}:00Z`
 const seenAt = (updatedAt) => ({ updatedAt, digest: /^[0-9a-f]{16}$/u })
 const statusComment = (id, updated_at, login = "maintainer") => ({ id, body: `Triaged.\n${DRAIN_STATUS_MARKER}`, updated_at, user: { login } })
@@ -5821,6 +5821,46 @@ test("an assignment to somebody else right after the drain's claim still wakes i
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["assigned teammate"])
 })
 
+test("every wake that can lead to work makes opening a reviewed change's pull request the drain's own step", () => {
+  const event = { number: 7, title: "Index", updatedAt: T(1) }
+  const due = { lookAgain: [T(1)], why: "look-again time passed" }
+  const offers = {
+    fresh: { ...event, why: "new issue" },
+    comment: { ...event, why: "comment 41 by reader" },
+    released: { ...event, why: "released", released: { id: 72, at: T(1) } },
+    lapsed: { ...event, why: "claim lapsed", lapsed: "c1" },
+    endedHold: { ...event, endedHolds: ["h7:publish"] },
+    due: { ...event, ...due },
+    releasedWithAWait: { ...event, ...due, pickupHeld: "released, not on offer: held, waiting, assigned, closed or unverified" },
+    carried: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), commit: "a".repeat(40) } },
+  }
+  const local = { ...event, number: 8, ...due, localOnly: true }
+  for (const [name, offer] of Object.entries(offers)) for (const claimAs of [undefined, owner.claimAs]) for (const events of [[offer], [offer, local]]) {
+    const message = wakeMessage(DRAIN.repo, events, claimAs)
+    for (const said of [
+      "has read its newest commit in full with nothing left to fix, opening its pull request is your step, whoever wrote it.",
+      "if nobody else has the issue, no open pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it.",
+      "claim it first, and leave it if somebody else has it.",
+      `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file <file>\``,
+      'has refused nothing, even if its error says "permission denied"',
+      "the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands.",
+      '"An authorized publisher" with no name is nobody',
+      "keep auto-merge off while anything holds the merge.",
+      "Put these rules in the brief of each worker you start",
+    ]) assert.equal(message.split(said).length, 2, `${name}: ${said}`)
+    // The literal error from a tool that couldn't sign in must not also read as a refusal that stands.
+    assert.doesNotMatch(message, /A refusal from a tool, sandbox or permission check still stands: do not/u, name)
+  }
+  const quiet = {
+    held: { ...event, why: "released", pickupHeld: "waiting" },
+    unpublished: local,
+    heldReview: { ...local, pickupHeld: "waiting" },
+    heldClaim: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), waiting: true, publicationHeld: true } },
+    localReview: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), localReview: true } },
+  }
+  for (const [name, offer] of Object.entries(quiet)) assert.doesNotMatch(wakeMessage(DRAIN.repo, [offer], owner.claimAs), /opening its pull request is your step/u, name)
+})
+
 test("a wake with new issues says how to claim them and what to do with finished work", async () => {
   const w = await world([], { drain: owner })
   await w.poll()
@@ -5847,7 +5887,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
-    "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
+    "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands, but the app's pull request tool failing as described below is not one: do not work around a refusal.",
     "If you give the work up, hand it on the same way.",
   ]) assert.ok(wake.message.includes(said), said)
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
