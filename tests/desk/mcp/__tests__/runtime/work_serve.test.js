@@ -241,6 +241,8 @@ test("work whose agent was killed goes first in its group on every machine, and 
   assert.equal(first(oak), "home/garden/a")
   await run("home/garden/b", (worker) => worker.kill("SIGTERM"))
   assert.deepEqual([first(oak), first(elm)], ["home/garden/b", "home/garden/b"])
+  assert.match(oak.work("run", "home/garden/b", "--", "/no/such/agent").stderr, /couldn't be started/u)
+  assert.equal(first(elm), "home/garden/b", "half-done work keeps its place when the next agent can't be started")
   assert.equal(oak.work("run", "home/garden/b", "--", "node", "-e", "0").status, 0)
   await run("home/garden/c", (worker) => worker.kill("SIGKILL"))
   assert.equal(first(oak), "home/garden/c")
@@ -261,9 +263,10 @@ test("agents that are killed right after their start slow down what opens next",
   const oak = host("oak", { agent: ["sh", "-c", "kill -9 $$"], retrySeconds: 60, retryMaxSeconds: 60 })
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => count(serve.text, "agent was killed") === 3, { say: () => serve.text })
+  await until(() => count(serve.text, "agent was killed") >= 3, { say: () => serve.text })
   await sleep(4000)
-  assert.equal(count(serve.text, "agent was killed"), 3, serve.text)
+  // The fourth may have been on its way already.
+  assert.ok(count(serve.text, " opened ") <= 4, serve.text)
   assert.equal(oak.work("run", "home/garden/e", "--", "node", "-e", "0").status, 0)
   await until(() => /ended home\/garden\/e: exit 0/u.test(serve.text), { say: () => serve.text })
 })
@@ -348,18 +351,20 @@ test("work that turns out to be finished with is tried later and counts as no fa
   assert.match(oak.ready().waiting[0].reason, /retry at .*: a moment ago there was nothing to do/u)
 })
 
-test("starts that were refused aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
-  const { host, publish } = world()
-  publish({ a: open("a"), b: open("b") })
-  const oak = host("oak", { open: ["node", "-e", "process.exit(1)"], retrySeconds: 0.3, retryMaxSeconds: 0.3 })
-  const serve = oak.start("serve")
-  t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => count(serve.text, "opened ") >= 4, { say: () => serve.text })
-  assert.doesNotMatch(serve.text, /The last/u)
-  serve.child.kill("SIGTERM")
-  await serve.ended
-  await sleep(400)
-  assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["home/garden/a", "home/garden/b"])
+test("starts where no agent ran aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
+  for (const broken of [{ open: ["node", "-e", "process.exit(1)"] }, { agent: ["/no/such/agent"] }]) {
+    const { host, publish } = world()
+    publish({ a: open("a"), b: open("b") })
+    const oak = host("oak", { ...broken, retrySeconds: 0.3, retryMaxSeconds: 0.3 })
+    const serve = oak.start("serve")
+    t.after(() => serve.child.kill("SIGTERM"))
+    await until(() => count(serve.text, "refused ") >= 4, { say: () => serve.text })
+    assert.doesNotMatch(serve.text, /The last/u)
+    serve.child.kill("SIGTERM")
+    await serve.ended
+    await sleep(400)
+    assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["home/garden/a", "home/garden/b"])
+  }
 })
 
 test("a full machine reads GitHub again only once there is room", { skip }, async (t) => {

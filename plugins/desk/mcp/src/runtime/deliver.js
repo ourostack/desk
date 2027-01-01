@@ -2215,7 +2215,7 @@ export function withoutPublished({ root, git, kept, other, tracking, caughtUp, d
 
 function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidateHead, onto, fastForward, merged = false, publicationClock, env, reserved = false, overtaken }) {
   if (policy !== null) {
-    const cancelled = new Error("A peer published before the contribution branch push")
+    const cancelled = Symbol("peer published before the contribution branch push")
     let started = false
     try {
       const published = publishPullRequest({
