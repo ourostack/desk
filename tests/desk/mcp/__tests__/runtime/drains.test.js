@@ -7541,25 +7541,38 @@ for (const drain of [DRAIN, owner]) for (const seconds of [0, 1, 2]) {
     assert.deepEqual(second.wakes, [])
   })
 
-  test(`a new reply is news even when the issue still has the previous status time (${label})`, async () => {
-    const row = unassigned(7, T(1), { comments: 1 })
-    const notes = [status(70, T(1))]
-    const w = await world([row], { drain, comments: { 7: notes } })
-    await w.poll()
-    notes.push(personSays(71, when(1)))
-    row.comments++
-    const first = await w.poll(NOW + 60_000)
+  test(`each new reply is news even when the issue still has the previous status time (${label})`, async () => {
+    const rows = [1, 2, 3, 4, 5, 6].map(n => unassigned(n, T(1), { comments: 1 }))
+    const notes = Object.fromEntries(rows.map(row => [row.number, [status(70, T(1))]]))
+    const w = await world(rows, { drain, comments: notes })
+    const start = Date.parse(T(1)) + 5000
+    await w.poll(start)
+    const legacy = w.state()
+    delete legacy.seen[6].readAhead
+    writeFileSync(w.paths.state, JSON.stringify({ [drain.repo]: legacy }))
+    notes[1].push(personSays(71, when(1)))
+    notes[2].push(claimPost(72, "peer", when(1)))
+    notes[3].push(by("MEMBER", status(73, when(1))))
+    notes[4][0] = personSays(74, when(1))
+    notes[5].push(status(75, when(1)))
+    notes[6].push(personSays(76, when(1)))
+    for (const row of rows) row.comments = notes[row.number].length
+    const first = await w.poll(start + 60_000)
     assert.deepEqual(first.errors, [])
-    assert.deepEqual(first.wakes.flatMap(wake => wake.events.map(event => event.why)), ["comment 71 by person"])
-    notes.push(status(72, T(2)))
-    Object.assign(row, { comments: 3, updated_at: T(2) })
-    const next = await w.poll(NOW + 120_000)
+    assert.deepEqual(first.wakes.flatMap(wake => wake.events.map(event => event.why)), [
+      "comment 71 by person", "comment 72 by maintainer", "comment 73 by somebody", "comment 74 by person", "comment 76 by person",
+    ])
+    for (const row of rows) {
+      notes[row.number].push(status(80, T(2)))
+      Object.assign(row, { comments: notes[row.number].length, updated_at: T(2) })
+    }
+    const next = await w.poll(start + 120_000)
     assert.deepEqual(next.errors, [])
     assert.deepEqual(next.wakes, [])
   })
 }
 
-test("an incremental status read cannot forget a reply still ahead of the issue", async () => {
+for (const legacy of [false, true]) test(`an incremental status read cannot forget a reply still ahead of the issue (legacy: ${legacy})`, async () => {
   const row = unassigned(7, T(0))
   const notes = []
   const w = await world([row], { comments: { 7: notes } })
@@ -7567,6 +7580,11 @@ test("an incremental status read cannot forget a reply still ahead of the issue"
   notes.push(personSays(71, T(1).replace(":00Z", ":02Z")))
   Object.assign(row, { comments: 1, updated_at: T(1) })
   assert.equal((await w.poll(NOW + 60_000)).wakes[0].events[0].why, "comment 71 by person")
+  if (legacy) {
+    const state = w.state()
+    delete state.seen[7].readAhead
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+  }
   const at = T(1).replace(":00Z", ":01Z")
   notes.push({ ...statusComment(72, at), created_at: at })
   Object.assign(row, { comments: 2, updated_at: at })
@@ -7581,18 +7599,23 @@ test("an incremental status read cannot forget a reply still ahead of the issue"
   assert.deepEqual(full.wakes, [])
 })
 
-test("an older named drain's cutoff still covers comments read during its initial listing", async () => {
-  const at = T(1).replace(":00Z", ":02Z")
+test("an older named drain's cutoff covers the original reply but not a later edit", async () => {
+  const at = T(1).replace(":00Z", ":01Z")
   const row = unassigned(7, T(1), { comments: 1 })
   const notes = [personSays(71, at)]
   const w = await world([row], { drain: owner, comments: { 7: notes } })
   await w.poll()
   const state = w.state()
   delete state.seen[7].readAhead
+  delete state.history
   state.seen[7].readThrough = at
   writeFileSync(w.paths.state, JSON.stringify({ [owner.repo]: state }))
-  row.updated_at = T(2)
   assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+  writeFileSync(w.paths.state, JSON.stringify({ [owner.repo]: state }))
+  Object.assign(notes[0], { body: "A correction.", updated_at: T(1).replace(":00Z", ":02Z") })
+  row.updated_at = T(2)
+  const edit = await w.poll(NOW + 120_000)
+  assert.deepEqual(edit.wakes.flatMap(wake => wake.events.map(event => event.why)), ["comment 71 by person"])
 })
 
 for (const drain of [DRAIN, owner]) {
@@ -7627,13 +7650,13 @@ for (const drain of [DRAIN, owner]) {
   })
 
   test(`an older drain's last notification distinguishes replies at the same time (${drain.claimAs ?? "unnamed"})`, async () => {
-    const row = unassigned(7, T(0))
-    const notes = []
+    const row = unassigned(7, T(0), { comments: 1 })
+    const notes = [personSays(71, T(0))]
     const w = await world([row], { drain, comments: { 7: notes } })
     await w.poll()
-    const at = T(1).replace(":00Z", ":01Z")
-    notes.push(personSays(71, at))
-    Object.assign(row, { comments: 1, updated_at: T(1) })
+    const at = T(1).replace(":00Z", ":02Z")
+    Object.assign(notes[0], { body: "Edited.", updated_at: at })
+    row.updated_at = T(1)
     assert.equal((await w.poll(NOW + 60_000)).wakes[0].events[0].why, "comment 71 by person")
     const state = w.state()
     delete state.seen[7].readAhead

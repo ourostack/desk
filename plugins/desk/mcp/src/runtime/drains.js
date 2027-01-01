@@ -864,6 +864,20 @@ const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.nam
 
 const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
 
+// Older markers had only a cutoff (named drains) or the last wake (unnamed drains).
+// On the first complete read, keep the new arrivals out of that older set, even in a tied second.
+function previousCommentTimes(before, replies, history, number) {
+  const times = {}
+  const prior = replies.toSorted((a, b) => a.id - b.id).slice(0, before.lookAgain.count)
+  for (const reply of prior) {
+    const at = reply.updated_at
+    const read = before.readThrough ? at <= before.readThrough : withinIssueTime(at, before.updatedAt) &&
+      history.some(event => event.number === number && event.updatedAt === before.updatedAt && event.why === saidBy(reply))
+    if (at === before.updatedAt || read) times[reply.id] = at
+  }
+  return times
+}
+
 async function commentNews(api, repo, issue, rules, comments, tail) {
   for (const entry of comments) {
     if (ownStatus(entry, api.login, rules.claimAs) || ownClaimComment(entry, api.login, rules.claimAs) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
@@ -876,18 +890,10 @@ async function commentNews(api, repo, issue, rules, comments, tail) {
 async function changedByOthers(api, repo, issue, before, rules, edited, replies, unread) {
   if (edited) return edited
   const since = before.updatedAt
-  const comments = replies.filter(comment => {
-    // A claim commit has no part in the issue's own time.
-    if (comment.isNew !== undefined) return comment.isNew
-    const at = comment.updated_at
-    if (before.readAhead) return at >= since && before.readAhead[comment.id] !== at
-    // Older drains kept only a cutoff (named) or none (unnamed). The wake still identifies the reply.
-    if (at > since && withinIssueTime(at, since) && at === comment.created_at) {
-      const sent = rules.history.findLast(event => event.number === issue.number && event.updatedAt === since && event.why.startsWith("comment "))
-      if (sent) return sent.why !== saidBy(comment)
-    }
-    return at > (before.readThrough ?? since)
-  })
+  // A claim commit has no part in the issue's own time.
+  const comments = replies.filter(comment => comment.isNew ?? (before.readAhead
+    ? comment.updated_at >= since && before.readAhead[comment.id] !== comment.updated_at
+    : comment.updated_at > since))
   const tail = {}
   const said = await commentNews(api, repo, issue, rules, comments, tail)
   if (said) return said
@@ -2061,7 +2067,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
-  const rules = { pickups, account: api.login, claimAs: drain.claimAs, history: state.history ?? [], labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const rules = { pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
   const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state, now)
@@ -2231,7 +2237,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
         // comment by reading the whole set. Otherwise the normal updated-comments window is sufficient.
         const previousCount = before?.lookAgain?.count ?? 0
-        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || left.has(issue.number) || item.baseline || !previousCount || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
+        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || left.has(issue.number) || item.baseline || !previousCount || !before.readAhead || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
         const since = whole && issue.comments > 0 ? ALL_COMMENTS_SINCE : before?.updatedAt
         let replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
         // The update window includes the cutoff itself and edits of old comments. Only
@@ -2258,10 +2264,12 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
         replies = inWindow
+        const previous = previousCount && !before.readAhead
+          ? { ...before, readAhead: previousCommentTimes(before, replies, state.history ?? [], issue.number) } : before
         // A new comment can share the previous issue time. Keep the IDs at that boundary until it passes them.
         if (issue.comments > 0) {
           const readAhead = {}
-          if (!whole) for (const [id, at] of Object.entries(before.readAhead ?? {})) {
+          if (!whole) for (const [id, at] of Object.entries(before.readAhead)) {
             if (at >= issue.updated_at) readAhead[id] = at
           }
           for (const reply of replies) if (reply.updated_at >= issue.updated_at) readAhead[reply.id] = reply.updated_at
@@ -2285,9 +2293,12 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           if (before && state.seeded && !unread && (before.unjudged || judged.replies.some(reply => reply.isNew))) item.baseline = false
         }
         const progressNotes = drainProgress(self, replies)
-        // An unchanged listing can include a new reply. Rechecking a claim or wait alone is still a baseline.
-        if (item.baseline && state.seeded && comments.some(reply => before.readAhead?.[reply.id] !== reply.updated_at &&
-          (reply.updated_at > issue.updated_at || (before.lookAgain && growth > 0 && reply.created_at === issue.updated_at && !progressNotes.has(reply))))) item.baseline = false
+        if (item.baseline && state.seeded && previous.lookAgain) {
+          // A claim discovered while retrying a new assignment withdraws that assignment.
+          const retrying = state.pending.some(event => event.number === issue.number && event.why === "new issue")
+          if (comments.some(reply => previous.readAhead?.[reply.id] !== reply.updated_at &&
+            (reply.updated_at > issue.updated_at || (reply.created_at === issue.updated_at && !(retrying && progressNotes.has(reply)))))) item.baseline = false
+        }
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
           ? trustedIssueNotes(self, replies) : undefined
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain, waitSources)
@@ -2379,7 +2390,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         const lost = drain.claimAs && lostTo(self, replies)
         if (firstSight && !known && !seen[key].claimed) why = "new issue"
         else if (!item.baseline) {
-          if (before) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, drain.claimAs ? replies : comments, Boolean(unjudged) && unread)
+          if (before) why = await changedByOthers(view, drain.repo, issue, previous, rules, item.edited, drain.claimAs ? replies : comments, Boolean(unjudged) && unread)
           if (firstSight && lost) why ??= saidBy(lost)
           if (firstSight && !known && offersNow(seen[key])) why ??= CARRY
         }
