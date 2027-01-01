@@ -614,7 +614,11 @@ function main() {
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: we build the line that builds it."]) {
+  for (const phrase of [
+    "# Using Desk",
+    "Build the line that does what's wanted well.",
+    "Stray content slips aren't line flaws.",
+  ]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

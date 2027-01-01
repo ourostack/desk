@@ -5,7 +5,7 @@ description: "Always-on foundation."
 
 # Using Desk
 
-Whatever anyone wishes existed should, done well: we build the line that builds it.
+Build the line that does what's wanted well. Stray content slips aren't line flaws.
 
 ## Human and agent
 
