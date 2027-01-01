@@ -58,11 +58,17 @@ export function readWait(text, repo) {
   return { waits, names: refsOf(waits ? words.slice(0, from) : words, own) }
 }
 
-/** What an issue's text and comments wait for: their last `Look again by:`, with the `Waits for` right before it. Null without a time. */
+/** The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Pass comments as separate bodies. Null without a time. */
 export function readIssueWait(text, repo) {
-  const words = plain(text.replace(/\s*\n\s*/gu, ". "))
+  const bodies = (Array.isArray(text) ? text : [text]).map((body) => plain((body ?? "").replace(/\s*\n\s*/gu, ". ")))
+  const words = bodies.findLast((body) => lookAgain(body))
+  if (words === undefined) return null
   const again = lookAgain(words)
-  return again && readWait(words.slice(0, again.end), repo).waits
+  const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
+  const prior = before.split(/[.!?;]\s+/u).at(-1)
+  const after = words.slice(again.end).replace(/^[\s.,;]+/u, "").split(/[.!?;]\s+/u)[0]
+  const said = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
+  return readWait(said, repo).waits
 }
 
 /** When the last date in `waits` comes, if that is after `now`, or null. */
