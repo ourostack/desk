@@ -38,7 +38,7 @@ function git(spawnGit, root, args, { env, input, timeout } = {}) {
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
     ? `${answer.error.code ? `${answer.error.code}: ` : ""}${answer.error.message || "Git process failed"}`
     : answer.signal ? `Git terminated by signal ${answer.signal}` : `Git exited with status ${answer.status} without stderr`)
-  return { ok, status: answer.status, cut: Boolean(answer.error || answer.signal), notRun: answer === NOT_RUN, skipped: answer.skipped === true, stdout: String(answer.stdout ?? ""), stderr }
+  return { ok, status: answer.status, cut: Boolean(answer.error || answer.signal), timedOut: answer.error?.code === "ETIMEDOUT", notRun: answer === NOT_RUN, skipped: answer.skipped === true, stdout: String(answer.stdout ?? ""), stderr }
 }
 
 /** A record Git lists as `details<tab>path`, as `[details, path]`. The path may hold tabs of its own, so only the first one ends the details. */
@@ -206,7 +206,9 @@ function budgeted(spawnGit, deadline) {
   if (deadline === null) return spawnGit
   const bounded = (command, args, options) => {
     const left = deadline.at - Date.now()
-    return left <= 0 ? NOT_RUN : stoppable(spawnGit)(command, args, { ...options, windowsHide: true, timeout: Math.min(options.timeout, left) })
+    const result = left <= 0 ? NOT_RUN : stoppable(spawnGit)(command, args, { ...options, windowsHide: true, timeout: Math.min(options.timeout, left) })
+    deadline.timedOut = result.error?.code === "ETIMEDOUT"
+    return result
   }
   bounded.real = spawnGit.real ?? spawnGit
   bounded.budgeted = true
@@ -311,7 +313,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     // The whole tree built is checked against the capture before anything runs: exactly the captured entries at these paths,
     // and HEAD's own entries everywhere else.
     const built = builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope: paths.map(full) })
-    if (built !== null) return held(`nothing was committed: the tree built for the commit does not match the captured change (${built})`)
+    if (built !== null) return held(`nothing was committed: ${built}`)
     // The hooks git commit runs, run by Git itself on a private index, in git commit's order and with its arguments. That index lists every file of the desk, so it is filled only for a hook to read.
     const unhooked = isRealGit(spawnGit) && HOOKS.every((name) => fastGitAnswer(root, ["hook", "run", "--ignore-missing", name], change, own)?.skipped === true)
     if (!unhooked) {
@@ -336,7 +338,10 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
         const { file, failed } = hookFile(runner, root, name)
         answer = failed ?? (file === null ? { ok: true } : git(runner, root, [...RUN_HOOK_FILE, ...args], { env: { ...hookEnv, DESK_HOOK_FILE: file }, timeout: COMMIT_TIMEOUT_MS }))
       }
-      if (own && !answer.cut && deadline !== null) deadline.at += Date.now() - started
+      if (own && deadline !== null) {
+        deadline.timedOut = answer.timedOut
+        if (!answer.cut) deadline.at += Date.now() - started
+      }
       return answer
     }
     const stopped = (name, answer) => answer.unplaced ? held(`nothing was committed: Git could not say where the repository's ${name} hook is: ${answer.stderr}`) : answer.cut
@@ -370,7 +375,10 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const committed = git(spawnGit, root, ["commit-tree", hooked, ...(head === "" ? [] : ["-p", head]), "-F", messageFile, ...(sign ? ["-S"] : [])], { env: refEnv, timeout: COMMIT_TIMEOUT_MS })
     if (!committed.ok) return held(`nothing was committed: git commit-tree failed: ${committed.stderr}`)
     const commitId = committed.stdout.trim()
-    if (deadline !== null && Date.now() >= deadline.at) return held("nothing was committed: the commit's time budget ran out before the branch was moved")
+    if (deadline !== null && Date.now() >= deadline.at) {
+      deadline.timedOut = true
+      return held("nothing was committed: the commit's time budget ran out before the branch was moved")
+    }
     const leftAfter = verifyBranch(spawnGit, root, branch, "while the hooks ran")
     if (leftAfter) return leftAfter
     const operationLast = operationAnswer(spawnGit, root, { asGitCommit })
@@ -404,7 +412,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
       const branchSays = nowRead.notRun ? "could not be read back inside the commit's time budget, so the post-commit hook was not run"
         : now === null && deadline !== null ? `could not be read (${nowRead.cut ? `cut off at ${bound}` : `git exited ${nowRead.status}`}), so whether it holds ${commitId.slice(0, 12)} is unread and the post-commit hook was not run`
           : `does not hold ${commitId.slice(0, 12)}`
-      return { state: "unknown", reason: `the branch update ${update} and ${ref} ${branchSays}; read back before anything else`, commit: commitId }
+      return { state: "unknown", reason: `the branch update ${update} and ${ref} ${branchSays}; read back before anything else`, commit: commitId, notDispatched: moved.notRun }
     }
     if (now === head) return held(`nothing was committed: Git refused to update ${branch} (${moved.stderr}); check the branch and run the read-back again`)
     return held(`nothing was committed: ${branch} moved after it was qualified, so the compare-and-swap refused to overwrite it (${moved.stderr}); the other writer's commit stands`, { moved: true })
@@ -451,18 +459,19 @@ function afterPostCommit({ spawnGit, root, branch, commitId, post, bound }) {
 // A name is in scope when it or one of its folders is a captured path: a lookup per folder, so a big capture stays linear.
 const inScope = (scope, name) => scope.has(".") || name.split("/").some((_, i, parts) => scope.has(parts.slice(0, i + 1).join("/")))
 
-/** null when `tree` holds exactly `wanted` at `paths` and HEAD's entries everywhere else; otherwise what differs. */
+/** null for a match, otherwise what differed or why Git couldn't tell. */
 function builtAgainst({ spawnGit, root, head, tree, paths, wanted, scope }) {
+  const mismatch = where => `the tree built for the commit does not match the captured change (${where})`
   const failure = {}
   const atPaths = treeLines(spawnGit, root, tree, paths, failure)
-  if (atPaths === null) return `Git could not read it (git ls-tree: ${failure.stderr})`
-  if (!same(atPaths, wanted)) return "at the captured paths"
+  if (atPaths === null) return `Git could not read the new tree (git ls-tree: ${failure.stderr})`
+  if (!same(atPaths, wanted)) return mismatch("at the captured paths")
   const compare = head === "" ? ["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree] : ["diff-tree", "-r", "-z", "--name-only", "--no-renames", head, tree]
   const changed = git(spawnGit, root, compare)
-  if (!changed.ok) return `Git could not compare it with HEAD (git ${compare[0]}: ${changed.stderr})`
+  if (!changed.ok) return `Git could not compare the new tree with HEAD (git ${compare[0]}: ${changed.stderr})`
   const captured = new Set(scope)
   const outside = changed.stdout.split("\0").filter(Boolean).filter((name) => !inScope(captured, name))
-  return outside.length === 0 ? null : `outside the captured paths: ${outside.join(", ")}`
+  return outside.length === 0 ? null : mismatch(`outside the captured paths: ${outside.join(", ")}`)
 }
 
 export { GIT_MAX_OUTPUT, fitsCommandLine, inScope, git, detailsAndPath, treeLines, operationAnswer, headOf, same, held, commitCaptured, budgeted, readCurrentBranch }

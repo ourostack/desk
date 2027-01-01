@@ -1030,7 +1030,12 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     if (committed.retrySave) return retrySave(deskRoot, savedFiles, message, committed.stderr)
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
-    return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
+    const answer = commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
+    if (answer.commit.retry_queued) {
+      if (unchanged.length) answer.unchanged_paths = unchanged
+      if (unsaved.length) Object.assign(answer, { partial: true, unsaved_paths: unsaved, desk_note: UNSAVED_NOTE })
+    }
+    return answer
   }
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true
