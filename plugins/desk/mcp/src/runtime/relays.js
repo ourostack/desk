@@ -678,7 +678,7 @@ async function strictChecks(relay, state, ctx, sha, failures = [], repoChecks, r
       // A job that failed on the base must pass here, unless this head rolls back the commit that could have added it.
       for (const failed of failure?.jobs ?? []) {
         const same = jobs.filter(job => job.name === failed)
-        if (same.length ? !same.every(green) : !(await rollsBack?.())) waiting.push(`${name} job ${failed} to pass on this head`)
+        if (same.length ? !same.every(green) : !(await rollsBack?.(failure))) waiting.push(`${name} job ${failed} to pass on this head`)
       }
     }
   }
@@ -734,6 +734,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   const pending = new Set()
   const seen = new Set()
   const verdicts = []
+  let order = 0
   const required = new Set(strict.requiredWorkflows)
   let mainMissing = main && main.conclusion !== "success"
   const readPage = at => cached(ctx, state, at, (body, more) => ({
@@ -744,6 +745,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     const id = run.workflowId
     if (seen.has(`${id} ${run.id}`)) return
     seen.add(`${id} ${run.id}`)
+    const at = order++
     if (run.status !== "completed") pending.add(`${run.sha} ${id}`)
     if (answered.has(id)) return
     const gate = run.id === main?.id || failures.get(id)?.gate
@@ -757,7 +759,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     const blocking = failed.filter(job => gate || !jobNamed(job.name, strict.advisoryJobs))
     // A run whose jobs were all skipped tested nothing: it neither breaks nor heals the branch.
     if (!failed.length && SKIPPED_PASSES.has(result.conclusion)) return
-    verdicts.push(run)
+    verdicts.push({ run, at })
     if (result.conclusion === "success" || (failed.length && !blocking.length)) {
       answered.add(id)
       // A display name and a file name can overlap. One identity cannot end the search for both.
@@ -767,7 +769,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
       }
       if (failures.has(id)) failures.get(id).good = run.sha
     } else {
-      if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [], suspects: [] })
+      if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [], suspects: [], at })
       failures.get(id).red.push(run.sha)
       failures.get(id).suspects.push(run.sha)
     }
@@ -802,10 +804,12 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
       }
     }
   }
-  // A workflow whose file is gone from the branch (renamed, say) can't keep it red once a workflow of the same name has answered in its place.
+  // A workflow whose file is gone from the branch (renamed, say) can't keep it red once a workflow of the same name has answered in its place:
+  // on a commit that could have broken it or a newer one, never from before the break.
   for (const [id, failure] of failures) {
     const names = strict.requiredWorkflows.filter(name => workflowNamed(failure, name))
-    const replaced = names.length && names.every(name => verdicts.some(run => run.workflowId !== id && workflowNamed(run, name)))
+    const since = ({ run, at }) => at < failure.at || failure.suspects.includes(run.sha)
+    const replaced = names.length && names.every(name => verdicts.some(verdict => verdict.run.workflowId !== id && workflowNamed(verdict.run, name) && since(verdict)))
     if (replaced && failure.path?.startsWith(".github/workflows/") && await fileGone(ctx, state, `/repos/${repo}/contents/${encodeURI(failure.path.split("@")[0])}?ref=${tip}`)) {
       failures.delete(id)
       // A replacement that fails too has no green run of its own yet: the old one's history says what broke.
@@ -1270,12 +1274,16 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   let cloud
   let failures = []
   let comparison
-  let reverted
-  // Only a head proven to roll a suspect back may lack a job that failed on the base: the rollback is what removed it.
-  const rollsBack = async () => (reverted ??= Boolean(comparison && failures.length && (await restoresBase(ctx, state, relay, pr, comparison, failures) || await updatedRepair())))
-  // The relay's own update of a proven rollback onto the current tip is still that rollback, even where later base commits edit its files.
-  const updatedRepair = async () => {
-    if (!record.update?.repair || record.update.failed || record.update.from === pr.headSha || !comparison.base) return false
+  const reverted = new Map()
+  // Only a head proven to roll back a suspect of this failure may lack a job that failed on the base: the rollback is what removed it.
+  const rollsBack = async failure => {
+    if (!reverted.has(failure)) reverted.set(failure, Boolean(comparison && (await restoresBase(ctx, state, relay, pr, comparison, [failure]) || await updatedRepair(failure))))
+    return reverted.get(failure)
+  }
+  // The relay's own update of a rollback proven for this failure, onto the current tip, is still that rollback where later base commits edit its files.
+  const updatedRepair = async failure => {
+    const proven = record.update?.repair
+    if (!Array.isArray(proven) || !proven.includes(failure.id) || record.update.failed || record.update.from === pr.headSha || !comparison.base) return false
     const { parents } = await cached(ctx, state, `/repos/${relay.repo}/commits/${pr.headSha}`, commitFiles)
     return parents?.length === 2 && parents[0] === record.update.from && parents[1] === comparison.base
   }
@@ -1304,7 +1312,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
         waiting = [ctx.line.recovered ? `another look after ${pr.baseRef} recovered` : `${pr.baseRef}'s ${failures[0].name} failed; waiting for a repair before updating this branch`]
       } else {
         waiting = await updateInTurn(ctx, state, relay, record, pr, number)
-        if (failures.length && record.update?.from === pr.headSha) record.update.repair = true
+        if (failures.length && record.update?.from === pr.headSha) record.update.repair = failures.map(failure => failure.id)
       }
       checking = record.update?.from === pr.headSha && !record.update.failed
     }
