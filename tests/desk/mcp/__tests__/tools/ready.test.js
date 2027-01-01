@@ -137,6 +137,25 @@ test("desk_ready gives asked-for cards first and leaves out steps whose date has
   assert.equal(skipped.waiting_for_a_date, 3)
 })
 
+test("a step handed to another card makes only itself and the steps after it wait", async () => {
+  const root = await mkTempDeskRoot()
+  const table = (...rows) => ["## Steps", "", "| Step | Depends on | Repo | State | Evidence |", "|---|---|---|---|---|", ...rows].join("\n")
+  const later = `Look again by: ${new Date(Date.now() + 86_400_000).toISOString()}`
+  const handed = "| handed | — | — | pending | task:shop/other |"
+  await seedCard(root, "shop", "other", { status: "processing" }, table("| dig | — | — | pending | — |"))
+  await seedCard(root, "shop", "split", { status: "processing" }, table(handed, "| own | — | — | pending | — |", "| after | handed, own | — | pending | — |"))
+  await seedCard(root, "shop", "merged", { status: "processing" }, table("| handed | — | — | merged | task:shop/other |", "| ship | handed | — | blocked | Waits for 2026-12-02. |", "| last | ship | — | in progress | — |"))
+  await seedCard(root, "shop", "only", { status: "processing" }, table(handed, "| after | handed | — | in progress | — |"))
+  await seedCard(root, "shop", "dated", { status: "processing" }, table(handed, `| wait | — | — | in progress | ${later} |`))
+  await seedCard(root, "shop", "whole", { status: "processing", blocked_by: "shop/other" }, table("| own | — | — | pending | — |"))
+  await seedCard(root, "shop", "finished", { status: "processing" }, table("| handed | — | — | pending | task:shop/done |"))
+  await seedCard(root, "shop", "done", { status: "done" })
+
+  const { ready, skipped } = await desk_ready({ deskRoot: root })
+  assert.deepEqual(ready.map(({ slug, ready_steps, blocks_count }) => [slug, ready_steps, blocks_count]), [["other", ["dig"], 5], ["finished", ["handed"], 0], ["split", ["own"], 0]])
+  assert.deepEqual(skipped, { blocked: 1, paused: 0, waiting_on_dependencies: 2, waiting_for_a_date: 1 })
+})
+
 test("desk_ready shows redacted pause reasons only for paused tasks, including legacy cards with no reason", async () => {
   const root = await mkTempDeskRoot()
   const create = (slug, fields) => task_create({ deskRoot: root, input: { track: "docs", slug, title: slug, ...fields } })
