@@ -484,6 +484,29 @@ test("a card that has an asked-for issue takes its place, and a push to an issue
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/holder", "o/r#2", "o/r#1", "home/garden/old"])
 })
 
+test("the place an issue gives its card goes on to what that card waits for, unless the card is paused", { skip }, () => {
+  const { host, github, publish } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const wanted = (number, day) => issue(`o/r#${number}`, { labels: ["asked-for"], createdAt: at(day) })
+  const ask = (day) => `- [ ] A door (${at(day)})`
+  const fixing = (number, ...waits) => [["fix", "pending", `For o/r#${number}`], ...waits.map((evidence, index) => [`w${index}`, "in progress", evidence])]
+  const dig = [["dig", "pending", ""]]
+  publish({
+    old: card("old", { steps: dig, asked: ask("04") }),
+    // Its issue was asked for later than `old`, and what it waits for waits for a card and an issue in turn.
+    holder: card("holder", { steps: fixing(1, "task:garden/middle"), asked: ask("02") }),
+    middle: card("middle", { steps: [["dig", "pending", "task:garden/last"], ["sow", "pending", "Waits for o/r#9 to close"]] }),
+    last: card("last", { steps: dig }),
+    // A card that stands nearer the front by itself keeps its place.
+    newer: card("newer", { steps: dig, asked: ask("20") }),
+    other: card("other", { steps: fixing(2, "task:garden/newer") }),
+    paused: card("paused", { status: "paused", steps: fixing(3, "task:garden/rest") }),
+    rest: card("rest", { steps: dig }),
+  }, at("21"))
+  github({ issues: [wanted(1, "10"), wanted(2, "08"), wanted(3, "25"), issue("o/r#9", { labels: ["later"], createdAt: at("22") })], refs: { "o/r#9": issue("o/r#9") } })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/newer", "home/garden/last", "o/r#9", "home/garden/old", "home/garden/rest"])
+})
+
 test("a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own", { skip }, () => {
   const { host, publish, github } = world()
   publish({ a: card("a", { next: "Water it." }) })

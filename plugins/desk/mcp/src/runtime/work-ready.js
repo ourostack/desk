@@ -378,23 +378,23 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   await readInto(refs, unread, env, attempt)
 
   const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })])))
-  // What keeps a main red stops everybody, so it goes first, with the cards its card waits for.
-  const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
-  const first = new Set()
-  const goesFirst = (card) => {
-    if (!card || first.has(card)) return
-    first.add(card)
-    for (const dep of card.waits_on) goesFirst(cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep)))
-  }
-  for (const [card, { names = [] }] of judged) if (names.some((name) => red.has(name.toLowerCase()))) goesFirst(card)
   const nearest = (a, b) => a.group - b.group || a.place - b.place
+  // What keeps a main red stops everybody, so it goes first.
+  const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
   // An issue can be an ask too, and the card that has it then stands in its place.
   const wanted = new Map(issues.filter((issue) => labelsOf(issue).includes("asked-for")).map((issue) => [refOf(issue).toLowerCase(), { group: 0, place: -Date.parse(sinceOf(issue)) }]))
   const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
-  const placeOfCard = (card) => orWanted({ group: first.has(card) ? -1 : card.asked_at === null ? 4 : 0, place: -(card.asked_at ?? 0) }, held(card))
+  // A card gives its place to the cards it waits for, unless theirs is nearer the front.
+  const placeOfCard = new Map()
+  const give = (card, place) => {
+    if (!card || (placeOfCard.has(card) && nearest(placeOfCard.get(card), place) <= 0)) return
+    placeOfCard.set(card, place)
+    for (const dep of card.status === "paused" ? [] : card.waits_on) give(cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep)), place)
+  }
+  for (const [card, { names = [] }] of judged) give(card, orWanted({ group: names.some((name) => red.has(name.toLowerCase())) ? -1 : card.asked_at === null ? 4 : 0, place: -(card.asked_at ?? 0) }, held(card)))
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
-  const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard(card) })).filter(({ group }) => group <= 0).sort(nearest)
+  const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard.get(card) })).filter(({ group }) => group <= 0).sort(nearest)
   for (const { card, ...place } of asking) for (const { ref } of rowsOf(card).flatMap(({ waits }) => waits ?? [])) if (ref && !places.has(ref.toLowerCase())) places.set(ref.toLowerCase(), { ...place, card })
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
 
@@ -428,7 +428,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     return at > now && message.includes("ouro-claim:") && !ours(message, node) && { waits: `somebody claimed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   const items = [
-    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
+    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
       const own = [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(id))]
