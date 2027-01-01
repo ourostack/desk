@@ -177,6 +177,22 @@ test("a push that arrived without its answer still gives the seat, and one that 
   assert.equal(session.overtaken(), null)
 })
 
+test("a second look that finds our own seat still says who was replaced", () => {
+  let now = NOW
+  let lose = true
+  let unread = false
+  const { host } = shared()
+  host("a")()
+  const look = host("b", {
+    clock: () => (now += 1),
+    push: (run) => { const done = run(); if (!lose) return done; lose = false; unread = true; return { status: 1, stdout: "", stderr: "connection reset" } },
+    beforeFetch: () => { if (unread) { unread = false; throw new Error("origin unreachable") } },
+  })
+  assert.equal(look().reason, "running_on:a")
+  now += 11 * 60_000
+  assert.equal(look().before?.host, "a")
+})
+
 test("a seat whose release didn't arrive is released once more, and leaving says whether the seat is gone", () => {
   const refused = { status: 1, stdout: "", stderr: "connection reset" }
   let push = (run) => run()
