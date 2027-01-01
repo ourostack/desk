@@ -96,9 +96,9 @@ export function git(cwd, args, env) {
   return execFileSync("git", args, { cwd, env, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).replace(/\r?\n$/u, "")
 }
 
-export function assertCleanDesk(desk, env) {
-  const status = git(desk, ["status", "--porcelain"], env)
-  if (status !== "") throw new Error(`the desk was left with uncommitted changes:\n${status}`)
+export function uncommittedChanges(desk, env) {
+  const status = git(desk, ["--no-optional-locks", "status", "--porcelain"], env)
+  return status && `the desk was left with uncommitted changes:\n${status}`
 }
 
 // Seed documents the tools did not write, so search, recall and the timeline have something to find.

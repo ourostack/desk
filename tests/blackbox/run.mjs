@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runHook } from "./lib/hooks.mjs"
-import { assertCleanDesk, browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
+import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, uncommittedChanges, WINDOWS } from "./lib/world.mjs"
 import { childPids, treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { repeatWaitMs } from "./lib/repeat-wait.mjs"
@@ -302,7 +302,8 @@ async function hostSession(options, host, repeat, shared) {
   await endHooks(ctx, world)
   await check(ctx, "git.sync_end_pushes_or_records", "git", async () => {
     const local = git(world.desk, ["rev-parse", "HEAD"], env)
-    assertCleanDesk(world.desk, env)
+    const changes = uncommittedChanges(world.desk, env)
+    assert(!changes, changes)
     const remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env)
     shared.unpushed[host] = remoteHead !== local
   })
@@ -810,6 +811,8 @@ async function deskTools(ctx, world, session, shared, options) {
     git(world.root, ["clone", "-q", "--no-local", world.remote, clone], env)
     assert(fs.existsSync(path.join(clone, "search-quality", "rank-recent-cards-higher", "planning.md")), "the remote clone lacks the saved planning doc")
     assert(fs.existsSync(path.join(clone, "garden-schedule", "track.md")), "the remote clone lacks the renamed track")
+    const changes = uncommittedChanges(desk, env)
+    assert(!changes, `Before the slow update, ${changes}`)
   })
   await timedOutTaskUpdate(ctx, world, session)
 }
@@ -828,9 +831,8 @@ function runArgv(argv, env) {
 }
 
 /**
- * A task_update whose card commit runs past its time budget (util/git-stage.js, 10 s) is finished inside the same call when the cut-off commit left nothing
- * behind (it is read back, found absent and run once more with room). Where the slow hook's process still holds the index, the call hands back a route_around,
- * and it is finished as an agent would: the slow hook is removed, then each step's argv runs in order until the route says to stop.
+ * The card's pre-commit hook takes longer than an ordinary Git call. Check the result immediately, then follow the push to the remote.
+ * If Desk hands back a route_around, finish it as an agent would: remove the slow hook and run each step's argv in order until the route says to stop.
  */
 async function timedOutTaskUpdate(ctx, world, session) {
   const { desk, env } = world
@@ -845,13 +847,6 @@ async function timedOutTaskUpdate(ctx, world, session) {
     assert(fs.existsSync(guard) && fs.readFileSync(guard, "utf8").includes("desk-card-commit-guard"), "Desk's card guard is not the pre-commit hook, so the slow hook would not run beside it")
     const slow = path.join(hooksDir, "pre-commit.desk-chained")
     const headBefore = git(desk, ["rev-parse", "HEAD"], env)
-    const events = []
-    const start = Date.now()
-    const watch = fs.watch(desk, { recursive: true }, (event, name) => {
-      if (name && !/^(?:\.git|\.state)[\\/]/u.test(name) && events.length < 40) events.push([Date.now() - start, event, name])
-    })
-    watch.unref()
-    const before = git(desk, ["status", "--porcelain"], env)
     fs.writeFileSync(slow, "#!/bin/sh\nsleep 11\n", { mode: 0o755 })
     let timed
     try {
@@ -891,20 +886,23 @@ async function timedOutTaskUpdate(ctx, world, session) {
     }
 
     const head = git(desk, ["rev-parse", "HEAD"], env)
-    assert(JSON.stringify(git(desk, ["show", "--name-only", "--format=", "HEAD"], env).split("\n").filter(Boolean)) === JSON.stringify([card]), `the commit changed more than ${card}`)
+    const files = git(desk, ["show", "--name-only", "--format=", head], env).split("\n").filter(Boolean)
+    assert(files.length === 1 && files[0] === card, `expected a commit of only ${card}, found:\n${files.join("\n")}`)
+    // Never retry the status read: a later push or session cleanup must not mask a dirty checkout.
+    const changes = uncommittedChanges(desk, env)
     try {
-      assertCleanDesk(desk, env)
-    } finally {
-      await sleep(100)
-      watch.close()
-      console.log("slow update observations", JSON.stringify({ before, events, after: git(desk, ["status", "--porcelain"], env) }))
+      assert(git(desk, ["show", `${head}:${card}`], env).includes(note), "the committed card lacks the progress note")
+      assert(fs.readFileSync(path.join(desk, card), "utf8").includes(note), "the card on disk lacks the progress note")
+      await waitFor(async () => {
+        let remoteHead = ""
+        try { remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env) } catch { /* not yet */ }
+        return { done: remoteHead === head, detail: { remoteHead, head } }
+      }, { timeoutMs: 60000, intervalMs: 500, label: "the route publishes the card commit to origin's main" })
+    } catch (error) {
+      if (!changes) throw error
+      throw new Error(`${changes}\n${error.message}`, { cause: error })
     }
-    assert(fs.readFileSync(path.join(desk, card), "utf8").includes(note), "the committed card lacks the progress note")
-    await waitFor(async () => {
-      let remoteHead = ""
-      try { remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env) } catch { /* not yet */ }
-      return { done: remoteHead === head, detail: { remoteHead, head } }
-    }, { timeoutMs: 60000, intervalMs: 500, label: "the route publishes the card commit to origin's main" })
+    assert(!changes, `${changes}\nThe progress note reached origin's main.`)
   })
 }
 
@@ -1205,7 +1203,12 @@ function markdown(summary) {
   const failing = summary.checks.filter((c) => c.failed > 0)
   if (failing.length) {
     lines.push("", "## Failures", "")
-    for (const f of failing) lines.push(`- ${f.host} ${f.id}${f.known ? ` (known: ${f.known})` : ""}: ${f.errors[0]?.replace(/\s+/gu, " ").slice(0, 300)}`)
+    for (const f of failing) {
+      // Indented code keeps Git's columns and filenames literal in the Actions summary.
+      const error = f.errors[0] ?? ""
+      const preview = error.length > 300 ? `${error.slice(0, 300)}... (full error in JSON)` : error
+      lines.push(`- ${f.host} ${f.id}${f.known ? ` (known: ${f.known})` : ""}:`, "", ...preview.split(/\r?\n/u).map(line => `      ${line}`), "")
+    }
   }
   return `${lines.join("\n")}\n`
 }
