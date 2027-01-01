@@ -103,7 +103,7 @@ test("desk_ready ranks by blocking fanout, ready steps, status priority, and rec
   assert.deepEqual(res.ready[1].ready_steps, ["build-it", "test-it"])
   assert.match(res.ready[1].reason, /2 ready steps/u)
   assert.equal(res.total_ready, 4)
-  assert.deepEqual(res.skipped, { blocked: 2, paused: 1, waiting_on_dependencies: 2 })
+  assert.deepEqual(res.skipped, { blocked: 2, paused: 1, waiting_on_dependencies: 2, waiting_for_a_date: 0 })
 
   // include_paused surfaces paused tasks at the bottom.
   const withPaused = await desk_ready({ deskRoot: root, input: { include_paused: true } })
@@ -114,6 +114,27 @@ test("desk_ready ranks by blocking fanout, ready steps, status priority, and rec
   assert.equal(filtered.ready.length, 2)
   assert.equal(filtered.total_ready, 3)
   assert.ok(filtered.ready.every((item) => item.track === "api"))
+})
+
+test("desk_ready gives asked-for cards first and leaves out steps whose date hasn't come", async () => {
+  const root = await mkTempDeskRoot()
+  const table = (...rows) => ["## Steps", "", "| Step | Depends on | Repo | State | Evidence |", "|---|---|---|---|---|", ...rows].join("\n")
+  const later = `Look again by: ${new Date(Date.now() + 86_400_000).toISOString()}`
+  await seedCard(root, "shop", "busy", { status: "processing", updated: "2026-12-09T00:00:00Z" })
+  await seedCard(root, "shop", "asked", { status: "processing" }, `${"Filler.\n".repeat(10_000)}\n## Asked for\n\n- [x] A blue door\n- [ ] A red roof\n- [ ] A gate\n`)
+  await seedCard(root, "shop", "operators", { status: "drafting", initiated_by: "operator", created: "2026-11-01T00:00:00Z" })
+  await seedCard(root, "shop", "one-of-two", { status: "validating" }, table(`| wait | — | — | pending | Sent. ${later} |`, "| go | — | — | pending | — |"))
+  await seedCard(root, "shop", "all-wait", { status: "processing" }, table(`| wait | — | — | in progress | ${later} |`, "| after | wait | — | pending | — |"))
+  await seedCard(root, "shop", "one-came", { status: "drafting", updated: "2026-11-01T00:00:00Z" }, table(`| wait | — | — | in progress | ${later} |`, "| came | — | — | blocked | Waits for 2026-12-02. |"))
+  await seedCard(root, "shop", "no-steps", { status: "processing" }, `**Next step:** Read the answer. ${later}\n`)
+  await seedCard(root, "shop", "all-settled", { status: "processing" }, `**Next step:** Read the answer. ${later}\n\n${table("| ask | — | — | delivered | — |")}`)
+  await seedCard(root, "shop", "date-came", { status: "drafting" }, table("| wait | — | — | blocked | Shop is shut. Waits for 2026-12-02. |"))
+
+  const { ready, skipped } = await desk_ready({ deskRoot: root })
+  assert.deepEqual(ready.map(({ slug, ready_steps }) => [slug, ready_steps]), [["asked", []], ["operators", []], ["one-of-two", ["go"]], ["date-came", ["wait"]], ["one-came", ["came"]], ["busy", []]])
+  assert.match(ready[0].reason, /2 asked for/u)
+  assert.match(ready[1].reason, /part of what was asked for/u)
+  assert.equal(skipped.waiting_for_a_date, 3)
 })
 
 test("desk_ready shows redacted pause reasons only for paused tasks, including legacy cards with no reason", async () => {
@@ -208,12 +229,14 @@ test("desk_ready handles object/single-slug/self/settled dependencies, tie-break
 
   // Crew desks: alex and sam.
   await seedCard(root, "desks/alex/team", "alex-base", { status: "processing", updated: "2026-12-05T00:00:00Z" })
-  await seedCard(root, "desks/alex/team", "alex-child", { status: "processing", depends_on: "team/alex-base", updated: "2026-12-05T00:00:00Z" })
-  await seedCard(root, "desks/sam/team", "sam-task", { status: "processing", updated: "2026-12-05T00:00:00Z" })
+  await seedCard(root, "desks/alex/team", "alex-child", { status: "processing", initiated_by: "operator", depends_on: "team/alex-base", updated: "2026-12-05T00:00:00Z" })
+  await seedCard(root, "desks/sam/team", "sam-task", { status: "processing", created: undefined, updated: "2026-12-05T00:00:00Z" })
 
   const allRes = await desk_ready({ deskRoot: root })
-  assert.equal(allRes.ready[0].slug, "dep-root")
-  assert.equal(allRes.ready[0].blocks_count, 2)
+  // A card somebody asked for waits for it.
+  assert.equal(allRes.ready[0].slug, "alex-base")
+  assert.equal(allRes.ready[1].slug, "dep-root")
+  assert.equal(allRes.ready[1].blocks_count, 2)
   assert.ok(allRes.ready.some((item) => item.slug === "alex-base" && item.desk === "alex" && item.blocks_count === 1))
   assert.ok(allRes.ready.some((item) => item.slug === "sam-task" && item.desk === "sam"))
   const tieAIdx = allRes.ready.findIndex((item) => item.slug === "tie-a")

@@ -24,6 +24,7 @@ import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listH
 import { ackSchedule, confirmSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
 import { validHoldName, waitsForHold } from "./issue-waits.js"
+import { validPickupOperation } from "./issue-pickup.js"
 import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, shepherdCommand, whyOf } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
@@ -223,13 +224,21 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         config: CONFIG, state: STATE,
         "pickup-receipts": { type: "boolean", description: "Repeat unsaved pickups. Save each pickup and its operation before running its ack. With --resume, check only that pickup before dispatch." },
         resume: { type: "string", placeholder: "<owner/name#123>", description: "Recover this observer’s previous pickup in resumed. Check for an existing worker first. Without --pickup-receipts this also runs the ordinary poll." },
+        "pickup-operation": { type: "string", placeholder: "<json>", description: "With --pickup-receipts --resume, bind an exact worker, report a refused post, or request a successor for a definitively ended worker. A saved successor rechecks in pickupDispatch, not resumed. See Shared pickup in the issue drains guide." },
       }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
         const resume = input.resume?.toLowerCase()
         if (resume !== undefined && !WHY_TARGET.test(resume)) throw new AxError({ code: "poll-resume", exit: 2, thing: "poll", problem: "--resume needs one issue", fix: "Run drains poll --resume owner/name#123 on the original observer." })
         const pickupReceipts = input["pickup-receipts"]
+        let pickupOperation
+        if (input["pickup-operation"] !== undefined) {
+          try { pickupOperation = JSON.parse(input["pickup-operation"]) } catch { pickupOperation = null }
+          if (!resume || !pickupReceipts || !input.config || !input.state || !validPickupOperation(pickupOperation)) {
+            throw new AxError({ code: "poll-pickup-operation", exit: 2, thing: "poll", problem: "No pickup operation was run", fix: "Use --pickup-receipts --resume owner/name#123 with the runner's --config and --state and JSON for bind, posting-refused, or successor as described in the issue drains guide." })
+          }
+        }
         const launcher = pickupReceipts ? installLauncher({ env }) : undefined
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, pickupOperation, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
@@ -242,11 +251,11 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         const pickup = input.wake.startsWith("pickup-")
         if (pickup && (!input.config || !input.state)) paths.config = null
         const acked = await ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now(), env })
-        return input.error && !pickup && !input.wake.startsWith("alert-") ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
+        return input.error && !pickup && !input.wake.startsWith("alert-") ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now(), env }) } : acked
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now())
+        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now(), undefined, env)
         report.status.push(...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env }))
         return withDesk(report, { script, env })
       }),

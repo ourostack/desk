@@ -245,8 +245,13 @@ export function collectCoverageTestFiles({ repoRoot, offline }) {
         if (entry.endsWith(".test.mjs")) files.push(path.join(offlineTests, entry))
       }
     }
-    const contractTest = path.join(repoRoot, "scripts", "test-skill-evals.cjs")
-    if (existsSync(contractTest)) files.push(contractTest)
+    // The standalone script runs all groups. In shards each group gets its own timing and worker.
+    const contracts = path.join(offlineTests, "skill-evals")
+    if (existsSync(contracts)) {
+      for (const entry of readdirSync(contracts)) {
+        if (entry.endsWith(".cjs")) files.push(path.join(contracts, entry))
+      }
+    }
   }
   return files.map((file) => normalizePath(path.relative(repoRoot, file))).sort()
 }
@@ -440,6 +445,8 @@ function writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory
   fsOps.writeText(configPath, JSON.stringify({
     cwd: repoRoot,
     all: true,
+    // nyc takes this to every process it loads itself into, including one a test starts with its own NODE_OPTIONS.
+    require: [path.join(moduleDir, "loader-thread.cjs")],
     include: requiredFiles,
     exclude: requiredFiles.length ? [
       "tests/desk/mcp/__tests__/**",
