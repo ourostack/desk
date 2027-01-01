@@ -5329,7 +5329,8 @@ async function pullWorld(notes, { pulls = {}, links = {}, drain = owner } = {}) 
       for (const [, n, oid] of query.matchAll(/ c(\d+): object\(oid: "(\w+)"/gu)) data.repository[`c${n}`] = w.missing ? null : { oid }
       for (const [, alias, by, name, n] of query.matchAll(/ (q\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ issueOrPullRequest\(number: (\d+)/gu)) {
         const state = w.pulls[`${by}/${name}#${n}`]
-        data[alias] = { issueOrPullRequest: state === undefined || state.type ? null : state === "ISSUE" ? { __typename: "Issue" } : { __typename: "PullRequest", state } }
+        const pushed = w.pushed?.[`${by}/${name}#${n}`]
+        data[alias] = { issueOrPullRequest: state === undefined || state.type ? null : state === "ISSUE" ? { __typename: "Issue" } : { __typename: "PullRequest", state, ...(pushed ? { commits: lastCommit(pushed) } : {}) } }
         if (state === undefined || state.type) errors.push({ type: state?.type ?? "NOT_FOUND", path: [alias, "issueOrPullRequest"], message: "unreadable" })
       }
       return Response.json({ data, errors })
@@ -5343,6 +5344,7 @@ async function pullWorld(notes, { pulls = {}, links = {}, drain = owner } = {}) 
   return w
 }
 const link = (number, state, mergedAt = null) => ({ number, state, mergedAt, repository: { nameWithOwner: "acme/widgets" } })
+const lastCommit = at => ({ nodes: [{ commit: { committedDate: at } }] })
 
 for (const named of [false, true]) {
   test(`comments on a local review with a ${named ? "named" : "linked"} open PR stay restricted before and at the deadline`, async () => {
@@ -5654,6 +5656,39 @@ test("the pull request check leaves GitHub's GraphQL reserve alone", async () =>
   assert.deepEqual([await w.at(0), await w.at(11)], [[], []])
   assert.equal(w.asked, 0)
   assert.match(w.state().pullCheck.error, /Wait for GitHub's quota/u)
+})
+
+// #4671: a claim whose worker stopped, with its pull request left open and conflicting, came to nobody, so a drain asked the gone worker.
+test("a lapsed claim comes back with its open pull request in the same wake; a push, a renewal, a wait, a hold or an unknown push keeps it out", async () => {
+  const iso = ms => new Date(ms).toISOString()
+  const old = iso(NOW - 3 * HOUR)
+  const w = await pullWorld({
+    7: claim(71, `Pull request: ${pullUrl(43)}`),
+    8: claim(81, `Pull request: ${pullUrl(44)}`),
+    9: { ...claim(91, `Pull request: ${pullUrl(49)}`), created_at: iso(NOW - HOUR) },
+    10: claim(101, `Pull request: ${pullUrl(46)}\nWaiting for the ferry operator's signed ramp measurements.`),
+    11: claim(111, `Pull request: ${pullUrl(47)}`),
+    12: claim(121, `Pull request: ${pullUrl(48)}`),
+    13: claim(131, "Working on it."),
+    14: claim(141, `Pull request: ${pullUrl(50)}\nWaiting for the count.\nLook again by: 2026-11-14T06:00Z`),
+  }, {
+    pulls: Object.fromEntries([43, 44, 46, 47, 49, 50].map(n => [`acme/widgets#${n}`, "OPEN"]).concat([["acme/widgets#48", { type: "FORBIDDEN" }]])),
+    links: { 13: [{ ...link(45, "OPEN"), commits: lastCommit(old) }] },
+  })
+  w.pushed = Object.fromEntries([43, 46, 47, 49, 50].map(n => [`acme/widgets#${n}`, old]).concat([["acme/widgets#44", iso(NOW - 30 * 60_000)]]))
+  w.issues.find(item => item.number === 11).labels = [{ name: "drain: needs ari" }]
+  const news = n => { w.issues.push({ ...issue(n, T(0)), state: "open", labels: [], comments: 0 }); w.api.changedIssues = async () => ({ issues: [w.issues.at(-1)] }) }
+  assert.deepEqual([await w.at(0), await w.at(1)], [[], []], "a lapse alone wakes nobody")
+  news(100)
+  assert.deepEqual(await w.at(2), [7, 13, 100])
+  const [, message] = w.sent.at(-1)
+  const lapsed = pull => `claim lapsed with acme/widgets#${pull} open: unless a person's hold stops it or somebody is on it, get someone who can start on that pull request now, without asking the old worker;`
+  assert.ok(message.includes(`#7 (${lapsed(43)}`), message)
+  assert.ok(message.includes(`#13 (${lapsed(45)}`), message)
+  assert.doesNotMatch(message, /#(?:8|9|10|11|12|14) \(/u)
+  w.pushed["acme/widgets#43"] = iso(minutes(3))
+  news(101)
+  assert.deepEqual(await w.at(4), [13, 101], "a push since brings the claim back to life")
 })
 
 test("a Pull request: line on an older claim's separate progress report stops its offers", async () => {
