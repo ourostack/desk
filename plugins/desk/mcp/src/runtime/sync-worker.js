@@ -1467,7 +1467,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       replayTimedOut: outcome.replayTimedOut,
-      ...(outcome.reason === "deadline" && !outcome.replayTimedOut ? { attempted: delivery.target, unpushed: delivery.onOriginalBranch() ? undefined : null } : {}),
+      ...(outcome.reason === "deadline" ? { attempted: delivery.target, unpushed: delivery.onOriginalBranch() ? undefined : null } : {}),
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,

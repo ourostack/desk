@@ -985,6 +985,7 @@ for (const branch of ["mine", "other"]) {
     const waiting = /has not been able to commit them yet/u
     assert.match(note({}), waiting)
     assert.doesNotMatch(note({ desk_log_conflicts: [stuck] }), waiting, "the conflict already explains why the log is waiting")
+    assert.doesNotMatch(note({ desk_log_conflicts: [stuck] }), /desk_save/u, "a save can't free it")
     assert.match(note({ desk_log_conflicts: [{ ...stuck, status: "unknown" }] }), waiting)
     assert.equal(commitPendingLogs({ root }), "committed")
     assert.deepEqual(await notices(root), [])
