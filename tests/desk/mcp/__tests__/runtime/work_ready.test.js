@@ -458,19 +458,21 @@ test("work that waits for its own pull request on another branch is ready when t
   const auto = { autoMergeRequest: { enabledAt: "x" } }
   const states = { 11: redPull("o/r#11"), 12: pull("o/r#12", { ...auto, mergeable: "CONFLICTING" }), 13: pull("o/r#13"), 14: pull("o/r#14", auto) }
   const numbers = Object.keys(states)
-  const body = (number) => `Waits for o/r#${number} to merge. Look again by: ${AHEAD}`
+  // GitHub doesn't mind the case of a name.
+  const body = (number) => `Waits for O/r#${number} to merge. Look again by: ${AHEAD}`
   github({
     issues: numbers.flatMap((number) => [
       issue(`o/r#${number - 10}`, { labels: ["waiting"], body: body(number), pulls: [{ number: Number(number), repository: { nameWithOwner: "o/r" } }] }),
       issue(`o/r#${number - -10}`, { labels: ["waiting"], body: body(number) }),
     ]),
-    refs: Object.fromEntries(Object.entries(states).map(([number, found]) => [`o/r#${number}`, found])),
+    refs: Object.fromEntries(Object.entries(states).flatMap(([number, found]) => [[`o/r#${number}`, found], [`O/r#${number}`, found]])),
     checks: { "o/r#11": [{ isRequired: true, conclusion: "FAILURE" }] },
   })
   publish(Object.fromEntries(numbers.flatMap((number) => [
     [`own${number}`, card(`own${number}`, { steps: [["land", "in review", `https://github.com/o/r/pull/${number} is up. ${body(number)}`]] })],
     [`other${number}`, card(`other${number}`, { steps: [["land", "in review", body(number)]] })],
     [`after${number}`, card(`after${number}`, { steps: [["land", "pending", `o/r#${number} has the fix. ${body(number)}`]] })],
+    [`on${number}`, card(`on${number}`, { steps: [["land", "in review", `o/r#14 is up, on top of o/r#${number}. ${body(number)}`]] })],
   ])))
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
   assert.deepEqual(ids(ready).sort(), ["home/garden/own11", "home/garden/own12", "home/garden/own13", "o/r#1", "o/r#2", "o/r#3"])
@@ -480,7 +482,7 @@ test("work that waits for its own pull request on another branch is ready when t
     assert.ok(why(ready, `home/garden/own1${at + 1}`).endsWith(reason.replace("for it ", "")))
   })
   assert.match(why(waiting, "o/r#4"), /o\/r#14 fixes it and merges by itself/u)
-  assert.match(why(waiting, "home/garden/own14"), /waits for o\/r#14/u)
+  assert.match(why(waiting, "home/garden/own14"), /waits for O\/r#14/u)
 })
 
 test("the newest ask goes first, and an issue it waits for takes its place", { skip }, () => {
