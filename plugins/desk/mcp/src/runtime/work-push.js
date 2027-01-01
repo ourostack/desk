@@ -94,7 +94,7 @@ function placeOf(url) {
 
 /** Asks `holder` for `who` has the claim, also when it lapsed, or null, and whether the issue or pull request is `closed`. */
 export async function holderOf({ holder: [file, ...args], env, signal }) {
-  const done = await spawnGitAsync(file, args, { env, timeout: 60_000, signal })
+  const done = await spawnGitAsync(file, args, { env, timeout: 60_000, signal, windowsHide: true })
   const says = `${done.stdout}\n${done.stderr}`.match(CLAIM)
   // On a pull request it says the claim first, and can then still fail to read how it merges.
   if (!says) throw new AxError({ code: "push-claim-unread", exit: 1, thing: "work", problem: `GitHub couldn't be read: ${saidBy(done)}`, fix: "try again in a minute" })
