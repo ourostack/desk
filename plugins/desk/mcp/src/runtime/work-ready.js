@@ -347,26 +347,29 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
 
   const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
+  const taken = (node) => onCards.has(refOf(node).toLowerCase())
   const branches = new Set([...cards.map(({ id }) => id), ...issues.map(refOf)].map(cardName))
-  // What an asked-for card waits for is free though another card mentions it.
+  // An issue an asked-for card waits for is free though another card mentions it.
   const free = (node) => {
     const ref = refOf(node).toLowerCase()
-    return !onCards.has(ref) || (places.has(ref) && !held(places.get(ref).card).some((name) => name.toLowerCase() === ref))
+    return !taken(node) || (places.has(ref) && !held(places.get(ref).card).some((name) => name.toLowerCase() === ref))
   }
-  const unasked = config.claims ? [...issues, ...pulls].filter((node) => free(node) && !claims.has(refOf(node))).map(refOf) : []
+  const unasked = config.claims ? [...issues.filter(free), ...pulls.filter((pull) => !taken(pull))].filter((node) => !claims.has(refOf(node))).map(refOf) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
+  // A takeover names the worker before it too, so only the marker says whose a claim is.
+  const ours = (claim, node) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(refOf(node))}`, "u").test(claim)
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
   const busy = (node) => {
     // Its last push or comment. What a bot says about it is nobody working on it.
     const people = (node.comments?.nodes ?? []).filter(({ author }) => author?.__typename !== "Bot").map(({ updatedAt }) => updatedAt)
     const at = Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...people].filter(Boolean).map(Date.parse)) + BUSY_MS
     const claim = claims.get(refOf(node))?.message ?? node.comments?.nodes.findLast(({ body }) => body.includes("ouro-claim:"))?.body
-    return at > now && !claim?.includes(cardName(refOf(node))) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
+    return at > now && !ours(claim, node) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   const claimed = (node) => {
     const { committedDate, message = "" } = claims.get(refOf(node)) ?? {}
     const at = Date.parse(committedDate) + BUSY_MS
-    return at > now && message.includes("ouro-claim:") && !message.includes(cardName(refOf(node))) && { waits: `somebody claimed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
+    return at > now && message.includes("ouro-claim:") && !ours(message, node) && { waits: `somebody claimed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   const items = [
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard(card), asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
@@ -379,7 +382,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       return { id, title: issue.title, ...placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
     })),
-    ...pulls.filter((pull) => free(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (!free(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
+    ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), 3), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(pull) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: "it merges by itself" }) }
     }),

@@ -263,6 +263,7 @@ test("what keeps a main red goes first among the asks, and so does a card it poi
     newest: card("newest", { steps: steps("o/r#4"), asked: on("20") }),
     first: card("first", { steps: steps("build it", "fix o/r#1"), asked: on("05") }),
     second: card("second", { steps: steps("o/r#2: see task:garden/gone, now task:garden/helper"), asked: on("04") }),
+    third: card("third", { steps: steps("o/r#2: see task:garden/helper"), asked: on("04") }),
     helper: card("helper", { steps: steps("dig") }),
     later: card("later", { steps: steps("dig", `o/r#3. Waits for ${AHEAD}`), asked: on("03") }),
     until: card("until", { steps: steps("dig", "Waits for o/r#3 to close"), asked: on("02") }),
@@ -285,15 +286,16 @@ test("every card a step points to takes the asked-for card's place", { skip }, (
   assert.equal(ids(host("oak").ready().ready).at(-1), "home/garden/other")
 })
 
-test("an issue an asked-for card waits for stays free though another card mentions it, but not one the card has itself", { skip }, () => {
+test("an issue an asked-for card waits for stays free though another card mentions it, but not one the card has itself, nor a pull request", { skip }, () => {
   const { host, publish, github } = world()
   const issues = [issue("o/r#1"), issue("o/r#2")]
-  github({ issues, refs: { "o/r#1": issues[0], "o/r#2": issues[1] } })
+  const stopped = pull("o/r#3", { mergeable: "CONFLICTING" })
+  github({ issues, pulls: [stopped], refs: { "o/r#1": issues[0], "o/r#2": issues[1], "o/r#3": stopped } })
   const steps = (...evidence) => evidence.map((text, index) => [`s${index}`, "in progress", text])
   publish({
-    asks: card("asks", { steps: steps("Waits for o/r#1 to close"), asked: "- [ ] A door, 2026-12-05" }),
+    asks: card("asks", { steps: steps("Waits for o/r#1 to close and o/r#3 to merge"), asked: "- [ ] A door, 2026-12-05" }),
     both: card("both", { steps: steps("o/r#2", "Waits for o/r#2 to close"), asked: "- [ ] A gate, 2026-12-04" }),
-    mentions: card("mentions", { steps: steps("dig, like o/r#1 and o/r#2") }),
+    mentions: card("mentions", { steps: steps("dig, like o/r#1 and o/r#2, in https://github.com/o/r/pull/3") }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
   assert.deepEqual(ids(ready), ["o/r#1", "home/garden/both", "home/garden/mentions"])
@@ -317,13 +319,14 @@ test("a claim younger than two hours holds an issue or pull request, unless it w
   const claim = (worker, minutes, mark = "ouro-claim") => ({ committedDate: ago(minutes), message: `Said by ${worker}.\n\n<!-- ${mark}: ${worker} -->` })
   const own = `elm-${cardName("o/r#4")}-4f2e`
   const claims = { "o/r#1": claim("robin", 60), "o/r#2": claim("robin", 121), "o/r#3": claim("robin", 5, "ouro-claim-release"), "o/r#4": claim(own, 5), "o/r#9": claim("robin", 5) }
-  const state = { issues: [1, 2, 3, 4, 5].map((number) => issue(`o/r#${number}`, number === 4 ? { assignees: { totalCount: 1 }, comments: [{ body: "On it.", updatedAt: ago(5) }] } : {})), pulls: [pull("o/r#9", { mergeable: "CONFLICTING" })], claims }
+  claims["o/r#6"] = { committedDate: ago(5), message: `Taken over by robin from elm-${cardName("o/r#6")}-4f2e: it ended\n\n<!-- ouro-claim: robin -->` }
+  const state = { issues: [1, 2, 3, 4, 5, 6].map((number) => issue(`o/r#${number}`, number === 4 ? { assignees: { totalCount: 1 }, comments: [{ body: "On it.", updatedAt: ago(5) }] } : {})), pulls: [pull("o/r#9", { mergeable: "CONFLICTING" })], claims }
   github(state)
   const looks = (extra) => host("oak", { issues: "org:o", ...extra }).ready()
   const { ready, waiting } = looks({ claims: "refs/ouro-claims/" })
   assert.deepEqual(ids(ready).sort(), ["home/garden/a", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
   assert.ok(why(waiting, "o/r#1").includes(new Date(Date.parse(claims["o/r#1"].committedDate) + 7_200_000).toISOString()))
-  assert.match(why(waiting, "o/r#9"), /claimed/u)
+  for (const id of ["o/r#6", "o/r#9"]) assert.match(why(waiting, id), /claimed/u)
   assert.ok(ids(looks({}).ready).includes("o/r#1"), "without the config nobody asks")
   github({ ...state, noClaims: true })
   const unread = looks({ claims: "refs/ouro-claims/" })
