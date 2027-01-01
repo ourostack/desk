@@ -148,7 +148,7 @@ export function recoverCardPublication({ save, spawnGit }) {
  * A branch that is behind the published commit fast-forwards to it (refused when that would overwrite local changes, ignored files included).
  * Otherwise reports why the branch cannot follow, leaving the index for publishedAnswer to reconcile according to its caller.
  */
-function catchUp(git, target, { root, spawnGit }) {
+function catchUp(git, target, { root, spawnGit, moveBranch }) {
   const read = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
   const head = read.stdout.trim()
   if (read.status !== 0 || head === "") return { state: "behind", reason: "head_unread" }
@@ -156,6 +156,7 @@ function catchUp(git, target, { root, spawnGit }) {
   const ancestor = git(["merge-base", "--is-ancestor", head, target])
   if (ancestor.status !== 0) return { state: "behind", reason: ancestor.status === 1 ? "diverged" : "ancestry_unread" }
   const inWay = lostToCheckout({ root, from: head, to: target, spawnGit, env: {} })
+  if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { state: "behind", reason: "branch_changed" }
   return inWay?.length === 0 && git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
     ? { state: "caught_up" }
     : { state: "behind", reason: "local_changes", ...(inWay?.length ? { paths: inWay } : {}) }
@@ -223,7 +224,7 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
   if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
   if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { ok: true, stderr: "", published: true, commit: receipt }
-  const checkout = catchUp(git, target, { root, spawnGit })
+  const checkout = catchUp(git, target, { root, spawnGit, moveBranch })
   if (checkout.state === "behind" && !keepLocal) {
     const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
     const held = current.stdout.split("\0").filter(Boolean).map((record) => {
@@ -479,8 +480,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       newer: { top, files: folders, remoteRef, again, staged: true, summary: `The move is staged here, not published. ${what}.` },
     }
   }
+  const branchFailure = () => moveBranch && readCurrentBranch(spawnGit, top).branch !== moveBranch
+    ? fail(relPaths, `the checkout left ${moveBranch} during the move`, `HEAD no longer identifies the original branch ${moveBranch}`, `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
+    : null
   const movedHeadFailure = () => {
-    if (moveBranch && readCurrentBranch(spawnGit, top).branch !== moveBranch) return fail(relPaths, `the checkout left ${moveBranch} during the move`, `HEAD no longer identifies the original branch ${moveBranch}`, `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
     if (!folders) return null
     const changed = git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", cardBase, "HEAD", "--", ...folders])
     if (changed.status === 0 && changed.stdout === "") return null
@@ -626,10 +629,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
-      const switched = moveBranch && movedHeadFailure()
-      if (switched) return switched
       if (lane?.prepareOnly) return { ok: true, stderr: "", commit, published: false }
-      if (lane) return { ...lane.publish(top, commit, folders), ...readers }
+      if (lane) return branchFailure() ?? { ...lane.publish(top, commit, folders), ...readers }
       let policy
       try {
         policy = publicationPolicy(git, onto)
@@ -637,6 +638,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
       if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
+      const switched = branchFailure()
+      if (switched) return switched
       let target
       let publication
       if (policy !== null) {

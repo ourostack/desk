@@ -561,17 +561,20 @@ for (const wait of [false, true]) test(`task rename stops when the branch change
   assert.equal(git("rev-parse", branch), before)
 })
 
-for (const phase of ["symbolic-ref", "--refresh", "commit-tree", "push"]) test(`a branch switch after ${phase} never updates the new branch`, async () => {
+for (const phase of ["symbolic-ref", "--refresh", "commit-tree", "policy read", "push", "ancestry check"]) test(`a branch switch after ${phase} never updates the new branch`, async () => {
   const feature = phase !== "symbolic-ref"
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = feature ? await onFeatureBranch(f.root) : gitIn(f.root)
   const head = git("rev-parse", "HEAD"), branch = git("branch", "--show-current").trim()
   git("branch", "side")
-  let staged = false, changed = false
+  let staged = false, changed = false, pushed = false
   const spawnGit = (cmd, args, options) => {
     const result = spawnSync(cmd, args, options)
     if (args.includes("--refresh")) staged = true
-    if (staged && !changed && args.includes(phase)) {
+    if (args.includes("push") && result.status === 0) pushed = true
+    const atPhase = phase === "policy read" ? args.includes("ls-tree") && args.includes(".desk/publication.json")
+      : phase === "ancestry check" ? pushed && args.includes("--is-ancestor") : args.includes(phase)
+    if (staged && !changed && atPhase) {
       git("symbolic-ref", "HEAD", "refs/heads/side")
       changed = true
     }
@@ -579,11 +582,13 @@ for (const phase of ["symbolic-ref", "--refresh", "commit-tree", "push"]) test(`
   }
   const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
   assert.ok(changed)
-  assert.equal(result.commit?.status, phase === "push" ? undefined : "failed")
+  const landed = phase === "push" || phase === "ancestry check"
+  assert.equal(pushed, landed)
+  assert.equal(result.commit?.status, landed ? undefined : "failed")
   for (const name of [branch, "side"]) assert.equal(git("rev-parse", name), head)
   if (feature) {
     git("fetch", "-q", "origin")
-    if (phase === "push") assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
+    if (landed) assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
     else assert.equal(git("rev-parse", "origin/main"), head)
   }
 })
