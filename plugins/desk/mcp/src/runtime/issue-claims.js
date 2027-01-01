@@ -321,8 +321,10 @@ export function lostTo(drain, everyComment) {
   return taken && [lost, taken].some(({ id }) => commitId.test(id)) ? taken : undefined
 }
 
+// GitHub can stamp a comment up to two seconds after the issue update from the same write.
+export const withinIssueTime = (at, issueTime) => Date.parse(at) - Date.parse(issueTime) <= 2_000
 // A claim commit doesn't move the issue's own time.
-const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
+const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && withinIssueTime(at, issue.updated_at))
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
