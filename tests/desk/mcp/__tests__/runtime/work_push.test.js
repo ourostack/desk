@@ -21,7 +21,11 @@ function shed(name = "app.git") {
   const app = path.join(it.dir, name)
   const git = (...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8" }).trim()
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", app])
-  const first = git("-c", "user.name=A", "-c", "user.email=a@localhost", "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", "first")
+  // As GitHub does, it can leave files out of a fetch, and it has one to leave out.
+  git("config", "uploadpack.allowFilter", "true")
+  const made = (input, ...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8", input }).trim()
+  const tree = made(`100644 blob ${made("seeds", "hash-object", "-w", "--stdin")}\tseeds.txt\n`, "mktree")
+  const first = git("-c", "user.name=A", "-c", "user.email=a@localhost", "commit-tree", tree, "-m", "first")
   for (const branch of ["main", "old", "gone"]) git("update-ref", `refs/heads/${branch}`, first)
   const script = (text) => {
     const file = path.join(it.dir, "agent.sh")
