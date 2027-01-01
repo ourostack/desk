@@ -43,10 +43,11 @@ export function forgetPushes({ seat, worker, git }) {
   if (names.length > 0) git(["push", "-q", "--no-verify", "origin", ...names])
 }
 
+export const pendingPushes = ({ seat, git }) => linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
+
 /** Puts an empty commit on each branch that workers before noted for `seat`, and takes each note away after that. `check` throws once the seat is somebody else's. Returns how many there were. */
-export function overtakePushes({ seat, home, desks, git, env, say, check }) {
+export function overtakePushes({ seat, home, desks, git, env, say, check }, notes = pendingPushes({ seat, git })) {
   const kept = home ?? desks[0].repo
-  const notes = linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
   if (notes.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...notes.map(([, name]) => name)])
   for (const [sha, name] of notes) {
     const note = { repo: home, ...JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout) }

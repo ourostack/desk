@@ -82,7 +82,7 @@ if (query.includes("search(")) {
     data[alias] = { comments: { nodes: nodes.slice(start, Number(cursor)), pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) } } }
   }
   console.log(JSON.stringify({ data }))
-} else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
+} else if ((query.includes("... on PullRequest{") || query.includes("... on Issue{")) && query.includes("after:$endCursor")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
   const rows = world.reviews?.[id]?.[field]
@@ -119,11 +119,26 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify({ data, errors }))
   if (errors.length) process.exitCode = 1
-} else if (query.includes("object(")) {
+} else if (query.includes("object(") || query.includes("comments(last:30)") && !query.includes("releases(")) {
   if (world.noClaims) { console.error("502"); process.exit(1) }
   const data = {}
-  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) data[alias] = { object: world.claims?.[owner + "/" + name + "#" + number] ?? null }
-  console.log(JSON.stringify({ data }))
+  const errors = []
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{(?:object\\(expression:"refs\\/ouro-claims\\/|issueOrPullRequest\\(number:)(\\d+)/g)) {
+    const ref = owner + "/" + name + "#" + number
+    if (world.unsure?.includes(ref)) errors.push({ type: "FORBIDDEN", path: [alias] })
+    else {
+      const item = world.refs[ref]
+      if (query.includes("issueOrPullRequest(") && !item) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
+      const comments = item?.comments?.nodes ?? []
+      const at = Math.max(0, comments.length - 30)
+      data[alias] = {
+        object: query.includes("object(") ? world.claims?.[ref] ?? null : null,
+        issueOrPullRequest: query.includes("issueOrPullRequest(") && item ? { id: ref, __typename: item.__typename, comments: { nodes: comments.slice(at), pageInfo: { hasPreviousPage: at > 0, startCursor: String(at) } } } : null,
+      }
+    }
+  }
+  console.log(JSON.stringify({ data, ...(errors.length && { errors }) }))
+  if (errors.length) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
