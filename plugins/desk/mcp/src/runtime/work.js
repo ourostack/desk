@@ -199,7 +199,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const checkWork = async () => {
       // Another worker may have finished or changed it since somebody looked.
       const selectedPull = issue && /^([\w.-]+\/[\w.-]+#\d+) for it /u.exec(reason)?.[1]
-      const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env })
+      const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env, undecidedSeconds: config.undecidedSeconds })
       if (judged && !judged.reason) {
         const problem = `there is nothing to do now: ${judged.waits}`
         const left = release && release()
