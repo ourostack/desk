@@ -235,6 +235,17 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
+// A takeover kept in git leaves this on the issue for whoever had it.
+const tookOver = /^For [\w.-]+: [\w.-]+ took this issue over from you\b/u
+const takenBack = /^This claim was taken back: another session has the issue\.\s*$/mu
+/** What `gh ouro-pr` writes when anybody takes, renews or loses a claim. A release, or a claim that asks for a review, needs somebody. */
+export function takesIssue(drain, comment) {
+  const text = withoutFences(comment.body)
+  if (!trustedIssueNotes(drain, [comment]).has(comment)) return false
+  return tookOver.test(text) || /^(?:Claimed|Claim renewed|Taken over) by /u.test(text) &&
+    (takenBack.test(text) || [...text.matchAll(claimed)].length > 0) && !/^Ready for review:/mu.test(text)
+}
+
 const byDrain = drain => reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
 function claimsIn(drain, everyComment) {
   const owned = byDrain(drain)
@@ -286,6 +297,16 @@ export function liveClaim(drain, everyComment, pushedAt, now) {
   return { name: held[0].name }
 }
 
+/** The claim that stands, whatever its age: when its owner took the issue and last renewed it. */
+export function standingClaim(drain, everyComment) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const { claims: held } = standingClaims(claims, comments)
+  const [since, renewed] = [held[0], held.at(-1)].map(item => Date.parse(item?.comment.created_at))
+  return held.length ? { since, renewed } : null
+}
+
+export const claimLasts = (from, now) => now - from <= LAPSE_MS
+
 /** Whether nobody has the issue, by the claims and releases on it. */
 export function isFree(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
@@ -305,7 +326,7 @@ const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
-function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
+function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySource) {
   const { comment } = history.at(-1)
   const login = comment.user?.login?.toLowerCase()
   if (!login || issue.state !== "open" || !Array.isArray(issue.assignees) || !Array.isArray(issue.labels) ||
@@ -338,7 +359,8 @@ function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
     ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
   ])
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
-  const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)) } : undefined
+  const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)),
+    earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined
   return { id: comment.id, since, renewed, due, assignment, branches, pulls }
 }
 
@@ -364,7 +386,7 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   }
   const holder = history.claims.at(-1)
   if (drain.claimAs && holder && holder.name !== drain.claimAs) {
-    return { claimed: true, peer: peerClaim(drain, issue, history.claims, everyComment, progressNotes(comments, claims), waits, bodySource) }
+    return { claimed: true, peer: peerClaim(drain, issue, history.claims, claims, everyComment, progressNotes(comments, claims), waits, bodySource) }
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.

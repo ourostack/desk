@@ -271,7 +271,7 @@ function verifyBranch(spawnGit, root, branch, phase) {
  * `asGitCommit` is for a change that `git commit -- <paths>` used to make: what a pre-commit hook stages is committed too, and a Git
  * without `git hook run` still runs the repository's hooks. `since` is the HEAD that change began on, so nothing a hook stages undoes a commit made after it.
  */
-function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false, since = head, checkWorktree }) {
+function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false, since = head, checkWorktree, withIndexLock }) {
   const spawnGit = budgeted(unbudgeted, deadline)
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
@@ -381,7 +381,9 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     // other writer moved it since, Git refuses and nothing is overwritten; it is never repeated.
     const subject = cleaned.stdout.split("\n")[0]
     const ref = `refs/heads/${branch}`
-    const moved = git(spawnGit, root, ["update-ref", "-m", `commit${head === "" ? " (initial)" : ""}: ${subject}`, ref, commitId, head === "" ? ZERO : head], { env: refEnv, timeout: COMMIT_TIMEOUT_MS })
+    const update = () => git(spawnGit, root, ["update-ref", "-m", `commit${head === "" ? " (initial)" : ""}: ${subject}`, ref, commitId, head === "" ? ZERO : head], { env: refEnv, timeout: COMMIT_TIMEOUT_MS })
+    const moved = withIndexLock ? withIndexLock(update) : update()
+    if (moved.blocked) return moved
     // Read back inside the same budget (the hand finish has none): whatever the branch update did, what the branch holds now is
     // the answer, and a read the budget left no room for leaves it unknown.
     const nowRead = git(spawnGit, root, ["rev-parse", "--verify", "-q", ref])
