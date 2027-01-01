@@ -140,7 +140,8 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const target = { track: input.to_track ?? track, slug: input.into_task }
   const { card, keeper } = planned
   const history = `_iterations/${path.basename(planned.destDir)}/merged-task.md`
-  const told = (await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")).includes(hide(history))
+  const logged = await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")
+  const told = logged.includes(hide(history))
   // `told` only says the log has its entry: the card's own save can have been refused after it. So the steps and next step go by the card as it is.
   const has = new Set((told ? readSteps(keeper.card.content).rows ?? [] : []).map(({ id }) => id))
   // One the call itself puts on the kept card needs no mention.
@@ -161,7 +162,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     ...(status !== undefined && { status }),
     ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
     ...(nextStep !== oldNext && { next_step: nextStep }),
-    ...(!told && { log: hide(entry) }),
+    ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
   const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
   try {
@@ -169,7 +170,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
       const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
       if (back.commit?.status) return { stopped: stopped(back) }
     }
-    if (Object.keys(wanted).every((field) => field === "content_home") && carriedSteps.length === 0) return { left }
+    if (Object.keys(wanted).every((field) => field === "content_home") && carriedSteps.length === 0) return { left, kept: notAdded.answer }
     const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
     return { left, kept: { ...kept, ...notAdded.answer } }
