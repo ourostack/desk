@@ -1,7 +1,6 @@
 // #4234: a move checks that nobody else is writing in the folder, then moves, stages and commits. What another session writes or commits
 // after that check is never committed by the move and never dropped by it: the text stays in the file, or the move is refused with nothing moved.
 
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import fs, { appendFileSync, existsSync, linkSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -13,6 +12,7 @@ import { readCleanupIndex } from "../../../../../plugins/desk/mcp/src/desk/clean
 import { mkTempDeskRoot } from "./_helpers.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
+export function tests(test) {
 const card = (title) => `---\nschema_version: 1\ntitle: ${title}\nstatus: doing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# ${title}\n`
 const track = (rows) => `---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n\n| Slug | State |\n|---|---|\n${rows.map((row) => `| \`${row}\` | doing |\n`).join("")}`
 const LOG = "# Log\n\nseed\n"
@@ -1278,3 +1278,4 @@ test("rollback notices when somebody moved the folder on again after Git put it 
   assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
   assert.equal(git(root, ["ls-files", "to/moved/task.md"]), "to/moved/task.md")
 })
+}
