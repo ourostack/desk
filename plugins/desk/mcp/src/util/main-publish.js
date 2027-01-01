@@ -309,7 +309,7 @@ const shown = (text) => {
 const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
 
 // Neither text is dropped, and the caller sees both.
-function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, lost, own, main, mine } }) {
+function clashAnswer({ top, relPaths, full, remoteRef, branch, stoppedMove, clash: { file, target, known, lost, own, main, mine } }) {
   const inTop = argument(top)
   const named = argument(file)
   const what = lost ? `${file} here no longer has any of what ${branch} changed in it since this branch left. Desk can't tell whether you took that out or the file was put back to an older version`
@@ -317,6 +317,8 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
     : main === "" && mine === ""
     ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
     : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}`
+  // No matching destination: restoring the old file would recreate a folder the staged move removed.
+  if (stoppedMove && target === file) return stoppedMove(what)
   // Once this branch has the newer text, leaving it out is plainly this session's choice.
   const take = `Copy what you need from the file, run git -C ${inTop} checkout ${branch} -- ${named}, and`
   const wanted = [mine && `putting back only the text ${branch} should have`, main && "leaving out what should stay out"].filter(Boolean).join(" and ")
@@ -568,8 +570,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         const folders = asked?.folders.map((folder) => path.posix.join(prefix, folder, "."))
         const taken = takeNewerText({ top, gitDir, entries, full, folders, found, onto, spawnGit })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
-        if (taken.clash && movedFolders) return stoppedMove(`${REMOTE}/${defaultBranch} has a change to ${taken.clash.file} that Desk could not carry into the move`)
-        if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
+        if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash, stoppedMove: movedFolders && stoppedMove })
         entries = taken.entries
         if (asked) {
           full.push(...[...entries.keys()].filter((file) => !full.includes(file)))
