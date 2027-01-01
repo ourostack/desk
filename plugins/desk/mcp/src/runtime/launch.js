@@ -1072,9 +1072,6 @@ function renderTaskCard({ mission, status, created, updated, evidence = null, bl
     mission.brief,
     "",
   )
-  if (blocker) {
-    lines.push("## Blocker", "", blocker, "")
-  }
   return `${lines.join("\n")}\n`
 }
 
@@ -2224,15 +2221,10 @@ async function runBlindObserver({ hostInfo, repoDir, workerStart, candidateCommi
   const targetFiles = [...exportedBlobs.keys()]
 
   const git = (args, opts) => runGit(repoDir, args, { env, spawn: spawnSyncImpl, ...opts })
-  const { wholePatch, landedPatch, earlierPatch, workerPatch, notes, history } = observerHistory({
+  const { wholePatch, landedPatch, earlierPatch, workerPatch, notes, history, changed } = observerHistory({
     git, card: mission.card, candidateCommit, workerStart, cardBody, expectedFiles: mission.verify.expectedFiles,
   })
-  const changed = git(["diff", "--name-status", "--no-renames", "-z", history.baseline, candidateCommit, "--"], { allowFailure: true })
-  if (changed.status !== 0) {
-    history.complete = false
-    history.problems.push("Changed files could not be read")
-  }
-  const changedFiles = formatNameStatusZ(changed.stdout)
+  const changedFiles = formatNameStatusZ(changed)
 
   writeFileSync(path.join(observerEvidenceDir, "mission-brief.md"), `# ${mission.title}\n\nCard: ${mission.card}\n\n${mission.brief}\n\n## Committed card text and notes\n\n${notes}\n`, "utf8")
   writeFileSync(path.join(observerEvidenceDir, "changed-files.txt"), `${changedFiles || "(none)"}\n`, "utf8")
@@ -2342,6 +2334,15 @@ const deskOutOfReach = (reason) => reason === "desk_fetch_failed" || reason === 
 
 /** What to call an audited target that isn't known to be unchanged. */
 const targetProblem = (target) => (target.unchanged === null ? "target_repo_unreadable" : "target_repo_changed")
+
+function auditProblem({ desk, target }) {
+  if (!target.unchanged) return targetProblem(target)
+  return desk.readable ? null : "desk_fetch_failed"
+}
+
+function authorityHold(audit) {
+  return audit.desk.readable && audit.target.unchanged !== null ? "held_authority_changed" : "held_unauditable_effect"
+}
 
 function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
   const targetRef = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
@@ -2453,6 +2454,8 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   inspectObserverLog,
   observerRequirementsDigest,
   deskBlobsMatch,
+  auditProblem,
+  authorityHold,
   ensureObserverValidatorFrontmatter,
   pushDeskUpdate,
   auditSharedStores,
@@ -2712,13 +2715,11 @@ export async function runLaunch({
       const evidenceAt = asIsoString(cardData.evidence.recorded_at, iso(now))
       if (alreadyObserved) {
         const audit = auditSharedStores({ deskClone, deskBranch, repoRemote: shared.repoRemote, targetBranch: mission.branch, card: mission.card, expectedTargetHead: headSha, env, spawn: spawnSyncImpl })
-        const drift = !audit.target.unchanged ? targetProblem(audit.target)
-          : !audit.desk.readable ? "desk_fetch_failed"
-            : audit.desk.cardBlob !== cardBlobOid || inspectObserverLog(audit.desk.logText, headSha, requirementsDigest) !== "verified"
-              ? "card_or_verdict_modified_concurrently" : null
+        const drift = auditProblem(audit) ?? (audit.desk.cardBlob !== cardBlobOid
+          || inspectObserverLog(audit.desk.logText, headSha, requirementsDigest) !== "verified" ? "card_or_verdict_modified_concurrently" : null)
         if (drift) return buildResult({
           ok: false,
-          action: audit.desk.readable && audit.target.unchanged !== null ? "held_authority_changed" : "held_unauditable_effect",
+          action: authorityHold(audit),
           holdReason: drift,
           mission,
           roles,
@@ -2799,10 +2800,7 @@ export async function runLaunch({
         env,
         spawn: spawnSyncImpl,
       })
-      const authorityDrift = !prePersistAudit.target.unchanged
-        ? "target_repo_changed"
-        : !prePersistAudit.desk.readable ? "desk_fetch_failed"
-        : (prePersistAudit.desk.cardStatus !== "done"
+      const authorityDrift = auditProblem(prePersistAudit) ?? (prePersistAudit.desk.cardStatus !== "done"
           ? `card_status_${prePersistAudit.desk.cardStatus ?? "unreadable"}`
           : (prePersistAudit.desk.cardBlob !== cardBlobOid || prePersistAudit.desk.evidenceRef !== headSha
             ? "card_modified_concurrently"
@@ -2811,7 +2809,7 @@ export async function runLaunch({
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
-          action: "held_authority_changed",
+          action: authorityHold(prePersistAudit),
           holdReason: `offsite_authority_changed:${authorityDrift}`,
           mission,
           roles,

@@ -131,15 +131,16 @@ function missionFor(org, kind) {
 }
 
 export const historyCases = ["unattributed", "truncated", "mixed attribution", "renamed", "history limit", "binary", "separate finish", "separate double", "separate offsite double", "unrelated binary", "merged binary", "wide import"]
-export const cardCases = ["finish", "double", "incomplete close", "legacy", "next step", "offsite readback outage"]
-export const criticCases = ["outcome only", "critic drift", "critic retry", "critic readback outage", "role verdict drift", "critic verdict drift", "local verdict drift"]
+export const cardCases = ["finish", "double", "incomplete close", "legacy", "next step", "offsite readback outage", "offsite readback edit"]
+export const criticCases = ["outcome only", "critic drift", "critic retry", "critic readback outage", "role verdict drift", "critic verdict drift", "local verdict drift", "critic readback edit"]
 
 export function testResumeEvidence(org, group, cases) {
   test(`${org ? "organization" : "single"} launch: ${group}`, { timeout: 420_000 }, async (t) => {
     for (const kind of cases) {
       await t.test(kind, async () => {
         const legacy = kind === "legacy"
-        const mergedBinary = ["merged binary", "offsite readback outage"].includes(kind)
+        const offsiteReadback = kind.startsWith("offsite readback")
+        const mergedBinary = kind === "merged binary" || offsiteReadback
         const offsite = ["incomplete close", "separate offsite double"].includes(kind) || legacy || mergedBinary
         const mixed = kind === "mixed attribution"
         const renamed = kind === "renamed"
@@ -197,7 +198,7 @@ if (agent === "desk:observer") {
         const options = { mission: missionFor(org, kind), desk: f.desk, repo: f.repo, host: "copilot", now: NOW, env, timeoutMs: 20_000 }
         let intervened = false
         let deskPushAfterCritic = false
-        const postPushCase = ["critic readback outage", "offsite readback outage", "critic verdict drift"].includes(kind)
+        const postPushCase = offsiteReadback || ["critic readback outage", "critic verdict drift", "critic readback edit"].includes(kind)
         if (postPushCase || ["critic retry", "critic drift", "local verdict drift"].includes(kind)) options.spawnSyncImpl = (cmd, args, opts) => {
           if (cmd === "git" && !intervened && kind === "local verdict drift" && args.includes("fetch")) {
             const live = runGit(f.repo, ["rev-parse", "main"], { bare: true })
@@ -214,7 +215,7 @@ if (agent === "desk:observer") {
             intervened = true
             updateCard(f, "critic-drift", (text) => `${text}\n- 2026-12-17: ${laterNote}\n`)
           }
-          if (cmd === "git" && postPushCase && existsSync(kind === "offsite readback outage" ? seen : criticSeen)) {
+          if (cmd === "git" && postPushCase && existsSync(offsiteReadback ? seen : criticSeen)) {
             if (args.includes("push")) {
               const pushed = spawnSync(cmd, args, opts)
               if (pushed.status === 0) deskPushAfterCritic = true
@@ -227,7 +228,7 @@ if (agent === "desk:observer") {
                 updateCard(f, "critic-readback", () => "# Organization log\n", `${track}/${id}/log.md`)
               } else {
                 updateCard(f, "critic-readback", (text) => `${text}\n- 2026-12-17: ${laterNote}\n`)
-                return { status: 1, stdout: "", stderr: "Fixture readback outage" }
+                if (kind.endsWith("outage")) return { status: 1, stdout: "", stderr: "Fixture readback outage" }
               }
             }
           }
@@ -246,9 +247,10 @@ if (agent === "desk:observer") {
         const evidence = JSON.parse(readFileSync(seen, "utf8"))
         const { history } = evidence.meta
         assert.equal(result.ok, good, JSON.stringify(result))
-        if (kind === "offsite readback outage") {
+        if (offsiteReadback) {
           assert.ok(intervened)
-          assert.match(result.holdReason, /desk_fetch_failed/)
+          assert.match(result.holdReason, kind.endsWith("outage") ? /desk_fetch_failed/
+            : org ? /audit_mismatch/ : /card_modified_concurrently/)
           assert.equal(runGit(f.repo, ["rev-parse", "main"], { bare: true }), f.start)
           if (org) assert.ok(!existsSync(criticSeen), "No handoff to the critic on unconfirmed adoption")
           return
@@ -262,7 +264,7 @@ if (agent === "desk:observer") {
         if (postPushCase || ["critic drift", "critic retry"].includes(kind)) {
           assert.ok(intervened)
           assert.equal(result.critic.persistedRecord, false)
-          assert.match(result.holdReason, kind === "critic drift" ? /role_card_modified_concurrently/
+          assert.match(result.holdReason, ["critic drift", "critic readback edit"].includes(kind) ? /role_card_modified_concurrently/
             : kind === "critic retry" ? /critic evidence incomplete/
               : kind === "critic verdict drift" ? /org_critic_verdict_unconfirmed/ : /desk_fetch_failed/)
           assert.equal(runGit(f.repo, ["rev-parse", "main"], { bare: true }), evidence.meta.candidateCommit)
@@ -315,6 +317,29 @@ if (agent === "desk:observer") {
           const unchanged = await runLaunch(options)
           assert.equal(unchanged.ok, true, JSON.stringify(unchanged))
           assert.equal(unchanged.observersSpawned ?? Number(unchanged.observerSpawned), 0)
+          let checking = false
+          const outage = await runLaunch({ ...options, now: NOW + 15_000, spawnSyncImpl: (cmd, args, opts) => {
+            if (args.includes(verify.command[2])) checking = true
+            if (checking && cmd === "git" && args.includes("fetch")) return { status: 1, stdout: "", stderr: "Fixture readback outage" }
+            return spawnSync(cmd, args, opts)
+          } })
+          assert.equal(outage.action, "held_unauditable_effect")
+          assert.match(outage.holdReason, /desk_fetch_failed/)
+          const verifiedCard = org ? `${options.mission.mission.track}/${options.mission.mission.id}` : card
+          const verdictLog = `${verifiedCard}/log.md`
+          let oldLog
+          const verdictRemoved = await runLaunch({ ...options, now: NOW + 20_000, spawnSyncImpl: (cmd, args, opts) => {
+            if (!oldLog && args.includes(verify.command[2])) {
+              updateCard(f, "drop-saved-verdict", (log) => {
+                oldLog = log
+                return "# Test log\n"
+              }, verdictLog)
+            }
+            return spawnSync(cmd, args, opts)
+          } })
+          assert.equal(verdictRemoved.action, "held_authority_changed")
+          assert.match(verdictRemoved.holdReason, org ? /org_critic_verdict_modified_concurrently/ : /card_or_verdict_modified_concurrently/)
+          updateCard(f, "restore-saved-verdict", () => oldLog, verdictLog)
           let editedDuringCheck = false
           const coldDrift = await runLaunch({ ...options, now: NOW + 30_000, spawnSyncImpl: (cmd, args, opts) => {
             if (!editedDuringCheck && args.includes(verify.command[2])) {

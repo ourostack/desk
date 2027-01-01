@@ -718,7 +718,6 @@ function renderRoleTaskCard({ org, role, status, created, updated, seat = null, 
     role.brief,
     "",
   )
-  if (blocker) lines.push("## Blocker", "", blocker, "")
   return `${lines.join("\n")}\n`
 }
 
@@ -1847,10 +1846,7 @@ export async function runOrgLaunch({
         env,
         spawn: spawnSyncImpl,
       })
-      const drift = !auditBefore.target.unchanged
-        ? "target_repo_changed"
-        : !auditBefore.desk.readable ? "desk_fetch_failed"
-        : (auditBefore.desk.cardStatus !== "done" || auditBefore.desk.cardBlob !== cardBlobOid || auditBefore.desk.evidenceRef !== evidenceRef
+      const drift = primitives.auditProblem(auditBefore) ?? (auditBefore.desk.cardStatus !== "done" || auditBefore.desk.cardBlob !== cardBlobOid || auditBefore.desk.evidenceRef !== evidenceRef
           ? "card_modified_concurrently"
           : (primitives.inspectObserverLog(auditBefore.desk.logText, evidenceRef) === "rejected" ? "observer_rejected_in_log" : null))
       if (drift !== null) {
@@ -2439,10 +2435,10 @@ export async function runOrgLaunch({
         deskClone, deskBranch, repoRemote: shared.repoRemote, targetBranch: org.mission.branch, card: org.mission.card,
         expectedTargetHead: currentHeadSha, env, spawn: spawnSyncImpl,
       })
-      const authorityDrift = (audit) => !audit.target.unchanged ? primitives.targetProblem(audit.target)
-        : !audit.desk.readable ? "desk_fetch_failed"
-          : audit.desk.cardBlob !== (umbrellaBlobOid || null) ? "umbrella_card_modified_concurrently"
-            : !rolesUnchanged(audit) ? "role_card_modified_concurrently" : null
+      const authorityDrift = (audit) => primitives.auditProblem(audit) ?? (
+        audit.desk.cardBlob !== (umbrellaBlobOid || null) ? "umbrella_card_modified_concurrently"
+          : !rolesUnchanged(audit) ? "role_card_modified_concurrently" : null
+      )
       const criticHost = criticPlacement.host
       const persistedCritic = inspectOrgCriticLog(umbrellaLogText, currentHeadSha, preCriticFingerprint)
       const persistedOrigin = (rec) => ({
@@ -2473,7 +2469,7 @@ export async function runOrgLaunch({
         const audit = auditCritic()
         const drift = authorityDrift(audit) ?? (inspectOrgCriticLog(audit.desk.logText, currentHeadSha, preCriticFingerprint).state !== "verified" ? "org_critic_verdict_modified_concurrently" : null)
         if (drift) {
-          notStartedCritic(audit.desk.readable && audit.target.unchanged !== null ? "held_authority_changed" : "held_unauditable_effect", drift)
+          notStartedCritic(primitives.authorityHold(audit), drift)
         } else {
           const origin = persistedOrigin(persistedCritic)
           seatMap.set(org.criticRole.id, makeSeat(org.criticRole, {
@@ -2571,7 +2567,7 @@ export async function runOrgLaunch({
         const drift = authorityDrift(preAudit) ?? (inspectOrgCriticLog(preAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "rejected" ? "org_critic_rejected_in_log" : null)
 
         if (drift !== null) {
-          criticHoldAction = preAudit.desk.readable && preAudit.target.unchanged !== null ? "held_authority_changed" : "held_unauditable_effect"
+          criticHoldAction = primitives.authorityHold(preAudit)
           criticHoldReason = `org_critic_authority_changed:${drift}`
           deskPublishInfo = { branch: deskBranch, published: false, publishError: drift, headCommit: preAudit.desk.headCommit, cardStatus: preAudit.desk.cardStatus }
           criticSummary = {
@@ -2637,9 +2633,8 @@ export async function runOrgLaunch({
             ? inspectOrgCriticLog(postAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "verified"
             : postAudit.desk.logText.includes(criticLogEntry)
           const persistedOk = pushed.pushed && postAudit.desk.readable && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged && !roleDrift && verdictMatches
-          const postPublishError = pushed.reason || (!postAudit.target.unchanged ? primitives.targetProblem(postAudit.target)
-            : !postAudit.desk.readable ? "desk_fetch_failed" : roleDrift ? "role_card_modified_concurrently"
-              : !verdictMatches ? "org_critic_verdict_unconfirmed" : `card_status_${postAudit.desk.cardStatus}`)
+          const postPublishError = pushed.reason ?? primitives.auditProblem(postAudit) ?? (roleDrift ? "role_card_modified_concurrently"
+            : !verdictMatches ? "org_critic_verdict_unconfirmed" : `card_status_${postAudit.desk.cardStatus}`)
           deskPublishInfo = {
             branch: deskBranch,
             published: persistedOk,

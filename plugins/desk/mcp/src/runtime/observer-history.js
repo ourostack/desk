@@ -88,6 +88,7 @@ export function observerHistory({ git, card, candidateCommit, workerStart, cardB
   }
   const diff = (from, to, label, checkBinary) => evidence(read(["diff", ...PATCH_OPTIONS, from, to, "--"], label), label, checkBinary)
   const wholePatch = diff(baseline, candidateCommit, "Result patch")
+  const changed = read(["diff", "--name-status", "--no-renames", "-z", baseline, candidateCommit, "--"], "Changed files")
   const landedPatch = landedCommits.length
     ? evidence(read([
       "log", "--topo-order", "--reverse", "--format=commit %H", "--root", "--patch", "--diff-merges=first-parent",
@@ -174,6 +175,7 @@ export function observerHistory({ git, card, candidateCommit, workerStart, cardB
     earlierPatch,
     workerPatch,
     notes,
+    changed,
     history: {
       baseline,
       baselineSource: tagged.length ? "before_earliest_attributed_landed_change"
