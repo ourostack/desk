@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
-import { appendFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { moveTask, moveTaskWith, renameTrack, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -169,6 +169,48 @@ for (const kind of ["task", "track"]) {
     await fs.appendFile(f.kept, "\nother work\n")
     assert.equal(gitStatus(f.root), "")
     await assertRefused({ root: f.root, kept: f.kept, git: true, run: () => run(f.root), code: "move_linked_card_not_clean_or_tracked" })
+  })
+
+  test(`${kind} rename refuses a draft staged just after Git reported the target clean`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    const git = gitIn(f.root)
+    const head = git("rev-parse", "HEAD")
+    let added = false
+    const spawnGit = (cmd, args, options) => {
+      const result = spawnSync(cmd, args, options)
+      if (!added && args.includes("status") && args.includes("shared.md")) {
+        appendFileSync(f.kept, "concurrent work\n")
+        git("add", "shared.md")
+        added = true
+      }
+      return result
+    }
+    await assert.rejects(run(f.root, {}, spawnGit), /linked card.*Nothing was/iu)
+    assert.equal(git("rev-parse", "HEAD"), head)
+    assert.match(git("show", ":shared.md"), /concurrent work/u)
+    assert.equal(gitStatus(f.root), "M  shared.md\n")
+  })
+
+  test(`${kind} rename preserves a competing track edit while the folder moves`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    const head = gitIn(f.root)("rev-parse", "HEAD")
+    const other = readFileSync(f.kept, "utf8").replace(/^track: .*$/mu, "track: other")
+    const spawnGit = (cmd, args, options) => {
+      const result = spawnSync(cmd, args, options)
+      if (args.includes("mv") && result.status === 0) writeFileSync(f.kept, other)
+      return result
+    }
+    await assert.rejects(run(f.root, {}, spawnGit), /changed.*during this move/u)
+    assert.equal(await fs.readFile(f.kept, "utf8"), other)
+    assert.equal(gitIn(f.root)("rev-parse", "HEAD"), head)
+    assert.equal(gitStatus(f.root), " M shared.md\n")
+  })
+
+  test(`${kind} rename refuses when Git cannot identify the linked card's repository`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    const spawnGit = (cmd, args, options) => args.includes("--is-inside-work-tree") && options.env?.LC_ALL === "C"
+      ? { status: null, stdout: "", stderr: "cut off" } : spawnSync(cmd, args, options)
+    await assertRefused({ ...f, git: true, code: "move_linked_card_not_clean_or_tracked", run: () => run(f.root, {}, spawnGit) })
   })
 
   for (const [when, now] of [
@@ -385,6 +427,53 @@ test("task rename commits a linked target inside the moved folder", async () => 
   assert.equal(saved.stdout, await fs.readFile(path.join(f.root, "t", "work", "card.md"), "utf8"))
 })
 
+test("task rename refuses a card that doubles as the track table it would rewrite", async () => {
+  const f = await linkedCard({ git: true, link: () => "../shared.md" })
+  const file = path.join(f.root, "t/job/task.md")
+  await fs.unlink(file)
+  await fs.symlink("../track.md", file)
+  commitAll(f.root)
+  await assertRefused({ ...f, git: true, code: "move_linked_card_not_clean_or_tracked",
+    run: () => moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, schedulePush: () => {} }) })
+})
+
+test("finishing a stopped linked move leaves a target staged after the read-back alone", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = gitIn(f.root)
+  const spawnGit = (cmd, args, options) => linkedUpdate(args, options) ? { status: 128, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, options)
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  const [look, stage] = result.commit.route_around.steps
+  const go = ({ argv }) => spawnSync(argv[0], argv.slice(1), { encoding: "utf8" })
+  assert.equal(go(look).status, 0)
+  await fs.appendFile(f.kept, "new draft\n")
+  git("add", "shared.md")
+  assert.notEqual(go(stage).status, 0)
+  assert.match(git("show", ":shared.md"), /new draft/u)
+})
+
+test("finishing a stopped linked move does not take a new draft staged inside the moved folder", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = gitIn(f.root)
+  const head = git("rev-parse", "HEAD")
+  const spawnGit = (cmd, args, options) => {
+    if (storingTarget(args)) {
+      writeFileSync(path.join(f.root, "t/work/draft.md"), "another session\n")
+      git("add", "t/work/draft.md")
+    }
+    if (linkedUpdate(args, options)) return { status: 128, stdout: "", stderr: "fatal: no" }
+    return spawnSync(cmd, args, options)
+  }
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.equal(result.commit.status, "failed")
+  const [, stage, check, finish] = result.commit.route_around.steps
+  const go = ({ argv }) => spawnSync(argv[0], argv.slice(1), { encoding: "utf8" })
+  assert.equal(go(stage).status, 0)
+  assert.notEqual(go(check).status, 3)
+  assert.notEqual(go(finish).status, 0)
+  assert.equal(git("rev-parse", "HEAD"), head)
+  assert.equal(git("show", ":t/work/draft.md"), "another session\n")
+})
+
 for (const stays of [false, true]) {
   test(`task rename ${stays ? "leaves another writer's index lock alone and says how to finish" : "waits for another writer's index lock"}`, async () => {
     const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
@@ -413,7 +502,7 @@ for (const stays of [false, true]) {
   })
 }
 
-test("task rename says to stop when the checkout changed branch while it waited for the index lock", async () => {
+for (const wait of [false, true]) test(`task rename stops when the branch changes ${wait ? "while waiting for the index lock" : "without a lock wait"}`, async () => {
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = gitIn(f.root), lock = path.join(f.root, ".git", "index.lock")
   const branch = git("branch", "--show-current").trim(), before = git("rev-parse", "HEAD")
@@ -423,19 +512,20 @@ test("task rename says to stop when the checkout changed branch while it waited 
     const result = spawnSync(cmd, args, options)
     if (!injected && storingTarget(args) && result.status === 0) {
       injected = true
-      writeFileSync(lock, "other writer")
-      setTimeout(() => {
-        spawnSync("git", ["symbolic-ref", "HEAD", "refs/heads/side"], { cwd: f.root })
-        unlinkSync(lock)
-      }, 200)
+      const switchBranch = () => git("symbolic-ref", "HEAD", "refs/heads/side")
+      if (wait) {
+        writeFileSync(lock, "other writer")
+        setTimeout(() => { switchBranch(); unlinkSync(lock) }, 200)
+      } else switchBranch()
     }
     return result
   }
   const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
-  assert.match(result.commit?.reason ?? "", /changed branch while Desk waited/u)
+  assert.match(result.commit?.reason ?? "", /changed branch/u)
   assert.equal(result.commit.route_around.steps.length, 2)
   assert.ok(result.commit.route_around.steps[1].step.includes(`(${branch})`))
   assert.equal(git("rev-parse", "side"), before)
+  assert.equal(git("rev-parse", branch), before)
 })
 
 test("track rename in a worktree publishes a linked card the default branch never had", async () => {
