@@ -69,6 +69,33 @@ test("a failed target refresh returns results even when the Desk is unreachable 
   assert.equal(run.holdReason, "target_repo_unreadable")
 })
 
+test("a failed candidate transfer keeps the earlier publication even if the Desk also goes away", async () => {
+  let transfers = 0
+  const { run, seat } = await launchWith({ intercept: (cmd, args) => {
+    if (cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-publish") transfers += 1
+    if (transfers === 2 && args.includes("fetch")) return { status: 1, stderr: "transfer interrupted" }
+  } })
+  assert.equal(run.ok, false)
+  assert.equal(run.holdReason, "candidate_fetch_failed")
+  assert.equal(seat.outcomeVerified, true)
+  assert.ok(seat.verifiedCommit)
+  assert.equal(run.orgChart.find((s) => s.role === "report-publisher").outcomeVerified, false)
+  assert.equal(run.critic.skipped, true)
+})
+
+test("a role edit and an unreadable target are reported separately after the critic writes", async () => {
+  let checks = 0
+  const { run } = await launchWith({ intercept: (cmd, args, seeded) => {
+    if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && ++checks === 2) {
+      commitElsewhere(seeded.deskBare, "catalog/parser-builder/log.md", "A new request\n")
+      return { status: 1 }
+    }
+  } })
+  assert.equal(run.holdReason, "org_critic_authority_changed:role_card_modified_concurrently;target_repo_unreadable")
+  assert.equal(run.critic.verified, false)
+  assert.equal(run.desk.published, false)
+})
+
 test("a failed refresh after a rejected push holds the seat and keeps prior results", async () => {
   let pushFailed = false
   const { run, seat } = await launchWith({ intercept: (cmd, args) => {
@@ -198,7 +225,7 @@ test("a stopped push that lands after the first remote check is recorded as the 
 for (const status of [1, null]) {
   test(`a push returning ${status} followed by another change does not verify the new head`, async () => {
     let ours
-    const { run, seat } = await launchWith({ intercept: (cmd, args, seeded, opts) => {
+    const { run, seat, seeded } = await launchWith({ intercept: (cmd, args, seeded, opts) => {
       if (!ours && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
         assert.equal(spawnSync(cmd, args, opts).status, 0)
         ours = runGit(seeded.repoBare, ["rev-parse", "main"], { bare: true })
@@ -213,8 +240,34 @@ for (const status of [1, null]) {
     assert.notEqual(run.target.headCommit, ours)
     assert.equal(seat.outcomeVerified, false)
     assert.equal(run.ok, false)
+    const card = runGit(seeded.deskBare, ["show", `main:${run.mission.card}/task.md`], { bare: true })
+    assert.match(card, /Reconcile .*parser-builder.*run drains launch again/u)
+    assert.doesNotMatch(card, /Missing 0 seat/u)
+    assert.match(run.status.join("\n"), /Reconcile .*parser-builder.*run drains launch again/u)
   })
 }
+
+test("a branch advancing after recovery keeps the recorded owner and commit but holds the new tip", async () => {
+  let ours
+  let refreshes = 0
+  const { run, seat } = await launchWith({ intercept: (cmd, args, repos, opts) => {
+    if (cmd !== "git") return null
+    if (!ours && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      assert.equal(spawnSync(cmd, args, opts).status, 0)
+      ours = runGit(repos.repoBare, ["rev-parse", "main"], { bare: true })
+      return { status: null }
+    }
+    if (ours && args.includes("fetch") && path.basename(args[1]) === "target-inspect" && ++refreshes === 2) {
+      commitElsewhere(repos.repoBare, "later.txt", "Unreviewed work\n")
+    }
+  } })
+  assert.equal(seat.holdReason, "unrecorded_commits_past_verified_roles")
+  assert.equal(seat.verifiedCommit, ours)
+  assert.match(seat.owner, /^org-parser-builder-/)
+  assert.equal(seat.outcomeVerified, false)
+  assert.equal(run.critic.skipped, true)
+  assert.match(run.status.join("\n"), /Reconcile .*parser-builder.*run drains launch again/u)
+})
 
 test("a confirmed stopped push that disappears before refresh is not replayed", async () => {
   let pushes = 0

@@ -1955,11 +1955,12 @@ export async function runOrgLaunch({
     const seatGit = (args, options) => primitives.runGit(deskClone, args, { env, spawn: spawnSyncImpl, ...options })
     const start = (card, work, blob, session) => startSeat({ seat: card, work, session, host: localHostId, deskBranch, cardBlob: blob, git: seatGit, env, spawn: spawnSyncImpl })
     // Another host may publish to the mission branch at any time, so each seat starts from its newest commit.
-    let targetReadFailure = false
+    let targetReadFailure = null
+    let reconcileTip = null
     const syncTarget = () => {
       const fetched = primitives.runGit(targetClone, ["fetch", "-q", "origin", org.mission.branch], { env, spawn: spawnSyncImpl, allowFailure: true })
       if (fetched.status !== 0) {
-        targetReadFailure = true
+        targetReadFailure = "target_repo_unreadable"
         return false
       }
       primitives.runGit(targetClone, ["checkout", "-q", "-B", org.mission.branch, `origin/${org.mission.branch}`], { env, spawn: spawnSyncImpl })
@@ -1979,7 +1980,7 @@ export async function runOrgLaunch({
       const currentSeat = seatMap.get(role.id)
       if (currentSeat.seatStatus !== "pending") continue
       if (targetReadFailure) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "target_repo_unreadable" }))
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: targetReadFailure }))
         continue
       }
       const placement = resolveRoleHost({ role, resources: org.resources, judgment: org.judgment, hostLoad, usedWorkerDomains, domainLoad })
@@ -2198,7 +2199,12 @@ export async function runOrgLaunch({
           primitives.runGit(roleRunDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", org.mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
           primitives.runGit(publishClone, ["config", "user.name", `Desk Role ${role.id}`], { env, spawn: spawnSyncImpl })
           primitives.runGit(publishClone, ["config", "user.email", `${role.id}@example.invalid`], { env, spawn: spawnSyncImpl })
-          primitives.runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
+          const transfer = primitives.runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl, allowFailure: true })
+          if (transfer.status !== 0) {
+            targetReadFailure = "candidate_fetch_failed"
+            notPublished = targetReadFailure
+            break
+          }
           primitives.runGit(publishClone, ["checkout", "-q", "-B", org.mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
         }
         const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
@@ -2213,15 +2219,12 @@ export async function runOrgLaunch({
           notPublished = `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
           break
         }
-        // Compare both commits in one clone, using the exact tip we just fetched even if the remote moves again.
-        const inspect = (args) => primitives.runGit(publishClone, args, { env, spawn: spawnSyncImpl, allowFailure: true })
-        const fetched = inspect(["fetch", "-q", targetClone, currentHeadSha])
-        const ancestor = fetched.status === 0 && inspect(["merge-base", "--is-ancestor", candidateHead, currentHeadSha]).status
-        if (ancestor === 0) {
+        const landed = primitives.candidateInHistory(publishClone, targetClone, candidateHead, currentHeadSha, { env, spawn: spawnSyncImpl })
+        if (landed) {
           notPublished = "target_advanced_after_own_push"
-        } else if (ancestor !== 1) {
-          targetReadFailure = true
-          notPublished = "target_repo_unreadable"
+        } else if (landed === null) {
+          targetReadFailure = "target_repo_unreadable"
+          notPublished = targetReadFailure
         } else if (pushedTarget.landed === "landed") {
           notPublished = "target_replaced_after_own_push"
         } else if (pushedTarget.landed === "unknown") {
@@ -2320,9 +2323,11 @@ export async function runOrgLaunch({
       }
 
       if (notPublished !== null) {
+        const landed = ["target_advanced_after_own_push", "target_replaced_after_own_push"].includes(notPublished)
+        if (landed) reconcileTip = `Reconcile ${org.mission.branch} with ${role.id}: ${candidateHead.slice(0, 12)} landed, but the tip changed. Review the new tip, then run drains launch again.`
         seatMap.set(role.id, makeSeat(role, {
           seatStatus: "held", holdReason: notPublished, ...seatOrgMeta,
-          ...(notPublished === "target_advanced_after_own_push" ? { verifiedCommit: candidateHead } : {}),
+          verifiedCommit: landed ? candidateHead : null,
         }))
         continue
       }
@@ -2384,7 +2389,8 @@ export async function runOrgLaunch({
       meta.cardBlobOid = primitives.runGit(deskClone, ["rev-parse", `HEAD:${role.card}/task.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
       meta.logBlobOid = primitives.runGit(deskClone, ["rev-parse", `HEAD:${role.card}/log.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
       if (syncTarget() && currentHeadSha !== verifiedTip) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "unrecorded_commits_past_verified_roles" }))
+        reconcileTip = `Reconcile ${org.mission.branch} with ${role.id}: the tip changed after recording ${candidateHead.slice(0, 12)}. Review the new tip, then run drains launch again.`
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "unrecorded_commits_past_verified_roles", ...seatOrgMeta, verifiedCommit: candidateHead }))
         continue
       }
       seatMap.set(role.id, makeSeat(role, {
@@ -2698,8 +2704,9 @@ export async function runOrgLaunch({
             ? inspectOrgCriticLog(postAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "verified"
             : postAudit.desk.logText.includes(criticLogEntry)
           const persistedOk = pushed.pushed && postAudit.desk.readable && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged && !roleDrift && verdictMatches
-          const postPublishError = pushed.reason ?? primitives.auditProblem(postAudit) ?? (roleDrift ? "role_card_modified_concurrently"
-            : !verdictMatches ? "org_critic_verdict_unconfirmed" : `card_status_${postAudit.desk.cardStatus}`)
+          const postPublishError = primitives.publicationProblem(postAudit, roleDrift && "role_card_modified_concurrently",
+            pushed.reason ?? primitives.auditProblem(postAudit) ?? (roleDrift ? "role_card_modified_concurrently"
+              : !verdictMatches ? "org_critic_verdict_unconfirmed" : `card_status_${postAudit.desk.cardStatus}`))
           deskPublishInfo = {
             branch: deskBranch,
             published: persistedOk,
@@ -2751,7 +2758,7 @@ export async function runOrgLaunch({
             orgChart: orderedChart(),
             missingSeats,
             orgFingerprint: preCriticFingerprint,
-            summary: anyRejected ? "One or more roles failed verification; inspect role cards before retrying." : `Missing ${missingSeats.length} seat(s) or waiting on handoff; rerun drains launch once resources are available.`,
+            summary: reconcileTip ?? (anyRejected ? "One or more roles failed verification; inspect role cards before retrying." : `Missing ${missingSeats.length} seat(s) or waiting on handoff; rerun drains launch once resources are available.`),
           }), "utf8")
           if (!existsSync(path.join(dir, "log.md"))) {
             writeFileSync(path.join(dir, "log.md"), `# ${org.mission.title} — Organization Log\n\n`, "utf8")
@@ -2774,7 +2781,7 @@ export async function runOrgLaunch({
       holdReason = criticHoldReason
     } else if (targetReadFailure) {
       action = "held_unauditable_effect"
-      holdReason = "target_repo_unreadable"
+      holdReason = targetReadFailure
     } else if (org.executableOrder.some((r) => seatMap.get(r.id).seatStatus === "rejected")) {
       action = "rejected_verification"
       holdReason = org.executableOrder.map((r) => seatMap.get(r.id)).find((s) => s.seatStatus === "rejected").holdReason
@@ -2789,6 +2796,9 @@ export async function runOrgLaunch({
       holdReason = `${heldSeat.role}:${heldSeat.holdReason}`
     }
 
+    const nextStep = targetReadFailure === "candidate_fetch_failed" ? "The worker's commit could not be copied for publication. Check the worker repository, then run drains launch again."
+      : targetReadFailure ? `Could not refresh ${org.mission.branch}. Check the branch for any pending push, then run drains launch again.`
+        : reconcileTip ?? NEXT_STEP[action]
     const statusLines = ok
       ? [
         `${org.mission.id}: ${action === "resumed_verified" ? "cold-resumed verified organization" : "executed and verified organization"} at ${currentHeadSha.slice(0, 12)} (${progress.verifiedRequired}/${progress.totalRequired} required roles verified, 0 missing required seats)`,
@@ -2797,8 +2807,7 @@ export async function runOrgLaunch({
       ]
       : [
         `${org.mission.id}: ${action} (${holdReason}); verified ${progress.verifiedRequired}/${progress.totalRequired} required roles, missingSeats=${missingSeats.length}`,
-        ...(targetReadFailure ? [`Could not refresh ${org.mission.branch}. Check the branch for any pending push, then run drains launch again.`]
-          : NEXT_STEP[action] ? [NEXT_STEP[action]] : []),
+        ...(nextStep ? [nextStep] : []),
       ]
 
     return buildOrgResult({

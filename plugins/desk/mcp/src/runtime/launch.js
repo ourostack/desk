@@ -239,6 +239,13 @@ function pushBranch(cwd, branch, head, { env, spawn }) {
   return landed === "landed" ? { ...pushed, status: 0, landed } : { ...pushed, landed, stderr: cutOffPush(landed) }
 }
 
+// Compare against the exact tip seen on refresh, even if the branch moves again.
+function candidateInHistory(clone, source, candidate, tip, { env, spawn }) {
+  const git = (args) => runGit(clone, args, { env, spawn, allowFailure: true })
+  if (git(["fetch", "-q", source, tip]).status !== 0) return null
+  return { 0: true, 1: false }[git(["merge-base", "--is-ancestor", candidate, tip]).status] ?? null
+}
+
 function assertSafeRelativePath(relPath, field) {
   if (!nonEmpty(relPath) || relPath.includes("\0") || path.isAbsolute(relPath) || relPath.startsWith("/") || relPath.startsWith("\\") || /^[A-Za-z]:/u.test(relPath)) {
     throw ax("launch-mission-invalid", `${field} path "${relPath}" must be a safe relative path`, `Use clean relative paths without leading slashes or drive letters in ${field}, then run drains launch again`)
@@ -2442,6 +2449,11 @@ function authorityReason(audit, scope, reason) {
   return authorityHold(audit) === "held_authority_changed" ? `${scope}_authority_changed:${reason}` : reason
 }
 
+function publicationProblem(audit, cardChange, fallback) {
+  if (cardChange && audit.target.unchanged === null) return `${cardChange};target_repo_unreadable`
+  return fallback
+}
+
 function auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn }) {
   const targetRef = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
   if (targetRef.status !== 0) return { headCommit: null, unchanged: null }
@@ -2558,6 +2570,7 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   parseLaunchFrontmatter,
   runGit,
   pushBranch,
+  candidateInHistory,
   snapshotRefs,
   targetProblem,
   resolveDefaultBranch,
@@ -2591,6 +2604,7 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   auditRejection,
   authorityHold,
   authorityReason,
+  publicationProblem,
   ensureObserverValidatorFrontmatter,
   pushDeskUpdate,
   auditSharedStores,
@@ -3010,7 +3024,8 @@ export async function runLaunch({
       if (!persistedOk) {
         const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postDrift === "card_modified_concurrently" || (postPersistAudit.desk.readable && !deskOutOfReach(offsiteDeskPush.reason) && postPersistAudit.desk.cardStatus !== "done") || postPersistAudit.target.unchanged === false
         const holdAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
-        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? targetProblem(postPersistAudit.target) : postDrift ?? `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
+        const reason = publicationProblem(postPersistAudit, changedAuth && "card_modified_concurrently",
+          offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? targetProblem(postPersistAudit.target) : postDrift ?? `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`))
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
@@ -3322,18 +3337,31 @@ export async function runLaunch({
       runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
       runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
       const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
-      const readback = pushedTarget.status === 0 ? null : auditTarget({
+      const readback = pushedTarget.status === 0 && !pushedTarget.landed ? null : auditTarget({
         repoRemote: shared.repoRemote, targetBranch: mission.branch, expectedTargetHead: candidateHead, env, spawn: spawnSyncImpl,
       })
       if (readback && !readback.unchanged) {
         const unknown = pushedTarget.landed === "unknown"
-        const unreadable = readback.unchanged === null
-        const moved = !unreadable && readback.headCommit !== headSha
-        const why = unreadable ? "target_repo_unreadable" : moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+        const tip = readback.headCommit
+        let why
+        if (readback.unchanged === null) why = "target_repo_unreadable"
+        else if (!tip) why = "target_branch_missing"
+        else if (tip === headSha && pushedTarget.landed !== "landed") why = `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+        else {
+          const landed = candidateInHistory(publishClone, "origin", candidateHead, tip, { env, spawn: spawnSyncImpl })
+          why = landed === null ? "target_repo_unreadable" : landed ? "target_advanced_after_own_push" : "branch_moved"
+        }
+        const published = pushedTarget.landed === "landed" || why === "target_advanced_after_own_push"
+          ? true : !unknown && why.startsWith("target_push_rejected:") ? false : null
+        const commit = candidateHead.slice(0, 12)
+        const next = published ? `Commit ${commit} landed. Reconcile the current ${mission.branch} tip (${why})`
+          : unknown ? `Check whether ${commit} reached ${mission.branch} on ${shared.repoRemote} (${pushedTarget.stderr})`
+            : published === null ? `${mission.card}: commit ${commit} may have landed. Check ${mission.branch} (${why})`
+              : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why})`
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
-          action: moved ? "stood_down" : "held_unauditable_effect",
+          action: why === "branch_moved" ? "stood_down" : "held_unauditable_effect",
           holdReason: why,
           mission,
           roles,
@@ -3342,12 +3370,10 @@ export async function runLaunch({
           workerSpawned: true,
           observerSpawned: true,
           seat: seat.record,
-          target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown || unreadable || moved ? null : false },
+          target: { branch: mission.branch, baselineCommit: headSha, headCommit: tip, candidateCommit: candidateHead, published },
           verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
           progress,
-          status: [unknown ? `Check whether ${candidateHead.slice(0, 12)} reached ${mission.branch} on ${shared.repoRemote} (${pushedTarget.stderr}), then run drains launch again`
-            : unreadable || moved ? `${mission.card}: ${mission.branch} ${unreadable ? "could not be read" : "moved"}. Commit ${candidateHead.slice(0, 12)} may have landed. Check the branch, then run drains launch again.`
-              : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
+          status: [`${next}, then run drains launch again`],
         })
       }
     }
