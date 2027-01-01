@@ -283,8 +283,13 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
       }
     }
   }
+  // A direct isolation absent from fetched history can be retried without
+  // discarding its receipt. A failed ancestry read is not proof of absence.
+  const pending = status?.pending_isolations
+  const unresolved = !inspectOnly && Array.isArray(pending)
+    ? pending.filter(entry => !entry?.asked_at || git(["merge-base", "--is-ancestor", entry.candidate, target], undefined, local).status !== 1) : pending
   if (status?.partial_delivery || status?.quarantine ||
-      [status?.pending_isolations, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
+      [unresolved, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
     return hold("Crew publication is partial or still pending")
   const range = git(["rev-list", "--parents", `${target}..${head}`], undefined, local)
   const invalid = hold("Git could not verify one continuous line of local saves back to the common ancestor")
