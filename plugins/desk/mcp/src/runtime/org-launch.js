@@ -2703,7 +2703,7 @@ export async function runOrgLaunch({
           const verdictMatches = crit.verified
             ? inspectOrgCriticLog(postAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "verified"
             : postAudit.desk.logText.includes(criticLogEntry)
-          const persistedOk = pushed.pushed && postAudit.desk.readable && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged && !roleDrift && verdictMatches
+          const persistedOk = pushed.pushed && postAudit.desk.readable && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged === true && !roleDrift && verdictMatches
           const postPublishError = primitives.publicationProblem(postAudit, roleDrift && "role_card_modified_concurrently",
             pushed.reason ?? primitives.auditProblem(postAudit) ?? (roleDrift ? "role_card_modified_concurrently"
               : !verdictMatches ? "org_critic_verdict_unconfirmed" : `card_status_${postAudit.desk.cardStatus}`))
