@@ -2,7 +2,7 @@
 // them three ways and runs `ci` on every test branch for CI_MS, so a case says only what each change does to the files.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -214,7 +214,7 @@ async function machine(world, relay = RELAY) {
   writeFileSync(paths.config, JSON.stringify({ relays: [relay] }))
   writeFileSync(drainFiles.config, JSON.stringify({ drains: [] }))
   const poll = () => pollRelays({ paths, drainFiles, connect: world.connect, now: world.now })
-  return Object.assign(poll, { state: () => readRelayStates(paths.state)[relay.name], status: () => relayStatusLines(parseRelayConfig(JSON.stringify({ relays: [relay] }), "relays.json"), readRelayStates(paths.state), world.now)[0] })
+  return Object.assign(poll, { file: paths.state, state: () => readRelayStates(paths.state)[relay.name], status: () => relayStatusLines(parseRelayConfig(JSON.stringify({ relays: [relay] }), "relays.json"), readRelayStates(paths.state), world.now)[0] })
 }
 
 const lineOf = (poll, number) => poll.state().prs[number].waitingOn[0]
@@ -279,6 +279,14 @@ test("together: a workflow that doesn't run on the test branch's push is started
   await run(stuck, other, 5)
   assert.match(lineOf(other, 1), /ci to start, which the relay could not do \(add `workflow_dispatch:`, or a push to `desk-relay\/\*\*`, under `on:` in \.github\/workflows\/ci\.yml: GitHub answered HTTP 422/u)
   assert.equal(stuck.writes.filter(({ route }) => route.endsWith("/dispatches")).length, 1)
+
+  const silent = fakeGithub()
+  Object.assign(silent, { noPushRuns: true, refuse: (asked) => (asked.endsWith("/dispatches") ? { ok: false, status: 500, body: null } : undefined) })
+  silent.open(1, { a: "new" })
+  silent.push({ base: "1" })
+  const quiet = await machine(silent)
+  await run(silent, quiet, 5)
+  assert.match(lineOf(quiet, 1), /GitHub answered HTTP 500\)/u)
 
   const unnamed = fakeGithub()
   Object.assign(unnamed, { noPushRuns: true, workflows: [] })
@@ -556,9 +564,9 @@ test("together: a hold, a lost label or a draft stops a change that already pass
 })
 
 test("together: a head that failed on an older main is brought up to date once, and never again and again", async () => {
-  const world = fakeGithub({ passes: (files) => files.a !== "bad" })
+  const world = fakeGithub({ passes: (files) => files.b !== "bad" })
   world.open(1, { a: "new" }, { green: false })
-  world.open(2, { a: "bad" }, { green: false })
+  world.open(2, { b: "bad" }, { green: false })
   world.push({ base: "1" })
   const poll = await machine(world)
   await run(world, poll, 100)
@@ -603,6 +611,7 @@ test("together: branches nobody needs are deleted and their checks stopped; the 
   await poll()
   assert.equal(world.branches().filter((name) => name.startsWith("desk-relay-build/")).length, 0)
   world.refs.set("desk-relay-build/left-behind", world.refs.get("main"))
+  world.refs.set("desk-relay-build/also-left", world.refs.get("main"))
   const old = world.runs.filter(({ branch }) => branch.startsWith("desk-relay/"))
   world.repush(1, { a: "newer" })
   await run(world, poll, 4)
@@ -1018,11 +1027,266 @@ test("together: a machine that stopped trying a refused change leaves another ma
   assert.ok(world.runs.length - before <= 2)
 })
 
+test("together: one built on another is tested again when landing the first changes what GitHub would merge", async () => {
+  for (const [second, expected] of [["0", [1, 2]], ["two", [1]]]) {
+    const world = fakeGithub()
+    world.open(1, { base: "one" })
+    // #2 holds #1's commits. Once #1 has landed as one new commit, GitHub no longer knows that, and merges #2 differently or not at all.
+    world.open(2, { base: second, b: "new" }, { from: world.pulls.get(1).head })
+    world.push({ other: "1" })
+    const poll = await machine(world)
+    await run(world, poll, 33)
+    assert.deepEqual(landed(world), [1])
+    await run(world, poll, 40)
+    assert.deepEqual(landed(world), expected)
+    assert.deepEqual(world.untested, [])
+    if (expected.length === 1) assert.match(lineOf(poll, 2), /merge conflicts/u)
+  }
+})
+
+test("together: each thing GitHub won't let the relay do is named, and the poll goes on", async () => {
+  const failing = { ok: false, status: 500, body: null }
+  const cases = [
+    [/^PATCH \/git\/refs/u, /can move its scratch branch, then try again: GitHub answered HTTP 500$/u, 40],
+    [/^POST \/merges/u, /can merge branches, then try again: GitHub answered HTTP 500$/u, 1],
+    [/^DELETE \/git\/refs\/heads\/desk-relay\//u, /can delete its test branches, then try again: GitHub answered HTTP 500$/u, 50],
+  ]
+  for (const [refused, said, wait] of cases) {
+    const world = fakeGithub()
+    for (let number = 1; number <= 3; number++) world.open(number, { [`f${number}`]: "new" })
+    world.push({ base: "1" })
+    world.refuse = (asked) => (refused.test(asked) ? failing : undefined)
+    const poll = await machine(world)
+    const errors = []
+    for (let i = 0; i < wait; i++, world.now += MIN) errors.push(...(await poll()).errors.map(({ error }) => error))
+    assert.ok(errors.some((error) => said.test(error)), `${refused}: ${errors[0]}`)
+    assert.deepEqual(world.untested, [])
+  }
+
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  world.refuse = (asked, body) => (asked === "POST /git/refs" && body.ref.startsWith("refs/heads/desk-relay/") ? no(403, "Not here") : undefined)
+  const poll = await machine(world)
+  assert.match((await poll()).errors[0].error, /can create branches, then try again: GitHub answered HTTP 403 \(Not here\)/u)
+  world.now += 4 * MIN
+  world.refuse = (asked) => (asked === "POST /merges" ? { ok: false, status: 404, body: null } : undefined)
+  await poll()
+  assert.match(lineOf(poll, 1), /^a branch GitHub can merge here \(HTTP 404\)/u)
+  world.now += 4 * MIN
+  world.refuse = (asked) => (asked === "POST /merges" ? no(409, "Merge conflict") : undefined)
+  await poll()
+  assert.match(lineOf(poll, 1), /^a push that brings in main: the two conflict/u)
+  // A day later the pair is tried again, in case GitHub was wrong.
+  world.refuse = undefined
+  world.now += 25 * 60 * MIN
+  await run(world, poll, 35)
+  assert.deepEqual(landed(world), [1])
+})
+
+test("together: two lines begun in the same moment go by the lower number", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" }, { labels: [] })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  const [first, second] = [await machine(world), await machine(world)]
+  await first()
+  world.pulls.get(1).labels = [LABEL]
+  world.pulls.get(2).labels = []
+  await second()
+  world.pulls.get(2).labels = [LABEL]
+  await run(world, [first, second], 45)
+  assert.deepEqual(landed(world), [1, 2])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: checks run again on a branch that passed hold its landing until they end", async () => {
+  for (const workflow of [1, 2]) {
+    const world = fakeGithub()
+    world.workflows = WORKFLOWS
+    world.open(1, { a: "new" })
+    world.open(2, { b: "new" })
+    alsoRan(world)
+    world.push({ base: "1" })
+    world.slow = (branch) => (branch.includes("/main/1/") ? 50 * MIN : CI_MS)
+    const poll = await machine(world)
+    await run(world, poll, 44)
+    const again = world.rerun(world.runs.find((item) => item.branch.includes("/main/2/") && (item.workflow ?? 1) === workflow))
+    await run(world, poll, 12)
+    assert.deepEqual(landed(world), [1])
+    await run(world, poll, 40)
+    assert.deepEqual(landed(world), [1, 2])
+    assert.ok(world.landed[1].at >= again.at + CI_MS)
+  }
+})
+
+test("together: a status nobody finishes counts as no answer, and one that arrives late is enough", async () => {
+  for (const arrives of [true, false]) {
+    const world = fakeGithub()
+    world.open(1, { a: "new" })
+    world.push({ base: "1" })
+    onRead(world, (api, route, options) => {
+      const sha = /\/commits\/(\w+)\/status/u.exec(route)?.[1]
+      const tests = sha && world.runs.some((item) => item.sha === sha && item.branch.startsWith("desk-relay/"))
+      const state = arrives && world.now - NOW > 45 * MIN ? "success" : "pending"
+      return tests ? { body: { total_count: 1, statuses: [{ context: "coverage", state }] }, etag: state, next: false } : api.get(route, options)
+    })
+    const poll = await machine(world)
+    await run(world, poll, arrives ? 60 : 220)
+    assert.deepEqual(landed(world), arrives ? [1] : [])
+    if (!arrives) assert.match(lineOf(poll, 1), /no answer from its checks within 60 minutes/u)
+  }
+})
+
+test("together: main moving, or the change itself, at the last look stops the merge", async () => {
+  const atLanding = async (change) => {
+    const world = fakeGithub()
+    world.open(1, { a: "new" })
+    world.push({ base: "1" })
+    const poll = await machine(world)
+    await run(world, poll, 29)
+    let tips = 0
+    let done = false
+    onRead(world, async (api, route, options) => {
+      if (route.endsWith("/git/ref/heads/main")) tips += 1
+      if (!done && world.now >= NOW + CI_MS) done = change(world, route, tips) ?? false
+      return api.get(route, options)
+    })
+    for (let i = 0; i < 4; i++, world.now += MIN) {
+      tips = 0
+      await poll()
+    }
+    assert.ok(done)
+    return { world, poll }
+  }
+  const moved = await atLanding((world, route, tips) => {
+    if (tips < 2) return false
+    world.push({ base: "2" })
+    return true
+  })
+  assert.deepEqual(landed(moved.world), [])
+  await run(moved.world, moved.poll, 40)
+  assert.deepEqual(landed(moved.world), [1])
+  assert.deepEqual(moved.world.untested, [])
+
+  const closed = await atLanding((world, route) => {
+    if (!route.endsWith("/pulls/1")) return false
+    world.pulls.get(1).state = "closed"
+    return true
+  })
+  assert.equal(closed.world.merges(), 0)
+})
+
+test("together: what changes after the line is laid out still stops the landing", async () => {
+  const cases = {
+    closed: (world) => { world.pulls.get(1).state = "closed" },
+    pushed: (world) => {
+      world.repush(1, { a: "bad" })
+      world.runs.at(-1).conclusion = "failure"
+    },
+    "base moved": (world) => world.push({ base: "2" }),
+  }
+  for (const [name, change] of Object.entries(cases)) for (const own of [true, false]) {
+    const world = fakeGithub({ passes: (files) => files.a !== "bad" && !(files.a === "new" && files.base === "2") })
+    if (own) {
+      world.push({ base: "1" })
+      world.now += CI_MS
+    }
+    world.open(1, { a: "new" })
+    if (!own) world.push({ base: "1" })
+    const poll = await machine(world)
+    if (!own) await run(world, poll, 29)
+    let laidOut = false
+    let done = false
+    onRead(world, (api, route, options) => {
+      if (route.includes("/git/matching-refs/")) laidOut = true
+      if (route.endsWith("/pulls/1") && laidOut && !done) {
+        done = true
+        change(world)
+      }
+      return api.get(route, options)
+    })
+    for (let i = 0; i < 100; i++, world.now += MIN) {
+      laidOut = false
+      await poll()
+    }
+    assert.ok(done, name)
+    assert.deepEqual(landed(world), [], `${name}, ${own ? "its own head" : "a test branch"}`)
+  }
+})
+
+test("together: a failure on a main that was broken itself is forgotten once main is repaired", async () => {
+  const world = fakeGithub({ passes: (files) => files.base !== "broken" })
+  world.open(1, { a: "new" })
+  world.push({ base: "broken" })
+  const poll = await machine(world)
+  await run(world, poll, 36)
+  world.push({ base: "fixed" })
+  // Main's own run on the repair comes first, then one test.
+  await run(world, poll, 70)
+  assert.deepEqual(landed(world), [1])
+  assert.equal(world.runs.filter(({ branch }) => branch.startsWith("desk-relay/")).length, 2)
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a change closed between two reads is forgotten, and a list of candidates that can't be read is said", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  onRead(world, (api, route, options) => {
+    if (route.endsWith("/pulls/1")) world.pulls.get(1).state = "closed"
+    return api.get(route, options)
+  })
+  await poll()
+  assert.equal(poll.state().prs[1], undefined)
+
+  const other = fakeGithub()
+  other.open(1, { a: "new" })
+  other.push({ base: "1" })
+  onRead(other, (api, route, options) => {
+    if (route.includes("/git/matching-refs/")) throw Object.assign(new Error("Bad gateway"), { status: 502 })
+    return api.get(route, options)
+  })
+  assert.match((await (await machine(other))()).errors[0].error, /Bad gateway/u)
+})
+
+test("together: one on the newest main that GitHub refuses says it passed on its own head", async () => {
+  const world = fakeGithub()
+  world.push({ base: "1" })
+  world.now += CI_MS
+  world.open(1, { a: "new" })
+  let refusing = true
+  world.refuse = (asked) => (refusing && asked.startsWith("PUT /pulls/1/merge") ? no(405, "Try again") : undefined)
+  const poll = await machine(world)
+  await poll()
+  world.now += MIN
+  await poll()
+  assert.match(lineOf(poll, 1), /its own head/u)
+  refusing = false
+  await run(world, poll, 8)
+  assert.deepEqual(landed(world), [1])
+})
+
+test("together: a run list saved by an older relay is read again", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await poll()
+  const saved = JSON.parse(readFileSync(poll.file, "utf8"))
+  for (const [route, entry] of Object.entries(saved[RELAY.name].cache)) if (route.includes("/actions/runs?head_sha=")) for (const item of entry.value.runs) delete item.event
+  writeFileSync(poll.file, JSON.stringify(saved))
+  await run(world, poll, 35)
+  assert.deepEqual(landed(world), [1])
+})
+
 test("together: the config refuses what would let an untested change land", () => {
   const parse = (extra, strict = {}) => parseRelayConfig(JSON.stringify({ relays: [{ ...RELAY, ...extra, strict: { ...RELAY.strict, ...strict } }] }), "relays.json")[0]
   assert.equal(parse({}).strict.testTogether, 10)
   for (const value of [0, 21, 1.5, true]) assert.throws(() => parse({}, { testTogether: value }), /testTogether is not a whole number of pull requests to test at once, from 1 to 20/u)
   for (const off of [{ requireCurrentBase: false }, { serial: false }]) assert.throws(() => parse({}, off), /testTogether needs requireCurrentBase and serial/u)
   assert.throws(() => parse({ method: "rebase" }), /a rebase lands files no candidate tested/u)
+  assert.throws(() => parse({ account: "relay-bot", mergeJournal: { clone: path.resolve("/journal"), origin: "https://github.com/o/journal.git", initialCommit: "a".repeat(40) } }), /already lets several machines share the line, so leave out mergeJournal/u)
   assert.throws(() => parse({ requireMainWorkflowGreen: "ci.yml" }), /leave out requireMainWorkflowGreen/u)
 })

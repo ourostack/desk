@@ -1863,11 +1863,11 @@ async function broughtUpToDate(git, state, ctx, relay, pr) {
 function brokenCommits(state, ctx, base) {
   const { health } = ctx.line
   const all = (state.broken ??= {})
-  if (health?.branch === base) {
-    const known = (all[base] ?? []).filter((sha) => sha !== health.tip)
-    all[base] = health.failures.length ? [...new Set([...known, ...health.failures.flatMap(({ red = [] }) => red), health.tip])].slice(-HISTORY) : known
-  }
-  return all[base] ?? []
+  const known = all[base] ?? []
+  if (health?.branch !== base) return known
+  const others = known.filter((sha) => sha !== health.tip)
+  all[base] = health.failures.length ? [...new Set([...others, ...health.failures.flatMap(({ red = [] }) => red), health.tip])].slice(-HISTORY) : others
+  return all[base]
 }
 
 /** One poll of a relay that tests the line together: judge every pull request by itself, lay out the line, land what is proven, tidy up. */
@@ -1997,7 +1997,7 @@ async function runTogether(relay, state, ctx, labelled) {
     await attempt(undefined, () => build.done())
   }
   // A line that could not be laid out says nothing about which branches it needs.
-  if (unplanned.size === 0) await attempt(undefined, () => tidy(git, { candidates, unfinished, used, heads, strays: (state.strays ??= {}), refused: new Set(labelled.filter((number) => state.prs[number]?.refused?.times >= MAX_REFUSALS)), runsOf: (sha) => readWorkflowRuns(ctx, state, relay.repo, sha), now: ctx.now }))
+  if (unplanned.size === 0) await attempt(undefined, () => tidy(git, { candidates, unfinished, used, heads, strays: (state.strays ??= {}), givenUp: new Set(labelled.filter((number) => state.prs[number]?.refused?.times >= MAX_REFUSALS)), runsOf: (sha) => readWorkflowRuns(ctx, state, relay.repo, sha), now: ctx.now }))
   if (errors.length > 0) throw new Error(errors.join("; "))
 }
 

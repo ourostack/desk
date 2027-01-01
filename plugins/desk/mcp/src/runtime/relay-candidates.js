@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto"
 const TESTED = "desk-relay/"
 const BUILT = "desk-relay-build/"
 /** A change that failed gets one more try, behind everyone else, because a check can fail by chance. */
-export const TRIES = 2
+const TRIES = 2
 /** A branch the line no longer uses is kept this long, in case another machine sees a line this one doesn't yet. */
 const STRAY_MS = 10 * 60_000
 /** One this machine has stopped trying, because GitHub kept refusing it, can still be in another's line: its tests get time to end. */
@@ -191,10 +191,10 @@ export async function provesMerge(git, { base, tip, front, build, now }) {
  * use goes once this machine has seen it unused for a while. A change's own failures stay, because they are what keeps it out. What was
  * built on a branch that never passed goes with it, and first: alone, its failure would look like its own.
  */
-export async function tidy(git, { candidates, unfinished, used, heads, strays, refused, runsOf, now }) {
+export async function tidy(git, { candidates, unfinished, used, heads, strays, givenUp, runsOf, now }) {
   const all = [...candidates, ...unfinished]
   const gone = new Set()
-  const elsewhere = new Set(candidates.filter(({ number }) => refused.has(number)))
+  const elsewhere = new Set(candidates.filter(({ number }) => givenUp.has(number)))
   for (const branch of elsewhere) for (const above of candidates) if (above.below === branch.sha) elsewhere.add(above)
   for (const branch of all) {
     const replaced = heads.has(branch.number) && heads.get(branch.number) !== branch.head
