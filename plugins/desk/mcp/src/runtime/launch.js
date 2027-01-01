@@ -3022,7 +3022,7 @@ export async function runLaunch({
           : inspectObserverLog(postPersistAudit.desk.logText, headSha, requirementsDigest) !== "verified" ? "observer_verdict_unconfirmed" : null
       const persistedOk = offsiteDeskPush.pushed && postPersistAudit.desk.cardStatus === "done" && postPersistAudit.target.unchanged && postDrift === null
       if (!persistedOk) {
-        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postDrift === "card_modified_concurrently" || (postPersistAudit.desk.readable && !deskOutOfReach(offsiteDeskPush.reason) && postPersistAudit.desk.cardStatus !== "done") || postPersistAudit.target.unchanged === false
+        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postDrift === "card_modified_concurrently" || (postPersistAudit.desk.cardStatus !== null && !deskOutOfReach(offsiteDeskPush.reason) && postPersistAudit.desk.cardStatus !== "done") || postPersistAudit.target.unchanged === false
         const holdAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
         const reason = publicationProblem(postPersistAudit, changedAuth && "card_modified_concurrently",
           offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? targetProblem(postPersistAudit.target) : postDrift ?? `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`))
@@ -3331,6 +3331,7 @@ export async function runLaunch({
     }
 
     // 10. Publish only new work, pinned to the exact baseline.
+    let recoveredPush = false
     if (committedChange) {
       const publishClone = path.join(runDir, "target-publish")
       runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
@@ -3340,6 +3341,7 @@ export async function runLaunch({
       const readback = pushedTarget.status === 0 && !pushedTarget.landed ? null : auditTarget({
         repoRemote: shared.repoRemote, targetBranch: mission.branch, expectedTargetHead: candidateHead, env, spawn: spawnSyncImpl,
       })
+      recoveredPush = readback !== null
       if (readback && !readback.unchanged) {
         const unknown = pushedTarget.landed === "unknown"
         const tip = readback.headCommit
@@ -3397,7 +3399,7 @@ export async function runLaunch({
       detail: preflightCheck.passed ? `The check already passed before the worker started; ${detail}` : detail,
     })
     const deskPush = recordCompletion({
-      existingTarget: preflightCheck.passed ? { repoRemote: shared.repoRemote, targetBranch: mission.branch, expectedTargetHead: candidateHead } : null,
+      existingTarget: preflightCheck.passed || recoveredPush ? { repoRemote: shared.repoRemote, targetBranch: mission.branch, expectedTargetHead: candidateHead } : null,
       expectedRoleBlobs: new Map([[`${mission.card}/log.md`, logBlobOid]]),
       deskClone,
       deskBranch,

@@ -2010,6 +2010,7 @@ export async function runOrgLaunch({
         continue
       }
       if (currentHeadSha !== verifiedTip && verifiedDoneRefs.length > 0) {
+        reconcileTip = `Reconcile ${org.mission.branch} before starting ${role.id}: review the changes since ${verifiedTip.slice(0, 12)}, then run drains launch again.`
         seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "unrecorded_commits_past_verified_roles" }))
         continue
       }
@@ -2109,6 +2110,7 @@ export async function runOrgLaunch({
       const publishClone = path.join(roleRunDir, "target-publish")
       let candidateRepo = committedChange ? workerRepoDir : targetClone
       let notPublished = null
+      let confirmedCommit = null
       for (let attempt = 1; rejectionReason === null; attempt += 1) {
         const attemptDir = path.join(roleRunDir, `verify-${attempt}`)
         mkdirSync(attemptDir)
@@ -2209,6 +2211,7 @@ export async function runOrgLaunch({
         }
         const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
         if (pushedTarget.status === 0 && !pushedTarget.landed) break
+        if (pushedTarget.landed === "landed") confirmedCommit = candidateHead
         const previousHead = currentHeadSha
         if (!syncTarget()) {
           notPublished = "target_repo_unreadable"
@@ -2221,6 +2224,7 @@ export async function runOrgLaunch({
         }
         const landed = primitives.candidateInHistory(publishClone, targetClone, candidateHead, currentHeadSha, { env, spawn: spawnSyncImpl })
         if (landed) {
+          confirmedCommit = candidateHead
           notPublished = "target_advanced_after_own_push"
         } else if (landed === null) {
           targetReadFailure = "target_repo_unreadable"
@@ -2323,11 +2327,10 @@ export async function runOrgLaunch({
       }
 
       if (notPublished !== null) {
-        const landed = ["target_advanced_after_own_push", "target_replaced_after_own_push"].includes(notPublished)
-        if (landed) reconcileTip = `Reconcile ${org.mission.branch} with ${role.id}: ${candidateHead.slice(0, 12)} landed, but the tip changed. Review the new tip, then run drains launch again.`
+        if (confirmedCommit && !targetReadFailure) reconcileTip = `Reconcile ${org.mission.branch} with ${role.id}: ${candidateHead.slice(0, 12)} landed, but the tip changed. Review the new tip, then run drains launch again.`
         seatMap.set(role.id, makeSeat(role, {
           seatStatus: "held", holdReason: notPublished, ...seatOrgMeta,
-          verifiedCommit: landed ? candidateHead : null,
+          verifiedCommit: confirmedCommit,
         }))
         continue
       }
@@ -2796,7 +2799,7 @@ export async function runOrgLaunch({
       holdReason = `${heldSeat.role}:${heldSeat.holdReason}`
     }
 
-    const nextStep = targetReadFailure === "candidate_fetch_failed" ? "The worker's commit could not be copied for publication. Check the worker repository, then run drains launch again."
+    const nextStep = targetReadFailure === "candidate_fetch_failed" ? "Run drains launch again to retry this role. Git stopped while fetching the worker's commit, before Desk pushed it."
       : targetReadFailure ? `Could not refresh ${org.mission.branch}. Check the branch for any pending push, then run drains launch again.`
         : reconcileTip ?? NEXT_STEP[action]
     const statusLines = ok

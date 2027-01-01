@@ -1068,8 +1068,8 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
     },
   })
   assert.equal(postDeskUnreadable.ok, false)
-  assert.equal(postDeskUnreadable.action, "held_authority_changed")
-  assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
+  assert.equal(postDeskUnreadable.action, "held_observer_publish_failed")
+  assert.equal(postDeskUnreadable.holdReason, "offsite_observer_publish_failed:card_status_unreadable")
 
   // The server goes silent as the verdict is recorded: nobody saw the card or the target change, so neither is called changed.
   pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for silent server check")
@@ -1117,6 +1117,20 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   })
   assert.equal(editedDuringOutage.holdReason, "offsite_authority_changed:card_modified_concurrently;target_repo_unreadable")
   assert.equal(editedDuringOutage.target.unchanged, null)
+
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nCheck read failure.\n", "Reset for simultaneous read failure")
+  let audits = 0
+  const neitherReadable = await runLaunch({
+    workspace: ws, host: "copilot", now: NOW + 15000, env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && ++audits === 2) return { status: 1 }
+      if (audits === 2 && args.includes("show") && args.at(-1).endsWith("/task.md")) return { status: 1 }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(neitherReadable.desk.cardStatus, null)
+  assert.equal(neitherReadable.holdReason, "offsite_observer_publish_failed:target_repo_unreadable")
+  assert.equal(neitherReadable.verification.outcomesVerified, false)
 })
 
 test("a failed Desk audit fetch never describes cached card status as live", async () => {
@@ -1177,6 +1191,31 @@ test("a single-seat push that landed despite a lost acknowledgement is recorded"
   assert.equal(intercepted, true)
   assert.equal(result.ok, true)
   assert.equal(result.target.published, true)
+})
+
+test("a recovered single-seat push cannot certify a branch that advances before the Desk write", async () => {
+  let bare
+  let advanced = false
+  const result = await runLaunch({
+    host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli() }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+        assert.equal(spawnSync(cmd, args, opts).status, 0)
+        bare = runGit(args[1], ["remote", "get-url", "origin"])
+        return { status: null }
+      }
+      if (bare && !advanced && args.includes("fetch") && path.basename(args[1]) === "desk-authority") {
+        advanced = true
+        commitElsewhere(bare, "later.txt", "Unverified change\n")
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(advanced, true)
+  assert.equal(result.ok, false)
+  assert.equal(result.target.published, true)
+  assert.equal(result.holdReason, "desk_publish_failed:target_repo_changed")
+  assert.equal(result.verification.outcomesVerified, false)
 })
 
 test("an unreadable target after a failed push does not claim the commit was absent", async () => {

@@ -298,10 +298,12 @@ test("a confirmed stopped push that disappears before refresh is not replayed", 
 
 test("a stopped push followed by an unreadable refresh retains prior results", async () => {
   let stopped = false
+  let ours
   const { run, seat } = await launchWith({ intercept: (cmd, args, _seeded, opts) => {
     if (!stopped && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
       stopped = true
       assert.equal(spawnSync(cmd, args, opts).status, 0)
+      ours = runGit(args[1], ["rev-parse", "HEAD"])
       return { status: null, stdout: "", stderr: "" }
     }
     if (stopped && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect") {
@@ -311,7 +313,24 @@ test("a stopped push followed by an unreadable refresh retains prior results", a
   } })
   assert.equal(stopped, true)
   assert.equal(seat.holdReason, "target_repo_unreadable")
+  assert.equal(seat.verifiedCommit, ours)
   assert.equal(seat.outcomeVerified, false)
   assert.equal(run.orgChart.find((s) => s.role === "schema-lead").outcomeVerified, true)
   assert.equal(run.holdReason, "target_repo_unreadable")
+})
+
+test("an intervening commit between roles gives reconciliation guidance on both surfaces", async () => {
+  let refreshes = 0
+  const { run, seat, seeded } = await launchWith({ intercept: (cmd, args, repos) => {
+    if (cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect" && ++refreshes === 3) {
+      commitElsewhere(repos.repoBare, "later.txt", "Unreviewed work\n")
+    }
+  } })
+  assert.equal(run.workersSpawned, 1)
+  assert.equal(seat.outcomeVerified, true)
+  assert.match(run.holdReason, /unrecorded_commits_past_verified_roles/)
+  assert.match(run.status.join("\n"), /Reconcile .*report-publisher.*run drains launch again/)
+  const card = runGit(seeded.deskBare, ["show", `main:${run.mission.card}/task.md`], { bare: true })
+  assert.match(card, /Reconcile .*report-publisher.*run drains launch again/)
+  assert.doesNotMatch(card, /Missing 0 seat/)
 })
