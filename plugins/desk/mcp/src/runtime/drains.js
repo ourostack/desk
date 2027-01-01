@@ -2345,7 +2345,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         const unreadClaim = claims && replies.some(reply => typeof reply.body !== "string" || (reply.user !== null && !isText(reply.user?.login)) || !validTime(reply.updated_at))
         // An uncounted news window can include later writes alongside current news. A claim or counted listing needs the whole set.
-        const inWindow = replies.filter(reply => !validTime(reply.updated_at) || withinIssueTime(reply.updated_at, issue.updated_at))
+        // An unnamed drain checks its own edited status for a removed wait even if the issue clock never moved.
+        const inWindow = replies.filter(reply => !validTime(reply.updated_at) || withinIssueTime(reply.updated_at, issue.updated_at) ||
+          (!claims && ownStatus(reply, api.login, drain.claimAs) && beforeTime(reply.created_at, reply.updated_at)))
         const incompleteWindow = inWindow.length !== replies.length && (claims || issue.comments !== undefined || !inWindow.length)
         if (unreadClaim || incompleteWindow || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
@@ -2383,7 +2385,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (item.baseline && state.seeded && previous.lookAgain) {
           // A claim discovered while retrying a new assignment withdraws that assignment.
           const retrying = state.pending.some(event => event.number === issue.number && event.why === "new issue")
-          if (comments.some(reply => previous.readAhead?.[reply.id] !== reply.updated_at &&
+          if (comments.some(reply => previous.readAhead?.[reply.id] !== reply.updated_at && !ownStatus(reply, api.login, drain.claimAs) &&
             (reply.updated_at > issue.updated_at || (reply.created_at === issue.updated_at && !(retrying && progressNotes.has(reply)))))) item.baseline = false
         }
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
