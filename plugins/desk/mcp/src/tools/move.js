@@ -186,31 +186,34 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
   // `sent` says it is known to have done so. `unsure` says that somebody has edited the card since, and nothing tells whether it did.
   const earlier = saveReceipt?.prior?.steps.findLast(({ part }) => part === "kept_card")
   const at = earlier?.card && fileHash(keeper.file)
-  const sent = earlier?.sent === true || (earlier?.card !== undefined && at === earlier.card.after)
+  // Once unsure, it stays so: a later send writes only the older card's steps and log, which the card's hash then shows.
+  const sent = earlier?.unsure !== true && (earlier?.sent === true || (earlier?.card !== undefined && at === earlier.card.after))
   const unsure = !sent && (earlier?.unsure === true || (earlier?.card !== undefined && at !== earlier.card.before))
   const now = keeper.card.data.status
   const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...(sent && { sent }), ...(unsure && { unsure }) })
   if (sent) Object.assign(left, keptStatus({ into: input.into_task, now, status }))
   if (unsure) {
-    const there = { status: status === now, next_step: typeof rest.next_step === "string" && String(oldNext).includes(rest.next_step.trim()) }
+    const there = { status: status === now, next_step: nextStep === oldNext }
     const names = ["status", "next_step", "step", "pause_reason", "return_reason"].filter((name) => (name === "status" ? status : rest[name]) !== undefined && !there[name])
     if (names.length > 0) Object.assign(left, { not_written: names, not_written_note: `Read ${input.into_task}, and send it what is missing of \`not_written\` with task_update: an earlier send of this same call was cut off and somebody has edited that card since, so Desk can't tell whether these were written, and left them out.` })
   }
-  const wanted = sent || unsure ? {
+  const always = {
     ...(rest.content_home !== undefined && { content_home: rest.content_home }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
-  } : {
+  }
+  const wanted = sent || unsure ? always : {
+    ...always,
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
-    ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
+    ...Object.fromEntries(["step", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
     ...(nextStep !== oldNext && { next_step: nextStep }),
-    ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
   const stopped = (answer) => stillToDo(answer, `Then send the same call again: ${hide(slug)} is still a card of its own.`)
   // What the kept card's own update says of itself goes in that one line, so a resend can commit it when this server dies first.
   const nested = saveReceipt && {
     begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, before: one.before, after: one.after } : { file: one.file }]))),
-    wrote: (part) => { if (part === "card") saveReceipt.note("kept_card", { sent: true }) },
+    // Carrying the older card's steps settles nothing about what an earlier send wrote.
+    wrote: (part) => { if (part === "card" && !unsure) saveReceipt.note("kept_card", { sent: true }) },
     step: (text) => saveReceipt.step(text), landed: () => false,
   }
   try {

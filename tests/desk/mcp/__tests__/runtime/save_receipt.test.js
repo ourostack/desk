@@ -8,6 +8,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createSaveReceipt, fileHash } from "../../../../../plugins/desk/mcp/src/runtime/save-receipt.js"
+import { sectionText } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
 import { saveReceipt as queuedAnswer } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import lateAnswer from "../../../../../plugins/desk/mcp/src/runtime/late-answer.cjs"
 import { applyResource } from "../../../../../plugins/desk/mcp/src/desk/resources.js"
@@ -1543,5 +1544,63 @@ test("when Git times out on a fold's or a merge's first commit, the answer says 
     const again = await send(input)
     assert.match(String(again.to), /^work\/keeper\/_iterations\//u, JSON.stringify(again))
     assert.equal(count(read(...again.to.split("/"), "merged-task.md"), WORDS.note), 1)
+  }
+})
+
+test("a fold that can't tell what it wrote still says so after it carried the older card's steps and was cut off again", async () => {
+  for (const steps of [false, true]) {
+    const made = await desk({ slugs: ["slow", "keeper"], onGit: false })
+    const { root, send } = made
+    if (steps) await plainly(root, { ...SLOW, step: { id: "carried", state: "pending" } })
+    await dieBeforeKeptCard(made, FOLDED)
+    await plainly(root, { track: "work", slug: "keeper", note: "Somebody's note." })
+    await dieAt(made, FOLDED, "move")
+    const again = await send(FOLDED)
+    assert.deepEqual(again.not_written, ["status", "next_step", "step"], `steps: ${steps}: ${JSON.stringify(again)}`)
+    assert.equal(again.kept_status, undefined)
+  }
+})
+
+test("a fold counts its next step as written only when the kept card has exactly that step", async () => {
+  for (const same of [false, true]) {
+    const made = await desk({ slugs: ["slow", "keeper"], onGit: false })
+    const { root, send, read } = made
+    const keeper = { track: "work", slug: "keeper" }
+    const input = { ...SLOW, into_task: "keeper", next_step: "ship it" }
+    await plainly(root, { ...keeper, next_step: "Do not ship it until Monday" })
+    await dieBeforeKeptCard(made, input)
+    if (same) {
+      // What a fold of the same card writes there.
+      const other = await desk({ slugs: ["slow", "keeper"], onGit: false })
+      await other.send(input)
+      const written = other.read("work", "keeper", "task.md").match(/^\*\*Next step:\*\* (.*)$/mu)[1]
+      await plainly(root, { ...keeper, next_step: written })
+    } else await plainly(root, { ...keeper, note: "Somebody's note." })
+    const again = await send(input)
+    assert.deepEqual(again.not_written, same ? undefined : ["next_step"], JSON.stringify(again))
+    if (!same) assert.match(read("work", "keeper", "task.md"), /Do not ship it until Monday/u)
+  }
+})
+
+test("a section is found as replace_section finds it", () => {
+  const body = "# Card\n\n## Plan\n\nThe plan.\n\n```\n## Not a heading\n```\n\n## Last\n\nThe end.\n"
+  assert.equal(sectionText(body, "Plan"), "The plan.\n\n```\n## Not a heading\n```")
+  assert.equal(sectionText(body, "## plan"), sectionText(body, "Plan"))
+  assert.equal(sectionText(body, "Last"), "The end.")
+  assert.equal(sectionText(body, "Not a heading"), null)
+})
+
+test("a pause is named as replaced only when the resend changes it or its reason", async () => {
+  const words = (operator_words) => ({ operator_words })
+  for (const [sent, named] of [[{}, false], [{ status: "paused", pause_reason: words("Stop until Monday.") }, false], [{ status: "paused", pause_reason: words("Hold it.") }, true], [{ status: "processing" }, true]]) {
+    const { root, send, crash } = await desk({ onGit: false })
+    const card = path.join(root, "work", "slow", "task.md")
+    const input = { ...SLOW, ...sent, note: WORDS.note }
+    await send(input, { heard: false })
+    crash()
+    await plainly(root, { ...SLOW, status: "paused", pause_reason: words("Stop until Monday.") })
+    writeFileSync(card, readFileSync(card, "utf8").replace(/^.*Kept as a note.*\n/mu, ""))
+    const again = await send({ ...input, expected_hash: hashOf(card) })
+    assert.deepEqual(again.replaced, named ? { status: "paused", pause_reason: words("Stop until Monday.") } : undefined, `${JSON.stringify(sent)}: ${JSON.stringify(again)}`)
   }
 })
