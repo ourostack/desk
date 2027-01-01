@@ -59,12 +59,12 @@ function fakeGithub({ passes = () => true } = {}) {
     }
     return files
   }
-  const start = (sha, kind, branch) => runs.push({ id: runs.length + 1, sha, kind, branch, at: world.now, took: world.slow?.(branch) ?? CI_MS })
+  const start = (sha, kind, branch, workflow = 1) => runs.push({ id: runs.length + 1, workflow, sha, kind, branch, at: world.now, took: world.slow?.(branch) ?? CI_MS })
   const stateOf = (run) => {
     if (run.cancelled) return { status: "completed", conclusion: "cancelled" }
     if (world.now - run.at < run.took) return { status: "in_progress", conclusion: null }
-    run.conclusion ??= passes(commits.get(run.sha).files, { kind: run.kind, sha: run.sha, branch: run.branch }) ? "success" : "failure"
-    if (run.conclusion === "success") tested.add(commits.get(run.sha).tree)
+    run.conclusion ??= passes(commits.get(run.sha).files, { workflow: run.workflow ?? 1, kind: run.kind, sha: run.sha, branch: run.branch }) ? "success" : "failure"
+    if (run.conclusion === "success" && (run.workflow ?? 1) === 1) tested.add(commits.get(run.sha).tree)
     return { status: "completed", conclusion: run.conclusion }
   }
   const settle = () => runs.forEach(stateOf)
@@ -97,8 +97,8 @@ function fakeGithub({ passes = () => true } = {}) {
     commits: [...ancestors(pull.head)].filter((sha) => !ancestors(pull.from).has(sha)).length, comments: pull.notes.length,
     head: { sha: pull.head, ref: `work/${pull.number}`, repo: { full_name: REPO } }, base: { ref: "main", sha: pull.from, repo: { full_name: REPO } },
   })
-  const runBody = (run) => ({ id: run.id, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: 1, html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
-  const jobsOf = (run) => [{ id: run.id, name: "test", started_at: iso(run.at), ...(world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
+  const runBody = (run) => ({ id: run.id, workflow_id: run.workflow ?? 1, name: run.workflow === 2 ? "xray" : "ci", path: `.github/workflows/${run.workflow === 2 ? "xray" : "ci"}.yml`, head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: 1, html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
+  const jobsOf = (run) => [{ id: run.id, name: run.workflow === 2 ? "xray" : "test", started_at: iso(run.at), ...(world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
   const shaOf = (name) => (commits.has(name) ? name : refs.get(decodeURIComponent(name)))
   const compare = (from, to) => {
     const [a, b] = [shaOf(from), shaOf(to)]
@@ -133,9 +133,9 @@ function fakeGithub({ passes = () => true } = {}) {
       if (name.startsWith("desk-relay/") && !world.noPushRuns) start(sha, "push", name)
       return ok(201)
     }],
-    [/^POST \/actions\/workflows\/1\/dispatches$/u, ({ ref }) => {
+    [/^POST \/actions\/workflows\/(\d)\/dispatches$/u, ({ ref }, id) => {
       if (world.noDispatch) return no(422, "Workflow does not have 'workflow_dispatch' trigger")
-      start(refs.get(ref), "workflow_dispatch", ref)
+      start(refs.get(ref), "workflow_dispatch", ref, Number(id))
       return ok(204)
     }],
     [/^PATCH \/git\/refs\/heads\/(.+)$/u, ({ sha }, name) => { refs.set(decodeURIComponent(name), sha); return ok(200) }],
@@ -287,6 +287,23 @@ test("together: a workflow that doesn't run on the test branch's push is started
   const third = await machine(unnamed)
   await run(unnamed, third, 3)
   assert.match(lineOf(third, 1), /the repository has no workflow called ci/u)
+})
+
+test("together: two that break together only in another workflow they ran can't both land", async () => {
+  const world = fakeGithub({ passes: (files, { workflow }) => !(workflow === 2 && files.a === "new" && files.b === "new") })
+  world.workflows = [{ id: 1, name: "ci", path: ".github/workflows/ci.yml" }, { id: 2, name: "xray", path: ".github/workflows/xray.yml" }]
+  for (const [number, name] of [[1, "a"], [2, "b"], [3, "c"]]) {
+    world.open(number, { [name]: "new" })
+    if (number < 3) world.runs.push({ ...world.runs.at(-1), id: world.runs.length + 1, workflow: 2 })
+  }
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 200)
+  assert.deepEqual(landed(world), [1, 3])
+  assert.match(lineOf(poll, 2), /failed twice/u)
+  assert.ok(world.runs.some(({ kind, workflow }) => kind === "workflow_dispatch" && workflow === 2))
+  const third = world.writes.filter(({ body }) => /desk-relay\/main\/3\//u.test(body?.ref ?? "") && body.sha === undefined)
+  assert.deepEqual(third, [], "#3 never ran it, so its test branch needn't either")
 })
 
 test("together: two that conflict wait for each other, and the rest go on", async () => {
@@ -508,6 +525,21 @@ test("together: checks that never answer count as a failure after an hour, so th
   assert.match(lineOf(poll, 1), /no answer from ci within an hour/u)
 })
 
+test("together: a push to a change just before it lands means the new head is tested, not the old one landed", async () => {
+  const world = fakeGithub({ passes: (files) => files.a !== "bad" })
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 29)
+  world.repush(1, { a: "bad" })
+  await run(world, poll, 90)
+  assert.deepEqual(landed(world), [])
+  world.repush(1, { a: "good" })
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1])
+  assert.deepEqual(world.untested, [])
+})
+
 test("together: a hold, a lost label or a draft stops a change that already passed", async () => {
   for (const stop of [(pull) => pull.notes.unshift({ id: 1, author_association: "OWNER", body: "Waiting on a decision" }), (pull) => { pull.labels = [] }, (pull) => { pull.draft = true }]) {
     const world = fakeGithub()
@@ -572,9 +604,8 @@ test("together: branches nobody needs are deleted and their checks stopped; the 
   assert.equal(world.branches().filter((name) => name.startsWith("desk-relay-build/")).length, 0)
   world.refs.set("desk-relay-build/left-behind", world.refs.get("main"))
   const old = world.runs.filter(({ branch }) => branch.startsWith("desk-relay/"))
-  world.now += MIN
   world.repush(1, { a: "newer" })
-  await poll()
+  await run(world, poll, 4)
   assert.ok(old.every(({ cancelled }) => cancelled), "what was built on the old head goes with it")
   await run(world, poll, 60)
   assert.deepEqual(landed(world).sort(), [1, 2])
