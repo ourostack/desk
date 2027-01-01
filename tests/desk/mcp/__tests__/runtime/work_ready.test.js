@@ -669,6 +669,52 @@ test("the newest ask goes first, and an issue it waits for takes its place", { s
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/h", "o/r#1", "home/garden/d", "home/garden/c", "home/garden/a", "o/r#2", "home/garden/e"])
 })
 
+test("among the asks, work whose pull request stopped goes before what nobody has begun, the one left longest first", { skip }, () => {
+  const { host, publish, github } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const left = (number, day, extra) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", headRefName: `topic-${number}`, commits: { nodes: [{ commit: { committedDate: at(day), statusCheckRollup: null } }] }, ...extra })
+  const pulls = [left(11, "10"), left(12, "12"), left(13, "11"), left(14, "01")]
+  const fixedBy = (ref, number, extra) => issue(ref, { pulls: [{ number, repository: { nameWithOwner: "o/r" } }], ...extra })
+  const ask = (slug, day, steps) => card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps })
+  const fresh = [["build", "pending", "—"]]
+  const cards = {
+    old: ask("old", "02", [["paint", "pending", "—"], ["hang", "in review", "https://github.com/o/r/pull/11"]]),
+    later: ask("later", "09", [["build", "in review", "https://github.com/o/r/pull/12"]]),
+    newest: ask("newest", "20", fresh),
+  }
+  const state = {
+    issues: [
+      fixedBy("o/r#3", 13, { labels: ["asked-for"] }), issue("o/r#5", { labels: ["asked-for"], comments: ["https://github.com/o/r/tree/draft"] }),
+      // Nobody asked for these, so the newest still goes first.
+      fixedBy("o/r#4", 14, { labels: ["docs"] }), issue("o/r#6", { labels: ["docs"], createdAt: at("02") }),
+    ],
+    branches: { "o/r#draft": { ahead: 1, date: at("09") } },
+    refs: Object.fromEntries(pulls.map((one) => [`o/r#${one.number}`, one])),
+  }
+  publish(cards)
+  github(state)
+  const oak = host("oak", { issues: "org:o" })
+  const order = () => ids(oak.ready().ready).map((id) => id.replace("home/garden/", ""))
+  const first = oak.ready().ready
+  assert.deepEqual(order(), ["o/r#5", "old", "o/r#3", "later", "newest", "o/r#6", "o/r#4"])
+  assert.match(why(first, "home/garden/old"), /step hang .*o\/r#11 has a conflict/u, "its agent is told about the step that stopped, too")
+  assert.match(why(first, "home/garden/old"), /^step paint /u)
+
+  publish({ ...cards, another: ask("another", "21", fresh) })
+  assert.deepEqual(order().slice(1, 6), ["old", "o/r#3", "later", "another", "newest"], "a newer ask doesn't pass them")
+
+  const memory = (states) => writeStates(path.join(workHome({ HOME: oak.home, XDG_STATE_HOME: path.join(oak.home, "state") }), "serve.json"), states)
+  const turn = (day, more) => memory({ "home/garden/old": { ended: Date.parse(at(day)), ...more } })
+  turn("20")
+  assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "old", "another", "newest"], "the others that stopped get their turn first")
+  turn("23")
+  assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "another", "newest", "old"], "it had a turn after the newest ask came, so that one doesn't wait for it again")
+  turn("20", { fails: 1, same: 1, until: 1 })
+  assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "old", "another", "newest"], "a try that got no further doesn't put it behind every ask still to come")
+  turn("23", { fails: 1, same: 1, until: 1 })
+  assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "another", "newest", "old"])
+})
+
 test("one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it", { skip }, () => {
   const { host, publish, github } = world()
   const fixedBy = (ref, number, extra) => issue(ref, { pulls: [{ number, repository: { nameWithOwner: "o/r" } }], ...extra })
@@ -687,7 +733,7 @@ test("one issue that a stopped pull request fixes takes the place of the newest 
     shed: asks("shed", "05", "Waits for o/r#5 to merge"),
     well: asks("well", "04", "—"),
   })
-  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/arch", "o/r#7", "home/garden/gate", "o/r#4", "home/garden/well", "o/r#2", "o/r#3"])
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#7", "o/r#4", "home/garden/arch", "home/garden/gate", "home/garden/well", "o/r#2", "o/r#3"])
 })
 
 test("an issue keeps the better of its own place and the one from its pull request, and one that waits for another pull request doesn't take it", { skip }, () => {
