@@ -1,0 +1,1 @@
+When a card somebody asked for waits for a pull request that stopped, an issue that pull request fixes now takes the card's place in `work`. Before, it kept its usual place, often behind hundreds of others.

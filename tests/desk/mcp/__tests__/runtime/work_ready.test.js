@@ -353,6 +353,39 @@ test("the newest ask goes first, and an issue it waits for takes its place", { s
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/h", "o/r#1", "home/garden/d", "home/garden/c", "home/garden/a", "o/r#2", "home/garden/e"])
 })
 
+test("one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it", { skip }, () => {
+  const { host, publish, github } = world()
+  const fixedBy = (ref, number, extra) => issue(ref, { pulls: [{ number, repository: { nameWithOwner: "o/r" } }], ...extra })
+  // One agent is enough for a pull request, so the oldest issue that is free stands for it.
+  const linked = [fixedBy("o/r#3", 5, { createdAt: "2026-12-04T00:00:00Z" }), fixedBy("o/r#7", 5, { createdAt: "2026-12-03T00:00:00Z" }), fixedBy("o/r#8", 5, { createdAt: "2026-12-02T00:00:00Z", labels: ["waiting"] })]
+  const stopped = pull("o/r#5", { mergeable: "CONFLICTING", closingIssuesReferences: { nodes: linked } })
+  // A worker's own pull request may not say which issue it fixes, but its branch does.
+  const own = pull("o/r#6", { mergeable: "CONFLICTING", headRefName: cardName("o/r#4") })
+  github({ issues: [...linked, issue("o/r#2", { labels: ["priority"] }), issue("o/r#4", { labels: ["docs"] })], pulls: [stopped, own], refs: { "o/r#5": stopped, "o/r#6": own } })
+  const asks = (slug, day, evidence) => card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps: [["a", "pending", evidence]] })
+  publish({
+    arch: asks("arch", "09", "—"),
+    door: asks("door", "08", "Waits for o/r#5 to merge"),
+    gate: asks("gate", "07", "—"),
+    path: asks("path", "06", "Waits for o/r#6 to merge"),
+    shed: asks("shed", "05", "Waits for o/r#5 to merge"),
+    well: asks("well", "04", "—"),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/arch", "o/r#7", "home/garden/gate", "o/r#4", "home/garden/well", "o/r#3", "o/r#2"])
+})
+
+test("an issue keeps the better of its own place and the one from its pull request, and one that waits for another pull request doesn't take it", { skip }, () => {
+  const { host, publish, github } = world()
+  const fixedBy = (ref, numbers, extra) => issue(ref, { pulls: numbers.map((number) => ({ number, repository: { nameWithOwner: "o/r" } })), ...extra })
+  const linked = [fixedBy("o/r#3", [5], { createdAt: "2026-12-04T00:00:00Z", labels: ["docs"] }), fixedBy("o/r#7", [5, 9], { createdAt: "2026-12-03T00:00:00Z" })]
+  const stopped = pull("o/r#5", { mergeable: "CONFLICTING", closingIssuesReferences: { nodes: linked } })
+  const moving = pull("o/r#9", { autoMergeRequest: { enabledAt: "2026-12-05T00:00:00Z" } })
+  github({ issues: [...linked, issue("o/r#2", { labels: ["priority"] })], pulls: [stopped, moving], refs: { "o/r#3": linked[0], "o/r#5": stopped, "o/r#9": moving } })
+  const asks = (slug, day, evidence) => card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps: [["a", "pending", evidence]] })
+  publish({ door: asks("door", "08", "Waits for o/r#5 to merge"), gate: asks("gate", "07", "—"), well: asks("well", "04", "Waits for o/r#3 to close") })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#3", "home/garden/gate", "o/r#2"])
+})
+
 test("what keeps a main red goes first among the asks, and so does a card it points to, until it's closed or its step waits", { skip }, () => {
   const { host, publish, github } = world()
   const red = (number) => issue(`o/r#${number}`, { labels: ["fixes-main"] })
