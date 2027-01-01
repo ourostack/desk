@@ -99,6 +99,16 @@ test("work that gets no further waits longer each time, and says so", { skip }, 
   await until(() => /retry at .*3 tries/u.test(oak.ready().waiting[0]?.reason ?? ""))
 })
 
+test("serve says so when a finished worker's seat couldn't be taken away", { skip }, async (t) => {
+  const { desk, host, publish, refs } = world()
+  publish({ a: open("a") })
+  writeFileSync(path.join(desk, "hooks", "update"), "#!/bin/sh\ncase $3 in *[!0]*) ;; *) exit 1 ;; esac\n", { mode: 0o755 })
+  const serve = host("oak").start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /ended home\/garden\/a: exit 0 .*Its seat couldn't be taken away/u.test(serve.text), { say: () => serve.text })
+  assert.notEqual(refs(), "")
+})
+
 test("two machines told at the same moment do a card once, each in its own terminal command", { skip }, async (t) => {
   const { dir, host, publish } = world()
   const names = ["a", "b", "c"]

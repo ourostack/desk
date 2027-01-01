@@ -64,8 +64,7 @@ function extractDependencies(data, rows, defaultTrack) {
   // A `## Steps` row whose evidence points to `task:<track>/<slug>` is a delegated dependency.
   for (const row of rows ?? []) {
     if (SETTLED.includes(row.state)) continue
-    const match = /\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/iu.exec(row.evidence)
-    if (match) deps.add(match[1])
+    for (const [, ref] of row.evidence.matchAll(/\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/giu)) deps.add(ref)
   }
   return [...deps]
 }

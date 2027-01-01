@@ -55,6 +55,11 @@ if (query.includes("search(")) {
     if (!args.includes("--paginate") || !query.includes("after:$endCursor")) break
   }
   console.log(JSON.stringify(pages))
+} else if (query.includes("object(")) {
+  if (world.noClaims) { console.error("502"); process.exit(1) }
+  const data = {}
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) data[alias] = { object: world.claims?.[owner + "/" + name + "#" + number] ?? null }
+  console.log(JSON.stringify({ data }))
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
