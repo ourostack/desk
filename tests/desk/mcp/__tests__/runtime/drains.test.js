@@ -3170,12 +3170,33 @@ test("a due quiet handoff reviews the wait without granting pickup and still exp
     assert.match(wake.message, /Not offered: #7 \((?:released, not on offer: held, waiting, assigned, closed or unverified|on hold)\)\. Do not start these issues from this wake/u)
     assert.doesNotMatch(wake.message, /Publication is held on/u)
     assert.match(wake.message, /A hold needs a source outside you:.*Waiting only for your own review has no source: do it now\./u)
-    assert.match(wake.message, /A stop that a note says a person made.*counts even without a quote or a link.*keep it if you can't tell.*Drop such a condition everywhere you wrote it/u)
+    assert.match(wake.message, /A stop that a note says a person made.*counts even without a quote or a link.*keep it if you can't tell.*Drop such a condition wherever an agent wrote it/u)
     // Desk doesn't read every way of holding publication, so the wake says to look before a push.
     assert.match(wake.message, /Before any push, read the issue, all its comments and the pull request\. If any of them holds publication, or you can't read them all, push nothing and keep the source private\./u)
     assert.match(wake.message, /only if your own records show you set it just to await your review or go-ahead;.*If it passes on a person's words, a rule or a risk, or you can't tell, keep it\./u)
     assert.match(wake.message, /Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too\. The same words from anyone else, or from a source you can't trace, still count\./u)
     assert.match(wake.message, /what can start now.*remove the passed times and the `waiting` label/u)
+  }
+})
+
+test("a review of held work frees the part nothing holds, and only there", () => {
+  const held = { number: 7, title: "Index", updatedAt: T(1), why: "look-again time passed", pickupHeld: "waiting", lookAgain: [T(1)] }
+  const message = wakeMessage(DRAIN.repo, [held])
+  assert.match(message, /The rest is free\..*remove each time, passed or still to come, and each line that starts with `Waiting for`, `Waiting on`, `Blocked` or `Blocker` and says nothing else,.*set no new time\. Leave a line that a person wrote or may have written, or that passes on a person's words.*\. Remove the `waiting` label and any other hold label put on only for that step.*This goes before any step below that keeps a label or sets a new time.*when somebody live has it, or when you can't tell: then start nobody.*Leave live work to its owner/u)
+  assert.match(message, /A stop on pushing to the draft covers its conflicts too/u)
+  assert.match(message, /Then, on the issue only and for waits.*Never do this to a wait on the pull request, in a `gh ouro-pr wait` comment or its description/u)
+  assert.match(message, /If the wait is in a claim, also add a line there beside the new time: `Checked: /u)
+  const { pickupHeld, ...ordinary } = held
+  assert.match(wakeMessage(DRAIN.repo, [ordinary]), /The rest is free\..*Leave live work to its owner/u, "a wait Desk doesn't read as a hold is reviewed the same way")
+  const { lookAgain, ...news } = { ...held, why: "issue changed" }
+  for (const event of [news, { ...held, localOnly: true }]) assert.doesNotMatch(wakeMessage(DRAIN.repo, [event]), /The rest is free|part of one is free/u, "no review says who has it, so nothing is offered")
+})
+
+test("a wake about claimed or reviewed work says to check who has it before writing that somebody does, and when not to renew", () => {
+  for (const event of [{ why: "new issue" }, { why: "look-again time passed", pickupHeld: "on hold", lookAgain: [T(1)] }, { why: "claim lapsed", lapsed: { id: 71, name: "peer", at: T(0) } }]) {
+    const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), ...event }], owner.claimAs)
+    assert.equal(message.match(/Before you write that an author, an owner or a worker has, keeps or retains work/gu)?.length, 1)
+    assert.match(message, /don't write that they have it\..*anyone may take it over after checking for a newer sign.*never as proof that they have it.*take the old question out of your note.*only once its own claim says so, and if its launch failed.*Another agent's worker is no reason to renew it/u)
   }
 })
 
@@ -6418,7 +6439,7 @@ test("a passed time never sends a drain back to ask a worker who has gone", () =
     assert.doesNotMatch(message, /Every other stop or wait still stands[^.]*a model provider refused/u, name)
     assert.match(message, /Only if nothing else waits, also remove the `waiting` label/u, name)
     assert.match(message, /continues the open pull request, or the saved branch/u, name)
-    if (event.pickupHeld) assert.match(message, /Do not start these issues from this wake, unless the review below finds that one only waits for an agent who has stopped\./u)
+    if (event.pickupHeld) assert.match(message, /Do not start these issues from this wake, unless the review below finds that part of one is free or that one only waits for an agent who has stopped\./u)
   }
   const held = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "issue changed", pickupHeld: "waiting" }], owner.claimAs)
   assert.match(held, /Do not start these issues from this wake\./u)
