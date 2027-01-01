@@ -1122,7 +1122,7 @@ test("judging one card again says when it is gone, or when what it waits for can
 test("an older issue with saved work leads its group and the worker sees only branches still ahead without a pull request", { skip }, async () => {
   const id = "o/r#1"
   const saved = issue(id, { comments: [
-    "See [one half](https://github.com/O/R/tree/topic/one) and https://github.com/o/r/tree/topic%2Ftwo.",
+    "See [old](https://github.com/o/r/tree/deleted)[work](https://github.com/O/R/tree/topic%2Ftwo).",
     "https://github.com/o/r/tree/topic/one https://github.com/o/r/tree/deleted https://github.com/o/r/tree/merged https://github.com/o/r/tree/in-review",
   ] })
   const newer = issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z" })
@@ -1184,17 +1184,19 @@ test("another issue's branch link or missing comments don't change this issue's 
   const own = issue(id, { comments: ["Branch: topic/a\nBranch: topic/b"] })
   const { host, github } = world()
   const box = host("box", { desks: [], issues: "org:o" })
-  const look = (comments) => {
+  const look = (comments, noMore = false) => {
     const newer = issue("o/r#2", { id: "second", createdAt: "2026-12-02T00:00:00Z", comments })
-    github({ issues: [own, newer], noMore: true, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { ahead: 1 } } })
+    github({ issues: [own, newer], noMore, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { ahead: 1 } } })
     return lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
   }
   const before = await look([])
   const shared = await look(["Branch: topic/b"])
   assert.equal(shared.prints.get(id), before.prints.get(id))
-  const partial = await look(Array(31).fill("Still looking."))
-  assert.match(partial.problems.join(" "), /earlier comments on o\/r#2/u)
-  assert.deepEqual(partial.ready, before.ready)
+  for (const noMore of [true, false]) {
+    const partial = await look([null, ...Array(30).fill("Still looking.")], noMore)
+    assert.match(partial.problems.join(" "), /earlier comments on o\/r#2/u)
+    assert.deepEqual(partial.ready, before.ready)
+  }
 })
 
 test("one unreadable branch reports a problem without hiding another issue's saved work", { skip }, async () => {

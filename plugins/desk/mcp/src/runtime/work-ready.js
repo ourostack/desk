@@ -542,11 +542,13 @@ async function linkedBranches(issues, env, problems) {
     })
     some.forEach(({ issue, before }, index) => {
       const page = data?.[`a${index}`]?.comments
-      if (!page || (page.pageInfo.hasPreviousPage && page.pageInfo.startCursor === before)) {
+      if (!page?.nodes || (page.pageInfo.hasPreviousPage && page.pageInfo.startCursor === before)) {
         problems.push(`GitHub didn't return earlier comments on ${refOf(issue)}`)
         return
       }
-      collect(issue, page)
+      const nodes = page.nodes.filter((node) => typeof node?.body === "string")
+      if (nodes.length !== page.nodes.length) problems.push(`GitHub didn't return all earlier comments on ${refOf(issue)}`)
+      collect(issue, { nodes, pageInfo: page.pageInfo })
     })
   }
   return [...linked.values()]

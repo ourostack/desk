@@ -316,7 +316,7 @@ function branchPath(text) {
 /** Branches named in a handoff, as owner/repo#branch. */
 export const branchesIn = (repo, texts) => texts.flatMap(text => [
   ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${repo}#${ref}`),
-  ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#>]+)/giu)].map(([, where, ref]) => `${where}#${branchPath(ref)}`),
+  ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#>\[]+)/giu)].map(([, where, ref]) => `${where}#${branchPath(ref)}`),
 ])
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
