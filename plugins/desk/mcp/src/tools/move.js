@@ -573,7 +573,7 @@ const relIn = (root, move, file) => movedPath(relPath(root, file), [[relPath(roo
  * What Git holds before a move, including cards outside the folder that the move may edit. `before` keeps the original index for rollback with
  * `allow_dirty`. `moves` fills with each `[from, to]` made, and `git` is both folders as Git spells them.
  */
-function beforeMove({ root, from, to, cards = [], linkedCards = [], allowDirty, spawnGit, plannedHead }) {
+function beforeMove({ root, from, to, cards = [], linkedCards, allowDirty, spawnGit, plannedHead }) {
   const move = { from, to, linkedCards, git: { from: relPath(root, from), to: relPath(root, to) }, entries: null, before: [], moves: [], stillStaged: false, dirty: new Map(), installed: new Map() }
   if (!isGitRepository(root, spawnGit)) {
     move.unknown = checkoutOf(root) !== null

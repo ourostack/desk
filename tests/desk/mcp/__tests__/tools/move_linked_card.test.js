@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
-import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { moveTask, moveTaskWith, renameTrack, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -438,6 +438,32 @@ test("task rename refuses a card that doubles as the track table it would rewrit
     run: () => moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, schedulePush: () => {} }) })
 })
 
+test("task rename does not patch a different file selected after the index check", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const before = await fs.readFile(f.kept, "utf8")
+  const other = path.join(f.root, "other.md")
+  await fs.copyFile(f.kept, other)
+  commitAll(f.root)
+  const head = gitIn(f.root)("rev-parse", "HEAD")
+  let changed = false
+  const spawnGit = (cmd, args, options) => {
+    const result = spawnSync(cmd, args, options)
+    if (!changed && args.includes("ls-files") && args.includes("-s") && args.some(arg => arg.endsWith("t/work/task.md"))) {
+      const file = path.join(f.root, "t/work/task.md")
+      unlinkSync(file)
+      symlinkSync("../../other.md", file)
+      changed = true
+    }
+    return result
+  }
+  await assert.rejects(moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} }), /changed.*during this move/u)
+  assert.equal(changed, true)
+  assert.equal(gitIn(f.root)("rev-parse", "HEAD"), head)
+  assert.equal(await fs.readFile(f.kept, "utf8"), before)
+  assert.equal(await fs.readFile(other, "utf8"), before)
+  assert.equal(await fs.realpath(path.join(f.root, "t/job/task.md")), await fs.realpath(other))
+})
+
 test("finishing a stopped linked move leaves a target staged after the read-back alone", async () => {
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = gitIn(f.root)
@@ -600,13 +626,15 @@ test("task rename in a worktree knows its own move when the push landed but was 
   assert.equal(git("show", "origin/main:t/work/card.md"), await fs.readFile(path.join(f.root, "t", "work", "card.md"), "utf8"))
 })
 
-test("track rename commits two cards sharing one linked target", async () => {
-  const f = await linkedCard({ git: true, link: () => "../shared.md" })
+for (const git of [true, false]) test(`track rename updates two cards sharing one linked target (${git ? "Git" : "non-Git"})`, async () => {
+  const f = await linkedCard({ git, link: () => "../shared.md" })
   await fs.unlink(path.join(f.root, "t", "keeper", "task.md"))
   await fs.symlink("../shared.md", path.join(f.root, "t", "keeper", "task.md"))
-  commitAll(f.root)
+  if (git) commitAll(f.root)
   const result = await renameTrackWith(track_update, { deskRoot: f.root, input: { slug: "t", rename_to: "v" }, schedulePush: () => {} })
   assert.equal(result.commit, undefined)
+  for (const task of ["job", "keeper"]) await assertSameCard(f.root, `v/${task}`, path.join(f.root, "v/shared.md"), "v")
+  if (!git) return
   assert.equal(gitStatus(f.root), "")
   const saved = spawnSync("git", ["show", "HEAD:v/shared.md"], { cwd: f.root, encoding: "utf8" })
   assert.equal(saved.stdout, await fs.readFile(path.join(f.root, "v", "shared.md"), "utf8"))
