@@ -82,7 +82,9 @@ An issue named in an unfinished step belongs to that card and gets no agent of i
 
 Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Work with nothing to do waits until `serve` has read GitHub again, or until its card changes. Your own command after `--` still runs without this check.
 
-The agent is told what there is to do now. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
+Link unfinished work on the issue as `https://github.com/owner/repo/tree/branch`. An issue with saved work goes first in its group alongside work whose agent was cut off. `ready` checks the issue text and comments for branches in that repository. Only branches with commits the default branch lacks and no open pull request count. `run` checks again before telling the agent which branches to inspect.
+
+Work whose last agent got no further still goes last in its group. After two tries in a row that changed nothing the agent is told that too, so that it first finds out why.
 
 `serve` keeps the card's name and the reason for starting off the command line. In `open` and in an `agent` command with `{brief}`, `{id}` gives the `card-…` folder name too. If an agent takes only `{id}`, it gets the instruction to read the brief for a card and the usual `owner/repo#number` for an issue or pull request.
 

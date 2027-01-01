@@ -1,0 +1,1 @@
+- **`work` picks up saved branches first in their group.** Link a pushed branch on the issue. If it has commits the default branch lacks and no open pull request, the next agent sees which branch to check before starting from scratch.

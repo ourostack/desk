@@ -1373,6 +1373,105 @@ test("judging one card again says when it is gone, or when what it waits for can
   assert.match(host("oak").work("run", "home/garden/a").stderr, /nothing to do now: .*runs\/7/u)
 })
 
+test("an older issue with saved work leads its group and the worker sees only branches still ahead without a pull request", { skip }, async () => {
+  const id = "o/r#1"
+  const saved = issue(id, { comments: [
+    "See [old](https://github.com/o/r/tree/deleted)[work](https://github.com/O/R/tree/topic%2Ftwo).",
+    "https://github.com/o/r/tree/topic/one https://github.com/o/r/tree/deleted https://github.com/o/r/tree/merged https://github.com/o/r/tree/in-review",
+  ] })
+  const newer = issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z" })
+  const other = issue("o/r#3", { comments: ["https://github.com/other/r/tree/topic/one\n```\nhttps://github.com/o/r/tree/topic/one\n```", "https://github.com/o/r/tree/%ZZ https://github.com/o/r/tree/not%20a%20branch"] })
+  const branches = { "o/r#topic/one": { ahead: 1 }, "o/r#topic/two": { ahead: 2 }, "o/r#merged": { ahead: 0 }, "o/r#in-review": { ahead: 3, open: 1 }, "other/r#topic/one": { ahead: 1 } }
+  const state = { issues: [saved, newer, other, issue("o/r#4", { labels: ["priority"] })], branches, refs: { [id]: saved } }
+  const { host, github } = world(state)
+  const box = host("box", { desks: [], issues: "org:o", agent: reportBrief })
+  const options = { config: readConfig(box.config), env: box.env, memory: {}, github: notRead() }
+  const first = await lookAt(options)
+  assert.deepEqual(first.problems, [])
+  assert.deepEqual(ids(first.ready), ["o/r#4", id, "o/r#2", "o/r#3"])
+  const run = () => {
+    const brief = box.work("run", id, "--reason", why(first.ready, id))
+    assert.equal(brief.status, 0, brief.stderr)
+    return brief.stdout.split("\n").find((line) => line.includes("Why you were opened"))
+  }
+  const reason = run()
+  assert.match(reason, /Check .*topic\/one.*topic\/two.*before/u)
+  assert.equal(reason.split("topic/one").length, 2)
+  assert.doesNotMatch(reason, /merged|in-review|deleted/u)
+  const manual = host("manual", { desks: [], agent: reportBrief })
+  assert.match(manual.work("run", id, "--reason", "Check the draft first").stdout, /Check the draft first.*topic\/one/u)
+  assert.match(manual.work("run", id).stdout, /Why you were opened:.*open issue.*topic\/one/u)
+
+  github({ ...state, branches: { ...branches, "o/r#topic/one": { ahead: 0 }, "o/r#topic/two": { ahead: 2, open: 1 } } })
+  assert.deepEqual((await lookAt({ ...options, read: false })).ready, first.ready)
+  options.memory[id] = { same: 2, ended: Date.now() }
+  const later = await lookAt({ ...options, read: false })
+  assert.deepEqual(ids(later.ready), ["o/r#4", "o/r#2", "o/r#3", id])
+  assert.match(why(later.ready, id), /2 tries got no further/u)
+  assert.doesNotMatch(run(), /topic\/(?:one|two)/u, "a merge or new pull request since selection changes the brief")
+  assert.equal(ids((await lookAt({ ...options, memory: {} })).ready)[1], "o/r#2")
+})
+
+test("a saved branch still counts past the comment window, and another push counts as progress", { skip }, async () => {
+  const id = "o/r#1"
+  const { host, github } = world()
+  const box = host("box", { desks: [], issues: "org:o" })
+  const look = (count, oid) => {
+    const comments = ["[work](https://github.com/o/r/tree/fix(foo(bar)))", ...Array(count).fill("Still looking.")]
+    github({
+      issues: [issue(id, { id: "first", comments }), issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z" })],
+      branches: { "o/r#fix(foo(bar))": { ahead: 1, oid }, "o/r#fix": { ahead: 0 } },
+    })
+    return lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  }
+  const recent = await look(29, "a".repeat(40))
+  assert.equal(recent.ready[0].id, id)
+  const before = await look(130, "a".repeat(40))
+  assert.equal(before.ready[0].id, id)
+  assert.match(before.ready[0].reason, /fix\(foo\(bar\)\)/u)
+  const after = await look(130, "b".repeat(40))
+  assert.notEqual(after.prints.get(id), before.prints.get(id))
+  assert.equal(after.prints.get("o/r#2"), before.prints.get("o/r#2"))
+})
+
+test("another issue's branch link or missing comments don't change this issue's progress", { skip }, async () => {
+  const id = "o/r#1"
+  const own = issue(id, { comments: ["Branch: topic/a\nBranch: topic/b"] })
+  const { host, github } = world()
+  const box = host("box", { desks: [], issues: "org:o" })
+  const look = (comments, noMore = false) => {
+    const newer = issue("o/r#2", { id: "second", createdAt: "2026-12-02T00:00:00Z", comments })
+    github({ issues: [own, newer], noMore, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { ahead: 1 } } })
+    return lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  }
+  const before = await look([])
+  const shared = await look(["Branch: topic/b"])
+  assert.equal(shared.prints.get(id), before.prints.get(id))
+  for (const noMore of [true, false, "offline"]) {
+    const partial = await look([null, ...Array(30).fill("Still looking.")], noMore)
+    assert.match(partial.problems.join(" "), /earlier comments on o\/r#2/u)
+    if (noMore === "offline") assert.match(partial.problems.join(" "), /502/u)
+    assert.deepEqual(partial.ready, before.ready)
+  }
+})
+
+test("one unreadable branch reports a problem without hiding another issue's saved work", { skip }, async () => {
+  const saved = issue("o/r#1", { body: "Saved branch: `topic/a`" })
+  const unsure = issue("o/r#2", { createdAt: "2026-12-02T00:00:00Z", comments: ["https://github.com/o/r/tree/topic/b"] })
+  const { host, github } = world({ issues: [saved, unsure], refs: { "o/r#2": unsure }, branches: { "o/r#topic/a": { ahead: 1 }, "o/r#topic/b": { unread: true } } })
+  const box = host("box", { desks: [], issues: "org:o" })
+  const { ready, problems } = await lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  assert.match(problems.join(" "), /Cannot read o\/r#topic\/b/u)
+  assert.deepEqual(ids(ready), ["o/r#1", "o/r#2"])
+  assert.match((await judgeAgain({ issue: "o/r#2", env: box.env })).waits, /GitHub couldn't be read/u)
+  github({ issues: [saved, unsure], noBranches: "refused" })
+  const refused = await lookAt({ config: readConfig(box.config), env: box.env, memory: {} })
+  assert.match(refused.problems.join(" "), /rate limit exceeded/u)
+  assert.deepEqual(ids(refused.ready), ["o/r#2", "o/r#1"])
+  github({ refs: { "o/r#2": unsure }, noBranches: "offline" })
+  assert.match((await judgeAgain({ issue: "o/r#2", env: box.env })).waits, /GitHub couldn't be read/u)
+})
+
 test("only work whose last worker got no further goes behind the others", { skip }, () => {
   const { host, publish } = world()
   const asked = (date) => card("x", { next: "Water it.", asked: `- [ ] A door (${date})` })

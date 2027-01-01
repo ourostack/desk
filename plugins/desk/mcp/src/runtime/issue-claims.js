@@ -326,6 +326,22 @@ export const withinIssueTime = (at, issueTime) => Date.parse(at) - Date.parse(is
 // A claim commit doesn't move the issue's own time.
 const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && withinIssueTime(at, issue.updated_at))
 
+// The parenthesis closing a Markdown link isn't part of the ref. Pairs inside it are.
+function branchPath(text) {
+  let depth = 0
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] === "(") depth++
+    if (text[at] === ")" && --depth < 0) return text.slice(0, at)
+  }
+  return text
+}
+
+/** Branches named in a handoff, as owner/repo#branch. */
+export const branchesIn = (repo, texts) => texts.flatMap(text => [
+  ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${repo}#${ref}`),
+  ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#>\[]+)/giu)].map(([, where, ref]) => `${where}#${branchPath(ref)}`),
+])
+
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
 function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySource) {
@@ -356,10 +372,7 @@ function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySou
     }
   }
   const due = renewed + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
-  const branches = texts.flatMap(text => [
-    ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${drain.repo}#${ref}`),
-    ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
-  ])
+  const branches = branchesIn(drain.repo, texts)
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
   const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)),
     earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined
