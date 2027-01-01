@@ -750,6 +750,7 @@
   "tests/desk/mcp/__tests__/tools/card_elsewhere.test.js": 9.1,
   "tests/desk/mcp/__tests__/tools/card_tool_workflows.test.js": 6.6,
   "tests/desk/mcp/__tests__/tools/card_write_worktree.test.js": 5,
+  "tests/desk/mcp/__tests__/tools/cards_first.test.js": 4,
   "tests/desk/mcp/__tests__/tools/commit_timeout_readback.test.js": 63.9,
   "tests/desk/mcp/__tests__/tools/commit_timeout_readback_part2.test.js": 38.2,
   "tests/desk/mcp/__tests__/tools/commit_timeout_readback_part3.test.js": 19.8,
