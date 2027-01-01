@@ -1,0 +1,142 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 43e8c308a277ba691a8754022a20cababf5e2df7  plugins/desk bdb6c3759706623f9429591eb4ed0b6bbcdecf48
+git version 2.56.1
+Desk 3.2.1653 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+archive normal cycle=1 update=logged/queued winner=log-only attempts=2 stopped=false reply=archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive normal cycle=2 update=logged/queued winner=log-only attempts=2 stopped=false reply=archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive normal cycle=3 update=logged/queued winner=log-only attempts=2 stopped=false reply=archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive stopped cycle=1 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+nothing was committed: the repository's pre-commit hook refused the commit: fixture: stopped retry [ 'finish-commit.js', 'task_archive' ]
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"7a8d68bd4d5942ea249bf146c6584ac2f2079b91"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive stopped cycle=2 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"ddbfb2978c94f4f8add0ecb2e7f020dd142e9b6d"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive stopped cycle=3 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"ff414f067cfeac93d6c158b360826b76606ab89e"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"dadfd015778e9aba8b66a062c55742d18f9e40e9"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"eacdf1f667c7e233c1cbeb2ba06cb5c446b67265","post_commit":"ran","head":"eacdf1f667c7e233c1cbeb2ba06cb5c446b67265"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"d78d7b5c78140078bb9a0144153f83f7280a1d01"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"3026b8cfe9092f9e1cf1be4c1ab614a3b7aaf84f","post_commit":"ran","head":"3026b8cfe9092f9e1cf1be4c1ab614a3b7aaf84f"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"5be50bbaad6e8769dadb6c10a559dada053c0197"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"b96250a382e03d461c8973eda7c2c40dc790084b","post_commit":"ran","head":"b96250a382e03d461c8973eda7c2c40dc790084b"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"1474639b7aac6e8f3fca92c124fab2a26b7ee941"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"5e21bfd8d933442eab4f44f74242816e0121aa7b","post_commit":"ran","head":"5e21bfd8d933442eab4f44f74242816e0121aa7b"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"c14034ad54164d634bacd1d381b12db7dc1bd8ca"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"03d4e4455b8e1f2b0315a817dacf8952fa2feb5c","post_commit":"ran","head":"03d4e4455b8e1f2b0315a817dacf8952fa2feb5c"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"11b92de4e60d9c48bd7401593667e321d2b74c70"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"ebde8175a15690ae9ea2f73976a6d836e71c58c2","post_commit":"ran","head":"ebde8175a15690ae9ea2f73976a6d836e71c58c2"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+nothing was committed: the repository's pre-commit hook refused the commit: fixture: stopped retry [ 'finish-commit.js', 'task_archive' ]
+finish-commit --check-archive exit=4 {"state":"held","reason":"Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits."}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=4 {"state":"held","reason":"Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits."}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=4 {"state":"held","reason":"Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits."}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+nothing was committed: the repository's pre-commit hook refused the commit: fixture: stopped retry [ 'finish-commit.js', 'task_archive' ]
+finish-commit --check-archive exit=4 {"state":"held","reason":"Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits."}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=4 {"state":"held","reason":"Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits."}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=4 {"state":"held","reason":"Something other than the matching log changed in the task's folders. Keep the files and inspect the new commits."}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-local-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+nothing was committed: the repository's pre-commit hook refused the commit: fixture: stopped retry [ 'finish-commit.js', 'task_archive' ]
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"4be21b5076e1236b5e865aa21f49228bf883a69d"}
+task_archive refused: task_archive_the_old_folder_came_back
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"33135c2c1826cf952e7a5201bf635524502e264f"}
+task_archive refused: task_archive_the_old_folder_came_back
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"99c9c5ad11e6be688146af65851ece8ccf4974d8"}
+task_archive refused: task_archive_the_old_folder_came_back
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+nothing was committed: the repository's pre-commit hook refused the commit: fixture: stopped retry [ 'finish-commit.js', 'task_archive' ]
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"e285de34c03e5694ed827ff6dc431c9f0173cc09"}
+task_archive retry: archive_pending task_archive: Save "demo/_archive/sample/task.md" with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; the folder has already moved
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"1a279c9123f3b39b2a06458226f272b607cab15b"}
+task_archive retry: archive_pending task_archive: Save "demo/_archive/sample/task.md" with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; the folder has already moved
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=true reply=archive_pending
+finish-commit --check-archive exit=3 {"state":"ready","reason":"Only this archive's own move is staged. Run task_archive to check the move and finish it.","head":"dab7b7f3438e180104ab906f8ae5c438f01de851"}
+task_archive retry: archive_pending task_archive: Save "demo/_archive/sample/task.md" with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; the folder has already moved
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+Desk 3.2.1653 | archive | children remaining: 0
+Offline PID namespace exited.

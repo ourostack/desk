@@ -1,0 +1,283 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 20553d7b6ec628ee85fa4e2f7421b769d432d276  plugins/desk f627c7d8ff295abd0fcf58ca24d0edda61b857af
+git version 2.56.1
+Desk 3.2.1655 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+case direct count partial #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: sample/item/two.html (task sample/item): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item, then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count direct count partial #1 checkpoint=1 sent=v1 second=absent remaining=1
+case direct count partial #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: sample/item/two.html (task sample/item): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item, then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count direct count partial #2 checkpoint=1 sent=v1 second=absent remaining=1
+case direct count partial #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: sample/item/two.html (task sample/item): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item, then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count direct count partial #3 checkpoint=1 sent=v1 second=absent remaining=1
+case direct before resume #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct before resume #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct before resume #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct before resume #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct before resume #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct before resume #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct before other #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct before other #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct before other #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct before other #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct before other #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct before other #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct before edit #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct before edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct before edit #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct before edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct before edit #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct before edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct before delete #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct before delete #1 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct before delete #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct before delete #2 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct before delete #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct before delete #3 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct after resume #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct after resume #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct after resume #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct after resume #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct after resume #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct after resume #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct after other #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct after other #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct after other #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct after other #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct after other #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct after other #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct after edit #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct after edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct after edit #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct after edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct after edit #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct after edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct after delete #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct after delete #1 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct after delete #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct after delete #2 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct after delete #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct after delete #3 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct last resume #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct last resume #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct last resume #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct last resume #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct last resume #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct last resume #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct last other #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct last other #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct last other #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct last other #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct last other #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed direct last other #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=0
+case direct last edit #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct last edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct last edit #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct last edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct last edit #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed direct last edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct last delete #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct last delete #1 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct last delete #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct last delete #2 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case direct last delete #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed direct last delete #3 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+Desk 3.2.1655 | sync | children remaining: 0
+Offline PID namespace exited.

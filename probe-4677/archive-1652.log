@@ -1,0 +1,161 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 65f5567ff75de27f17d4676eb1e2cad596b28588  plugins/desk 53cd8c154db62a8d42e2cbb78ab7f65d3412d671
+git version 2.56.1
+Desk 3.2.1652 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+archive normal cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'multiple', 'task_archive' ]
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"1f332e7ee100b986b432f32c56e0231bae05c668"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive normal cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"5962748828af07e30438a4273c10d4384ff6df05"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive normal cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"70c1cf8c7de95e386023f948576dc87cf7060638"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive stopped cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'multiple', 'task_archive' ]
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"56d61720c30109eadb6b4483b017866f8b477ccc"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive stopped cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"67cb0ae1e2e6e332da9258db790b0f15aac9c3e1"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive stopped cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"f2d2b9d50e3cc38a788deb001bf2b4baff6eba68"}
+task_archive retry: archived
+final=archived sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive committed-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=4 {"state":"held","reason":"another commit changed these paths after this change was captured"}
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"f6efc9e0e7d1340aabb087a84bb6edf8e0821b3d"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"cb042be9144a058a21a2f5a47da56e2c30e55aa1","post_commit":"ran","head":"cb042be9144a058a21a2f5a47da56e2c30e55aa1"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"c260f8800cf39f04f7802e9325b2845ba0ab5fd5"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"0ae5d628c1cf34febafc130d34c7ea3747e8ffe9","post_commit":"ran","head":"0ae5d628c1cf34febafc130d34c7ea3747e8ffe9"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"4cc9fbf04bbf5f1f95d705ed766a1ad5e7be8f8e"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"56f3ec44f98c1d0c5cf31486c43f53f1528b054a","post_commit":"ran","head":"56f3ec44f98c1d0c5cf31486c43f53f1528b054a"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'finish-commit.js', 'finish-commit.js', 'sync-push.js', 'multiple' ]
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"545aeddb586bf38b3cdd1609c156f22ffcb4ccf8"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"274b2ef9a7222b433edbe5d1a9ec27774d432920","post_commit":"ran","head":"274b2ef9a7222b433edbe5d1a9ec27774d432920"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"4a3ef55687bb0f8b2309c08701b3f2474aac359b"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"957d30b9d9f2b547e2b1d482b2455c4720ee8ec3","post_commit":"ran","head":"957d30b9d9f2b547e2b1d482b2455c4720ee8ec3"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive local-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+finish-commit read exit=3 {"state":"ready","reason":"the index holds exactly the captured change, HEAD does not yet, and nothing else changed these paths","head":"a353e7f80f5506e3575b72259c151848c7c223df"}
+finish-commit --commit exit=0 {"state":"finished","reason":"committed exactly the captured change","commit":"d68ca2a25789c738acb93430a78e503106cb363d","post_commit":"ran","head":"d68ca2a25789c738acb93430a78e503106cb363d"}
+peer edit on disk unchanged; after recovery HEADsame=false indexSame=true
+final=hand-committed sourceGone=true commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'multiple', 'task_archive' ]
+git diff exit=1
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=1
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=1
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'multiple', 'task_archive' ]
+git diff exit=1
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=1
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-committed-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=1
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=1 unrelated=staged+unstaged-preserved
+archive late-local-source-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'multiple', 'task_archive' ]
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"87ef4ef2e5d67ad9e61547f92a768c0ef81d9575"}
+task_archive refused: task_archive_the_old_folder_came_back
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-source-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"74254e281e6abbe95e6887b0fd670e4a860eb0e6"}
+task_archive refused: task_archive_the_old_folder_came_back
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-source-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"85a06365dcd743978324a0db8bba06c309ad3883"}
+task_archive refused: task_archive_the_old_folder_came_back
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-destination-edit cycle=1 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+another commit changed these paths first; Desk did not move main, but HEAD could not be confirmed unchanged, so the commit read-back is unknown: read back before anything else [ 'multiple', 'task_archive' ]
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"922c3dadb434b00ce598d07f4e63b89e02b4ce7a"}
+task_archive retry: archive_pending task_archive: Save "demo/_archive/sample/task.md" with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; the folder has already moved
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-destination-edit cycle=2 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"b8bac891ff9f4ea8db2c6077f200f52d36aabdcb"}
+task_archive retry: archive_pending task_archive: Save "demo/_archive/sample/task.md" with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; the folder has already moved
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+archive late-local-destination-edit cycle=3 update=logged/queued winner=log-only attempts=1 stopped=false reply=archive_pending
+git diff exit=0
+finish-commit read exit=0 {"state":"committed","reason":"HEAD holds exactly the captured change at these paths","head":"6be417e343a7e422fef6e02ed4e185f1f0f56cd7"}
+task_archive retry: archive_pending task_archive: Save "demo/_archive/sample/task.md" with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; the folder has already moved
+peer edit on disk unchanged; after recovery HEADsame=true indexSame=true
+final=archive_pending sourceGone=false commitsAfterLog=0 unrelated=staged+unstaged-preserved
+Desk 3.2.1652 | archive | children remaining: 0
+Offline PID namespace exited.

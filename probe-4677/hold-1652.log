@@ -1,0 +1,43 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 65f5567ff75de27f17d4676eb1e2cad596b28588  plugins/desk 53cd8c154db62a8d42e2cbb78ab7f65d3412d671
+git version 2.56.1
+Desk 3.2.1652 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+cycle 1 deferred +1m issues>refs>refs>refs>unread pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":8,"why":"new issue","ended":[]}]
+cycle 1 deferred +2m issues>unread>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 deferred +3m history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 deferred +4m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 deferred +5m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 deferred +10m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":10,"issue":7,"why":"look-again time passed","ended":[]}]
+cycle 1 deferred +11m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+hold deferred cycle=1 ended_at_minutes=[] unrelated=1 reminder=1
+cycle 2 deferred +1m issues>refs>refs>refs>unread pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":8,"why":"new issue","ended":[]}]
+hold deferred cycle=2 ended_at_minutes=[] unrelated=1 reminder=1
+cycle 3 deferred +1m issues>refs>refs>refs>unread pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":8,"why":"new issue","ended":[]}]
+hold deferred cycle=3 ended_at_minutes=[] unrelated=1 reminder=1
+cycle 1 readable +1m issues>refs>refs>refs>history pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":8,"why":"new issue","ended":[]},{"minute":1,"issue":7,"why":"new issue","ended":[]}]
+cycle 1 readable +2m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 readable +3m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 readable +4m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 readable +5m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 readable +10m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":10,"issue":7,"why":"look-again time passed","ended":[]}]
+cycle 1 readable +11m issues>history>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+hold readable cycle=1 ended_at_minutes=[] unrelated=1 reminder=1
+cycle 2 readable +1m issues>refs>refs>refs>history pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":8,"why":"new issue","ended":[]},{"minute":1,"issue":7,"why":"new issue","ended":[]}]
+hold readable cycle=2 ended_at_minutes=[] unrelated=1 reminder=1
+cycle 3 readable +1m issues>refs>refs>refs>history pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":8,"why":"new issue","ended":[]},{"minute":1,"issue":7,"why":"new issue","ended":[]}]
+hold readable cycle=3 ended_at_minutes=[] unrelated=1 reminder=1
+cycle 1 none +1m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":7,"why":"new issue","ended":["h7:publish"]},{"minute":1,"issue":8,"why":"new issue","ended":[]}]
+cycle 1 none +2m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 none +3m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 none +4m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 none +5m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+cycle 1 none +10m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":10,"issue":7,"why":"look-again time passed","ended":[]}]
+cycle 1 none +11m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] []
+hold none cycle=1 ended_at_minutes=[1] unrelated=1 reminder=1
+cycle 2 none +1m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":7,"why":"new issue","ended":["h7:publish"]},{"minute":1,"issue":8,"why":"new issue","ended":[]}]
+hold none cycle=2 ended_at_minutes=[1] unrelated=1 reminder=1
+cycle 3 none +1m issues>refs pending=0 [{"key":"h7:publish","time":"2026-12-21T11:10Z","offered":true},{"key":"h8:build","time":"2026-12-22T11:10Z"}] [{"minute":1,"issue":7,"why":"new issue","ended":["h7:publish"]},{"minute":1,"issue":8,"why":"new issue","ended":[]}]
+hold none cycle=3 ended_at_minutes=[1] unrelated=1 reminder=1
+Desk 3.2.1652 | hold | children remaining: 0
+Offline PID namespace exited.
