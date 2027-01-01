@@ -81,6 +81,7 @@ function runArguments(t, { main, candidate }, suites, plugins) {
     const args = [file, "--isolated"]
     if (suites === "candidate") args.push("--input-root", candidate)
     args.push("--plugins-root", plugins === "candidate" ? candidate : main)
+    if (plugins === "main" && suites === "candidate") args.push("--allow-stale-sources")
     return args
   }
 
