@@ -70,8 +70,10 @@ const LOG_CHECK_BUDGET_MS = 500
 const WAITING_SAVES_BUDGET_MS = 60
 // A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
 const HOSTED_STATUS_BUDGET_MS = 10000
-// How long one runtime status computation may run before desk_status stops waiting on it and starts another, so only a computation that is stuck (a filesystem read that never returns, say) is abandoned.
+// How long one runtime status computation may run before desk_status stops waiting on it and starts another, in case it is stuck (a filesystem read that never returns, say). Slow work looks the same, so each one replaced doubles the time the next one gets: work that needs less than STATUS_RUN_LIMIT_MAX_MS finishes, however often desk_status is called (#4475).
 const STATUS_RUN_LIMIT_MS = 10000
+// The longest that limit grows to, however long earlier work took or the computer slept, so stuck work is still replaced.
+const STATUS_RUN_LIMIT_MAX_MS = 10 * 60_000
 // How many background attempts that start between a gated call's own admission check and its dispatch it joins before refusing.
 const GATE_REJOINS = 3
 const GATE_RETRY = Symbol("gate retry")
@@ -185,7 +187,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, owed, ask(owed), keep(until, owed) }` when the idle proxy can keep or replace this server, otherwise null. Every call turned away is owed until it is sent again or KEEP_MS passes, and a start desk_status told of until it ends. `keep` says until when to keep this server for them, 0 for no longer. After `afterMs` in one step, `ask` asks for a new server instead, which gets the same `owed`),
+ * replaceStalled (`{ afterMs, owed, ask(owed), keep(until, owed) }` when the idle proxy can keep or replace this server, otherwise null. Every call turned away is owed until it is sent again or KEEP_MS passes, a start desk_status told of until it ends, and the detail of a desk_status with `detail: true` until it has been worked out. `keep` says until when to keep this server for them, 0 for no longer. After `afterMs` in one step, `ask` asks for a new server instead, which gets the same `owed`),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, filesInWay, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -250,8 +252,9 @@ export function createDeskSession(deps) {
   let leftoversTimer = null
   // The latest runtime status detail, served (and marked cached) when a fresh one does not arrive within desk_status's budget. `at` is when its computation started and `seq` orders computations, so a detail is only ever replaced by a newer one.
   let lastStatusDetail = null
-  // The one runtime status computation allowed at a time, so repeated desk_status calls on a slow machine never pile up work: `{ promise, at, started, seq }`. One older than statusRunLimitMs is abandoned in favor of a new one.
+  // The one runtime status computation allowed at a time, so repeated desk_status calls on a slow machine never pile up work: `{ promise, at, started, seq }`. One older than `statusLimit` is abandoned in favor of a new one.
   let statusRun = null
+  let statusLimit = statusRunLimitMs
   const statusReaders = new Set()
   const logReaders = new Set()
   let statusSeq = 0
@@ -277,6 +280,7 @@ export function createDeskSession(deps) {
     retireStatusRun(Object.assign(new Error("Call desk_status again: runtime status context ended"), { code: "desk_session_call_desk_status_again_runtime_2" }))
     statusRun = null
     lastStatusDetail = null
+    detailEnded()
   }
 
   function retireStatusRun(reason) {
@@ -445,6 +449,8 @@ export function createDeskSession(deps) {
   let startOwedUntil = deps.replaceStalled?.owed?.start ?? 0
   let told = null
   let askedForNew = false
+  // Until when the full desk_status detail somebody asked for is waited for, while it is being worked out. An idle stop would lose it, and the next server would start on it from nothing. It ends with the work, not with the next call, which may never come: the proxy waits one more idle time after that. Not handed to a new server, which has no such work.
+  let detailOwedUntil = 0
 
   // One call, whichever chat sends it. Hashed, because it is handed to the next server. The order an agent gives the fields in doesn't matter.
   function callKey(name, input) {
@@ -461,8 +467,8 @@ export function createDeskSession(deps) {
   function updateHold(stepEnded = false) {
     if (!deps.replaceStalled || disposed || (askedForNew && !stepEnded)) return
     const now = owed()
-    const until = Math.max(now.start, ...now.calls.map(([, time]) => time))
-    const news = until === 0 ? null : JSON.stringify(now)
+    const until = Math.max(now.start, detailOwedUntil, ...now.calls.map(([, time]) => time))
+    const news = until === 0 ? null : JSON.stringify([now, detailOwedUntil])
     if (news === told && !askedForNew) return
     told = news
     askedForNew = false
@@ -474,6 +480,17 @@ export function createDeskSession(deps) {
   function settle(name, input) {
     const at = owedCalls.length === 0 ? -1 : owedCalls.findIndex(([key]) => key === callKey(name, input))
     if (at !== -1) owedCalls.splice(at, 1)
+  }
+
+  function detailEnded() {
+    if (detailOwedUntil === 0) return
+    detailOwedUntil = 0
+    updateHold()
+  }
+
+  // Whether the runtime can work out the full desk_status detail. A start that failed leaves nothing that could.
+  function canGiveDetail() {
+    return Boolean(context.runtimeServer && context.root) && !context.resolutionFailed && launcher?.mode !== "refuse"
   }
 
   // A step past this server's own limit counts as stuck.
@@ -510,6 +527,7 @@ export function createDeskSession(deps) {
       context.phase = null
       onlyChecking = false
       startOwedUntil = 0
+      if (!canGiveDetail()) detailOwedUntil = 0
       updateHold(true)
     }
     // A new root can finish in the same state as the previous root, without a
@@ -1377,13 +1395,15 @@ export function createDeskSession(deps) {
     let logCheck
     if (checkingMember && context.root && !context.resolutionFailed) {
       payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
-    } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
+    } else if (canGiveDetail()) {
       // The slow search/index detail may never arrive within budget. Start a fresh, independent log check for this reply.
       logCheck = checkLogs({ root: context.root.root, env, person: context.person ?? null, siblingLogs, signal }, Math.max(0, deadline - Date.now()))
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
       let run, joined, outcome
       do {
-        run = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs ? statusRun : startStatusRun(input, signal)
+        const overdue = statusRun !== null && Date.now() - statusRun.started >= statusLimit
+        if (overdue) statusLimit = Math.min(STATUS_RUN_LIMIT_MAX_MS, 2 * statusLimit)
+        run = statusRun !== null && !overdue ? statusRun : startStatusRun(input, signal)
         joined = run.seq <= arrived
         outcome = await raceWithTimer(run.promise, Math.max(0, deadline - Date.now()))
       } while (hosted && joined && !outcome.timedOut && run.generation === contextGeneration)
@@ -1447,6 +1467,11 @@ export function createDeskSession(deps) {
       ...(pluginUpdate === null ? {} : { plugin_update: pluginUpdate }),
       ...(payload.detail_pending === true ? { pending: PENDING_STATUS_FIELDS.filter((field) => payload[field] === undefined) } : {}),
     }
+    if (input?.detail === true && deps.replaceStalled) {
+      const working = !disposed && !stepOverdue() && payload.detail_pending === true && statusRun !== null
+      detailOwedUntil = working ? Date.now() + KEEP_MS : 0
+      updateHold()
+    }
     // Compact unless asked: the full payload is tens of KB, and an agent only wants "ready or not, and what do I do".
     const answer = input?.detail === true ? full : compactStatus(full)
     if (pushesHeld(env)) answer.pushes = `${heldBy(env)} Desk's pushes${context.root?.worktree ? ", and Desk refuses writes in this linked worktree meanwhile" : ", so saves stay on this machine"}. ${LIFT_HOLD}`
@@ -1502,6 +1527,8 @@ export function createDeskSession(deps) {
         const payload = JSON.parse(value.content[0].text)
         // A runtime status that failed is an error, not a detail: served as a detail it reads as a ready answer with no root.
         if (value.isError) throw new Error(payload.message ?? value.content[0].text)
+        // Room for the next one to be as slow, and the first limit again once they are quick.
+        if (statusRun === run) statusLimit = Math.min(STATUS_RUN_LIMIT_MAX_MS, Math.max(statusRunLimitMs, 2 * (Date.now() - run.started)))
         if (!disposed && run.generation === contextGeneration &&
             (lastStatusDetail === null || lastStatusDetail.seq < run.seq)) lastStatusDetail = { payload, at: run.at, seq: run.seq }
         return { payload }
@@ -1509,7 +1536,11 @@ export function createDeskSession(deps) {
       .catch((error) => ({ error }))
       .finally(() => {
         retainStatusReader(run)
-        if (statusRun === run) statusRun = null
+        // An abandoned run ends nothing: the one that replaced it still owes the detail.
+        if (statusRun === run) {
+          statusRun = null
+          detailEnded()
+        }
       })
     statusRun = run
     return run

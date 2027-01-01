@@ -1,4 +1,3 @@
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -13,6 +12,7 @@ import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/statu
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
+export function tests(test) {
 // Runs a catch-up in its own process that dies, without unwinding, at a Git call: `when` is before or after that call.
 function dieAt(desk, call, when, refuse = "nothing") {
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
@@ -594,3 +594,4 @@ for (const next of ["puts the file back", "changes it again"]) test(`#4384: word
   assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.equal(text("crlf.md"), latest.replace("\n", "\r\n"))
 })
+}

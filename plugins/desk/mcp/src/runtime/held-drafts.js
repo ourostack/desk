@@ -44,8 +44,8 @@ const list = new RegExp(String.raw`${worksOn}${kind}[ \t]*\n\s*((?:• .*(?:\n|$
 // A list can name the work before its number ("the widget, #7"). Prose mentioning a number isn't a list of issues.
 const item = new RegExp(String.raw`^• (?:[^#():\n]*[,:] +)?(?:${noun} +)?${series}`, "gimu")
 
-/** The issues in this repository that a draft's body says it is for. */
-function issuesNamed(repo, number, body) {
+/** The issues in this repository that a pull request's body says it is for. */
+export function issuesNamed(repo, number, body) {
   const text = withoutFences(body ?? "").replaceAll("\r", "").replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
     .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ x]\][ \t]+)?/gimu, "• ")
     .replace(/\[([^\]]*)\]\(<?([^)>\s]*)[^)]*\)/gu, (_, words, link) => references(words).length ? words : references(link)[0] ?? words)

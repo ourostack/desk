@@ -1,4 +1,0 @@
-- **Agents that `work` opens are told what the card says when they start**, not what it said when they were picked. A card that changed to "only look" in between gets a look.
-- **Work that moved on keeps its place in line.** Only work whose last agent changed nothing lets the others go first. An agent program that couldn't be started doesn't count as a try.
-- **An issue without any label comes with the bugs** until somebody sorts it.
-- **An agent that finished its card and ended normally is reported as a success**, also when `work` saw the finished card first.

@@ -1,4 +1,3 @@
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs, writeFileSync } from "node:fs"
@@ -8,6 +7,7 @@ import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { fitsCommandLine } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeTree } from "../_remove_tree.js"
+import { addEmptyCommits } from "../runtime/_admission_isolation_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 import { git, remoteFixture, push, follow, refused, diverged, posix, cutOffAnswer, refusingHook } from "./_desk_save_worktree.js"
@@ -42,7 +42,7 @@ async function fixture({ diverged = false, pullRequest = false } = {}) {
     git(worktree, ["add", "lane.md"])
     git(worktree, ["commit", "-qm", "Earlier local work"])
   }
-  for (let i = 0; i < 31; i += 1) git(root, ["commit", "--allow-empty", "-qm", `Other work ${i}`])
+  addEmptyCommits(root, 31)
   git(root, ["push", "-q", "origin", "main"])
   return { root, worktree }
 }
@@ -54,6 +54,7 @@ const save = (deskRoot, name, extra = {}) => desk_save({
   ...extra,
 })
 
+export function tests(test) {
 test("two saves from a stale worktree return the commits containing their own files", async () => {
   const { root, worktree } = await fixture({ diverged: true })
   const first = await save(worktree, "first", { schedulePush() {} })
@@ -1630,3 +1631,4 @@ test("#4521: a save where nothing was reset or amended searches no history", asy
   await saves("4\n")
   assert.deepEqual(searches, [])
 })
+}
