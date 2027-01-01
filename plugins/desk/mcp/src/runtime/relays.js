@@ -492,9 +492,10 @@ async function readMain(ctx, state, repo, workflow, branch) {
   const route = `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?branch=${encodeURIComponent(branch)}&per_page=20&exclude_pull_requests=true`
   for (let page = 1; ; page++) {
     const part = await cached(ctx, state, page === 1 ? route : `${route}&page=${page}`, (body, more) => ({
-      runs: body.workflow_runs.map(run => ({ ...workflowRunSummary(run), url: run.html_url, attempt: run.run_attempt })), more,
+      runs: body.workflow_runs.map(run => ({ ...workflowRunSummary(run), url: run.html_url, attempt: run.run_attempt, event: run.event })), more,
     }))
-    for (const run of part.runs) {
+    // A fork's pull request from its own branch of the same name is listed too; it says nothing about this branch.
+    for (const run of part.runs.filter(run => !run.event?.startsWith("pull_request"))) {
       const verdict = await lastVerdict(ctx, state, repo, run)
       if (verdict) return verdict
     }
@@ -670,7 +671,7 @@ async function strictChecks(relay, state, ctx, sha, failures = [], repoChecks) {
     else if (waiting.length === before && judged.length === 0 && run.status === "completed" && run.conclusion !== "success") waiting.push(`${name} finished ${run.conclusion} with no job to judge`)
     if (waiting.length === before) {
       const advisoryFailure = jobs.some(job => jobNamed(job.name, advisoryJobs) && RED.has(job.conclusion))
-      if (run.conclusion !== "success" && !(run.conclusion === "failure" && advisoryFailure)) {
+      if (run.conclusion !== "success" && !(relay.skippedPasses && SKIPPED_PASSES.has(run.conclusion)) && !(run.conclusion === "failure" && advisoryFailure)) {
         red = true
         waiting.push(`${name} to finish successfully on this head`)
       }
@@ -701,6 +702,8 @@ async function compareHead(ctx, state, relay, pr) {
 const behind = ({ status }) => status === "behind" || status === "diverged"
 const headIsBehind = async (ctx, state, relay, pr) => behind(await compareHead(ctx, state, relay, pr))
 
+const BASE_RUN_PAGES = 3
+
 /** A strict relay can require a workflow on the head without setting a separate main-workflow gate. */
 async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = false) {
   if (!relay.strict.serial) return []
@@ -713,6 +716,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   const route = `/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=100&exclude_pull_requests=true`
   const failures = new Map()
   const answered = new Set()
+  const pending = new Set()
   const required = new Set(strict.requiredWorkflows)
   let mainMissing = main && main.conclusion !== "success"
   for (let page = 1; ; page++) {
@@ -722,15 +726,28 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     }))
     for (const run of part.runs) {
       const id = run.workflowId
+      if (run.status !== "completed") pending.add(`${run.sha} ${id}`)
       if (answered.has(id)) continue
       const gate = run.id === main?.id || failures.get(id)?.gate
       if (!gate && !strict.requiredWorkflows.some(name => workflowNamed(run, name))) continue
       if (run.id === main?.id) mainMissing = false
       const result = await lastVerdict(ctx, state, repo, run)
-      if (!result) continue
+      // The oldest unanswered run since the last green one marks the first commit that could have broken it.
+      const unanswered = () => {
+        if (failures.has(id)) failures.get(id).first = run.sha
+      }
+      if (!result) {
+        unanswered()
+        continue
+      }
       const jobs = result.conclusion === "success" ? [] : (await readJobs(ctx, state, repo, run.id, result.attempt)).jobs
       const failed = jobs.filter(job => !["success", "skipped", "neutral"].includes(job.conclusion))
       const blocking = failed.filter(job => gate || !jobNamed(job.name, strict.advisoryJobs))
+      // A run whose jobs were all skipped tested nothing: it neither breaks nor heals the branch.
+      if (!failed.length && SKIPPED_PASSES.has(result.conclusion)) {
+        unanswered()
+        continue
+      }
       if (result.conclusion === "success" || (failed.length && !blocking.length)) {
         answered.add(id)
         // A display name and a file name can overlap. One identity cannot end the search for both.
@@ -742,27 +759,34 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
       } else {
         if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [] })
         failures.get(id).red.push(run.sha)
+        failures.get(id).first = run.sha
       }
     }
-    if (!part.more || (!required.size && !mainMissing && [...failures.values()].every(failure => failure.good))) break
+    // Enough for a failure behind other workflows' runs; older history can't make a healthy base's every poll read more.
+    if (!part.more || page >= BASE_RUN_PAGES || (!required.size && !mainMissing && [...failures.values()].every(failure => failure.good))) break
   }
   if (mainMissing) failures.set(null, { name: requireMainWorkflowGreen })
   if (line.health?.branch === branch && line.health.failures.length && !failures.size) line.recovered = true
-  line.health = { branch, tip, main, failures: [...failures.values()] }
+  line.health = { branch, tip, main, failures: [...failures.values()], pending }
   return line.health.failures
 }
 
 /** Compare the net changes, not claims or an early revert that later commits might undo. GitHub caps files at 300. */
 async function restoresBase(ctx, state, relay, pr, comparison, failures) {
-  for (const { tip, good, red } of failures) {
-    if (!good || !tip || comparison.base !== tip || comparison.fork === good) return false
-    const { parent, changed } = await cached(ctx, state, `/repos/${relay.repo}/commits/${red.at(-1)}`, (body, more) =>
+  const { repo } = relay
+  const pending = ctx.line.health?.pending ?? new Set()
+  for (const { id, tip, good, red, first = red?.at(-1) } of failures) {
+    if (!good || !tip || !comparison.base || comparison.fork === good) return false
+    // A newer base with no run coming (skipped CI, a path filter) still holds the failing code; one still running may not.
+    if (comparison.base !== tip && (pending.has(`${comparison.base} ${id}`) ||
+      !(await cached(ctx, state, `/repos/${repo}/compare/${tip}...${comparison.base}?per_page=1&page=1`, body => body.status === "ahead")))) return false
+    const { parent, changed } = await cached(ctx, state, `/repos/${repo}/commits/${first}`, (body, more) =>
       ({ parent: body.parents?.[0]?.sha, changed: more ? null : changedPaths(body) }))
     if (!parent || !changed?.length || !changed.every(file => comparison.paths?.includes(file))) return false
-    const remaining = await cached(ctx, state, `/repos/${relay.repo}/compare/${parent}...${pr.headSha}?per_page=1&page=1`, body =>
+    const remaining = await cached(ctx, state, `/repos/${repo}/compare/${parent}...${pr.headSha}?per_page=1&page=1`, body =>
       body.merge_base_commit?.sha === parent ? changedPaths(body) : null)
     if (!remaining || changed.some(file => remaining.includes(file))) return false
-    if (!red.includes(comparison.fork) && !(await cached(ctx, state, `/repos/${relay.repo}/compare/${red.at(-1)}...${pr.headSha}?per_page=1&page=1`, body => body.merge_base_commit?.sha === red.at(-1)))) return false
+    if (![...red, first].includes(comparison.fork) && !(await cached(ctx, state, `/repos/${repo}/compare/${first}...${pr.headSha}?per_page=1&page=1`, body => body.merge_base_commit?.sha === first))) return false
   }
   return true
 }
