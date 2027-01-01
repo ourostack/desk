@@ -14,7 +14,7 @@ import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import lateAnswer from "./late-answer.cjs"
 
-const { callFile, claim, contentKey, guardKey, notSaved, saving } = lateAnswer
+const { callFile, claim, contentKey, guardKey, notSaved, repeatable, saving } = lateAnswer
 
 // The four limits below are an agent's choices of 28 December 2026 for #4405, from no measurement beyond the one named.
 // Under the 60 seconds that common MCP clients wait for a tool call, with room for the idle proxy's own 50.
@@ -71,7 +71,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
   const written = () => last !== null && kept.length === 0 && record !== null && record.steps.at(-1).part === last && record.steps.every((step) => step.done)
   const tell = () => report({ waiting_on: waiting, saved: saved(), written: written() })
   const gaveUp = () => expired || signal?.aborted === true
-  const savingElsewhere = () => failure(tool, "saving_elsewhere", "Read the file in a minute, and send this only if its text isn't there: another Desk server took this same call, and this one wrote nothing.")
+  const savingElsewhere = () => failure(tool, "saving_elsewhere", repeatable(input, tool) ? "Send exactly this call again: another Desk server took this same call, and this one committed nothing. It writes no text, so it only commits what is still missing." : "Read the file in a minute, and send this only if its text isn't there: another Desk server took this same call, and this one wrote nothing.")
   const refuseLateWrite = () => failure(tool, "answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
   function dropOldRecords() {

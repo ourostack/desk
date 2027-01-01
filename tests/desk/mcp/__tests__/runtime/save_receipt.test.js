@@ -972,7 +972,7 @@ test("with its card gone, the same call and a new hash is still told what it can
   const { root, send, crash } = await desk({ onGit: false })
   await send({ ...SLOW, note: WORDS.note }, { heard: false })
   crash()
-  rmSync(path.join(root, "work", "slow"), { recursive: true })
+  removeTreeSync(path.join(root, "work", "slow"))
   const again = await send({ ...SLOW, note: WORDS.note, expected_hash: "0".repeat(64) })
   assert.deepEqual([again.status, again.files], ["unfinished", []], JSON.stringify(again))
   assert.match(again.summary, /which desk_search finds/u)
@@ -1129,4 +1129,76 @@ test("a record kept only in memory is taken over by one server", async () => {
   assert.equal(next.begun, true)
   assert.throws(() => last.assertCurrent(), { code: "task_update_saving_elsewhere" })
   assert.ok(file)
+})
+
+test("a move cut off before it was marked gets an answer when it is sent again with the card's hash, where the card moved and where it didn't", async () => {
+  for (const landed of [true, false]) {
+    const { root, receipt, send, crash } = await desk({ onGit: false })
+    const input = { ...SLOW, to_slug: "renamed" }
+    const dying = receipt(input)
+    await dying.find({ deskRoot: root, person: null })
+    if (landed) dying.wrote = () => { throw new Error("the server died here") }
+    else dying.begin = ((begin) => (...steps) => { begin.call(dying, ...steps); throw new Error("the server died here") })(dying.begin)
+    await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt: dying, schedulePush: () => "deferred" }), /the server died here/u)
+    crash()
+    const card = path.join(root, "work", landed ? "renamed" : "slow", "task.md")
+    const again = await send({ ...input, expected_hash: hashOf(card) }).catch((error) => ({ refused: error.message }))
+    assert.doesNotMatch(String(again.refused), /destructure|undefined \(/u)
+    assert.ok(existsSync(card) || existsSync(path.join(root, "work", "renamed", "task.md")), JSON.stringify(again))
+    assert.match(String(again.status ?? again.refused), /^(?:unfinished|updated|task_update: )/u, JSON.stringify(again))
+  }
+})
+
+test("the same call with the card's current hash names the newer values it replaces", async () => {
+  for (const how of ["commit failed", "server died"]) {
+    const { root, send, block, clear, crash, read } = await desk({ onGit: how === "commit failed" })
+    const input = { ...SLOW, status: "processing", note: WORDS.note }
+    if (how === "commit failed") {
+      block()
+      assert.equal((await send(input)).commit.status, "failed")
+      clear()
+    } else {
+      await send(input, { heard: false })
+      crash()
+    }
+    await server.TOOL_IMPLS.task_update({ deskRoot: root, input: { ...SLOW, status: "validating", next_step: "The newer step" }, schedulePush: () => "deferred" })
+    assert.equal((await send(input)).status, "unfinished")
+    assert.match(read("work", "slow", "task.md"), /^status: validating$/mu)
+    const again = await send({ ...input, expected_hash: hashOf(path.join(root, "work", "slow", "task.md")) })
+    assert.deepEqual(again.already_there, ["note"], JSON.stringify(again))
+    assert.equal(again.replaced.status, "validating", JSON.stringify(again))
+    assert.match(again.replaced_note, /^Put `replaced` back/u)
+    assert.match(read("work", "slow", "task.md"), /The newer step/u)
+  }
+})
+
+test("a rename with other fields, cut off and sent again with the card's hash, saves the rest where the card is now", async () => {
+  const { root, send, crash, once } = await desk({ onGit: false })
+  const input = { ...SLOW, to_slug: "renamed", ...WORDS }
+  await send(input, { heard: false })
+  crash()
+  const card = path.join(root, "work", "renamed", "task.md")
+  writeFileSync(card, `${readFileSync(card, "utf8").replace(WORDS.body_append, "")}\nAn edit by hand.\n`)
+  const again = await send({ ...input, expected_hash: hashOf(card) })
+  assert.deepEqual([again.status, again.to, again.check_paths], ["updated", "work/renamed", ["work/slow", "work/renamed"]], JSON.stringify(again))
+  once("work", "renamed")
+})
+
+test("a fold cut off after its move, sent again with a hash, is told what is left and carries nothing twice", async () => {
+  const { root, send, crash } = await desk({ slugs: ["slow", "keeper"], onGit: false })
+  const input = { ...SLOW, into_task: "keeper", log: WORDS.log }
+  await send(input, { heard: false })
+  crash((record) => { record.steps.find(({ part }) => part === "move").done = false })
+  const again = await send({ ...input, expected_hash: "0".repeat(64) })
+  assert.equal(again.status, "unfinished", JSON.stringify(again))
+  assert.equal(count(text(root, "work", "keeper", "log.md"), WORDS.log), 1)
+})
+
+test("a desk_save of paths alone, turned away by another server, is told to send the same call again", async () => {
+  const { root, receipt } = await desk({ onGit: false })
+  const input = { message: "save", paths: ["work/slow/task.md"] }
+  const [first, second] = [receipt(input, { tool: "desk_save" }), receipt(input, { tool: "desk_save" })]
+  for (const one of [first, second]) await one.find({ deskRoot: root, person: null })
+  first.begin({ part: "files", files: [] })
+  assert.throws(() => second.begin({ part: "files", files: [] }), { code: "desk_save_saving_elsewhere", message: /Send exactly this call again/u })
 })

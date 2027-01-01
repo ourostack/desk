@@ -1203,7 +1203,7 @@ export function createDeskSession(deps) {
     const again = lateAnswer.repeatable(input, name)
     const mayRunAgain = prior !== null && (again || saveReceipt.informed)
     const known = prior === null || prior.steps.every(({ part }) => part !== "unknown")
-    if (reports && (known || (!prior.complete && mayRunAgain))) {
+    if (reports && (known || again || (!prior.complete && mayRunAgain))) {
       if (name === "task_update") return run()
       let complete = false
       try {
@@ -1215,7 +1215,7 @@ export function createDeskSession(deps) {
         saveReceipt.ended({ complete })
       }
     }
-    if (prior !== null && (prior.complete || !mayRunAgain)) {
+    if (prior !== null && (prior.complete ? !again : !mayRunAgain)) {
       // Kept until the save's answer is known: the same call must not run again on a guess.
       if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false, name, again), true)
       saveReceipt.settle()

@@ -193,7 +193,12 @@ function newerThanEarlierSave(prior, files) {
   return files.filter(({ file, written, guarded }) => !written && !guarded && (step.done || fileHash(file) !== before.get(file)))
 }
 
-const changedSince = (files) => Object.assign(new Error(`desk_save: Read ${files.map((file) => file.path).join(", ")} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote.${files.some(({ file }) => !existsSync(file)) ? ` ${files.filter(({ file }) => !existsSync(file)).map((file) => file.path).join(", ")} isn't there any more: it was moved, archived or deleted. To make it again, send another \`message\`.` : ""} Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
+function changedSince(files) {
+  const names = (list) => list.map((file) => file.path).join(", ")
+  const gone = files.filter(({ file }) => !existsSync(file))
+  const moved = gone.length === 0 ? "" : ` ${names(gone)} isn't there any more: it was moved, archived or deleted. To make it again, send another \`message\`.`
+  return Object.assign(new Error(`desk_save: Read ${names(files)} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote.${moved} Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
+}
 
 // `accepted` is the hash each file had when the same call sent again was let through. Git calls since can have taken seconds, so each is looked at again, and written with nothing awaited between.
 function writeAgain(checked, deskRoot, search, accepted) {
