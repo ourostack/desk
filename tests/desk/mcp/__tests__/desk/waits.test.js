@@ -17,6 +17,7 @@ test("a wait is the last sentence, in the words cards use", () => {
     "No key yet. Waits for acme/shop#3 to close (was: https://github.com/acme/shop/pull/9)": [{ ref: "acme/shop#3", closes: true }],
     "Built. Waits for acme/shop#12 to merge. Look again by: 2027-01-05": [{ ref: "acme/shop#12", by: Date.parse("2027-01-05") }],
     "Waits for #12 and 2027-01-09, or look again by 2027-01-05": [{ ref: "acme/shop#12", by: Date.parse("2027-01-05") }, at("2027-01-05")],
+    "Waits for https://github.com/acme/shop/actions/runs/34/job/5 to end and #8.": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop#8" }],
     "Look again by: 2027-01-05. Then paint it.": null,
     "Waits for acme/shop#12 to merge. Then paint it.": null,
     "Waits for Robin to answer": null,
@@ -47,6 +48,14 @@ test("the newest date counts", () => {
 
 test("what is asked for: unticked items and people's own words, not the agent's notes", () => {
   const card = "## Outcome\n\n> A blue door, please.\n\n## Asked for\n\n> And a roof.\n- [ ] A red roof\n- [x] A door\n\n```\n- [ ] an example\n```\n\n## Progress log\n\n> a quote\n- [ ] mine\n"
-  assert.deepEqual(askedFor(card), { open: ["A red roof"], quotes: ["A blue door, please.", "And a roof."] })
-  assert.deepEqual(askedFor("Nothing here"), { open: [], quotes: [] })
+  assert.deepEqual(askedFor(card), { on: 0, open: ["A red roof"], quotes: ["A blue door, please.", "And a roof."] })
+  assert.deepEqual(askedFor("Nothing here"), { on: 0, open: [], quotes: [] })
+})
+
+test("when something was asked is the item's own date, or the last one above it, and never one ahead", () => {
+  const on = (asked) => askedFor(`## Asked for\n\n${asked}\n`, Date.parse("2027-01-02")).on
+  assert.equal(on('- **28 December 2026, 7:38pm Lagos, Robin:** "a door"\n  - [ ] A door'), Date.parse("2026-12-28T19:38Z"))
+  assert.equal(on("- [ ] Old, 2026-12-20\n- [ ] New, 2026-12-31T10:00Z\n- [x] Done, 2027-01-01"), Date.parse("2026-12-31T10:00Z"))
+  assert.equal(on("Robin, 2026-12-20:\n- [ ] A gate by 2027-01-09"), Date.parse("2026-12-20"))
+  assert.equal(on("- [ ] A gate by 31 Smarch 2026"), 0)
 })
