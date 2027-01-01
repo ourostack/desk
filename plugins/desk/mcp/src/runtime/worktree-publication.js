@@ -446,10 +446,10 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
     requireSafe(objectId(merge) &&
       git(["merge-base", "--is-ancestor", baseHead, merge]).status === 0 &&
       git(["merge-base", "--is-ancestor", merge, tip]).status === 0, remote)
-    const scope = cardScope(paths)
+    const scope = cardScope([...paths, ...(save.movedFolders ?? [])])
     for (const commit of [merge, tip]) requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", head, commit, "--", ...scope]).status === 0,
       `Compare the published paths with ${pr.url} and origin/${base}. The merge or default branch differs.`)
-  }
+  } else if (save.movedFolders) checkBase(git, save, tip)
   verifyAndClaim()
   // Desk takes no lock: Git moves the branch only from the recorded parent, and what another writer did meanwhile is read afterwards.
   if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)

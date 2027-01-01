@@ -356,16 +356,22 @@ for (const archive of [false, true]) test(`a PR-bound rename checks the whole fo
   assert.equal(git(f.origin, "ls-tree", "main", "--", "track/work"), git(reviewer, "ls-tree", "HEAD", "--", "track/work"))
 })
 
-test("a file pushed during the linked branch push stops the PR opening", async t => {
+for (const existing of [false, true]) test(`a file pushed during the linked branch push is not reported or recovered as a successful move (existing PR: ${existing})`, async t => {
   const f = fixture(t)
+  if (existing) assert.equal((await f.call("task_update", { ...task, note: "First" })).desk_push, "pull_request")
+  const recheck = f.provider.remoteChecks + 2
   advanceDuringWrite(f, "track/existing/extra.md")
   const advance = f.provider.onCheck
   f.provider.onCheck = undefined
-  f.provider.onPush = () => advance(2)
+  f.provider.onPush = () => advance(recheck)
   const result = await f.call("task_update", { ...task, to_slug: "work" })
   assert.match(result.commit.reason, /track\/existing\/extra\.md/u)
   assert.equal(result.desk_push, undefined)
-  assert.equal(f.provider.creates, 0)
+  assert.equal(f.provider.creates, existing ? 1 : 0)
+  if (existing) {
+    const recover = result.commit.route_around.steps.find(step => step.argv.includes("--recover-publication"))
+    await runRoute(recover.argv, f.options.env, 1, /track\/existing\/extra\.md/u)
+  }
   assert.equal(git(f.origin, "show", "main:track/existing/extra.md"), "parallel edit")
 })
 

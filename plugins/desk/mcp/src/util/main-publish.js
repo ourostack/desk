@@ -190,17 +190,26 @@ function movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, en
 
 // A rewind can drop the change from the default branch's history. Check the last tip this
 // branch actually followed, not just the last fetch (which may already be past the rewind).
-function movedChanges(git, folders, base, onto, remoteRef) {
+function movedChanges(git, folders, base, onto, remoteRef, branch) {
   const changes = movedMeanwhile(git, folders, base, onto)
   if (changes === null) return null
   const fork = git(["merge-base", "--fork-point", remoteRef, base])
   if (fork.status !== 0 && fork.status !== 1) return null
   let tip = fork.stdout.trim()
-  if (base !== onto && (!tip || tip === onto)) {
-    const history = git(["reflog", "show", "--format=%H", "-1", remoteRef])
+  if (base !== onto && tip !== base) {
+    // The tracking reflog may have expired before the next fetch. The local branch also records
+    // when it took in the upstream tip. Its own commits (including a brand-new task) don't count.
+    const upstream = remoteRef.slice("refs/remotes/".length)
+    const history = git(["reflog", "show", "--format=%H", "--fixed-strings", `--grep-reflog=merge ${upstream}: Fast-forward`,
+      `--grep-reflog=branch: Created from ${upstream}`, `--grep-reflog=reset: moving to ${upstream}`, "-1", `refs/heads/${branch}`])
     if (history.status !== 0) return null
-    // Without a tracking history, a branch ahead of the remote may have followed a discarded tip.
-    if (!history.stdout) tip = base
+    const followed = history.stdout.trim()
+    if (followed && followed !== tip) {
+      const related = git(["merge-base", "--is-ancestor", followed, base]).status
+      const newer = tip ? git(["merge-base", "--is-ancestor", tip, followed]).status : 0
+      if (![related, newer].every(status => status === 0 || status === 1)) return null
+      if (related === 0 && newer === 0) tip = followed
+    }
   }
   if (tip && tip !== onto) {
     const diff = git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", tip, onto, "--", ...folders])
@@ -494,7 +503,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         const headFailure = movedHeadFailure()
         if (headFailure) return headFailure
         // A PR-bound checkout builds on its own branch and checks the remote in checkBeforePush.
-        const changes = lane ? new Map() : movedChanges(git, folders, cardBase, onto, remoteRef)
+        const changes = lane ? new Map() : movedChanges(git, folders, cardBase, onto, remoteRef, checkout.branch)
         if (changes === null) return stoppedMove("Git returned no history or comparison for the moved folders")
         const card = /\/(?:merged-)?task\.md$/u
         const missing = beforeMove.map(line => detailsAndPath(line)[1]).find(file => card.test(file) && changes.get(file) && !lineOf(previous, file))
