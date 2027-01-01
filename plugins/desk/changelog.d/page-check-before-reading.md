@@ -1,0 +1,1 @@
+When you ask an agent to check a page against its data or design, the [visual-proof skill](skills/visual-proof/SKILL.md) now tells it to load the measurement rules before it opens the page or reads the files. Previously, agents sometimes found the rules only after doing the comparison.
