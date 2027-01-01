@@ -9,6 +9,36 @@ import { bare, commit, git, mkShared, intercept, mkDiverged, write, card } from 
 
 const replayBatch = args => args.includes("diff-tree") && args.at(-1) === "--stdin"
 
+test("replay uses literal conflict paths and keeps non-UTF-8 concurrent edits unpublished (#4657)", async () => {
+  const { desk, elsewhere, origin } = await mkShared()
+  const names = ["notes/[z].md", "notes/z.md"]
+  const encoded = "notes/legacy.md"
+  const legacy = seat => Buffer.from(`caf\xe9\n${seat}\n`, "latin1")
+  const save = async (root, seat) => {
+    for (const file of names) await write(root, file, `${file}\n${seat}\n`)
+    git(root, ["add", "--", "notes"])
+    git(root, ["commit", "-qm", `${seat} plain`])
+    await commit(root, encoded, legacy(seat), `${seat} legacy`)
+  }
+  await save(desk, "base")
+  git(desk, ["push", "-q"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await save(desk, "local")
+  const localBlob = git(desk, ["rev-parse", `HEAD:${encoded}`])
+  await save(elsewhere, "upstream")
+  git(elsewhere, ["push", "-q"])
+  const upstreamBlob = bare(origin, ["rev-parse", `main:${encoded}`])
+
+  const outcome = deliver({ root: desk })
+  assert.deepEqual(outcome.skipped.flatMap(entry => entry.paths), [encoded])
+  assert.equal(git(desk, ["rev-parse", `HEAD:${encoded}`]), localBlob)
+  assert.equal(bare(origin, ["rev-parse", `main:${encoded}`]), upstreamBlob)
+  for (const file of names) {
+    const merged = bare(origin, ["show", `main:${file}`]).trim().split(/\r?\n/u)
+    assert.deepEqual(merged.sort(), [file, "local", "upstream"].sort())
+  }
+})
+
 test("#3777: an unrelated last save cannot decide earlier card conflicts in the same replay", async (t) => {
   const { origin, desk, elsewhere } = await mkShared()
   const file = "release/ship/task.md"

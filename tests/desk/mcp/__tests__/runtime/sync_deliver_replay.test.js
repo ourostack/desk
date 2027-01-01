@@ -515,18 +515,27 @@ test("#3593: a withheld card merges its step and log together without overwritin
     path, onto_entry: { mode: "100644", type: "blob", sha: checked("rev-parse", `${base}:${path}`) },
   }))
   // Only the commit objects exist. Supply both tips and stop at the proposed tree, with no remote or checkout move.
+  const logBlob = checked("rev-parse", `${onto}:${log}`)
   let tree
-  const inspect = syntheticTips(fixture, (args, opts) => {
+  const inspect = interrupted => syntheticTips(fixture, (args, opts) => {
+    if (interrupted && args.includes("cat-file") && args.at(-1) === logBlob) {
+      return { status: 0, stdout: Buffer.from("# Partial log\n"), stderr: Buffer.alloc(0), error: { code: "ENOBUFS" } }
+    }
     if (args.includes("hash-object") && opts.input.startsWith("# Extra")) return { status: 1, stdout: "", stderr: "cannot save log" }
     if (args.includes("commit-tree") && args.includes("desk: publish reconciled workspace changes")) {
       tree = args[args.indexOf("commit-tree") + 1]
       return { status: 1, stdout: "", stderr: "stop at tree" }
     }
   })
-  const result = deliver({
-    root, spawnGit: inspect,
+  const build = interrupted => deliver({
+    root, spawnGit: inspect(interrupted),
     quarantine: { base_head: local, remote_tip: base, withheld_commits: [local], skipped_commits: [], paths },
   })
+  const interrupted = build(true)
+  assert.ok(tree, JSON.stringify(interrupted))
+  for (const name of [file, log]) assert.equal(checked("show", `${tree}:${name}`), checked("show", `${onto}:${name}`))
+  tree = undefined
+  const result = build(false)
   assert.ok(tree, JSON.stringify(result))
   assert.deepEqual(readSteps(checked("show", `${tree}:${file}`)).rows.map(row => row.evidence), ["Current"])
   assert.match(checked("show", `${tree}:${log}`), /Keep me\.[\s\S]*Older proof/u)
