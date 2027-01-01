@@ -87,7 +87,7 @@ export function readIssueWait(text, repo, written = []) {
   const after = words.slice(again.end).replace(/^[\s.,;]+/u, "").split(/[.!?;]\s+/u)[0]
   const wait = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
   const { waits } = readWait(wait, repo)
-  const named = waits.some(({ ref }) => ref)
+  const named = waits.some(({ ref }) => ref) || ownLine([said[last]], repo) !== null
   return ownLine(said.filter((_, index) => index > last && (named || written[index] > again.at)), repo) ?? waits
 }
 

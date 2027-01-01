@@ -103,6 +103,7 @@ test("on an issue, a newer wait replaces an older one with its time, and a time 
   const deadline = "Look again by: 2027-01-05T10:00Z"
   const newest = [{ ref: "acme/shop/actions/runs/35" }]
   assert.deepEqual(readIssueWait([null, `${run(34)}\n\n${deadline}`, run(35), "Released."], "acme/shop"), newest)
+  for (const older of [`Waits for 2027-01-08\n${deadline}`, `${run(34)}\n\nIt is slow.\n\n${deadline}`]) assert.deepEqual(readIssueWait([null, older, run(35)], "acme/shop"), newest)
   assert.deepEqual(readIssueWait([null, deadline, run(35)], "acme/shop", [NaN, early, late]), newest)
   assert.deepEqual(readIssueWait([null, deadline, run(35)], "acme/shop", [NaN, early, early]), [at("2027-01-05T10:00Z")], "a date still ahead stays in charge")
   assert.deepEqual(readIssueWait([null, run(34), deadline], "acme/shop", [NaN, late, late]), [at("2027-01-05T10:00Z")], "an older line replaces nothing")
