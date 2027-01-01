@@ -109,7 +109,7 @@ ${outcome || "It works."}
 
 ${asked}
 
-${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence]) => `| ${id} | — | o/r | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
+${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence, depends = "—", repo = "o/r"]) => `| ${id} | ${depends} | ${repo} | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
 
 export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds: 0.3, heartbeatSeconds: 0.6, staleSeconds: 4, retrySeconds: 1.5, retryMaxSeconds: 6, githubSeconds: 0.5 }
 

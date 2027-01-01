@@ -8,7 +8,7 @@ import { promisify } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { dateAhead, readIssueWait, readWait } from "../desk/waits.js"
 import { SETTLED } from "../desk/steps.js"
-import { openRows, rankedCards } from "../tools/ready.js"
+import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { drainsHome } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
@@ -19,8 +19,6 @@ const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, h
 export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
 const FIRST = ["priority", "fixes-main", "bug"]
-// A step only a person's own agent can do, because a worker talks to nobody.
-const TELL = "tell-the-person"
 // How long somebody's issue or pull request counts as being worked on after its last push or comment. A claim on GitHub lapses then too.
 const BUSY_MS = 2 * 3_600_000
 
