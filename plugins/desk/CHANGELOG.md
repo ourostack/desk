@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1654 — 2027-01-01
+
+Desk gives a trusted runner [one way to authorize a successor for a shared pickup](docs/issue-drains.md#authorize-a-successor-for-a-finished-worker). Only an exact, definitively ended worker with no marked claim or answer can be replaced. The shared journal keeps one successor authorization and a shared posting pause across observers and restarts. The runner must keep its own worker operation and leave uncertain creates or sends alone. Existing manual pickups and the live pilot are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1653 — 2026-12-31
 
 `task_archive` now finishes an unfinished task when its matching log is committed during the archive, and offers a checked retry if the save still stops. Other writers' changes remain untouched.
