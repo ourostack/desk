@@ -1732,14 +1732,15 @@ async function candidateChecks(ctx, state, relay, candidate, failures, rollsBack
       if (id !== undefined) judged.waiting.push(`${name} to finish`)
       continue
     }
-    const counted = (await readJobs(ctx, state, relay.repo, run.id)).jobs.filter((job) => !jobNamed(job.name, advisoryJobs))
+    const { jobs } = await readJobs(ctx, state, relay.repo, run.id)
+    const counted = jobs.filter((job) => !jobNamed(job.name, advisoryJobs))
     const before = own.filter((other) => other.workflowId === run.workflowId).sort((a, b) => b.runNumber - a.runNumber)[0]
     const passed = before ? (await readJobs(ctx, state, relay.repo, before.id)).jobs.filter((job) => job.conclusion === "success").map((job) => job.name) : []
     const skipped = counted.filter((job) => SKIPPED_PASSES.has(job.conclusion) && passed.includes(job.name))
     const said = skipped.map((job) => `${name} job ${job.name} ran on the pull request but was skipped on the test branch`)
     // A run that failed in nothing but advisory jobs passed, as it does on the pull request.
     const failed = counted.some((job) => !NOT_AGAINST.has(job.conclusion) || job.conclusion === "cancelled")
-    const passes = run.conclusion === "success" || (run.conclusion === "failure" && counted.length > 0 && !failed)
+    const passes = run.conclusion === "success" || (run.conclusion === "failure" && jobs.length > 0 && !failed)
     if (id !== undefined && !passes && !said.length) said.push(`${name} finished ${run.conclusion}`)
     judged.waiting.push(...said)
     judged.red ||= said.length > 0

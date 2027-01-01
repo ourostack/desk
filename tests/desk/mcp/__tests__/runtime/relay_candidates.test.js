@@ -97,7 +97,7 @@ function fakeGithub({ passes = () => true } = {}) {
     commits: [...ancestors(pull.head)].filter((sha) => !ancestors(pull.from).has(sha)).length, comments: pull.notes.length,
     head: { sha: pull.head, ref: `work/${pull.number}`, repo: { full_name: REPO } }, base: { ref: "main", sha: pull.from, repo: { full_name: REPO } },
   })
-  const runBody = (run) => ({ id: run.id, workflow_id: run.workflow ?? 1, name: run.workflow === 2 ? "xray" : "ci", path: `.github/workflows/${run.workflow === 2 ? "xray" : "ci"}.yml`, head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: run.tries ?? 1, run_started_at: iso(run.at), updated_at: iso(Math.min(world.now, run.at + (Number.isFinite(run.took) ? run.took : 0))), html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
+  const runBody = (run) => ({ id: run.id, workflow_id: run.workflow ?? 1, name: run.workflow === 2 ? "xray" : "ci", path: `.github/workflows/${run.workflow === 2 ? "xray" : "ci"}.yml`, head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: run.tries ?? 1, run_started_at: iso(run.at), updated_at: iso(stateOf(run).status === "completed" && Number.isFinite(run.took) ? run.at + run.took : run.at), html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
   const jobsOf = (run) => [{ id: run.id, name: run.workflow === 2 ? "xray" : "test", started_at: iso(run.at), ...(world.jobOf?.(run) ?? {}), ...(world.jobOf?.(run) ? {} : world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
   const shaOf = (name) => (commits.has(name) ? name : refs.get(decodeURIComponent(name)))
   const compare = (from, to) => {
