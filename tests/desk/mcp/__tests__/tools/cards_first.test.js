@@ -401,6 +401,7 @@ for (const [name, body, words, steps = [{ id: "a", state: "blocked", reason: "Th
   ["a table of the person's own", `Sam wants this:\n\n${TABLE}`, ["Sam wants this", "| green | 2 |"]],
   ["only a table of the person's own", TABLE, ["| green | 2 |"]],
   ["text around a Resources table", RESOURCES, ["Mind the ladder", "back on Friday"]],
+  ["a quoted file", "Sam's list:\n\n```\n# Fence\n```", ["```\n# Fence\n```"]],
   ["a Steps section Desk can't read", `## Steps\n\n${TABLE}`, ["**Steps**", "| green | 2 |"], null],
 ]) {
   test(`every word reaches the card by fold, from a body with ${name}`, async () => {
@@ -422,6 +423,15 @@ for (const [name, body, words, steps = [{ id: "a", state: "blocked", reason: "Th
     if (body === RESOURCES) assert.match(answer.stayed_behind, /`## Resources`/u)
   })
 }
+
+test("a finished card that says nothing is left to do gives way to what was asked", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  const file = await card(here, "house/noise", { title: "Boiler is quiet", status: "done" })
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Look again on Monday.", "None. This task is done and waits on nobody."))
+  await call(here, "task_update", (await call(here, "task_create", NEW, env)).cards_already_there.cards[0].update, env)
+  assert.match((await readFront(file)).content, /^\*\*Next step:\*\* Asked for again on \d{4}-\d\d-\d\d: see why it isn't done, or what didn't hold, before going on\.$/mu)
+})
 
 test("a fold says what stays on the folded card alone", async () => {
   const here = await desk()

@@ -7,7 +7,6 @@ import * as path from "node:path"
 import Database from "../db/sqlite.js"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { machineRegistries, registeredFolders } from "../desk/machine-desks.js"
-import { titleKey } from "../desk/naming.js"
 import { readDesks } from "../desk/read-desks.js"
 import { outcomeOf, startReading } from "../search/read-cards.js"
 import { personPrefix } from "../util/paths.js"
@@ -148,6 +147,9 @@ function wording(cards) {
     if_it_is_one_of_these: `Call task_update with that card's \`update\`. It folds the new card into that one, which comes back if it was finished or archived, with the new card's words and date on it, and its steps if that one has none. Its own next step stays, after a sentence that it was asked for again, unless you add a \`next_step\`. Add a \`log\` of the person's own words if the new card doesn't have them.${some("delivered_steps") ? ` If a part in \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.` : ""} A \`return_reason\` of "agent_error" says what was delivered doesn't hold up, so keep it while the cause isn't known; make it "changed_ask" if they now want something different, or "external" if something outside broke it. A paused or blocked card stays so: add "status":"processing" if they want it carried on now and nothing stops it.${some("then") ? " A card with a `then` is on another desk, where nothing can be folded: give its `update` a `log` of the person's words and the date, and a `step` for each new part, then call task_update again with its `then`, which closes the new card." : ""}`,
   }
 }
+
+/** A title as it is compared with another: its letters and digits only, in any case. Empty for one with neither. */
+const titleKey = (title) => title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "")
 
 /**
  * Looks at the cards already there before `task_create` makes one. Gives a function that takes the name the new card got and says what the reply does: the closest cards, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
