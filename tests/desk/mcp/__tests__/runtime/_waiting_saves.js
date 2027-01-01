@@ -250,7 +250,7 @@ test("#4811: the worker extends fetch retries on a custom tracking ref too", asy
   assert.ok(limits[1] > limits[0], JSON.stringify(limits))
   const switchDuringPush = (cmd, args, opts) => {
     if (!args.includes("push")) return spawnSync(cmd, args, opts)
-    git(root, ["switch", "-qc", "other", "refs/custom/origin/main"])
+    git(root, ["switch", "--no-track", "-qc", "other", "refs/custom/origin/main"])
     return cutOff()
   }
   await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
