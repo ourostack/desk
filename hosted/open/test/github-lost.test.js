@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import isomorphic from "isomorphic-git";
+import { retry } from "./alarms.js";
 import { service, git, edit, add, BIG, onGitHub } from "./github.js";
 
 test("named searches during recovery don't wait for the rebuilt save to reach GitHub", { timeout: 200_000 }, async (t) => {
@@ -59,12 +60,13 @@ for (const refused of [false, true]) test(`unread notes don't wait for a push${r
   const { github } = service;
   const { answer, state } = github;
   await desk.search();
+  const [{ id }] = await service.rows("SELECT id FROM accounts ORDER BY rowid DESC LIMIT 1");
   state.down = true;
   for (const note of ["a.md", "b.md"]) assert.match((await desk.save({ note, add: "tapir" })).text, /isn't safely saved yet/);
   state.down = false;
   await service.stop();
-  // The old index needs rebuilding. GitHub has changed b and added d, which isn't even listed yet.
-  inspect((db) => db.exec("DELETE FROM facts WHERE name = 'index'"));
+  // Try both a complete old index and one being rebuilt. GitHub has changed b and added d.
+  if (refused) inspect((db) => db.exec("DELETE FROM facts WHERE name = 'index'"));
   edit(t, repository, (copy) => {
     add("b.md", "# b\n\nfrom GitHub\n")(copy);
     add("d.md", "# d\n")(copy);
@@ -72,8 +74,13 @@ for (const refused of [false, true]) test(`unread notes don't wait for a push${r
   const unavailable = ["b.md", "c.md", "d.md"].map((path) => git(repository.at, "rev-parse", `main:${path}`));
   const begun = Promise.withResolvers();
   let pushing = false;
+  let early;
   t.after(() => { github.answer = answer; });
   github.answer = async (request, url, body, json, response) => {
+    if (!early && url.pathname.endsWith("/info/refs")) {
+      early = desk.search({ note: "d.md" });
+      await new Promise((done) => setTimeout(done, 1000));
+    }
     if (unavailable.some((oid) => body.includes(`want ${oid}`))) return json({}, 503);
     if (url.pathname.endsWith("/git-receive-pack")) {
       pushing = true;
@@ -87,14 +94,20 @@ for (const refused of [false, true]) test(`unread notes don't wait for a push${r
   await service.start();
   const sent = alarms(1);
   assert.ok(await Promise.race([begun.promise, sent]), "the first edit is being sent");
-  const found = await Promise.all(["c.md", "d.md", "unknown.md"].map((note) => desk.search({ note })));
+  const [saved, shared, ...found] = await Promise.all([
+    desk.save({ note: "d.md", text: "Replacement" }),
+    desk.call("space_share", { title: "Trip", notes: ["d.md"] }),
+    early, desk.search({ note: "d.md" }), desk.search({ note: "unknown.md" }),
+  ]);
   const during = pushing;
-  await sent;
   github.answer = answer;
+  await sent;
   assert.ok(during, "the unread notes answered before the first push finished");
+  assert.match(saved.text, /^Nothing was changed\..*desk_search/);
+  assert.match(shared.text, /^Nothing was shared\..*desk_search/);
   for (const { text } of found) assert.match(text, /Desk hasn't read it yet/);
   assert.doesNotMatch(found[2].text, /That note is there|there is no note/i);
-  await alarms(1);
+  await retry(service, id);
   assert.equal(show("a.md"), "# a\n\ntapir");
   assert.equal(show("b.md"), "# b\n\nfrom GitHub\n\ntapir");
   for (const name of ["c", "d"]) assert.match((await desk.search({ note: `${name}.md` })).text, new RegExp(`# ${name}`));

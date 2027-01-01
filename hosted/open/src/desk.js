@@ -197,14 +197,14 @@ export class Desk extends DurableObject {
     // Neither a save that is being sent nor the daily try for all of a big desk holds this up, because Desk looked just before it.
     const ready = async () => this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
     if (!(await ready())) {
-      // Replay can stop between edits and send the first one before even the list of names is current.
       const pushing = () => note && this.#sending;
       if (!pushing()) await this.#sooner(() => pushing() || ready(), () => this.#ready(known));
-      if (pushing() && !(await ready())) throw new Error(NOT_READY);
     }
     const asked = Date.now();
     const seen = () => !this.#fact("github") || this.#sending || this.#history || asked - this.#looked <= RETRY;
     if (!seen()) await this.#sooner(seen, () => this.#look());
+    // Even a desk that was ready can be halfway through replay after looking at GitHub.
+    if (path && !(await ready())) throw new Error(NOT_READY);
     const part = Boolean(this.#fact("part"));
     if (unread()) {
       // A save ahead of this fetch can start pushing while we wait for our turn.
@@ -1110,6 +1110,8 @@ export class Desk extends DurableObject {
   async #send() {
     // No search waits for a push, so what changed there comes first.
     if (this.#fact("github") && this.#fact("sent") !== (await this.repo.head()) && Date.now() - this.#looked > RETRY) await this.#look();
+    // A failed look can leave only the first edits ready to push. Keep the retry for the rest.
+    if (this.#fact("open") === "carry") await this.#wakeBy(Date.now() + RETRY);
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
       const push = async () => {
@@ -1140,6 +1142,7 @@ export class Desk extends DurableObject {
         this.#sending = false;
       }
     }
+    if (this.#fact("open") === "carry") return false;
     this.sql.exec("DELETE FROM held WHERE sending = 1");
     this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND NOT EXISTS (SELECT 1 FROM held WHERE oid = changes.made AND path = changes.path)");
     this.#fact("cut_off", null);
