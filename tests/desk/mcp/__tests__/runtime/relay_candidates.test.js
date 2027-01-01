@@ -734,7 +734,10 @@ test("together: one that GitHub won't answer for keeps its place a quarter of an
     if (silent && route.endsWith("/pulls/1")) throw Object.assign(new Error("Bad gateway"), { status: 502 })
     return api.get(route, options)
   })
-  for (let i = 0; i < 70; i++, world.now += MIN) await poll()
+  const before = world.branches()
+  for (let i = 0; i < 12; i++, world.now += MIN) await poll()
+  assert.deepEqual(world.branches(), before, "nobody is tested again yet")
+  for (let i = 0; i < 58; i++, world.now += MIN) await poll()
   assert.deepEqual(landed(world), [2, 3])
   silent = false
   await run(world, poll, 45)
