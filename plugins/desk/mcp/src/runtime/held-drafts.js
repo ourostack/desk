@@ -172,15 +172,15 @@ function claimHistory(answer, state, entry, number, login) {
   const ref = state.claimRefs.refs[number]
   const known = [ref, state.seen[number]?.claimRef, entry.git?.[number]?.head]
   if (!answer || known.some(id => id && !answer.ids.some(commit => commit.startsWith(id)))) return undefined
-  const { holds, restriction } = draftWaits({}, answer.claims, login)
-  return { ref, head: answer.ids.at(-1), holds, restriction }
+  const { holds, restriction, other } = draftWaits({}, answer.claims, login)
+  return { ref, head: answer.ids.at(-1), holds, restriction, other }
 }
 
 // A commit on a claim doesn't change the draft or issue listing. Keep only the hold keys for discovery; every offer reads the claims again.
 async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpend, now }) {
   const { refs, unlisted } = state.claimRefs
   const numbers = [number, ...entry.issues.filter(n => state.seen[n]?.goneAt === undefined)]
-  const changed = numbers.filter(n => unlisted || (refs[n] && entry.git?.[n]?.ref !== refs[n]))
+  const changed = numbers.filter(n => unlisted || (refs[n] && (entry.git?.[n]?.ref !== refs[n] || entry.git[n].other === undefined)))
   for (const key of Object.keys(entry.git ?? {})) {
     if (!numbers.includes(Number(key))) delete entry.git[key]
   }

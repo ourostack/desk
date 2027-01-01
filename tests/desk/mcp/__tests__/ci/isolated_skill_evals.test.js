@@ -498,9 +498,11 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     for (const base of [main, path.join(main, "wording-under-test")]) mkdirSync(path.join(base, "evals"), { recursive: true })
     mkdirSync(path.join(main, "scripts"))
     symlinkSync(path.join(root, "scripts/eval-machines.cjs"), path.join(main, "scripts/eval-machines.cjs")) // a link, so coverage counts the real file
-    writeFileSync(path.join(main, "evals/plain.json"), "{}")
-    writeFileSync(path.join(main, "evals/mac.json"), '{"machine":"macos"}')
-    writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"machine":"macos"}')
+    writeFileSync(path.join(main, "evals/plain.json"), '{"id":"plain"}')
+    writeFileSync(path.join(main, "evals/mac.json"), '{"id":"mac","machine":"macos"}')
+    writeFileSync(path.join(main, "mac"), "not a suite")
+    writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"id":"plain","machine":"macos"}')
+    writeFileSync(path.join(main, "wording-under-test/evals/other.json"), '{"id":"group/task.json","machine":"macos"}')
     const machines = (MACHINE, SUITES, SUITES_FROM = "main", more = {}) => {
       const output = path.join(main, "output")
       writeFileSync(output, "")
@@ -509,6 +511,7 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     }
     assert.deepEqual(machines("suite", "evals/plain.json mac --changed"), [{ os: "ubuntu-latest", suites: "evals/plain.json --changed" }, { os: "macos-latest", suites: "mac" }])
     assert.deepEqual(machines("suite", "evals/plain.json", "candidate"), [{ os: "macos-latest", suites: "evals/plain.json" }], "the suite under test decides, not main's copy")
+    assert.deepEqual(machines("suite", "group/task.json evals/other.json", "candidate"), [{ os: "macos-latest", suites: "group/task.json evals/other.json" }])
     assert.deepEqual(machines("macos", "plain\nmac"), [{ os: "macos-latest", suites: "plain mac" }])
     assert.deepEqual(machines("linux", "plain mac"), [{ os: "ubuntu-latest", suites: "plain mac" }], "the runner itself then refuses the suite that needs a Mac")
     // One job can't stop another, so a run that has to stop at the first missing verdict takes one machine only.
@@ -517,7 +520,7 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     assert.match(machines("suite", "plain mac", "main", stops), /These suites need two machines/u)
     const pair = { SECOND_REF: "other" }
     mkdirSync(path.join(main, "second-wording-under-test/evals"), { recursive: true })
-    writeFileSync(path.join(main, "second-wording-under-test/evals/plain.json"), "{}")
+    writeFileSync(path.join(main, "second-wording-under-test/evals/plain.json"), '{"id":"plain"}')
     assert.match(machines("suite", "plain", "candidate", pair), /ref and second_ref put these suites on different machines/u)
     assert.deepEqual(machines("macos", "plain mac", "candidate", pair), [{ os: "macos-latest", suites: "plain mac" }])
     assert.match(machines("windows", "plain"), /choose macos, linux or suite, not windows/u)

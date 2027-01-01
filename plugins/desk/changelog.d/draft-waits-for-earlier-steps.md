@@ -1,1 +1,0 @@
-**`work` no longer opens an agent for a draft pull request whose earlier steps aren't finished.** Desk shows a step with an open pull request as `in review`, even a draft, so a card whose tests were still running got an agent that could do nothing.

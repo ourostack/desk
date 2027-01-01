@@ -486,7 +486,9 @@ export function sourcePaths(worktreeRoot) {
 }
 
 export function freshTempDir(prefix) {
-  return mkdtempSync(path.join(os.tmpdir(), prefix))
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix))
+  // Windows' TEMP can hold a short name (`RUNNER~1`) that an agent never prints.
+  return process.platform === "win32" ? realpathSync.native(dir) : dir
 }
 
 /** Every spelling of a run folder a process could have been started with: as given without trailing slashes, resolved through symlinks, and with the macOS `/var` and `/private/var` (and `/tmp`, `/etc`) aliases swapped. */
