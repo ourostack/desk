@@ -251,11 +251,11 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         const pickup = input.wake.startsWith("pickup-")
         if (pickup && (!input.config || !input.state)) paths.config = null
         const acked = await ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now(), env })
-        return input.error && !pickup && !input.wake.startsWith("alert-") ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
+        return input.error && !pickup && !input.wake.startsWith("alert-") ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now(), env }) } : acked
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now())
+        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now(), undefined, env)
         report.status.push(...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env }))
         return withDesk(report, { script, env })
       }),

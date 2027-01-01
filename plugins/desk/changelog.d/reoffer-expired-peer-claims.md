@@ -1,1 +1,0 @@
-Named issue drains offer an issue again when another worker's claim runs out, even if nobody edits the issue. If a hand-off never starts, the drain checks after half an hour instead of waiting two hours.
