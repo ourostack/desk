@@ -113,12 +113,28 @@ test("a sparse clone of a real crew never recommends renaming the team's desks",
     await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" }),
   ]) {
     assert.equal(result.state, "refused", result.message)
-    assert.match(result.message, /git sparse-checkout disable.*_meta\//u)
+    assert.match(result.message, /git sparse-checkout disable.*status again before starting or joining.*_meta\//u)
     assert.doesNotMatch(result.message, /rename/u)
   }
   git(repo.clone, ["sparse-checkout", "disable"])
   assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
   assert.equal((await crewStatus({ repo: repo.clone, identity: "example" })).member.alias, "pat")
+})
+
+test("a returning member of a legacy crew does not need the template in a sparse checkout", async () => {
+  const repo = await teamRepo({
+    "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+    "desks/pat/notes.md": "Notes\n",
+  })
+  git(repo.clone, ["sparse-checkout", "set", "--cone", "_meta", "desks/pat"])
+  const status = await crewStatus({ repo: repo.clone, identity: "example" })
+  assert.equal(status.state, "crew", status.message)
+  assert.equal(status.template, false)
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+  const joined = await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" })
+  assert.equal(joined.state, "member", joined.message)
+  assert.equal(joined.alias, "pat")
 })
 
 test("a roster checked out as link text does not invite a duplicate join", async () => {

@@ -62,6 +62,33 @@ test("the newest date counts", () => {
   assert.equal(dateAhead(readWait("Waits for acme/shop#6. Look again by: 2027-01-05").waits, 0), Date.parse("2027-01-05"))
 })
 
+for (const deadlineFirst of [false, true]) {
+  test(`an issue pairs a run with its deadline, deadline ${deadlineFirst ? "first" : "last"}`, () => {
+    const deadline = "Look again by: 2027-01-05T10:00Z"
+    const run = "Waits for https://github.com/acme/shop/actions/runs/34"
+    const text = (wait) => (deadlineFirst ? [deadline, wait] : [wait, deadline]).join("\n")
+    assert.deepEqual(readIssueWait(text(run), "acme/shop"), [{ ref: "acme/shop/actions/runs/34", by: Date.parse("2027-01-05T10:00Z") }])
+    assert.deepEqual(readIssueWait(`Look again by: 2027-01-04T10:00Z\n${text(run)}`, "acme/shop"), [{ ref: "acme/shop/actions/runs/34", by: Date.parse("2027-01-05T10:00Z") }])
+    assert.deepEqual(readIssueWait(text(`${run} and #12 to merge and #13 to close`), "acme/shop"), [
+      { ref: "acme/shop/actions/runs/34", by: Date.parse("2027-01-05T10:00Z") },
+      { ref: "acme/shop#12", by: Date.parse("2027-01-05T10:00Z") },
+      { ref: "acme/shop#13", closes: true, by: Date.parse("2027-01-05T10:00Z") },
+    ])
+    assert.deepEqual(readIssueWait(text("Waits for 2027-01-09"), "acme/shop"), [at("2027-01-05T10:00Z")])
+  })
+}
+
+test("an issue's deadline never borrows a wait from another comment", () => {
+  const run = "Waits for https://github.com/acme/shop/actions/runs/34"
+  const deadline = "Look again by: 2027-01-05T10:00Z"
+  for (const bodies of [[run, deadline], [deadline, run], [null, run, deadline, undefined]]) {
+    assert.deepEqual(readIssueWait(bodies, "acme/shop"), [at("2027-01-05T10:00Z")])
+  }
+  assert.deepEqual(readIssueWait([`${run}\n${deadline}`, "Look again by: 2027-01-04T10:00Z"], "acme/shop"), [at("2027-01-04T10:00Z")])
+  assert.equal(readIssueWait([run, "No deadline"], "acme/shop"), null)
+  assert.deepEqual(readIssueWait(`${deadline}\nUnrelated prose.\n${run}`, "acme/shop"), [at("2027-01-05T10:00Z")])
+})
+
 test("what is asked for: unticked items and people's own words, not the agent's notes", () => {
   const card = "## Outcome\n\n> A blue door, please.\n\n## Asked for\n\n> And a roof.\n- [ ] A red roof\n- [x] A door\n\n```\n- [ ] an example\n```\n\n## Progress log\n\n> a quote\n- [ ] mine\n"
   assert.deepEqual(askedFor(card), { on: 0, open: ["A red roof"], quotes: ["A blue door, please.", "And a roof."] })

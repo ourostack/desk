@@ -250,21 +250,22 @@ const deskOf = (alias) => `desks/${alias}`
 export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
   const blocked = (problem, state = "refused") => ({ crew: false, state, problem, message: `${problem}.` })
   const workspace = crewEvidence(top)
-  if (workspace.obstacle) return blocked(`Check ${workspace.obstacle.split(path.sep).join("/")} with the team before setting up desks. Restore regular, readable Crew files and run status again`)
+  if (workspace.obstacle) return blocked(`Check ${workspace.obstacle.split(path.sep).join("/")} with the team before setting up desks. Restore regular, readable Crew files and run status again before starting or joining`)
 
   // A sparse checkout can hide the roster. With core.symlinks=false even a
   // linked registry looks like an ordinary file with no members.
   const evidence = [ROSTER, CONFIG, `${TEMPLATE}AGENTS.md`]
   const paths = workspace.crew ? evidence : [...evidence, ":(icase)desks"]
   const index = git(["ls-files", "-t", "--stage", "-z", "--", ...paths])
-  if (!index.ok) return blocked("Check the Git index and run status again. Crew could not check whether Git already tracks desks")
+  if (!index.ok) return blocked("Check the Git index and run status again before starting or joining. Crew could not check whether Git already tracks desks")
   let trackedDesks
   for (const line of index.stdout.split("\0")) {
     const file = line.slice(line.indexOf("\t") + 1)
     if (/^desks(?:\/|$)/iu.test(file)) trackedDesks = file.split("/")[0]
     if (!evidence.includes(file)) continue
-    if (line.startsWith("S ")) return blocked(`Run git sparse-checkout disable in a clean clone, then run status again. This checkout leaves out ${file}, so Crew cannot verify the desks`)
-    if (line.startsWith("H 120000 ")) return blocked(`Ask the team to restore ${file} as a regular file and run status again. Crew cannot verify the desks through a link`)
+    // A returning member needs the roster, not a template for a new desk.
+    if (line.startsWith("S ") && !(workspace.crew && file === `${TEMPLATE}AGENTS.md`)) return blocked(`Run git sparse-checkout disable in a clean clone, then run status again before starting or joining. This checkout leaves out ${file}, so Crew cannot verify the desks`)
+    if (line.startsWith("H 120000 ")) return blocked(`Ask the team to restore ${file} as a regular file and run status again before starting or joining. Crew cannot verify the desks through a link`)
   }
   if (workspace.crew) return workspace
   const name = rootName(top, "desks") ?? trackedDesks
