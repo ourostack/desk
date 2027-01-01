@@ -7,7 +7,9 @@ description: Use for 'start a task', 'track this' or 'work on X', or when work i
 
 > Boot: Desk ran its boot at session start; its result is the `Desk boot` text in your context or in your first Desk tool reply. When the operator picks a task, call `task_focus` for it: its reply carries the task's push route and repos. A child agent with a bounded brief follows its brief and ignores the boot's instructions.
 
-**Small scripts:** “Just paste it here” calls for a reply. Paste the script now without saving or running it. “Save it” describes a file change, not a go, even if they name the file and ask you to paste it too. Unless they already gave a go that covers the change, use `drafting`, ask for a go and stop before writing or running the script, even to test it.
+**A small script to paste and a file to save are two different things.** Give the requested script in chat now, without tools to save or test it. If that's all they asked, you're done.
+
+If they ask to save it too, the file is new work. Unless a standing or explicit go already covers it, leave the file untouched this turn. Even “write and save it as report.py” is the request, not approval. Paste the code, say where you'd save it and how you'd check it, then end with “Say go and I'll save it.” If you can't ask, end with “I haven't saved or run it. That waits for your go.” A clear filename and an unattended session change neither step.
 
 Resolve the canonical task and its actual intake proposal before entering the adapter. Follow the lookup/create steps below first, then invoke `desk:using-superpowers-with-desk` at its `start` entry for the engineering handoff. Desk retains outcome identity, scope and the explicit go; Superpowers consumes them without another intake or lifecycle.
 
