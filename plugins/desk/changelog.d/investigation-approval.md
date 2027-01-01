@@ -1,0 +1,1 @@
+When you ask Desk to investigate a problem, it asks for approval before making the fix it recommends, even if it advises against a purchase. If you just want to understand how something works, it answers without offering to change it.

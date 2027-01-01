@@ -1276,10 +1276,16 @@ contract("an investigation that names a fix ends with the line that starts it", 
   const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
   const style = read("interaction-style");
   assert.match(style, /recommend a fix or a purchase they haven't approved, end the message with the line that starts it: "Say go and I'll /u);
+  assert.match(style, /If you recommend an edit instead of a purchase, ask for the edit alone\./u);
   assert.match(style, /Leave the line out when they only wanted to understand something \(section 4\)[^\n]+Go covers what the line names and its routine bookkeeping/u);
   assert.match(style, /A decision only they can make is not an offer:[^\n]+"Say go and I'll …" line/u);
+  const questions = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Respond before editing");
+  assert.match(questions, /If they only want to understand,[^\n]+without offering to fix it/u);
+  assert.match(questions, /Investigating a reported problem or weighing a remedy[^\n]+even if they named no fix[^\n]+"Say go and I'll/u);
   assert.match(read("preflight-actions"), /its last line is the one action you recommend: "Say go and I'll /u);
+  assert.match(read("preflight-actions"), /It adds nothing inside an explicit mandate/u);
   assert.match(read("runtime-symptom-investigation"), /the last line is `Say go and I'll /u);
+  assert.match(read("runtime-symptom-investigation"), /isn't already authorized[^\n]+An investigation-only ask still gets this line/u);
 });
 contract("the store playbook states the outcome report keys as fact", () => {
   const playbook = text("plugins/desk/docs/factory-store-playbook.md");
