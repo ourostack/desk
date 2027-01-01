@@ -35,12 +35,13 @@ export async function fetchedView({ path: root, person, fetched: { head, target 
     return entries
   }
   const read = batch => {
+    if (!batch.length) return
     const data = git(["cat-file", "--batch"], batch.map(entry => `${entry.oid}\n`).join(""))
     let offset = 0
     for (const entry of batch) {
       const end = data.indexOf(10, offset)
       if (data.toString("ascii", offset, end) !== `${entry.oid} blob ${entry.size}`) {
-        throw Object.assign(new Error("Check the last fetch of origin/main: Git could not read a file."), { code: "fetched_blob_unavailable" })
+        throw Object.assign(new Error("Check the last fetch of origin/main: the stored file did not match the object ID and size in the fetched tree."), { code: "fetched_blob_unavailable" })
       }
       entry.content = data.toString("utf8", end + 1, end + 1 + entry.size)
       offset = end + 2 + entry.size
