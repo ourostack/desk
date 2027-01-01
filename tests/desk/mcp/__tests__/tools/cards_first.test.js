@@ -395,6 +395,7 @@ test("a finished card's \"waits on nobody\" gives way when it comes back, and a 
   assert.match(content, /\*\*Next step:\*\* Asked for again on [^.]*\.\n/u)
   assert.match(content, /\| valve \|[^\n]*\| in progress \|/u)
   assert.equal(answer.steps_not_added, undefined)
+  assert.match(answer.asked_again, /it got this call's: bleed, valve\./u)
 })
 
 const TABLE = "| Colour | Litres |\n|---|---|\n| green | 2 |"

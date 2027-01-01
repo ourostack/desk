@@ -965,7 +965,7 @@ async function askedAgain(args, { track, slug, found, there }, { body, stepNotes
     ...(proposalNote !== undefined && { proposal_note: proposalNote }),
     ...notAdded,
     work_context: { status: finished ? "processing" : there.data.status, planning_complete: there.data.planning_complete === true },
-    asked_again: `Carry on with the card at \`path\`: it has this same title and already said all this call says, so no second card was made. ${was ? `It was ${was}, and came back; what was delivered stays delivered. ` : ""}${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this is a ${was ? "new occasion or a " : ""}different thing, call task_create again and say in the \`body\` what is different${was ? ", and close this one again" : ""}.`,
+    asked_again: `Carry on with the card at \`path\`: it has this same title and this call brings no new words, so no second card was made. ${carriedSteps.length > 0 ? `It had no steps, so it got this call's: ${carriedSteps.map(({ id }) => id).join(", ")}. ` : ""}${was ? `It was ${was}, and came back; what was delivered stays delivered. ` : ""}${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this is a ${was ? "new occasion or a " : ""}different thing, call task_create again and say in the \`body\` what is different${was ? ", and close this one again" : ""}.`,
     ...(elsewhere && { focus_note: focusElsewhere({ track, slug }, args.statusContext) }),
   })
 }
@@ -1000,7 +1000,7 @@ async function askedAgain(args, { track, slug, found, there }, { body, stepNotes
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: task_update's answer with `asked_again` when a card of the same title already said it all, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * Returns: task_update's answer with `asked_again` when a card of the same title already has its words, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
 export async function task_create(args) {
   const { deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal } = args
