@@ -54,6 +54,7 @@ import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
 import { readSyncStatus } from "./sync-worker.js"
+import { pushLanded } from "./push-landed.js"
 import { stoppable } from "./spawn-git-sync.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 import { readOnlyEnv, unchanged } from "../util/read-only-git.js"
@@ -94,7 +95,7 @@ function subcommand(args) {
 }
 
 /** Runs Git in `cwd`. `slow` on the answer is the last read that never answered: `{ args, limit }`. With `patient`, a question about history that timed out is asked again for much longer. */
-export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false, retryReads = true } = {}) {
+export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false, retryReads = true, retryNetwork = false } = {}) {
   const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
@@ -122,6 +123,7 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     }
   }
   ask.slow = null
+  ask.networkTimeout = retryNetwork ? 3 * NETWORK_TIMEOUT_MS : NETWORK_TIMEOUT_MS
   return ask
 }
 
@@ -2309,8 +2311,13 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   const pushEnv = { ...lfsSkipEnv(git, onto, candidateHead), ...(merged || reserved ? { LC_ALL: "C" } : {}) }
   if (overtaken(onto)) return { superseded: true }
   const push = (run, dry = false) => {
-    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
-    return (merged || reserved) && (result.signal || result.error) ? { ...result, status: null } : result
+    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], git.networkTimeout, pushEnv)
+    if (!result.signal && !result.error) return result
+    // A timeout can come with exit zero. Only the remote can confirm that a direct push made it.
+    if (!dry && !merged && !reserved && result.error?.code === "ETIMEDOUT" &&
+        pushLanded(args => run(args, git.networkTimeout), upstream.remote, upstream.merge, candidateHead) === "landed")
+      return { ...result, status: 0 }
+    return { ...result, status: null }
   }
   let pushed = push(git)
   // The hook runs before anything is sent, so what it printed says nothing about the remote.
@@ -2820,8 +2827,8 @@ export function deliver(request) {
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, overtaken = () => false, resumeSince, memory }) {
-  const git = runner(spawnGit, root, { patient: true })
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, overtaken = () => false, resumeSince, memory, retryNetwork }) {
+  const git = runner(spawnGit, root, { patient: true, retryNetwork })
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
   const known = spawnGit === spawnSync ? readUpstreamRefs(root, { forDelivery: true }) : null
@@ -2849,7 +2856,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   let rejectedBase
   let race
   let fewestPending = Infinity
-  const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
+  const fetchOptions = { git, upstream, timeout: git.networkTimeout, clock: publicationClock }
   const readTracking = runner(spawnGit, root, { retryTimedOutExit: true })
   for (let attempt = 1; ; attempt += 1) {
     memory.releaseCredits = []
