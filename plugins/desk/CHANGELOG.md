@@ -1,5 +1,33 @@
 # desk plugin — changelog
 
+## 3.2.1677 — 2027-01-01
+
+`drains launch` now tells you when it cannot read a repository and leaves the card status unknown if the Desk fetch fails. An organization launch keeps completed roles in its results, stops before starting more work on a stale copy, and recognizes a push that landed late. If the branch moved again, Desk reports that separately and leaves the new tip unverified.
+
+- **`work` uses less of GitHub's hourly allowance.** Each look read every open issue in full, so a few machines and some `work ready` runs could use up an account's allowance for everybody on it. `serve` and `ready` now list the open issues each time and read in full only those that changed since this machine last did. They also ask about required checks and claims in fewer questions. See [`docs/work.md`](docs/work.md#what-it-asks-github).
+
+An issue drain now opens the pull request for a reviewed change itself. When an app's pull request tool can't sign in, or takes only its own session's branch, the drain uses `gh pr create --head` on what is already pushed. Before, it took that for a refusal and released finished fixes to "an authorized publisher", who was nobody.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1676 — 2027-01-01
+
+A gone worker's issue is offered again even while the merge keeper keeps its branch up to date. Desk counted every push as a sign of life, so a claim with an open pull request could outlive its worker by days. Now only other pushes count. See [issue drains](docs/issue-drains.md).
+
+Moving a task whose `task.md` is a link to another file, or renaming its track, now saves the change Desk makes to that other file in the same commit. Before, the move was committed but the linked file was left changed and uncommitted. If the linked file has unsaved work, isn't tracked by Git or is outside the desk's repository, Desk now says so and moves nothing. If someone else edits it during the move, Desk commits only its own change and their edit stays in the file, uncommitted. If someone else stages or publishes a different version meanwhile, theirs is kept and nothing is committed.
+
+**A merge relay can test several waiting pull requests at once.** A strict relay tested one pull request on the newest base, merged it and started the next, so ten waiting changes took ten test runs to land. With `"testTogether": 10` in its `strict` block, it tests up to ten at the same time, each on top of the ones ahead, and lands each one only when the exact files it would put on the base have passed. One that fails leaves the line and the rest are tested again without it. It is off unless a relay's entry sets it, and machines that share a line need no journal for it. See [testing a line together](docs/relays.md#testing-a-line-together).
+
+[`work`](docs/work.md) no longer leaves asked-for work behind once its pull request has stopped. Newer asks used to go first every time, so a pull request with a conflict or a failed check could wait for as long as new asks came. Among what people asked for, stopped pull requests now go before work nobody has begun, the one left longest first. A new ask waits until each of those has had one turn, and then goes ahead of them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1675 — 2027-01-01
+
+When another session commits your changes just after Desk stages them, `desk_save` now says who committed them. A tidy saves any remaining changes only after checking that the other commit kept your version.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1674 — 2027-01-01
 
 A wait review now tells an issue drain that a note waiting for "the parked owner" is out of date, because a closed session doesn't open again by itself. That wait alone holds nothing unless something newer names somebody. A person's condition, a rule or a risk in the same note still stands.
