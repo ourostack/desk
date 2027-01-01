@@ -1510,6 +1510,7 @@ function loadedKeyLocation(line) {
     // Only as the whole line: "not ..." after a place is read loosely below.
     .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
+    .replace(/,? (?:which|and) (?:also )?(?:holds|has|stores) key$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
   for (const clause of clauses) {
@@ -1527,13 +1528,13 @@ function loadedKeyLocation(line) {
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?(?: on (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2}))?\.?$/iu.exec(lines[0]);
   if (!port || Number(port[1]) > 65535) return null;
   const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
   const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
   if (!place) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
-  if (!location) return null;
+  if (!location || (port[2] && port[2].toLowerCase() !== location.toLowerCase())) return null;
   return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
