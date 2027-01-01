@@ -7,28 +7,27 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { assignShards } from "./suite-shards.mjs"
 
-// Seconds on ubuntu-latest, from runs 53052986705, 53073014577 and 53071216501.
-// Group the cases by their new files, less the waits removed, allowing for each Worker's startup.
+// Rounded seconds on ubuntu-latest from run 53078290676, including the extra GitHub save burst from 53076963727.
 const table = {
   defaultSeconds: 15,
   files: {
-    "sign-up-check.test.js": 195,
-    "sign-up-mail.test.js": 150,
-    "catch-up.test.js": 145,
-    "github.test.js": 115,
+    "sign-up-check.test.js": 190,
+    "sign-up-mail.test.js": 160,
+    "catch-up.test.js": 140,
+    "github.test.js": 135,
     "github-missing.test.js": 115,
-    "github-large.test.js": 100,
+    "github-large.test.js": 105,
     "repo.test.js": 100,
-    "github-sync.test.js": 80,
+    "github-lost.test.js": 85,
+    "github-recovery.test.js": 80,
+    "github-sync.test.js": 75,
+    "open.test.js": 75,
     "github-restarts.test.js": 65,
-    "github-lost.test.js": 65,
-    "github-recovery.test.js": 60,
-    "open.test.js": 60,
     "check.test.js": 40,
-    "account.test.js": 40,
+    "daily-limit.test.js": 40,
+    "account.test.js": 35,
     "links.test.js": 35,
-    "daily-limit.test.js": 30,
-    "share.test.js": 25,
+    "share.test.js": 20,
   },
 }
 // Well under the job's own limit: a pull request that makes a shard this slow hears it, before main's runs are cut off.

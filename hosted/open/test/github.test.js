@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import isomorphic from "isomorphic-git";
 import { connect, person } from "./service.js";
 import { service, git, open, choose, moved, edit, add, staleMove, big, finds } from "./github.js";
 
@@ -281,4 +282,49 @@ test("when a desk can't open to check its repository the account page doesn't gu
   assert.match(page.html, /couldn't check its repository/);
   assert.doesNotMatch(page.html, /can't save there|copy of all of it|Keep it with us again/);
   assert.match(page.html, /Choose it again/);
+});
+
+test("fifty saves at once each have their own answer, searchable text and commit before and after a move", async (t) => {
+  const who = person();
+  const desk = await connect(service, who);
+  const seed = await desk.save({ title: "Meetings", text: "Attendance lists." });
+  assert.match(seed.text, /^Saved\./);
+  const { at } = service.github.make("sam/meetings");
+  const expected = new Map();
+  for (const where of ["ours", "github"]) {
+    if (where === "github") {
+      const { web } = await open(who);
+      assert.match((await web.press(await choose(web, "sam/meetings"), "Move it")).html, /Your desk is on GitHub now/);
+      await service.stop();
+      await service.start();
+      assert.equal((await desk.search({ note: seed.note })).version, seed.version);
+    }
+    const notes = Array.from({ length: 50 }, (_, n) => ({ title: `Meeting ${where} ${n}`, text: `Attendee ${where}fox${n}.` }));
+    const start = Date.now();
+    const answers = await Promise.all(notes.map((note) => desk.save(note)));
+    t.diagnostic(`${where}: ${Date.now() - start} ms to the last answer`);
+    await Promise.all(answers.map(async ({ text, note, version }, n) => {
+      assert.match(text, /^Saved\./);
+      const found = await desk.search({ words: `${where}fox${n}` });
+      assert.equal(found.note, note);
+      assert.equal(found.version, version);
+      assert.ok(found.text.includes(notes[n].text));
+      const body = `# ${notes[n].title}\n\n${notes[n].text}\n`;
+      const { oid } = await isomorphic.hashBlob({ object: Buffer.from(body) });
+      assert.equal(oid.slice(0, 12), version);
+      expected.set(`notes/${note}.md`, oid);
+    }));
+  }
+  assert.equal(expected.size, 100);
+  assert.equal(git(at, "rev-list", "--count", "main"), "101");
+  const history = git(at, "log", "-100", "--format=%H", "--raw", "--no-abbrev", "main").split(/\n+/);
+  assert.equal(history.length, 200);
+  for (let i = 0; i < history.length; i += 2) {
+    assert.match(history[i], /^[a-f0-9]{40}$/);
+    const [, oid, path] = / ([a-f0-9]{40}) A\t(.+)$/.exec(history[i + 1]);
+    assert.equal(oid, expected.get(path));
+    expected.delete(path);
+  }
+  assert.equal(expected.size, 0);
+  assert.equal(git(at, "fsck", "--strict"), "");
 });
