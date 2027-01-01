@@ -461,7 +461,7 @@ async function livePageIsAskedThroughTheWalls() {
   }
 }
 
-// The runner reads an attempt's hook records inside the walls too. Left without Node there, it reported every hook as unknown and went on.
+// The runner reads an attempt's hook records and boot result inside the walls too. Left without Node there, it reported every hook as unknown and went on.
 function hookRecordsAreReadInsideTheWalls() {
   const runner = require("./skill-evals-run.cjs");
   const folder = isolation.sharedFolder();
@@ -487,10 +487,16 @@ function hookRecordsAreReadInsideTheWalls() {
       { type: "session.shutdown", data: {} },
     ];
     fs.writeFileSync(path.join(session, "events.jsonl"), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    // Desk names the file by the session: the first 32 hex digits of the SHA-256 of "s:<session id>".
+    const boots = path.join(directory, "config/state/ouroboros-skills/desk/boot-results");
+    fs.mkdirSync(boots, { recursive: true });
+    fs.writeFileSync(path.join(boots, `${require("node:crypto").createHash("sha256").update(`s:${sessionId}`).digest("hex").slice(0, 32)}.txt`), "Desk boot: ready\n");
     isolation.reachableBySubject(runner.harnessReadableDirs([process.execPath]));
     const context = { options: { keep }, source: {}, template: { directory: folder }, isolated: { pluginDirs: [] }, model: { port: isolation.freeLoopbackPort() } };
     const attempt = runner.retainAttempt(context, { id: "hooks" }, new Date(), { code: 0, stdout: "", stderr: "" }, { directory, desk, repo: null }, null);
     assert.equal(runner.intakeReminder(runner.readRetainedHooks(context.options, attempt)), "brainstorming", "the runner reads which hooks ran");
+    const boot = JSON.parse(fs.readFileSync(path.join(keep, `${attempt}.raw`, "boot.json"), "utf8"));
+    assert.deepEqual(boot, { status: "observed", delivered: false, text: "Desk boot: ready\n" }, "the runner keeps what Desk's boot wrote");
   } finally {
     isolation.removeShared(folder);
     fs.rmSync(keep, { recursive: true, force: true });

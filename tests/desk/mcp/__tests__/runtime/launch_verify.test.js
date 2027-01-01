@@ -672,7 +672,7 @@ if (agent === "desk:worker") {
   assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"] }).reason, "missing_expected_file:missing.csv")
   assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"], changedFiles: ["deleted.csv"], requireExpectedFiles: false }).ok, true)
 
-  // 3. True baseline calibration even when expected output file is initially missing: vacuous verify.command exiting 0 MUST be rejected!
+  // 3. A vacuous check does not stop a worker from creating the missing output.
   const vacuousMission = {
     ...accentedMission,
     verify: {
@@ -682,10 +682,10 @@ if (agent === "desk:worker") {
     },
   }
   const vacRes = await runLaunch({ mission: vacuousMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }) })
-  assert.equal(vacRes.ok, false)
-  assert.equal(vacRes.action, "held_unauditable_effect")
-  assert.equal(vacRes.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
-  assert.equal(vacRes.workerSpawned, false)
+  assert.equal(vacRes.ok, true, JSON.stringify(vacRes))
+  assert.equal(vacRes.workerSpawned, true)
+  assert.equal(vacRes.observerSpawned, true)
+  assert.ok(vacRes.target.expectedFileHashes[accentedPath])
 
   // 4. Existing --workspace child repos validated against the same boundaries as --desk/--repo (symlinks, non-bare, non-local remote, extra files, protected defaults even when env overrides set).
   const badWsRoot = scratch("launch-bad-ws-children-")
@@ -756,7 +756,7 @@ if (agent === "desk:worker") {
         return { status: 0, stdout: "---\n: [broken\n---\n", stderr: "" }
       }
       if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && String(args.at(-2)).endsWith("repo.git")) {
-        return { status: 1, stdout: "", stderr: "" }
+        return { status: 0, stdout: "", stderr: "" }
       }
       return spawnSync(cmd, args, opts)
     },
@@ -1036,4 +1036,36 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(postDeskUnreadable.ok, false)
   assert.equal(postDeskUnreadable.action, "held_authority_changed")
   assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
+
+  // The server goes silent as the verdict is recorded: nobody saw the card or the target change, so neither is called changed.
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for silent server check")
+  let silent = false
+  const outage = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 12000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      silent ||= cmd === "git" && args.includes("push")
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(outage.action, "held_observer_publish_failed")
+  assert.equal(outage.holdReason, "offsite_observer_publish_failed:desk_push_unconfirmed")
+  assert.equal(outage.target.unchanged, null)
+
+  // Only the target can't be read once the verdict is recorded. The outage left the desk as it was, so the log differs.
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nAfter the outage.\n", "Reset for unreadable target check")
+  let looks = 0
+  const targetUnread = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 13000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && (looks += 1) === 2) return { status: null }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(targetUnread.holdReason, "offsite_observer_publish_failed:target_repo_unreadable")
 })

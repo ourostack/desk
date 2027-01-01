@@ -1,1 +1,0 @@
-The `git-hygiene` skill now says to push a branch at its first commit, where the task allows pushing, and that opening the pull request is a separate, later step. Unfinished work can go up before its tests pass; the pre-push gate is for a push you call ready.

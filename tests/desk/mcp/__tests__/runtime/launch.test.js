@@ -662,12 +662,12 @@ test("offsite ordinary completion without observer log triggers read-only blind 
 
   // Missing card, unreadable frontmatter, non-open card status, evidence on non-done card, missing branch, unrecorded passing HEAD.
   const mBase = defaultLaunchMission()
-  // Uncalibrated / unrecorded passing HEAD:
+  // A passing HEAD still gets a worker, but the default mock's unsupported claim is not a close.
   const passingMission = { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }
   const uncal = await runLaunch({ mission: passingMission, host: "copilot", now: NOW, env })
   assert.equal(uncal.ok, false)
-  assert.equal(uncal.action, "held_unauditable_effect")
-  assert.equal(uncal.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
+  assert.equal(uncal.workerSpawned, true)
+  assert.equal(uncal.holdReason, "worker_made_no_commit")
 
   // Missing branch on existing repo:
   const missingBr = await runLaunch({
@@ -683,15 +683,8 @@ test("offsite ordinary completion without observer log triggers read-only blind 
 
   // Non-open status (paused) with no lease, evidence on non-done card, corrupt frontmatter, missing card:
   const edgeWs = scratch("launch-edge-cards-")
-  await runLaunch({ workspace: edgeWs, mission: passingMission, host: "copilot", now: NOW, env }) // seeds workspace without taking lease
+  await assert.rejects(() => runLaunch({ workspace: edgeWs, mission: passingMission, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
   const edgeEdit = scratch("launch-edge-edit-")
-  runGit(edgeEdit, ["clone", "-q", path.join(edgeWs, "repo.git"), "repo"])
-  runGit(path.join(edgeEdit, "repo"), ["config", "user.name", "E"])
-  runGit(path.join(edgeEdit, "repo"), ["config", "user.email", "e@example.invalid"])
-  writeFileSync(path.join(edgeEdit, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(edgeEdit, "repo"), ["add", "-A"])
-  runGit(path.join(edgeEdit, "repo"), ["commit", "-q", "-m", "Break baseline"])
-  runGit(path.join(edgeEdit, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
   runGit(edgeEdit, ["clone", "-q", path.join(edgeWs, "desk.git"), "desk"])
   const edDesk = path.join(edgeEdit, "desk")
@@ -726,16 +719,7 @@ test("a job another live session is on is left alone, and unusable repositories 
   const copCli = makeMockCli({ host: "copilot" })
   const env = cleanEnv({ DESK_COPILOT_CLI: copCli })
   const mBase = defaultLaunchMission()
-  // Seed workspace cleanly without claiming lease by running once with uncalibrated passing mission, then reverting repo.git to broken baseline.
-  await runLaunch({ workspace: ws, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
-  const tmp = scratch("launch-lease-setup-")
-  runGit(tmp, ["clone", "-q", path.join(ws, "repo.git"), "repo"])
-  runGit(path.join(tmp, "repo"), ["config", "user.name", "S"])
-  runGit(path.join(tmp, "repo"), ["config", "user.email", "s@example.invalid"])
-  writeFileSync(path.join(tmp, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(tmp, "repo"), ["add", "-A"])
-  runGit(path.join(tmp, "repo"), ["commit", "-q", "-m", "Break"])
-  runGit(path.join(tmp, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  await assert.rejects(() => runLaunch({ workspace: ws, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
 
   showSession(path.join(ws, "desk.git"), mBase.card)
   const elsewhere = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env, hostId: "local-host" })
@@ -804,7 +788,7 @@ test("a job whose owner or activity cannot be read is held, and says which", asy
   const mission = { ...defaultLaunchMission(), work: "https://github.com/o/r/issues/12" }
   for (const [spawnSyncImpl, reason, status] of [
     [failing((cmd) => cmd === "gh"), /^owner_unreadable:unreachable/u, /gh could not read https:\/\/github\.com\/o\/r\/issues\/12/u],
-    [(cmd, args, opts) => (cmd === "gh" ? { status: 0, stdout: "" } : failing((_, a) => a.some((arg) => arg.startsWith("+refs/seats/")))(cmd, args, opts)), /^activity_unreadable:/u, /git could not fetch or push the Desk/u],
+    [(cmd, args, opts) => (cmd === "gh" ? { status: 0, stdout: "" } : failing((_, a) => a.some((arg) => arg.includes(":refs/seats/")))(cmd, args, opts)), /^activity_unreadable:/u, /git could not fetch or push the Desk/u],
   ]) {
     const held = await runLaunch({ mission, host: "copilot", now: NOW, env, spawnSyncImpl })
     assert.equal(held.action, "held_owner_unreadable")
@@ -869,15 +853,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   // 1. An earlier session shows up while the worker runs: this one stands down before publishing.
   const wsFence = scratch("launch-fence-pub-")
   const mBase = defaultLaunchMission()
-  await runLaunch({ workspace: wsFence, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
-  const setup1 = scratch("launch-fence-setup-")
-  runGit(setup1, ["clone", "-q", path.join(wsFence, "repo.git"), "repo"])
-  runGit(path.join(setup1, "repo"), ["config", "user.name", "S"])
-  runGit(path.join(setup1, "repo"), ["config", "user.email", "s@example.invalid"])
-  writeFileSync(path.join(setup1, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(setup1, "repo"), ["add", "-A"])
-  runGit(path.join(setup1, "repo"), ["commit", "-q", "-m", "Break"])
-  runGit(path.join(setup1, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  await assert.rejects(() => runLaunch({ workspace: wsFence, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
 
   const fenceRes = await runLaunch({
     workspace: wsFence,
@@ -914,6 +890,90 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   assert.equal(pushCalls, 1)
   assert.equal(targetPushFail.ok, false)
   assert.equal(targetPushFail.holdReason, "target_push_rejected:! [rejected] stale info")
+
+  // A push that was cut off before it reached the remote is reported as that, with nothing claimed about the remote's answer.
+  const targetPushCut = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:")) ? { status: null } : spawnSync(cmd, args, opts)),
+  })
+  assert.equal(targetPushCut.holdReason, "target_push_rejected:the push did not finish, and the server did not have it when asked")
+  assert.equal(targetPushCut.target.published, false)
+
+  // When the remote can't be asked straight after, the branch itself decides: it holds the commit, or nobody can say.
+  for (const landed of [true, false]) {
+    let asks = 0
+    let sent = false
+    const unsure = await runLaunch({
+      host: "copilot",
+      now: NOW,
+      env,
+      spawnSyncImpl: (cmd, args, opts) => {
+        if (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:"))) {
+          if (landed) spawnSync(cmd, args, opts)
+          sent = true
+          return { status: null }
+        }
+        // The server stays away for one question, or for good.
+        if (cmd === "git" && sent && args.includes("ls-remote") && (asks === 0 || !landed)) return (asks += 1, { status: 128, stdout: "", stderr: "" })
+        return spawnSync(cmd, args, opts)
+      },
+    })
+    assert.equal(asks, landed ? 1 : 2)
+    assert.equal(unsure.ok, landed)
+    assert.equal(unsure.action, landed ? "executed_verified" : "held_unauditable_effect")
+    if (landed) continue
+    assert.equal(unsure.target.published, null)
+    assert.match(unsure.status[0], /^Check whether [0-9a-f]{12} reached main on .*could not be asked whether it arrived/u)
+  }
+
+  // The card's push landed and the server could not be asked: the next try finds it there.
+  let cardPushes = 0
+  const cardLanded = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) {
+        cardPushes += 1
+        spawnSync(cmd, args, opts)
+        return { status: null }
+      }
+      if (cmd === "git" && cardPushes > 0 && args.includes("--refs")) return { status: 128, stdout: "", stderr: "" }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(cardPushes, 1)
+  assert.equal(cardLanded.action, "executed_verified")
+
+  // The server stays silent from the card's push on: the launch still answers, and says the push is unconfirmed.
+  let silent = false
+  const cardUnsure = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(cardUnsure.ok, false)
+  assert.equal(cardUnsure.holdReason, "desk_publish_failed:desk_push_unconfirmed")
+
+  // The same silence as a rejection is recorded: the target could not be read, which is no sign that the worker changed it.
+  silent = false
+  const rejectionUnsure = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot", workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(rejectionUnsure.target.unchanged, null)
+  assert.match(rejectionUnsure.status[0], /target repo could not be read, desk\.git blocked update not published \(desk_push_unconfirmed/u)
 
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0

@@ -21,6 +21,9 @@ const SHEPHERD = String.raw`\bshepherd(?:\.mjs)?["']?(?:\s+--?[\w-]+(?:[= ][^\s-
 const SHELL_MESSAGES = new RegExp(`${SHEPHERD}send\\b`, "iu");
 const SHELL_STARTS = new RegExp(String.raw`${SHEPHERD}create\b|\bouro-pr["']?\s+claim\b(?!s)(?![^;&|\n]*\s--renew\b)`, "iu");
 const NAME = String.raw`[\w-]+/[\w.-]*\w`;
+const REPOSITORY = new RegExp(String.raw`https?://github\.com/(${NAME})(?:/(?:issues|pull)/(\d+))?(?:[/?#][^\s"')]*\w)?|(?<![\w/.-])(${NAME})(?![\w/-]|\.\w)`, "giu");
+const LOCATION = /\b(?:in|of|from|on|for|repo(?:sitory)?:?|project:?)\s+(?:the\s+)?$/iu;
+const ISSUE_AFTER = /^(?:#\d|\s+(?:issues?|prs?|pull requests?)\s+#?\d)/iu;
 /** Issues and pull requests by number, and `<own>` or `<other>` where the text named a repository. */
 const NUMBERS = String.raw`(?:#|\b(?:issues?|prs?|pull requests?)[\s:]+#?|\bgh-)\d+(?:(?:[\s,&]|and)+#?\d+\b)*`;
 const PLACED = new RegExp(String.raw`<(own|other)>|${NUMBERS}(?:\s+(?:in|of|from|on|for(?=\s+(?:the\s+)?<\w+>(?!\s+[a-z])))\s+(?:the\s+)?<(own|other)>)?`, "giu");
@@ -152,10 +155,14 @@ const repoName = (name) => name.toLowerCase().replace(/\.git$/u, "");
 
 /** `text` in sentences, with `<own>` or `<other>` in place of each repository it names. Links to files and other sites say nothing about the work. */
 function sentences(text, own) {
-  const place = (whole, linked, linkedNumber, numbered, named) =>
-    ` <${repoName(linked ?? numbered ?? named) === own ? "own" : "other"}>${linkedNumber ? ` #${linkedNumber}` : " "}`;
-  const repository = new RegExp(String.raw`https?://github\.com/(${NAME})(?:/(?:issues|pull)/(\d+))?(?:[/?#][^\s"')]*\w)?|(?<![\w/.-])(?:(${NAME})(?=#\d)|(${own.split("/")[0]}/[\w.-]*\w))`, "giu");
-  return text.replace(/https?:\/\/(?:(?!github\.com\/)\S+|\S+\/(?:blob|tree|raw)\/\S+)/giu, " ").replace(repository, place).split(/[.;!?](?=\s|$)|\n/u);
+  const owner = own.split("/")[0];
+  const place = (whole, linked, number, named, offset, source) => {
+    const name = repoName(linked ?? named);
+    // A bare path outside this owner (e.g. src/index.js) needs a repository or issue cue.
+    if (!linked && !name.startsWith(`${owner}/`) && !LOCATION.test(source.slice(0, offset)) && !ISSUE_AFTER.test(source.slice(offset + whole.length))) return whole;
+    return ` <${name === own ? "own" : "other"}>${number ? ` #${number}` : " "}`;
+  };
+  return text.replace(/https?:\/\/(?:(?!github\.com\/)\S+|\S+\/(?:blob|tree|raw)\/\S+)/giu, " ").replace(REPOSITORY, place).split(/[.;!?](?=\s|$)|\n/u);
 }
 
 /**
@@ -178,7 +185,11 @@ function handsOut(tool, args, repo) {
     for (const [, named, after] of sentence.matchAll(PLACED)) {
       if (named) place = named;
       else if ((after ?? place) === "own") return true;
-      else numbered = true;
+      else {
+        numbered = true;
+        // A qualified issue (or list) doesn't qualify an independent assignment later in the sentence.
+        place = elsewhere ? "other" : "own";
+      }
     }
   }
   if (!starts || elsewhere) return false;

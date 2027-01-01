@@ -1,0 +1,1 @@
+If Git cannot switch your clone back after GitHub merges a Crew change, Crew now tells you what merged and how to finish without losing local edits. A brief lock clears on retry. If only your desk merged, Crew says you still need the roster row before you've joined.
