@@ -462,6 +462,7 @@ test("a merged step waits as long as the step after it says", { skip }, () => {
     ahead: card("ahead", then(`Not released yet. Look again by: ${AHEAD}T07:45Z`)),
     blocked: card("blocked", then("Waits for o/r#1 to merge", "blocked")),
     far: card("far", { steps: [["land", "merged", "—"], ["more", "merged", "—", "land"], ["check", "pending", `Look again by: ${AHEAD}`, "more", "—"]] }),
+    bare: card("bare", { steps: [["land", "merged", "—"], ["check", "pending", "Waits for #1 to merge", "land", "—"]] }).replace("track: garden", "track: garden\nrepos: [{ name: o/r }]"),
     came: card("came", then("Look again by: 2026-12-01T10:00Z")),
     over: card("over", then("Waits for o/r#2 to merge")),
     plain: card("plain", then("—")),
@@ -472,7 +473,7 @@ test("a merged step waits as long as the step after it says", { skip }, () => {
     early: card("early", { steps: [["land", "merged", "—"], ["build", "in review", "https://github.com/o/r/pull/2"], ["check", "pending", `Look again by: ${AHEAD}`, "land, build"]] }),
   })
   const { ready, waiting } = host("oak").ready()
-  assert.deepEqual(ids(waiting).sort(), ["home/garden/ahead", "home/garden/blocked", "home/garden/far", "home/garden/first"])
+  assert.deepEqual(ids(waiting).sort(), ["home/garden/ahead", "home/garden/bare", "home/garden/blocked", "home/garden/far", "home/garden/first"])
   assert.match(why(waiting, "home/garden/ahead"), /step check waits for 2099-01-05T07:45/u)
   assert.deepEqual(ids(ready).sort(), ["home/garden/came", "home/garden/early", "home/garden/fork", "home/garden/over", "home/garden/own", "home/garden/plain", "home/garden/tell"])
   assert.match(why(ready, "home/garden/over"), /step check is pending and its wait is over/u)
