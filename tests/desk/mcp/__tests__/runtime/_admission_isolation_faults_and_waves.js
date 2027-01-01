@@ -710,6 +710,7 @@ test("C4: remote edit to quarantined path clears cleanly when local repair match
     : spawnSync(cmd, args, opts)
   const paused = await runPushWorker({ root: md.desk, clock: instantClock, spawnGit: interrupted, retryDelaysMs: [], fileProblem() {} })
   assert.equal(paused.reason, "deadline")
+  assert.match(readSyncStatus({ root: md.desk }).replay_safe_error, /git merge-file.*timed out/u)
   assert.equal(bare(md.origin, ["rev-parse", "main"]), tip)
   assert.deepEqual(readSyncStatus({ root: md.desk }).quarantine, checkpoint)
   const mdRes = await runPushWorker({ root: md.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })

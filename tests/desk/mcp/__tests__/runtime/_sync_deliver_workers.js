@@ -516,7 +516,7 @@ test("a stage read with only one side cannot turn an edit into a deletion (#4657
   for (const line of ["shared notes", "remote", "local"]) assert.equal(text.split(line).length, 2, line)
 })
 
-test("losing a replacement during a private history timeout cannot publish the hidden next save (#3454)", async () => {
+for (const step of ["log", "show"]) test(`losing a replacement during a private git ${step} timeout cannot publish the hidden next save (#3454)`, async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "shared notes\nremote\n", "remote edit")
   git(elsewhere, ["push", "-q", "origin", "main"])
@@ -530,7 +530,7 @@ test("losing a replacement during a private history timeout cannot publish the h
   const before = bare(origin, ["rev-parse", "main"])
   let interrupted = false
   const spawnGit = (cmd, args, opts) => {
-    if (!interrupted && args.includes("log") && args.includes("--raw") && args.includes("-m")) {
+    if (!interrupted && args.includes(step) && args.includes(step === "log" ? "--raw" : "--format=%ct")) {
       interrupted = true
       git(desk, ["replace", "-d", original])
       return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }

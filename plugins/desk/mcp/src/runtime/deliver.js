@@ -1001,22 +1001,39 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0 || added.error || added.signal) return stoppedStep("git worktree add", added)
   // Retrying even a read can switch to a formerly hidden object if a replacement disappears between attempts.
-  const inTree = runner(spawnGit, paths.tree, { patient, retryReads: view.GIT_NO_REPLACE_OBJECTS === "1" })
-  // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
-  const date = sourceDate(read, onto, commits.at(-1), unread)
+  const canRetry = view.GIT_NO_REPLACE_OBJECTS === "1"
+  const inTree = runner(spawnGit, paths.tree, { patient, retryReads: canRetry })
+  // Stop at the first timeout, before a missing answer can be taken for an empty file or a real conflict.
+  let late = null
+  let unanswered
+  const watched = run => (args, ...rest) => {
+    if (late) return unanswered
+    const result = run(args, ...rest)
+    if (result.error?.code === "ETIMEDOUT") {
+      late = stoppedStep(`git ${args[0]}`, result)
+      unanswered = { ...result, status: null, stdout: "" }
+    }
+    return result
+  }
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
   // attempts at the same pick; Git can check this short-lived sparse worktree directly.
+  let date
   const wt = (args, timeout, env, input) => inTree([
     "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
     "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
   ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env }, input)
+  const asked = watched(wt)
+  // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
+  date = sourceDate(asked, onto, commits.at(-1), unread)
+  if (late) return late
   const patternPath = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"])
   if (patternPath.status !== 0 || patternPath.error || patternPath.signal) return stoppedStep("git rev-parse", patternPath)
   const patternFile = patternPath.stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
   // A pattern no file matches keeps the list from ever being empty, which some Git versions refuse.
-  const files = touchedPaths(read, commits)
+  const files = touchedPaths(canRetry ? read : watched(read), commits)
+  if (late) return late
   const hasArchive = files === null || files.some(file => file.includes("/_archive/"))
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
@@ -1043,20 +1060,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     for (let raced = 0; result.status !== 0 && raced < SHARED_OBJECT_RETRIES && sharedObjectLanded(wt, result.stderr); raced++) result = wt(args, ...rest)
     return result
   }
-  // The steps below take a missing answer for an empty file, a real conflict or an unreadable card. So the first one that runs out
-  // of time ends the replay, before anything built on it can be published, and nothing more is asked: each answer can take minutes.
-  let late = null
-  let unanswered
-  const watched = run => (args, ...rest) => {
-    if (late) return unanswered
-    const result = run(args, ...rest)
-    if (result.error?.code === "ETIMEDOUT") {
-      late = stoppedStep(`git ${args[0]}`, result)
-      unanswered = { ...result, status: null, stdout: "" }
-    }
-    return result
-  }
-  const [asked, resolvingAsked] = [watched(wt), watched(resolving)]
+  const resolvingAsked = watched(resolving)
   // Only a clean exit 1 can mean a conflict or an empty pick. A timeout can accompany even exit 0.
   const failedPick = result => result.error || result.signal || (result.status !== 0 && result.status !== 1)
   const replayed = []
@@ -1068,12 +1072,12 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     if (landed()) return { landed: true }
     let archivedSlug
     if (hasArchive) {
-      const changed = replayChanges(read, commit, view.GIT_NO_REPLACE_OBJECTS === "1")
+      const changed = replayChanges(read, commit, canRetry)
       if (changed.error) return changed
       let held = protectedArchivePaths(asked, "HEAD", changed.paths, prefix, loadParser)
       if (held.length) {
         // task_archive already named these readers to the agent that archived anyway. Only a reader it couldn't know about holds the move back.
-        const told = readersTold(watched(read)(["show", "-s", "--format=%B", commit]).stdout)
+        const told = readersTold(asked(["show", "-s", "--format=%B", commit]).stdout)
         held = held.filter(item => item.code === PARSER_UNAVAILABLE.code || !item.readers.every(name => told.includes(name)))
       }
       if (late) return late
@@ -3135,9 +3139,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           })
           if (rec.ok) {
             reconcileOverrides.push(...rec.overrides)
-          } else if (rec.failure) {
+          } else if (rec.failure?.error?.code === "ETIMEDOUT") {
             cleanup()
-            return preparationFailure(rec, `Check the repository state and retry: ${rec.command} failed while merging withheld edits`, "merging withheld edits", promotedMeta(activeQuarantine, promoted))
+            return failedState("deadline", `Run the push again: ${rec.command} timed out while merging withheld edits; nothing was published`, { ...promotedMeta(activeQuarantine, promoted), replayTimedOut: true })
           } else {
             remoteQuarantineConflicts.push(entry.path)
             reconcileOverrides.push({ path: entry.path, entry: currentOnto })

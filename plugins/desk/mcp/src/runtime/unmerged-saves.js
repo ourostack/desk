@@ -673,7 +673,7 @@ function onFetchedMain({ root, save, spawnGit }) {
     if (upstream === null) return false
     const main = git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
     if (!OBJECT_ID.test(main) || git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) return false
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) return true
+    if (!failed(git(["merge-base", "--is-ancestor", save.head, main]))) return true
     return exactlyOnMain(git, save.head, main)
   } catch {
     return false
@@ -974,14 +974,14 @@ function exactlyOnMain(git, head, main) {
   const base = prBaseCommit(git, head, main)
   if (base === null) return false
   const raw = git(["diff-tree", "-r", "--raw", "--no-renames", "-z", base, head])
-  if (raw.status !== 0) return false
+  if (failed(raw) || !raw.stdout.endsWith("\0")) return false
   const fields = raw.stdout.split("\0")
   let changes = 0
   for (let at = 0; fields[at]; at += 2) {
     const [, mode, , oid, status] = fields[at].split(/[ ]/u)
     const file = fields[at + 1]
     const onMain = git(["ls-tree", "-z", main, "--", file])
-    if (onMain.status !== 0) return false
+    if (failed(onMain)) return false
     const entry = onMain.stdout.split("\0").find((line) => line.endsWith(`\t${file}`))
     const same = status === "D" ? entry === undefined : entry !== undefined && (entry.startsWith(`${mode} blob ${oid}\t`) || entry.startsWith(`${mode} commit ${oid}\t`))
     if (!same) return false
@@ -1148,7 +1148,7 @@ function settle({ root, env, spawnGit, clock, errors, patient = false }) {
 // A non-conflicting PR whose reported base is a proven ancestor of fetched `main` still qualifies against `main`'s newest
 // policy and branch rules without failing `baseRefOid !== onto` on every busy-repo commit.
 function qualificationOnto(git, view, main) {
-  return OBJECT_ID.test(String(view.baseRefOid)) && git(["merge-base", "--is-ancestor", view.baseRefOid, main]).status === 0
+  return OBJECT_ID.test(String(view.baseRefOid)) && !failed(git(["merge-base", "--is-ancestor", view.baseRefOid, main]))
     ? view.baseRefOid
     : main
 }
@@ -1193,6 +1193,7 @@ function prReplayCommits(git, head, main) {
   const merges = git(["rev-list", "--merges", `${base}..${head}`])
   if (failed(merges) || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
   const listed = git(["rev-list", "--reverse", `${base}..${head}`])
+  if (!listed.stdout.trim()) return { ok: false, reason: "git rev-list returned no commits between the merge-base and the pull request head" }
   const commits = listed.stdout.trim().split(/\r?\n/u)
   return !failed(listed) && commits.at(-1) === head && commits.every(sha => OBJECT_ID.test(sha))
     ? { ok: true, commits }
@@ -1233,10 +1234,12 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     if (save.local !== true && !ownsPublication({ scope, pr: { ...view, headRefOid: save.head }, git, main })) { clearSave(save.url); continue }
     const size = sizeOf({ git, save, view, root })
     if (recordSize({ root, env, url: save.url, size, outcome, previous: save.size }) && Number.isInteger(size.commits)) resolved(save.url)
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) {
+    const ancestor = git(["merge-base", "--is-ancestor", save.head, main])
+    if (!failed(ancestor)) {
       clearSave(save.url, needsMerge ? { head: save.head, merge: save.head } : null)
       continue
     }
+    if (ancestor.status !== 1 || ancestor.error || ancestor.signal) { outcome.waiting.push(save.url); continue }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
       if (closeSaved({ spawnGit, root, env, url: save.url, comment: supersededComment(main, evidence) })) { outcome.closed.push(save.url); resolved(save.url) }
