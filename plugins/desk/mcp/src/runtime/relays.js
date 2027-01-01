@@ -631,7 +631,7 @@ async function readJobs(ctx, state, repo, runId, attempt) {
  * Strict judgement of the head: every job of each required workflow finished green (a skip counts only with `skippedPasses`), except the advisory jobs
  * and the jobs of advisory workflows, which are ignored and only named as warnings. The head's other checks are judged as in plain mode, minus the advisory ones.
  */
-async function strictChecks(relay, state, ctx, sha, failures = [], repoChecks) {
+async function strictChecks(relay, state, ctx, sha, failures = [], repoChecks, rollsBack) {
   const { strict } = relay
   const workflowRuns = await readWorkflowRuns(ctx, state, relay.repo, sha)
   const advisoryJobs = strict.advisoryJobs
@@ -675,8 +675,10 @@ async function strictChecks(relay, state, ctx, sha, failures = [], repoChecks) {
         red = true
         waiting.push(`${name} to finish successfully on this head`)
       }
+      // A job that failed on the base must pass here, unless this head rolls back the commit that could have added it.
       for (const failed of failure?.jobs ?? []) {
-        if (!jobs.some(job => job.name === failed && job.status === "completed" && job.conclusion === "success")) waiting.push(`${name} job ${failed} to pass on this head`)
+        const same = jobs.filter(job => job.name === failed)
+        if (same.length ? !same.every(green) : !(await rollsBack?.())) waiting.push(`${name} job ${failed} to pass on this head`)
       }
     }
   }
@@ -703,6 +705,19 @@ const behind = ({ status }) => status === "behind" || status === "diverged"
 const headIsBehind = async (ctx, state, relay, pr) => behind(await compareHead(ctx, state, relay, pr))
 
 const BASE_RUN_PAGES = 3
+
+// A file at a commit never comes back, so its absence is kept like any other answer.
+async function fileGone(ctx, state, route) {
+  ctx.touched.add(route)
+  if (state.cache[route]?.value?.gone) return true
+  try {
+    return (await cached(ctx, state, route, () => ({ gone: false }))).gone
+  } catch (error) {
+    if (error.status !== 404) throw error
+    state.cache[route] = { value: { gone: true } }
+    return true
+  }
+}
 
 /** A strict relay can require a workflow on the head without setting a separate main-workflow gate. */
 async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = false) {
@@ -784,6 +799,10 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
         if (!part.more) break
       }
     }
+  }
+  // A workflow whose file is gone from the branch (renamed, say) can't keep it red; whatever replaced it answers instead.
+  for (const [id, failure] of failures) {
+    if (failure.path?.startsWith(".github/workflows/") && await fileGone(ctx, state, `/repos/${repo}/contents/${encodeURI(failure.path.split("@")[0])}?ref=${tip}`)) failures.delete(id)
   }
   if (mainMissing) failures.set(null, { name: requireMainWorkflowGreen })
   if (line.health?.branch === branch && line.health.failures.length && !failures.size) line.recovered = true
@@ -1238,6 +1257,10 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   let warnings = []
   let cloud
   let failures = []
+  let comparison
+  let reverted
+  // Only a head proven to roll a suspect back may lack a job that failed on the base: the rollback is what removed it.
+  const rollsBack = async () => (reverted ??= Boolean(comparison && failures.length && await restoresBase(ctx, state, relay, pr, comparison, failures)))
   delete record.waitingForBase
   // Branch rules that require the checks call a head blocked while they run, so its place depends on the checks.
   if (strict && record.inLine && !ctx.queue && !pr.draft && pr.mergeable !== false && pr.mergeableState === "blocked") {
@@ -1250,7 +1273,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
     waiting = [credit.hold, await ouroPrHold(ctx, state, relay, number, pr)].filter(Boolean)
   }
   if (waiting.length === 0 && strict?.requireCurrentBase) {
-    const comparison = await compareHead(ctx, state, relay, pr)
+    comparison = await compareHead(ctx, state, relay, pr)
     // The pull's recorded base SHA can predate the named branch by several pushes.
     failures = await baseFailures(ctx, state, relay, pr, comparison.base ?? pr.baseSha, ctx.rechecking)
     if (!["ahead", "identical", "behind", "diverged"].includes(comparison.status)) {
@@ -1277,7 +1300,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
       waiting = waitingOnChecks(repoChecks, runs, relay.skippedPasses, statuses, latest)
       checking = Boolean(strict?.requireCurrentBase) && !anyFailed(runs, statuses, latest)
     } else if (strict) {
-      const judgedHead = await strictChecks(relay, state, ctx, pr.headSha, failures, repoChecks)
+      const judgedHead = await strictChecks(relay, state, ctx, pr.headSha, failures, repoChecks, rollsBack)
       ;({ waiting, warnings } = judgedHead)
       checking = strict.requireCurrentBase && !judgedHead.red
       if (waiting.length > 0 && record.update && !record.update.failed && record.update.from !== pr.headSha) waiting.unshift(`updated branch to ${pr.baseRef} (the head was ${short(record.update.from)}); waiting for ${strict.requiredWorkflows.join(", ")} on the new head`)
