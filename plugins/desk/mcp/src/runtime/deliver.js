@@ -4447,8 +4447,8 @@ function finishLostIndex({ git, index, branch, head, target }) {
     if (!now) return stopped("Git could not compare what is staged with earlier updates", files)
     // What is staged only since the first look is somebody's own, such as a file they have just taken out of the index.
     const left = now.left.filter(({ file, old }) => first.left.some(item => item.file === file && sameEntry(item.old, old)))
-    // A file can still hold the version a move replaced, or one written by an earlier move. Git records moves in whole seconds,
-    // so two moves and the file write between them can all have the same timestamp.
+    // The versions each file can have stopped at: the one a move replaced, if nothing has changed the file since before that move, or
+    // since the move that wrote it.
     const versions = new Map(left.map(({ file, head: entry, steps }) => {
       const stat = onDisk(path.join(top, file))
       const changed = stat && Math.floor(stat.ctimeMs / 1000)
