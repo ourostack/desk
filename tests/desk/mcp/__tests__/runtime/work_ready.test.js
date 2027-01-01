@@ -11,6 +11,35 @@ const AHEAD = "2099-01-05"
 const ids = (list) => list.map(({ id }) => id)
 const why = (list, id) => list.find((item) => item.id === id)?.reason
 
+test("the real issue reader resumes either wait order early or at its deadline, without borrowing an older comment's run", async () => {
+  const deadline = "Look again by: 2027-01-05T10:00Z"
+  const run = "Waits for https://github.com/o/r/actions/runs/34 and #12 to merge"
+  const github = {
+    ...notRead(),
+    issues: [
+      issue("o/r#1", { labels: ["waiting"], comments: [`${run}\n${deadline}`] }),
+      issue("o/r#2", { labels: ["waiting"], comments: [`${deadline}\n${run}`] }),
+      issue("o/r#3", { labels: ["waiting"], comments: [run, deadline] }),
+      issue("o/r#4", { labels: ["waiting"], body: run, comments: [deadline] }),
+      issue("o/r#5", { labels: ["waiting"], comments: [`Look again by: 2027-01-04T10:00Z\n${deadline}\n${run}`] }),
+    ],
+    refs: new Map([["o/r/actions/runs/34", { state: "CLOSED" }], ["o/r#12", pull("o/r#12", { state: "MERGED" })]]),
+  }
+  const read = (now) => lookAt({ config: { desks: [] }, env: process.env, memory: {}, github, read: false, now: Date.parse(now) })
+  const early = await read("2027-01-05T09:00Z")
+  assert.deepEqual(ids(early.ready), ["o/r#1", "o/r#2", "o/r#5"])
+  assert.deepEqual(ids(early.waiting), ["o/r#3", "o/r#4"])
+  for (const id of ids(early.ready)) assert.equal(why(early.ready, id), "what it waited for has come")
+  github.refs.set("o/r/actions/runs/34", { state: "OPEN" })
+  const pending = await read("2027-01-05T09:00Z")
+  assert.deepEqual(pending.ready, [])
+  for (const id of ["o/r#1", "o/r#2", "o/r#5"]) assert.match(why(pending.waiting, id), /o\/r\/actions\/runs\/34 or 2027-01-05T10:00/u)
+  const due = await read("2027-01-05T10:00Z")
+  assert.deepEqual(ids(due.ready), ["o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
+  for (const id of ids(due.ready)) assert.equal(why(due.ready, id), "its date has come")
+  assert.deepEqual(due.problems, [])
+})
+
 test("work ready lists cards, issues no card has and our stopped pull requests, in the order somebody waits for them", { skip }, () => {
   const { host, publish, github } = world()
   github({

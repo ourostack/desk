@@ -351,7 +351,7 @@ const onlyConflicts = (pull) => {
 /** The pull request an issue's agent gets. A required failure comes first, because these aren't offered separately. */
 const stoppedOf = (pulls) => pulls.find((pull) => pull?.requiredFailure) ?? pulls.find(onlyConflicts) ?? pulls[0]
 /** What an issue labelled `waiting` waits for. Without a time nobody can tell, so it stays. */
-const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)].join("\n"), issue.repository.nameWithOwner) : null)
+const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)], issue.repository.nameWithOwner) : null)
 
 async function judgeIssue(issue, pulls, known) {
   const stopped = stoppedOf(pulls)
