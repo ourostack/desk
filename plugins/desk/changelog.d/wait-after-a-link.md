@@ -1,1 +1,0 @@
-A card's `Waits for …` is now read when the sentence before it ends in a link to a comment. Desk took the full stop as part of the link, saw no wait, and opened a worker for work that couldn't start yet.
