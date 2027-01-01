@@ -1,1 +1,0 @@
-- **[Desk waits for the run that replaced a cancelled one](docs/work.md).** A newer push no longer wakes an agent just to rewrite the wait. If there is no newer run of the same workflow, event and branch, the cancellation still ends the wait.
