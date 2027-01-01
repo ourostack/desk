@@ -147,12 +147,12 @@ function wording(cards) {
   const some = (field) => cards.some((card) => card[field] !== undefined)
   return {
     next: "Before you start, see if one of these cards was already meant to bring about what the person wants. Go by the outcome they want, not the wording: asking again, hurrying it, adding to it, or saying it still isn't right all belong on that card, open or done. A card that only shares words or an app isn't it, and the same errand for a new occasion (June's, after May's) is a new card. Read a card's file if its line doesn't settle it. If none is, there's nothing to do: the new card is made.",
-    if_it_is_one_of_these: `Call task_update with that card's \`update\`. It folds the new card into that one, which comes back if it was finished or archived, with the new card's words, date and steps on it. Its own next step stays unless you add a \`next_step\`. Add a \`log\` of the person's own words if the new card doesn't have them.${some("delivered_steps") ? ` If a part in \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.` : ""} A \`return_reason\` of "agent_error" says what was delivered doesn't hold up, so keep it while the cause isn't known; make it "changed_ask" if they now want something different, or "external" if something outside broke it. A paused or blocked card stays so: add "status":"processing" if they want it carried on now and nothing stops it.${some("then") ? " A card with a `then` is on another desk, where nothing can be folded: give its `update` a `log` of the person's words and the date, and a `step` for each new part, then call task_update again with its `then`, which closes the new card." : ""}`,
+    if_it_is_one_of_these: `Call task_update with that card's \`update\`. It folds the new card into that one, which comes back if it was finished or archived, with the new card's words and date on it, and its steps if that one has none. Its own next step stays, after a sentence that it was asked for again, unless you add a \`next_step\`. Add a \`log\` of the person's own words if the new card doesn't have them.${some("delivered_steps") ? ` If a part in \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.` : ""} A \`return_reason\` of "agent_error" says what was delivered doesn't hold up, so keep it while the cause isn't known; make it "changed_ask" if they now want something different, or "external" if something outside broke it. A paused or blocked card stays so: add "status":"processing" if they want it carried on now and nothing stops it.${some("then") ? " A card with a `then` is on another desk, where nothing can be folded: give its `update` a `log` of the person's words and the date, and a `step` for each new part, then call task_update again with its `then`, which closes the new card." : ""}`,
   }
 }
 
 /**
- * Looks at the cards already there before `task_create` makes one. `same` is the open card on the new one's desk with its very title, as `{ track, slug }`.
+ * Looks at the cards already there before `task_create` makes one. `same` is the card on the new one's desk with its very title, an open one before a finished one, as `{ track, slug }`.
  * `answer(slug)`, with the name the new card got, is what the reply says of the rest: the closest ones, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
  * `deskRoot` and `person` are where the new card goes; `session` is the desk this session is on. Trouble in the look never fails the call.
  */
@@ -171,7 +171,7 @@ export async function cardsFirst({ deskRoot, person = null, input, env = process
     cards = await readAll(await desksToRead({ session, env, stat, notRead }), { read, readMs, signal, notRead })
     signal?.throwIfAborted()
     const near = (card) => (card.track !== input.track ? 0 : card.slug !== input.slug ? 1 : 2)
-    same = cards.filter((card) => sameDesk(card.desk, context()) && live(card) && isSame(card)).sort((a, b) => near(b) - near(a) || newestFirst(a, b))[0]
+    same = cards.filter((card) => sameDesk(card.desk, context()) && !card.trackArchived && isSame(card)).sort((a, b) => live(b) - live(a) || near(b) - near(a) || newestFirst(a, b))[0]
   } catch (error) {
     failed(error)
   }

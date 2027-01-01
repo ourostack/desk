@@ -240,7 +240,7 @@ function prepare(root, binding, env) {
   /** Whether this call may write to `file`, for a caller that has somewhere else to put its text. */
   const free = file => {
     try { checkFree(file) } catch { return false }
-    return !changedOnBase([...cardScope([relative(file)])])
+    return true
   }
   // A merge moves the edited card and log and can rewrite the track row. Check the original capture
   // before advancing it to the exact bytes the move intends to publish.

@@ -220,7 +220,7 @@ test("an explicit linked root remains PR-bound from another folder, and sparse c
 for (const [why, file, steps] of [
   ["its log changed on main", "track/existing/log.md"],
   ["it changed on main", card],
-  ["it has an edit of its own and the ask adds a step", null, [{ id: "look" }]],
+  ["it has an edit of its own", null, [{ id: "look" }]],
 ]) test(`an ask for an open card that can't take it here gets a card of its own: ${why}`, async t => {
   const { lane, primary, origin, provider, call } = fixture(t)
   if (file) {
@@ -238,6 +238,22 @@ for (const [why, file, steps] of [
   assert.deepEqual([made.status, made.path], ["created", "track/second-ask/task.md"], JSON.stringify(made))
   assert.equal(made.cards_already_there.cards[0].path, card)
   assert.equal(provider.pushes.length, 1)
+})
+
+test("an ask under the title of a card archived in this worktree brings it back on this branch", async t => {
+  const { lane, provider, call } = fixture(t, true)
+  mkdirSync(join(lane, "track/_archive"), { recursive: true })
+  git(lane, "mv", "track/existing", "track/_archive/existing")
+  writeFileSync(join(lane, "track/_archive/existing/task.md"), readFileSync(join(lane, "track/_archive/existing/task.md"), "utf8").replace("processing", "done"))
+  git(lane, "add", "track/_archive/existing/task.md")
+  git(lane, "commit", "-qm", "Archive it")
+  const answer = await call("task_create", { track: "track", slug: "second-ask", title: "Existing", body: "Still broken." })
+  assert.equal(answer.path, card, JSON.stringify(answer))
+  assert.match(answer.asked_again, /It was done and archived, and came back/u)
+  assert.match(git(lane, "show", `HEAD:${card}`), /status: processing[\s\S]*Asked for again on/u)
+  assert.match(git(lane, "show", "HEAD:track/existing/log.md"), /Still broken/u)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.ok(provider.pushes.length > 0)
 })
 
 for (const commit of [false, true]) test(`preserve a card edit while preparing a log, committed: ${commit}`, async t => {

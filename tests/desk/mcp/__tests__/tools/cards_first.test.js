@@ -192,7 +192,7 @@ const FOLDED = { ...NEW, body: "## Outcome\n\nRosa sleeps through.\n\n## What sh
 
 for (const [name, rel, status] of [["an open", "house/noise", "paused"], ["a done", "house/noise", "done"], ["an archived", "house/_archive/noise", "done"], ["a cancelled", "house/_archive/noise", "cancelled"]]) {
   for (const onGit of [false, true]) {
-    test(`one call folds the new card into ${name} one on a ${onGit ? "Git" : "plain"} desk: its words, date and steps go there, and only the failed step is put back`, async () => {
+    test(`one call folds the new card into ${name} one on a ${onGit ? "Git" : "plain"} desk: its words and date go there, no step is added beside its own, and only the failed one is put back`, async () => {
       const here = await desk()
       const env = await registered([["home", here]])
       await card(here, rel, { title: "Boiler is quiet", status, body: STEPS([["fit-valve", "delivered", PROOF], ["tell-rosa", "delivered", PROOF]]) })
@@ -206,7 +206,10 @@ for (const [name, rel, status] of [["an open", "house/noise", "paused"], ["a don
       assert.equal(data.status, status === "paused" ? "paused" : "processing")
       assert.match(content, /\| fit-valve \|[^\n]*\| in progress \| Banging again \|/u)
       assert.match(content, /\| tell-rosa \|[^\n]*\| delivered \|/u, "a part that was delivered stays delivered")
-      assert.match(content, /\| hall-radiator \|[^\n]*\| pending \|/u)
+      assert.doesNotMatch(content, /hall-radiator/u)
+      assert.match(content, /\*\*Next step:\*\* Asked for again on \d{4}-\d\d-\d\d: see why it isn't done, or what didn't hold, before going on\. Look again on Monday\./u)
+      const add = JSON.parse(/task_update (\{.*\})\.$/u.exec(answer.kept_task.steps_not_added)[1])
+      assert.deepEqual(add, { track: "house", slug: "noise", step: { id: "hall-radiator", depends_on: [] } })
       if (status === "done") assert.match(JSON.stringify(data), /agent_error/u)
       const log = await fs.readFile(path.join(kept, "log.md"), "utf8")
       assert.match(log, /Stop the boiler banging at night[\s\S]*\d{4}-\d\d-\d\d[\s\S]*the hall radiator is cold now/u)
@@ -215,6 +218,8 @@ for (const [name, rel, status] of [["an open", "house/noise", "paused"], ["a don
       assert.equal(await exists(path.join(here, "house/_archive/noise")), false)
       assert.ok(await exists(path.join(here, ...answer.to.split("/"), "merged-task.md")))
       assert.equal(answer.merge_note, undefined)
+      await call(here, "task_update", add, env)
+      assert.match((await readFront(path.join(kept, "task.md"))).content, /\| hall-radiator \|[^\n]*\| pending \|/u)
       if (onGit) assert.doesNotMatch(spawnSync("git", ["-C", here, "status", "--porcelain"], { encoding: "utf8" }).stdout, /task\.md/u)
     })
   }
@@ -230,7 +235,8 @@ for (const [name, rel, status] of [["an open", "house/noise", "processing"], ["a
     const answer = await call(here, "task_update", found.update, env)
     const { data, content } = await readFront(path.join(here, "house/noise/task.md"))
     assert.equal(data.status, "processing")
-    assert.match(content, /Look again on Monday/u, "its own next step stays when the call has none")
+    assert.match(content, /before going on\. Look again on Monday/u, "its own next step stays when the call has none")
+    assert.match(content, /\| hall-radiator \|[^\n]*\| pending \|/u, "a card with no steps gets them")
     assert.match(await fs.readFile(path.join(here, "house/noise/log.md"), "utf8"), /the hall radiator is cold now/u)
     assert.ok(answer.kept_task)
     assert.equal(await exists(path.join(here, "house/quiet-boiler")), false)
@@ -248,7 +254,7 @@ test("a fold that can't finish leaves the new card live, and the same call again
   await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: here, input: fold, env, spawnGit: failMv, schedulePush() {} }), /Send the same call again/u)
   assert.ok(await exists(path.join(here, "house/quiet-boiler/task.md")))
   const { to } = await call(here, "task_update", fold, env)
-  assert.match((await readFront(path.join(here, "house/noise/task.md"))).content, /\*\*Next step:\*\* Bleed the hall radiator\./u)
+  assert.match((await readFront(path.join(here, "house/noise/task.md"))).content, /\*\*Next step:\*\* Asked for again on [^.]*\. Bleed the hall radiator\./u)
   assert.doesNotMatch(await fs.readFile(path.join(here, ...to.split("/"), "merged-task.md"), "utf8"), /Bleed/u, "nobody acts on a next step in the history")
   assert.equal((await fs.readFile(path.join(here, "house/noise/log.md"), "utf8")).split("the hall radiator is cold now").length, 2)
   assert.equal(await exists(path.join(here, "house/quiet-boiler")), false)
@@ -287,6 +293,7 @@ test("the same slug can be made and folded twice in a day, and each fold's words
   }
   assert.equal(new Set(kept).size, 2)
   for (const to of kept) assert.ok(await exists(path.join(here, ...to.split("/"), "merged-task.md")))
+  assert.equal((await readFront(path.join(here, "house/noise/task.md"))).content.split("Asked for again").length, 2, "asked again later, the sentence is replaced")
   assert.match(await fs.readFile(path.join(here, "house/noise/log.md"), "utf8"), /at two[\s\S]*at four|at four[\s\S]*at two/u)
 })
 
@@ -319,22 +326,44 @@ test("a card in an archived track of the new card's own name is moved out alone,
 const AGAIN = { ...NEW, slug: "boiler-noise", title: "stop the BOILER banging, at night!", body: "## Outcome\n\nRosa sleeps through; it woke her again on Tuesday.\n", steps: [{ id: "bleed" }, { id: "valve", state: "in progress" }] }
 const HEARD = "## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| bleed | — | — | delivered | Rosa heard nothing |\n"
 
-for (const [where, git] of [["this", false], ["this", true], ["another", true]]) test(`asking again under an open card's own title goes on that card on ${where} desk${git ? ", on Git" : ""}, in the one call`, async () => {
-  const [here, other] = [await desk(), await desk()]
-  const env = await registered([["home", here], ["reports", other]])
-  const root = where === "this" ? here : other
-  await card(root, "garden/night-noise", { title: NEW.title, status: "paused", body: HEARD })
-  await card(root, "house/_archive/night-noise", { title: NEW.title, status: "done" })
-  if (git) commitAll(root)
-  const answer = await call(here, "task_create", { ...AGAIN, status: "processing", ...(where === "another" && { desk: other }) }, env)
-  assert.equal(answer.path, "garden/night-noise/task.md")
-  assert.match(answer.already_open, /no second card was made\. Not used: `status`; .*a title of its own/u)
-  assert.equal(await exists(path.join(root, "house/boiler-noise")), false)
-  const text = await fs.readFile(path.join(root, "garden/night-noise/task.md"), "utf8")
-  assert.match(text, /^status: paused$/mu)
-  assert.match(text, /^\| bleed .*delivered \| Rosa heard nothing/mu)
-  assert.match(text, /^\| valve .*in progress/mu)
-  assert.match(await fs.readFile(path.join(root, "garden/night-noise/log.md"), "utf8"), /Asked for again on \d{4}-\d\d-\d\d[\s\S]*woke her again on Tuesday/u)
+for (const where of ["this", "another"]) for (const onGit of [false, true]) for (const [rel, status] of [["garden/night-noise", "paused"], ["garden/night-noise", "done"], ["garden/_archive/night-noise", "done"], ["garden/_archive/night-noise", "cancelled"]]) {
+  test(`asking again under the title of a ${status} card at ${rel} goes on it, on ${where} desk${onGit ? ", on Git" : ""}, in the one call`, async () => {
+    const [here, other] = [await desk(), await desk()]
+    const env = await registered([["home", here], ["reports", other]])
+    const root = where === "this" ? here : other
+    await card(root, rel, { title: NEW.title, status, body: HEARD })
+    if (status === "paused") await card(root, "house/_archive/older", { title: NEW.title, status: "done" })
+    if (onGit) commitAll(root)
+    const answer = await call(here, "task_create", { ...AGAIN, status: "processing", ...(where === "another" && { desk: other }) }, env)
+    assert.equal(answer.path, "garden/night-noise/task.md")
+    assert.match(answer.asked_again, /no second card was made\. .*Not used: `status`; .*a title of its own/u)
+    assert.equal(/came back/u.test(answer.asked_again), status !== "paused")
+    assert.equal(await exists(path.join(root, "house/boiler-noise")), false)
+    assert.equal(await exists(path.join(root, "garden/_archive/night-noise")), false)
+    const file = path.join(root, "garden/night-noise/task.md")
+    const text = await fs.readFile(file, "utf8")
+    const now = status === "paused" ? "paused" : "processing"
+    assert.match(text, new RegExp(`^status: ${now}$`, "mu"))
+    assert.equal(answer.work_context.status, now)
+    if (status === "done") assert.equal((await readFront(file)).data.returns.length, 1)
+    assert.match(text, /^\| bleed .*delivered \| Rosa heard nothing/mu)
+    assert.doesNotMatch(text, /\| valve/u)
+    assert.match(text, /\*\*Next step:\*\* Asked for again on [^.]*\. Look again on Monday\./u)
+    assert.match(answer.steps_not_added, /^bleed, valve: .*"step":\{"id":"valve"/u)
+    assert.match(await fs.readFile(path.join(root, "garden/night-noise/log.md"), "utf8"), /Asked for again on \d{4}-\d\d-\d\d[\s\S]*woke her again on Tuesday[\s\S]*valve \(in progress\)/u)
+    if (onGit) assert.doesNotMatch(spawnSync("git", ["-C", root, "status", "--porcelain"], { encoding: "utf8" }).stdout, /task\.md/u)
+  })
+}
+
+test("a finished card's \"waits on nobody\" gives way when it comes back, and a card with no steps gets the ask's", async () => {
+  const here = await desk()
+  const file = await card(here, "house/night-noise", { title: NEW.title, status: "done" })
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Look again on Monday.", "None. This task is done and waits on nobody."))
+  const answer = await call(here, "task_create", AGAIN, await registered([["home", here]]))
+  const { content } = await readFront(file)
+  assert.match(content, /\*\*Next step:\*\* Asked for again on [^.]*\.\n/u)
+  assert.match(content, /\| valve \|[^\n]*\| in progress \|/u)
+  assert.equal(answer.steps_not_added, undefined)
 })
 
 const TABLE = "| Colour | Litres |\n|---|---|\n| green | 2 |"
@@ -355,17 +384,17 @@ for (const [name, body, words, steps = [{ id: "a", state: "blocked", reason: "Th
       const first = { track: "garden", slug: "fence", title: "The back fence is painted", body: "Sam: paint the fence", steps: [{ id: "a" }] }
       await call(here, "task_create", first, env)
       let answer = await call(here, "task_create", { ...first, slug: "fence-again", ...(!sameTitle && { title: "Fence still bare" }), body, steps: steps ?? undefined }, env)
-      if (sameTitle) assert.ok(answer.already_open)
+      if (sameTitle) assert.ok(answer.asked_again)
       else answer = await call(here, "task_update", answer.cards_already_there.cards[0].update, env)
       const log = await fs.readFile(path.join(here, "garden/fence/log.md"), "utf8")
-      if (steps && sameTitle) assert.match(log, /step a, already here: blocked; .*The brush is lost/u)
+      if (steps) assert.match(log, /a \(blocked; .*The brush is lost/u)
       for (const word of words) assert.ok(log.includes(word), `${word}\n${log}`)
       assert.doesNotMatch(log, /Depends on|folder:shed/u)
       if (steps) {
-        assert.match((await readFront(path.join(here, "garden/fence/task.md"))).content, /\| a \|[^\n]*\| pending \|[\s\S]*\| b \|/u)
-        assert.match(JSON.stringify(answer), /"steps_already_there":"a: /u)
+        assert.match((await readFront(path.join(here, "garden/fence/task.md"))).content, /\| a \|[^\n]*\| pending \|(?![\s\S]*\| b \|)/u)
+        assert.match(JSON.stringify(answer), /"steps_not_added":"a, b: /u)
       }
-      if (body === RESOURCES) assert.match(sameTitle ? answer.already_open : answer.stayed_behind, /`## Resources`/u)
+      if (body === RESOURCES) assert.match(sameTitle ? answer.asked_again : answer.stayed_behind, /`## Resources`/u)
     }
   })
 }
@@ -381,23 +410,22 @@ test("a fold says what stays on the folded card alone", async () => {
   assert.equal(await exists(path.join(here, /at (\S+merged-task\.md)/u.exec(answer.stayed_behind)[1])), true)
 })
 
-test("a finished or archived card with the same title may be an earlier occasion: a new card is made and that one is shown first", async () => {
-  for (const [rel, status] of [["house/night-noise", "done"], ["house/_archive/night-noise", "processing"], ["_archive/house/night-noise", "processing"]]) {
-    const here = await desk()
-    const env = await registered([["home", here]])
-    await card(here, rel, { title: NEW.title, status })
-    for (let n = 0; n < 12; n++) await card(here, `garden/boiler-${n}`, { title: `Boiler banging at night ${n}`, outcome: "Stop the boiler banging at night." })
-    const answer = await call(here, "task_create", AGAIN, env)
-    assert.deepEqual([answer.status, answer.already_open], ["created", undefined], rel)
-    assert.equal(answer.cards_already_there.cards[0].path, `${rel}/task.md`)
-  }
+test("a card with the same title in an archived track can't come back by a call: a new card is made and that one is shown first", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  await card(here, "_archive/house/night-noise", { title: NEW.title, status: "done" })
+  for (let n = 0; n < 12; n++) await card(here, `garden/boiler-${n}`, { title: `Boiler banging at night ${n}`, outcome: "Stop the boiler banging at night." })
+  const answer = await call(here, "task_create", AGAIN, env)
+  assert.deepEqual([answer.status, answer.cards_already_there.cards[0].path], ["created", "_archive/house/night-noise/task.md"])
 })
 
-test("an open card whose steps can't be read doesn't stop the ask: the new card is made", async () => {
+test("a card whose steps can't be read still takes the ask, and keeps them as they are", async () => {
   const here = await desk()
   await card(here, "garden/night-noise", { title: NEW.title, body: "## Steps\n\nBleed it, then the valve.\n" })
   const answer = await call(here, "task_create", AGAIN, await registered([["home", here]]))
-  assert.deepEqual([answer.status, answer.cards_already_there.cards[0].path], ["created", "garden/night-noise/task.md"])
+  assert.equal(answer.path, "garden/night-noise/task.md")
+  assert.match((await readFront(path.join(here, answer.path))).content, /## Steps\n\nBleed it, then the valve\.\n/u)
+  assert.match(answer.steps_not_added, /^bleed, valve: /u)
 })
 
 test("a title with no letters or digits is nobody's own title", async () => {
@@ -406,7 +434,7 @@ test("a title with no letters or digits is nobody's own title", async () => {
   assert.equal((await call(here, "task_create", { track: "house", slug: "two", title: "!!!" }, await registered([["home", here]]))).status, "created")
 })
 
-for (const taken of ["house/quiet-boiler", "house/_archive/quiet-boiler", "_archive/house/quiet-boiler", "_archive/house/_archive/quiet-boiler"]) test(`a name that ${taken} has is not used again: the card gets the next free one, on this desk or another`, async () => {
+for (const taken of ["house/quiet-boiler", "house/_archive/quiet-boiler"]) test(`a name that ${taken} has is not used again: the card gets the next free one, on this desk or another`, async () => {
   for (const where of ["this", "another"]) {
     const [here, other] = [await desk(), await desk()]
     const env = await registered([["home", here], ["reports", other]])
