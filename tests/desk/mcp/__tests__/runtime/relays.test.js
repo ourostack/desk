@@ -891,7 +891,7 @@ async function brokenLine({ mainGate = false, shared = false, contend, requiredW
   world.on("GET", /\/issues\?state=open&labels=/u, () => numbers.map((number) => ({ number, pull_request: {} })))
   for (const number of numbers) {
     const head = { sha: sha(number), ref: `change-${number}`, repo: base.repo }
-    const pr = { base, head, title: number === 7 ? "Fixes main: revert the failure" : "A change", body: number === 7 ? `This reverts commit ${HEAD_A}.` : "" }
+    const pr = { base, head, title: number === 7 ? "Revert the failure" : "A change", body: number === 7 ? `This reverts commit ${HEAD_A}.` : "" }
     pulls.set(number, pr)
     world.pull(number, pr)
   }
@@ -1698,7 +1698,7 @@ function claimedLine(w, { claim = false, title = "A change" } = {}) {
   })))
 }
 
-test("strict: while main is red, a younger proven rollback that says it fixes main is brought up to date before an older one, and a claim alone earns nothing", async () => {
+test("strict: while main is red, a younger proven rollback that says it fixes main is brought up to date before an older one, and a body that says it reverts earns nothing", async () => {
   for (const mainGate of [false, true]) {
     const claimed = await brokenLine({ mainGate })
     claimedLine(claimed, { claim: true })
@@ -1706,7 +1706,7 @@ test("strict: while main is red, a younger proven rollback that says it fixes ma
     assert.deepEqual(claimed.turn(), ["17/update-branch"], `mainGate ${mainGate}`)
     const prs = claimed.state("pages merge").prs
     assert.equal(prs[8].waitingOn[0], "queued behind #17: it fixes the red main, so it is brought up to date first")
-    assert.match(prs[7].waitingOn[0], /main.*ci.*failed; waiting for a repair/u, "#7's title claims a fix it doesn't prove")
+    assert.match(prs[7].waitingOn[0], /main.*ci.*failed; waiting for a repair/u, "#7's body claims a revert it doesn't prove")
 
     // With no claim, or a title that only mentions one, the oldest proven rollback goes first.
     const unclaimed = await brokenLine({ mainGate })
@@ -1724,6 +1724,48 @@ test("strict: while main is red, a younger proven rollback that says it fixes ma
   assert.deepEqual((await both.poll()).errors, [])
   assert.deepEqual(both.turn(), ["8/update-branch"])
   assert.equal(both.state("pages merge").prs[17].waitingOn[0], "queued behind #8: it fixes the red main, so it is brought up to date first")
+})
+
+/** Gives brokenLine's `numbers` a claim to fix main, by title or the `fixes-main` label; none of them reverts what broke it. */
+function forwardFix(w, numbers, claim = "title") {
+  for (const number of numbers) {
+    const pull = w.pulls.get(number)
+    if (claim === "title") pull.title = "Fixes main: make typecheck pass again"
+    else pull.labels = [{ name: "merge-when-green" }, { name: "fixes-main" }]
+    w.world.pull(number, pull)
+  }
+  w.world.on("GET", /\/pulls\?state=open&per_page=100$/u, () => w.numbers.map((number) => ({
+    number, title: w.pulls.get(number).title, base: { ref: "main" }, labels: w.pulls.get(number).labels ?? [{ name: "merge-when-green" }],
+  })))
+}
+
+test("strict: while main is red, a forward fix that says so is brought up to date first, one at a time, and the rest keep waiting", async () => {
+  for (const [mainGate, claim] of [[false, "title"], [false, "label"], [true, "title"]]) {
+    const w = await brokenLine({ mainGate })
+    forwardFix(w, [12], claim)
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.turn(), ["12/update-branch"], `${claim}, mainGate ${mainGate}`)
+    const prs = w.state("pages merge").prs
+    assert.equal(prs[17].waitingOn[0], "queued behind #12: it fixes the red main, so it is brought up to date first")
+    for (const number of [7, 13]) assert.match(prs[number].waitingOn[0], /main.*ci.*failed; waiting for a repair/u)
+    assert.equal(prs[12].update.repair, undefined, "an update isn't a proven rollback")
+    assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+    assert.deepEqual(w.turn(), ["12/update-branch"], "the same head is not updated twice, and nobody else is")
+  }
+
+  // Two forward fixes go one at a time, oldest first.
+  const two = await brokenLine()
+  forwardFix(two, [12, 13])
+  assert.deepEqual((await two.poll()).errors, [])
+  assert.deepEqual(two.turn(), ["12/update-branch"])
+  assert.equal(two.state("pages merge").prs[13].waitingOn[0], "queued behind #12: it fixes the red main, so it is brought up to date first")
+
+  // A shared journal admits the fix's update on the red base too.
+  const shared = await brokenLine({ shared: true })
+  shared.numbers.pop()
+  forwardFix(shared, [12])
+  assert.deepEqual((await shared.poll()).errors, [])
+  assert.deepEqual(shared.turn(), ["12/update-branch"])
 })
 
 test("strict: with main green, or with no claim to fix it, the line stays oldest first", async () => {

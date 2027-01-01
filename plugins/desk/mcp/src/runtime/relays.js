@@ -1205,7 +1205,7 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
         throw lostAdmission
       }
       const failures = await baseFailures(ctx, state, relay, pr, comparison.base ?? pr.baseSha, true)
-      if (ctx.line.recovered || !(await restoresBase(ctx, state, relay, pr, comparison, failures))) throw lostAdmission
+      if (ctx.line.recovered || !(fixesRedBase(pr, failures) || await restoresBase(ctx, state, relay, pr, comparison, failures))) throw lostAdmission
     }
     if ((repair || progress) && !(await rereadPull(relay, state, ctx, number, pr, progress)).same) throw lostAdmission
     if (repair && await ouroPrHold(ctx, state, relay, number, pr)) throw lostAdmission
@@ -1326,12 +1326,16 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
     } else if (behind(comparison)) {
       if (ctx.rechecking) waiting = [`it is behind ${pr.baseRef}`]
       else if (record.update?.from === pr.headSha) waiting = updateWaiting(record, pr)
-      else if (ctx.line.recovered || !(await restoresBase(ctx, state, relay, pr, comparison, failures))) {
-        record.waitingForBase = true
-        waiting = [ctx.line.recovered ? `another look after ${pr.baseRef} recovered` : `${pr.baseRef}'s ${failures[0].name} failed; waiting for a repair before updating this branch`]
-      } else {
-        waiting = await updateInTurn(ctx, state, relay, record, pr, number)
-        if (failures.length && record.update?.from === pr.headSha) record.update.repair = failures.map(failure => failure.id)
+      else {
+        const rollback = !ctx.line.recovered && (await restoresBase(ctx, state, relay, pr, comparison, failures))
+        // A forward fix can't revert the suspect, and its checks must run on the red base it fixes, so it is updated in its turn too.
+        if (ctx.line.recovered || !(rollback || fixesRedBase(pr, failures))) {
+          record.waitingForBase = true
+          waiting = [ctx.line.recovered ? `another look after ${pr.baseRef} recovered` : `${pr.baseRef}'s ${failures[0].name} failed; waiting for a repair before updating this branch`]
+        } else {
+          waiting = await updateInTurn(ctx, state, relay, record, pr, number)
+          if (rollback && failures.length && record.update?.from === pr.headSha) record.update.repair = failures.map(failure => failure.id)
+        }
       }
       checking = record.update?.from === pr.headSha && !record.update.failed
     }
@@ -1494,6 +1498,9 @@ async function labelledPulls(relay, state, ctx) {
  */
 const FIX_LABEL = "fixes-main"
 const saysItFixes = (pull) => Boolean(pull.base) && (pull.labels.includes(FIX_LABEL) || pull.title.trim().toLowerCase().startsWith(`fixes ${pull.base.toLowerCase()}:`))
+
+/** A pull request that says it fixes its base, read while that base's required workflows fail (`failures` from `baseFailures`). */
+const fixesRedBase = (pr, failures) => failures.length > 0 && saysItFixes({ base: pr.baseRef, labels: pr.labels, title: pr.title })
 
 /**
  * Whether a base is red, from reads the relay makes anyway or a cheap one: the default branch's `requireMainWorkflowGreen` run, or
