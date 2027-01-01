@@ -115,7 +115,9 @@ const blank = () => ({ seeded: false, seen: {}, pending: [] })
 function sessionOf(drain, state) {
   const successor = state?.successor
   const replacing = state?.targetGone?.session
-  if (drain.session && replacing && sameAlertTarget([drain], state, drain.session, replacing)) return replacing
+  if (drain.session && replacing && sameAlertTarget([drain], state, drain.session, replacing)) {
+    return drain.session.length > replacing.length ? drain.session : replacing
+  }
   if (drain.session && successor && [successor.from, successor.to].some(id => sameAlertTarget([drain], state, drain.session, id))) return successor.to
   return drain.session
 }
@@ -2764,10 +2766,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     holder.alert = { id: wake.id, recipient }
     return [wake]
   }
-  const forDrain = (state, offer) => offer.role === "successor" || (state.targetGone?.candidate?.session && sameSession(state.targetGone.candidate.session, offer.session))
+  const forDrain = (drain, state, offer) => offer.role === "successor" || sameSession(sessionOf(drain, state), offer.session) ||
+    (state.targetGone?.candidate?.session && sameSession(state.targetGone.candidate.session, offer.session))
   const waitAlert = (drain, state) => {
     const drafts = Object.entries(state.drafts?.seen ?? {}).filter(([, entry]) =>
-      entry.goneAt === undefined && entry.waiting && forDrain(state, entry.offers[entry.waiting]))
+      entry.goneAt === undefined && entry.waiting && forDrain(drain, state, entry.offers[entry.waiting]))
     const reason = state.pending.length || drafts.length ? waitReason(drain, state) : null
     if (!reason) {
       delete state.owed
@@ -2775,7 +2778,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     }
     // Edits and changes of recipient don't restart a wait. Closing the work or restoring its hold does.
     const at = new Date(now).toISOString()
-    const began = state.handoff?.at ?? state.targetGone?.began ?? state.targetGone?.at ?? at
+    const began = state.handoff?.at ?? state.targetGone?.at ?? at
     const work = {}
     for (const { number, seenAt } of state.pending) {
       work[number] = state.owed?.work?.[number] ?? (seenAt > began ? seenAt : began)
@@ -2861,7 +2864,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     if (notice) notices.push(notice)
     // A draft can be the first work the successor sees, even when no issue changed.
     notices.push(...draftWakes(drain, state, now, () => configured().find(entry => entry.repo === drain.repo), done, (offer, id) => {
-      if (!forDrain(state, offer)) return ""
+      if (!forDrain(drain, state, offer)) return ""
       return state.targetGone || waitsFor(drain, state) ? null : predecessorNews(drain, state, !offer.firstAt && id)
     }))
   }
@@ -3082,7 +3085,6 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     delete state.targetGone
     if (state.successor) {
       delete state.successor.unconfirmed
-      delete state.successor.batches
       tookOver(state.successor, wake)
     }
     state.lastWakeCount = events.length
@@ -3109,6 +3111,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
     const delivered = new Set(events)
     state.pending = state.pending.filter(event => !delivered.has(event))
+    if (!state.pending.length && state.successor) delete state.successor.batches
   }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the events stay waiting" : "cleared the delivered events" }
 }
@@ -3182,12 +3185,23 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
     return { write: true, result }
   })
   const predecessor = sessionOf(drain, state)
+  if (state.targetGone.session && state.targetGone.session.length < predecessor.length && sameAlertTarget([drain], state, predecessor, state.targetGone.session)) {
+    // Setup and notices live under the full ID. No start with only a prefix could verify that setup.
+    state.targetGone.session = predecessor
+    delete state.recoverAt
+  }
   if (state.targetGone.session !== predecessor) {
     delete state.targetGone
     delete state.recoverAt
     delete state.recoverCheckpoint
     delete state.handoff
+    delete state.owed
     return save({ ok: true, changed: false, reason: "the configured drain session changed" })
+  }
+  // Recovery can begin in the receipt callback. Save the waiting issues before a later poll can replace their timestamps.
+  if (state.pending.length && !state.owed) {
+    const since = new Date(now).toISOString()
+    state.owed = { since, alerts: {}, work: Object.fromEntries(state.pending.map(event => [event.number, since])) }
   }
   const home = drainsHome({ env })
   let started = state.targetGone.candidate
@@ -3213,7 +3227,6 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
     if (startable) leaveNotice(home, predecessor, repo, now)
     if (!(now - Date.parse(since) < CREATE_KEY_MS)) {
       since = new Date(now).toISOString()
-      state.targetGone.began ??= since
       state.recoverAt = since
       // Shepherd refuses a key whose kickoff changed, so what it says about the checkpoint is settled with the key.
       const saved = savedCheckpoint(home, predecessor, repo)

@@ -1595,7 +1595,7 @@ test("a draft cannot start a successor before handover, even if the author is a 
     const poll = time => pollDrains({ paths: w.paths, env, connect: async () => w.api, now: at(time), ackCommand: [], recover: () => {} })
     if (author === HELPER) {
       // This draft was already waiting for the same candidate before its first reply was verified.
-      w.config(["h7:build", "h8:review"], { alertSession: AUTHOR })
+      w.config(["h7:build", "h8:review"], { alertSession: AUTHOR, everySeconds: 600 })
       const waiting = w.state()
       waiting.targetGone = { session: DRAIN.session, candidate: { session: HELPER }, error: "waiting for reply" }
       writeFileSync(w.paths.state, JSON.stringify({ [REPO]: waiting }))
@@ -1604,6 +1604,7 @@ test("a draft cannot start a successor before handover, even if the author is a 
       delete verified.targetGone
       verified.successor = states[REPO].successor
       writeFileSync(w.paths.state, JSON.stringify({ [REPO]: verified }))
+      assert.deepEqual((await poll("02:11")).wakes, [], "verification between inventories")
       utimesSync(events, at("02:40") / 1000, at("02:40") / 1000)
       const [alert] = (await poll("02:40")).wakes
       assert.equal(alert.session, AUTHOR)

@@ -22,12 +22,12 @@ const setup = { model: "verified", context_tier: "long_context", reasoning_effor
 const issue = (number) => ({ number, title: `Issue ${number}`, updated_at: `2026-11-13T01:0${number}:00Z`, body: "body" })
 
 /** A drain whose session was just refused as over the cap, with issue 2 waiting. */
-async function refusedDrain({ readSetup = () => setup } = {}) {
+async function refusedDrain({ readSetup = () => setup, short = false } = {}) {
   const root = await mkTempRoot("replaced-drain-")
   const env = { ...process.env, XDG_STATE_HOME: path.join(root, "state"), COPILOT_HOME: path.join(root, "copilot") }
   const old = randomUUID()
   const paths = { config: path.join(root, "config.json"), state: path.join(root, "state.json") }
-  writeFileSync(paths.config, JSON.stringify({ drains: [{ repo: REPO, session: old, account: "maintainer" }] }))
+  writeFileSync(paths.config, JSON.stringify({ drains: [{ repo: REPO, session: short ? old.slice(0, 8) : old, account: "maintainer" }] }))
   const issues = [issue(1)]
   const nothing = async () => []
   const api = { login: "maintainer", openIssues: async () => issues, comments: nothing, issueEvents: nothing, timeline: nothing, pull: async () => ({}) }
@@ -289,6 +289,20 @@ test("a short successor ID keeps the wait for its working predecessor, but a dif
   assert.equal((await d.poll(NOW + 2 * MINUTE)).wakes[0].session, other)
 })
 
+test("restoring the full predecessor ID makes its setup, running process and checkpoint visible", async () => {
+  const d = await refusedDrain({ short: true })
+  d.session(d.old)
+  const recover = () => recoverDrainTarget({ paths: d.paths, repo: REPO, env: d.env, now: NOW + MINUTE, start: d.start })
+  assert.equal(d.state().targetGone.session, d.old.slice(0, 8))
+  d.configure({})
+  assert.match(recover().reason, /waiting since/u)
+  assert.equal(d.starts.length, 0)
+  assert.ok(bash(d, "ls").permissionDecisionReason.includes(d.checkpoint))
+  d.save()
+  assert.equal(recover().session, d.next)
+  assert.equal(d.starts[0].checkpoint, d.checkpoint)
+})
+
 test("a drain that changes just as its wait is saved is not told, and is looked at again at the next poll", async () => {
   const d = await refusedDrain()
   d.session(d.old)
@@ -521,17 +535,15 @@ test("the alert clock starts at recovery, but new work doesn't inherit the wait 
 })
 
 test("a rotated start key and edits to a waiting issue do not reset its alert clock", async () => {
-  for (const edit of [true, false]) {
+  for (const beforeEdit of [true, false]) {
     const d = await refusedDrain()
     const owner = randomUUID()
     d.configure({ alertSession: owner })
     d.outcome = { ok: false, error: "offline" }
     d.recover(NOW)
-    if (edit) {
-      await d.poll(NOW + MINUTE)
-      d.issues[1] = { ...issue(2), title: "Still waiting", updated_at: new Date(NOW + 20 * MINUTE).toISOString() }
-      await d.poll(NOW + 20 * MINUTE)
-    }
+    if (beforeEdit) await d.poll(NOW + MINUTE)
+    d.issues[1] = { ...issue(2), title: "Still waiting", updated_at: new Date(NOW + 20 * MINUTE).toISOString() }
+    if (beforeEdit) await d.poll(NOW + 20 * MINUTE)
     const out = await d.poll(NOW + 40 * MINUTE)
     assert.notEqual(d.starts[0].key, d.starts.at(-1).key)
     assert.match(out.wakes.find(wake => wake.session === owner).message, /waited since 2026-11-13T06:00:00\.000Z/u)
@@ -822,6 +834,34 @@ test("a batch shrinking back to an old ID cannot confirm a warning absent from t
   d.ack(early, NOW + 3 * MINUTE, undefined, d.next)
   d.issues.push(issue(4))
   assert.match(d.toNext(await d.poll(NOW + 4 * MINUTE))[0], /handed out work/u)
+})
+
+test("acknowledging a readable sibling cannot erase the unread batch's first offer", async () => {
+  const d = await refusedDrain()
+  const [early] = (await d.poll(NOW + MINUTE)).wakes
+  d.issues.push(issue(3))
+  await d.poll(NOW + 2 * MINUTE)
+  d.configure({ everySeconds: 7200 })
+  const hold = unread => {
+    const state = d.state()
+    const original = state.pending.find(event => event.number === 2)
+    if (unread) original.waitForRead = true
+    else delete original.waitForRead
+    writeFileSync(d.paths.state, JSON.stringify({ [REPO]: state }))
+  }
+  hold(true)
+  const [sibling] = (await d.poll(NOW + 3 * MINUTE)).wakes
+  assert.deepEqual(sibling.events.map(event => event.number), [3])
+  d.ack(sibling, NOW + 3 * MINUTE, undefined, d.next)
+  insist(d, "task", { prompt: "Take #4" })
+  hold(false)
+  const [again] = (await d.poll(NOW + 4 * MINUTE)).wakes
+  assert.equal(again.id, early.id)
+  assert.match(again.message, /handed out work/u)
+  d.ack(early, NOW + 4 * MINUTE, undefined, d.next)
+  d.configure({})
+  d.issues.push(issue(4))
+  assert.match(d.toNext(await d.poll(NOW + 5 * MINUTE))[0], /handed out work/u)
 })
 
 test("a checkpoint-only wake warns about another active predecessor, and each missing receipt alerts independently", async () => {
