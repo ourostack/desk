@@ -100,7 +100,7 @@ export function stepsFor(content, asked, target) {
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
-export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date(), logCompanions = [] }) {
+export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date(), logCompanions = [], checkRebase }) {
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
@@ -121,6 +121,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
       throw Object.assign(new Error("task_update: Remove `log` and put the readback in the card's `note` or resource `details`. The log would go to another card with the same name. Nothing was changed."), { code: "task_update_resource_log_target" })
     }
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
+    checkRebase?.()
     // Read again: another chat may have started the log since this entry was prepared.
     const exists = existsSync(file)
     const lane = worktreePublication()
