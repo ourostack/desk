@@ -42,6 +42,11 @@ if (query.includes("search(")) {
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("object(")) {
+  if (world.noClaims) { console.error("502"); process.exit(1) }
+  const data = {}
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) data[alias] = { object: world.claims?.[owner + "/" + name + "#" + number] ?? null }
+  console.log(JSON.stringify({ data }))
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}

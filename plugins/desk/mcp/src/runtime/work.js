@@ -273,7 +273,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape?.code !== "work-refused" }
     throw error
   } finally {
-    seat?.leave?.(end.cut)
+    // Nobody's agent is at risk any more, so Git may take its time.
+    still = true
+    if (seat?.leave?.(end.cut) === false) end.seated = true
     guarded.end()
     await serve.end(end)
   }
@@ -344,7 +346,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       else memory[id] = { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
       writeStates(memoryFile, memory)
     }
-    log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
+    const seat = end?.seated ? ". Its seat couldn't be taken away, so others can take it only once it's stale" : ""
+    log((end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`) + seat)
     if (end?.failed || end?.early) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
