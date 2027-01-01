@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1655 — 2027-01-01
+
+`drains launch` and `drains launch-org` now give the independent observer the committed card notes, the cumulative result from before earlier work attributed to the card, and a separate patch for the current worker. Unattributed work is not guessed, and incomplete evidence cannot pass as a complete review. An open card whose check already passes still waits for reconciliation.
+
+When a look-again time passes on an issue a drain holds, the drain now starts the missing test or design that the hold is waiting for and nobody has taken. Before, it could set a new time every day because the proof hadn't been posted. The hold itself stays: nothing it covers starts until its condition is met. [Review a wait](docs/issue-drains.md#review-a-wait) has the rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1654 — 2027-01-01
+
+Desk gives a trusted runner [one way to authorize a successor for a shared pickup](docs/issue-drains.md#authorize-a-successor-for-a-finished-worker). Only an exact, definitively ended worker with no marked claim or answer can be replaced. The shared journal keeps one successor authorization and a shared posting pause across observers and restarts. The runner must keep its own worker operation and leave uncertain creates or sends alone. Existing manual pickups and the live pilot are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1653 — 2026-12-31
 
 `task_archive` now finishes an unfinished task when its matching log is committed during the archive, and offers a checked retry if the save still stops. Other writers' changes remain untouched.
