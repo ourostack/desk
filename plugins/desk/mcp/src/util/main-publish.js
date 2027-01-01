@@ -607,7 +607,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           full.push(...found)
         }
         const folders = asked?.folders.map((folder) => path.posix.join(prefix, folder, "."))
-        const taken = takeNewerText({ top, gitDir, entries, full, folders, found, onto, spawnGit })
+        const taken = takeNewerText({ top, gitDir, entries, full, folders, found, onto, spawnGit, manualSave: Boolean(asked) })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
         if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash, stoppedMove: movedFolders && stoppedMove })
         entries = taken.entries

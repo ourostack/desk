@@ -699,7 +699,7 @@ function stagedText({ git, live, file, sha }) {
  * `folders` are more places a file may be put, and `found` the files in `full` that only `onto` has. `brought` is each log here that now also holds one
  * from the place its task moved from: `{ home, file, committed }`, with `committed` when text this branch had committed here itself is in it.
  */
-export function takeNewerText({ top, gitDir, entries, full, folders = [], found, onto, spawnGit }) {
+export function takeNewerText({ top, gitDir, entries, full, folders = [], found, onto, spawnGit, manualSave }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [], brought: [], over: [] }
   const git = gitIn(spawnGit, top)
   const theirs = filesAt(spawnGit, top, onto, full)
@@ -728,9 +728,9 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   const queue = [...theirs]
   try {
     for (const [file, main] of queue) {
-      // Stage the published shelf's mode with its text, even when the other writer changed only the mode.
+      // A lesson changes only text. Each retry takes the latest mode, even if another push restored HEAD's mode.
       const local = here.get(file)
-      if (path.posix.basename(file) === SHELF_FILE && REGULAR.test(local?.mode) && REGULAR.test(main.mode) && main.mode !== held.get(file)?.mode) {
+      if (path.posix.basename(file) === SHELF_FILE && REGULAR.test(local?.mode) && REGULAR.test(main.mode) && (!manualSave || main.mode !== held.get(file)?.mode)) {
         next.set(file, { ...local, mode: main.mode })
       }
       if (!NEWER_TEXT_FILE.test(file) || main.sha === here.get(file)?.sha) continue

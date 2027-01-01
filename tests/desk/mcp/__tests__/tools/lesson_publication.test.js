@@ -126,23 +126,35 @@ test("a mixed reset cannot republish a lesson another session took out", async (
   assert.equal(show("LESSONS.md"), shelf(a).trim())
 })
 
-for (const apart of [false, true]) test(`a new lesson keeps a mode change pushed on the shelf${apart ? " from a diverged worktree" : ""}`, async () => {
+for (const [apart, undo] of [[false, false], [true, false], [true, true]]) test(`a new lesson keeps a mode change pushed on the shelf${apart ? " from a diverged worktree" : ""}${undo ? " after a remote undo during the push" : ""}`, async () => {
   const { mine, writer, origin, remoteShelf } = await fixture(apart)
   git(writer, "update-index", "--chmod=+x", "LESSONS.md")
   git(writer, "commit", "-qm", "Change shelf mode")
   git(writer, "push", "-q", "origin", "main")
+  let restored = false
+  const spawnGit = (command, args, options) => {
+    if (undo && !restored && args.includes("push")) {
+      restored = true
+      git(writer, "update-index", "--chmod=-x", "LESSONS.md")
+      git(writer, "commit", "-qm", "Restore shelf mode")
+      git(writer, "push", "-q", "origin", "main")
+    }
+    return spawnSync(command, args, options)
+  }
   const add = () => lesson_add({
-    deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
+    deskRoot: mine, env: {}, spawnGit, personOf: async () => ({ status: "ok", personPrefix: "" }),
     input: { scope: "personal", topic: "Mine", body: "My wording." }, schedulePush: noop,
   })
   const result = await add()
   assert.equal(result.in_effect, true, JSON.stringify(result))
+  assert.equal(restored, undo)
+  const expected = undo ? /^100644 /u : /^100755 /u
   assert.match(remoteShelf(), /Seed[\s\S]*My wording/u)
-  assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), /^100755 /u)
+  assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), expected)
   const retry = await add()
   assert.equal(retry.in_effect, true, JSON.stringify(retry))
   await desk_save({ deskRoot: mine, input: { paths: ["LESSONS.md"], message: "Save shelf" }, schedulePush: noop })
-  assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), /^100755 /u)
+  assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), expected)
 })
 
 test("repeating a refused lesson does not report the staged wording as in effect", async () => {
