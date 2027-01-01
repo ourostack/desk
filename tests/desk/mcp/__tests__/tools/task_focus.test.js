@@ -249,7 +249,7 @@ test("task_create focus:true sets focus; without it (or on a failed create) focu
   assert.equal(parked.focused, undefined)
   assert.deepEqual(focus.get(), { track: "tr", slug: "first-work" })
   const again = await task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "first-work", title: "T", focus: true } })
-  assert.deepEqual([again.focused, again.path], [true, "tr/first-work/task.md"], "the same title is the same card")
+  assert.deepEqual([again.focused, again.path], [true, "tr/first-work/task.md"], "the same call sent twice is the same card")
   await assert.rejects(task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "Bad Slug", title: "T", focus: true } }), { code: "name_cannot_be_a_folder" })
   assert.deepEqual(focus.get(), { track: "tr", slug: "first-work" }, "a failed create keeps the focus")
   await assert.rejects(task_create({ deskRoot: root, statusContext, input: { track: "tr", slug: "third-work", title: "T", focus: "yes" } }), /`focus` must be true or false/u)

@@ -150,30 +150,26 @@ function wording(cards) {
 }
 
 /**
- * Looks at the cards already there before `task_create` makes one. `same` is every card on the new one's desk with its very title, the open ones first.
- * `answer(slug)`, with the name the new card got, is what the reply says of the rest: the closest ones, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
+ * Looks at the cards already there before `task_create` makes one. Gives a function that takes the name the new card got and says what the reply does: the closest cards, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
  * `deskRoot` and `person` are where the new card goes; `session` is the desk this session is on. Trouble in the look never fails the call.
  */
 export async function cardsFirst({ deskRoot, person, input, env, session = { deskRoot, person }, signal, stat = fs.stat, readMs = READ_MS, read = (desk) => startReading(personPrefix(desk.path, desk.person)) }) {
   const notRead = []
-  const context = (slug = input.slug) => ({ deskRoot, person, input: { ...input, slug }, session, env })
+  const context = (slug) => ({ deskRoot, person, input: { ...input, slug }, session, env })
   const failed = (error) => {
     if (signal?.aborted) throw error
     notRead.push("the cards already there (looking for them failed)")
   }
   let cards = []
-  let same = []
   const key = titleKey(input.title)
   const isSame = (card) => key !== "" && titleKey(card.title) === key
   try {
     cards = await readAll(await desksToRead({ session, env, stat, notRead }), { read, readMs, signal, notRead })
     signal?.throwIfAborted()
-    const near = (card) => (card.track !== input.track ? 0 : card.slug !== input.slug ? 1 : 2)
-    same = cards.filter((card) => sameDesk(card.desk, context()) && !card.trackArchived && isSame(card)).sort((a, b) => live(b) - live(a) || near(b) - near(a) || newestFirst(a, b))
   } catch (error) {
     failed(error)
   }
-  const answer = (slug) => {
+  return (slug) => {
     const said = {}
     try {
       if (cards.length > 0) {
@@ -190,5 +186,4 @@ export async function cardsFirst({ deskRoot, person, input, env, session = { des
     if (notRead.length > 0) said.desks_not_read = notRead
     return Object.keys(said).length === 0 ? undefined : said
   }
-  return { same, answer }
 }

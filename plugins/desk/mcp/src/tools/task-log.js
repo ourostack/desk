@@ -63,14 +63,14 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   inPublicationMode(env, () => stagePaths(root, [rel, ...places], spawnGit).ok && commitPaths(root, [rel, ...places], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }
 
-/** The card's own words as part of a log entry. Headings turn bold, since they would read as entries of their own. Only the tables Desk itself reads go, with their heading; any other text or table under them stays. `heading` is what a heading becomes. */
-export function wordsOf(content, heading = "**$1**") {
+/** The card's own words as part of a log entry. Headings turn bold, since they would read as entries of their own. Only the tables Desk itself reads go, with their heading; any other text or table under them stays. */
+export function wordsOf(content) {
   const { lines, fenced, table: steps } = readSteps(content)
   const tables = [steps, readResources(content).table].filter(Boolean)
   const headings = tables.map(({ head }) => lines.findLastIndex((line, index) => index < head && !fenced[index] && /^## /u.test(line)))
   return lines.flatMap((line, index) => {
     if (headings.includes(index) || tables.some(({ head, end }) => index >= head && index < end)) return []
-    return fenced[index] ? line : line.replace(/^#{1,6}\s+(.*?)\s*$/u, heading)
+    return fenced[index] ? line : line.replace(/^#{1,6}\s+(.*?)\s*$/u, "**$1**")
   }).join("\n").replace(/\n{3,}/gu, "\n\n").trim()
 }
 
