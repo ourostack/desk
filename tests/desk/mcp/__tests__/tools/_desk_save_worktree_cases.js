@@ -235,15 +235,27 @@ for (const cutOff of [false, true]) {
   })
 }
 
-for (const [treeRead, unread, published] of [[1, true, false], [2, false, false], [2, true, false], [3, true, true], [3, false, true]]) {
-  test(`publication refuses ${["", "an unreadable remote capture", unread ? "an unreadable built tree" : "a built tree missing saved bytes", unread ? "an unreadable published receipt" : "a published receipt missing saved bytes"][treeRead]} without inventing success`, async () => {
+for (const [after, unread, fault] of [
+  ["fetch", true, "an unreadable remote capture"],
+  ["write-tree", false, "a built tree missing saved bytes"],
+  ["write-tree", true, "an unreadable built tree"],
+  ["push", true, "an unreadable published receipt"],
+  ["push", false, "a published receipt missing saved bytes"],
+]) {
+  test(`publication refuses ${fault} without inventing success`, async () => {
     const { root, worktree } = await fixture()
     await fs.writeFile(path.join(worktree, "track/outcome/proof.md"), "proof\n")
     git(worktree, ["add", "track/outcome/proof.md"])
-    let reads = 0
-    const refuseTree = (command, args, options) => args.includes("ls-tree") && args.includes("-r") && ++reads === treeRead
-      ? unread ? { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } } : { status: 0, stdout: "", stderr: "" }
-      : spawnSync(command, args, options)
+    const published = after === "push"
+    let reached = false
+    const refuseTree = (command, args, options) => {
+      if (reached && args.includes("ls-tree") && args.includes("-r")) {
+        reached = false
+        return unread ? { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } } : { status: 0, stdout: "", stderr: "" }
+      }
+      if (args.includes(after)) reached = true
+      return spawnSync(command, args, options)
+    }
     const result = publishCardCommit({ root: worktree, relPaths: ["track/outcome/proof.md"], message: "Save proof", defaultBranch: "main", spawnGit: refuseTree })
     assert.equal(result.ok, false)
     assert.equal(result.readback, published ? "unknown" : "absent")
