@@ -1,3 +1,3 @@
 A `merge-when-green` [relay](docs/relays.md) now also holds a pull request for a comment that starts `Waiting for …`, if the comment has a `Look again by:` time and isn't a claim. `No longer waiting for …` ends a hold only with the marker `gh ouro-pr` writes. Before, only `Waiting on …` counted, so the relay could merge a pull request that somebody had asked to hold. `gh ouro-pr wait` can switch to the new words once every reader takes both.
 
-A comment that ends a hold can no longer end a different one because it quotes that one's `ouro-hold-ended` marker in code or in a sentence. Only a marker on a line of its own counts.
+A comment that ends a hold can no longer end a different one because it quotes that one's `ouro-hold-ended` marker in code or in a sentence. Only a marker on a line of its own counts, and none does where it can't be told what is code.

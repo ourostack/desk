@@ -518,6 +518,13 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
       [["Waiting on #12", "Waiting on #13", toolEnd(came, 2)], false],
       [["Waiting on #12", `No longer waiting: ${came}\n\n<!-- ouro-hold-ended: 2 -->\n\nThis wait ended at 22:00. It was:\n\n> Waiting on #13`], false],
     ]),
+    // Nobody can tell what is code in these, so the hold stands.
+    [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n- ```\n  ok\n\n<!-- ouro-hold-ended: 1 -->"], false],
+    [[`Waiting for #12\n\n \`\`\`\nx\n\`\`\`${time}\n\n\`\`\`\ny\n\`\`\``], false],
+    [["Waiting on #12", "No longer waiting for CI\n\n<div>\n```\n</div>\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
+    [[`Waiting for #12\n\n<div>\n\`\`\`\n</div>${time}\n\n\`\`\`\ny\n\`\`\``], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike:\n\n```\nThat ends [this wait](https://github.com/acme/tools/pull/7#issuecomment-1).\n\n<!-- ouro-hold-ended: 1 -->"], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike\u2028<!-- ouro-hold-ended: 1 -->"], false],
     [["Waiting on #12", "No longer waiting for CI, unlike:\n\n> ```\n> log\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
     [[`Waiting for #12${time}\n\n> \`\`\`\n> log\n\n\`\`\`\n<!-- ouro-claim: x -->\n\`\`\``], false],
     [[`Waiting for #12\n\n\`\`\`\n> \`\`\`\n\`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
