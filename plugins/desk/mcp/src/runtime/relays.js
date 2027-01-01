@@ -1123,7 +1123,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
       }
     }
     // A red main isn't this head's to wait out: the one that heals main may be behind it. One that says it fixes main keeps its place.
-    if (waiting.length > unchecked && !ctx.line?.fixes?.has(number)) checking = false
+    if (waiting.length > unchecked && !ctx.line.fixes?.has(number)) checking = false
   }
   if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) {
     checking = false
@@ -1197,7 +1197,7 @@ async function processPull(relay, state, ctx, number, pr) {
 
 /** What the open pull request list says of each labelled one: enough to tell a fix for a red base before any of them is read. */
 const labelledSummary = (relay) => (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label))
-  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: (pull.labels ?? []).map((label) => label.name), base: pull.base?.ref ?? null }))
+  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null }))
 
 /** Returns the labelled numbers, oldest first, and keeps the open list's summary of each in `ctx.labelled` for `redBaseFixes`. */
 async function labelledPulls(relay, state, ctx) {
@@ -1237,8 +1237,7 @@ const saysItFixes = (pull) => Boolean(pull.base) && (pull.labels.includes(FIX_LA
 
 /**
  * Whether a base is red, from reads the relay makes anyway or a cheap one: the default branch's `requireMainWorkflowGreen` run, or
- * for a strict relay the newest completed run on the base of each required workflow, a cancelled one skipped as `readMain` does.
- * A relay with neither can't tell, and keeps its order.
+ * the newest completed run on the base of each required workflow, a cancelled one skipped as `readMain` does.
  */
 async function baseIsRed(relay, state, ctx, base) {
   if (relay.requireMainWorkflowGreen) {
@@ -1246,8 +1245,7 @@ async function baseIsRed(relay, state, ctx, base) {
     const main = base === mainBranch ? await readMain(ctx, state, relay.repo, relay.requireMainWorkflowGreen, mainBranch) : null
     if (main && main.conclusion !== "success") return true
   }
-  if (!relay.strict) return false
-  const { runs } = await cached(ctx, state, `/repos/${relay.repo}/actions/runs?branch=${encodeURIComponent(base)}&status=completed&per_page=50&exclude_pull_requests=true`, (body) => ({ runs: (body.workflow_runs ?? []).map((run) => ({ name: run.name, path: run.path ?? "", conclusion: run.conclusion })) }))
+  const { runs } = await cached(ctx, state, `/repos/${relay.repo}/actions/runs?branch=${encodeURIComponent(base)}&status=completed&per_page=50&exclude_pull_requests=true`, (body) => ({ runs: body.workflow_runs.map((run) => ({ name: run.name, path: run.path, conclusion: run.conclusion })) }))
   return relay.strict.requiredWorkflows.some((name) => RED.has(runs.find((run) => workflowNamed(run, name) && run.conclusion !== "cancelled")?.conclusion))
 }
 
@@ -1255,7 +1253,7 @@ async function baseIsRed(relay, state, ctx, base) {
 async function redBaseFixes(relay, state, ctx) {
   const fixes = new Set()
   const red = new Map()
-  for (const pull of (ctx.labelled ?? []).filter(saysItFixes)) {
+  for (const pull of ctx.labelled.filter(saysItFixes)) {
     if (!red.has(pull.base)) red.set(pull.base, await baseIsRed(relay, state, ctx, pull.base).catch(() => false))
     if (red.get(pull.base)) fixes.add(pull.number)
   }
@@ -1318,12 +1316,12 @@ async function runMerge(relay, state, ctx) {
     labelled.sort((a, b) => Boolean(state.prs[a]?.lapsed) - Boolean(state.prs[b]?.lapsed) || a - b)
   }
   // A fix for a red base is read first and brought up to date first; a lapsed one still goes behind. A shared journal keeps its own order.
-  if (!ctx.queue && (relay.strict ? relay.strict.requireCurrentBase && relay.strict.serial : relay.updateBehind)) {
+  if (!ctx.queue && relay.strict?.requireCurrentBase && relay.strict.serial) {
     const fixes = await redBaseFixes(relay, state, ctx)
     if (fixes.size > 0) {
       ctx.line.fixes = fixes
-      const fixFirst = (number) => (fixes.has(number) && !state.prs[number]?.lapsed ? 0 : 1)
-      labelled.sort((a, b) => Boolean(state.prs[a]?.lapsed) - Boolean(state.prs[b]?.lapsed) || fixFirst(a) - fixFirst(b) || a - b)
+      const lapsed = (number) => Boolean(state.prs[number].lapsed)
+      labelled.sort((a, b) => lapsed(a) - lapsed(b) || fixes.has(b) - fixes.has(a) || a - b)
     }
   }
   for (const number of new Set([...deferred, ...labelled])) {

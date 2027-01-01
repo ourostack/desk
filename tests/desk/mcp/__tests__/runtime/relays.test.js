@@ -964,16 +964,18 @@ test("strict: the place in line passes on once its holder merges, and nobody hol
 
 const FIX_TITLE = "Fixes main: revert the change that broke lint"
 
-/** #7 and the younger #9 are both behind main. #9 says it fixes main, by `title` or `labels`, and the open list says so too. */
-function saysFix(w, { title = FIX_TITLE, labels = [] } = {}) {
+/** #7 and the younger #9 are both behind their base. #9 says it fixes `base`, by `title` or `labels`, and the open list says so too; `older` is #7's title. */
+function saysFix(w, { title = FIX_TITLE, labels = [], base = "main", older = "Add a page" } = {}) {
   const named = [{ name: "merge-when-green" }, ...labels.map((name) => ({ name }))]
-  w.world.on("GET", /\/pulls\?state=open&per_page=100$/u, () => [{ number: 9, title, labels: named, base: { ref: "main" } }, { number: 7, title: "Add a page", labels: [{ name: "merge-when-green" }], base: { ref: "main" } }])
-  w.world.pull(9, { title, labels: named })
+  w.world.on("GET", /\/pulls\?state=open&per_page=100$/u, () => [{ number: 9, title, labels: named, base: { ref: base } }, { number: 7, title: older, labels: [{ name: "merge-when-green" }], base: { ref: "main" } }])
+  w.world.pull(9, { title, labels: named, base: { ref: base, sha: HEAD_A, repo: { full_name: "o/pages" } } })
+  w.world.on("GET", new RegExp(`/compare/${base}\\.\\.\\.a+`, "u"), () => ({ status: "behind" }))
 }
 
 const redMainRun = (w) => w.world.on("GET", /\/workflows\/ci\.yml\/runs\?branch=main/u, () => ({ workflow_runs: [{ id: 9, status: "completed", conclusion: "failure", html_url: "https://github.test/runs/9" }] }))
-// What a strict relay with no requireMainWorkflowGreen reads of its base: the newest completed runs on it, newest first.
-const baseRuns = (w, ...conclusions) => w.world.on("GET", /\/actions\/runs\?branch=main&/u, () => ({ workflow_runs: conclusions.map((conclusion, at) => ({ id: 300 + at, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion })) }))
+// What a strict relay reads of its base: the newest completed runs on it, newest first, after a red run of a workflow it doesn't require.
+const baseRuns = (w, ...conclusions) => baseRunsOf(w, "main", ...conclusions)
+const baseRunsOf = (w, base, ...conclusions) => w.world.on("GET", new RegExp(`/actions/runs\\?branch=${base}&`, "u"), () => ({ workflow_runs: [{ id: 299, name: "docs", path: ".github/workflows/docs.yml", status: "completed", conclusion: "failure" }, ...conclusions.map((conclusion, at) => ({ id: 300 + at, name: "ci", path: ".github/workflows/ci.yml", status: "completed", conclusion }))] }))
 
 /** Gives `number` the head `letter`, as an update does, with ci run `id` and its `jobs`; `status` completed makes its checks green. */
 function headOf(w, number, letter, id, jobs, status = "in_progress", extra = {}) {
@@ -999,6 +1001,14 @@ test("strict: while main is red, a younger pull request that fixes it is brought
   baseRuns(labelled, "cancelled", "failure", "success")
   await labelled.poll(NOW)
   assert.deepEqual(labelled.updates(), [9])
+
+  // Two fixes keep their order between them.
+  const both = await serialLine()
+  saysFix(both, { older: "Fixes main: restore the lint config" })
+  redMainRun(both)
+  await both.poll(NOW)
+  assert.deepEqual(both.updates(), [7])
+  assert.equal(both.state("pages merge").prs["9"].waitingOn[0], "queued behind #7: it fixes the red main, so it is brought up to date first")
 })
 
 test("strict: with main green, or with no claim to fix it, the line stays oldest first", async () => {
@@ -1019,6 +1029,20 @@ test("strict: with main green, or with no claim to fix it, the line stays oldest
   baseRuns(greenBase, "cancelled", "success", "failure")
   await greenBase.poll(NOW)
   assert.deepEqual(greenBase.updates(), [7])
+
+  // A red main says nothing of another base, where the required workflow hasn't run.
+  const otherBase = await serialLine()
+  saysFix(otherBase, { title: "Fixes stack: revert the change that broke lint", base: "stack" })
+  redMainRun(otherBase)
+  baseRunsOf(otherBase, "stack")
+  await otherBase.poll(NOW)
+  assert.deepEqual(otherBase.updates(), [7])
+
+  // A base whose runs can't be read is taken as not red.
+  const unread = await serialLine({}, { requireMainWorkflowGreen: undefined })
+  saysFix(unread, { labels: ["fixes-main"] })
+  await unread.poll(NOW)
+  assert.deepEqual(unread.updates(), [7])
 })
 
 test("strict: a fix for a red main takes the front from an older pull request being checked, and still merges only on its own green checks", async () => {
@@ -1078,6 +1102,12 @@ test("strict: a fix whose checks never answer still gives up the front after an 
   assert.equal(prs["9"].lapsed, true)
   assert.equal(prs["9"].inLine, undefined)
   assert.equal(prs["7"].inLine, true, "a lapsed fix does not take the front back")
+
+  // Behind again, the lapsed fix queues like any other.
+  w.world.on("GET", /\/compare\/main\.\.\.e+/u, () => ({ status: "behind" }))
+  await w.poll(NOW + 80 * MIN)
+  assert.deepEqual(w.updates(), [9, 7])
+  assert.match(w.state("pages merge").prs["9"].waitingOn[0], /^queued behind #7: the oldest labelled/u)
 })
 
 /** A serial queue over time: each pull request starts behind main, its checks take ten minutes once its head holds main, and every merge moves main. */
