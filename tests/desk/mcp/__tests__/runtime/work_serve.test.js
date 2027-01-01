@@ -241,6 +241,8 @@ test("work whose agent was killed goes first in its group on every machine, and 
   assert.equal(first(oak), "home/garden/a")
   await run("home/garden/b", (worker) => worker.kill("SIGTERM"))
   assert.deepEqual([first(oak), first(elm)], ["home/garden/b", "home/garden/b"])
+  assert.match(oak.work("run", "home/garden/b", "--", "/no/such/agent").stderr, /couldn't be started/u)
+  assert.equal(first(elm), "home/garden/b", "half-done work keeps its place when the next agent can't be started")
   assert.equal(oak.work("run", "home/garden/b", "--", "node", "-e", "0").status, 0)
   await run("home/garden/c", (worker) => worker.kill("SIGKILL"))
   assert.equal(first(oak), "home/garden/c")

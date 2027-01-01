@@ -159,14 +159,16 @@ test("the agent is ended when the card is done or asks for something else, not f
   assert.equal(await seen.ended, 1)
   assert.match(seen.text, /card is done/u)
   assert.match(oak.work("run", ID).stderr, /published card is done/u)
-  // One that saved that itself and is still writing its last words.
-  writeFileSync(file, "")
-  publish({ shed: OPEN })
-  seen = oak.start("run", ID, "--", "node", "-e", `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500)); ${ticking(file)[2]}`)
-  await until(() => read(file), { say: () => seen.text })
-  publish({ shed: card("shed", { status: "done" }) })
-  assert.equal(await seen.ended, 0, seen.text)
-  assert.doesNotMatch(seen.text, /Stopped/u)
+  // One that saved that itself and is still writing its last words. Desk asks it to archive the card too.
+  for (const place of ["shed", "garden/_archive/shed/task.md"]) {
+    writeFileSync(file, "")
+    publish({ shed: OPEN })
+    seen = oak.start("run", ID, "--", "node", "-e", `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500)); ${ticking(file)[2]}`)
+    await until(() => read(file), { say: () => seen.text })
+    publish({ shed: null, [place]: card("shed", { status: "done" }) })
+    assert.equal(await seen.ended, 0, seen.text)
+    assert.doesNotMatch(seen.text, /Stopped/u)
+  }
 })
 
 test("an issue or pull request is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {

@@ -102,8 +102,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const nothing = (problem) => { end = { idle: true }; return refused(id, problem) }
     const readCard = () => {
       const text = desk.read(file)
-      const { data, content } = parseCard(text ?? "")
-      return { works: text !== null && WORKED.includes(data.status), status: text === null ? "not on the desk" : data.status, asks: asksOf(askedFor(content)) }
+      // A finished card may be archived already.
+      const { data, content } = parseCard(text ?? desk.read(file.replace("/", "/_archive/")) ?? "")
+      return { works: text !== null && WORKED.includes(data.status), status: data.status ?? "not on the desk", asks: asksOf(askedFor(content)) }
     }
     if (desk) {
       seat = startSeat({ seat: id, session: worker, host: config.host, deskBranch: "", pid: guarded.pid, git: desk.git, env, staleMs: stale })
@@ -148,11 +149,16 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
     if (child.pid === undefined) {
       const [error] = await once(child, "error")
+      // Nobody worked here, so what the worker before left half done keeps its place.
+      if (seat?.record.cuts) {
+        seat.record.cuts -= 1
+        end.cut = true
+      }
       throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started: ${error.message}`, fix: "see that this program is on this machine and may run" })
     }
     child.on("error", noop)
     const posix = process.platform !== "win32"
-    if (posix) guarded.watch(child.pid)
+    guarded.watch(child.pid)
     serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
@@ -260,7 +266,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     }))
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
-    const ms = (over || Date.now()) - started
+    const ms = over - started
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
   } catch (error) {
@@ -487,7 +493,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
-        name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why it was opened, for the agent's brief. Left out: what the card says now." } }, output: "what the agent prints",
+        name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why an issue or pull request was opened, for the agent's brief. A card's agent is told what the card says now." } }, output: "what the agent prints",
         args: [{ name: "id", required: true, description: "<desk>/<track>/<slug>, or <owner>/<repo>#<number>." }, { name: "command", rest: "list", description: "After --, your own command instead of the config's agent." }],
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),
