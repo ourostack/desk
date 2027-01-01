@@ -1453,6 +1453,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       replayTimedOut: outcome.replayTimedOut,
+      ...(outcome.reason === "deadline" ? { attempted: delivery.target, oldest: pending.commits[0] } : {}),
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
@@ -1475,6 +1476,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 }
 
 function recordBlocked({
+  attempted, oldest,
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
   partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, checkpointSeen, ownReceipt = false, withheldAt, unpushed, fixAttempt, retryPendingRead, checkpoint, replayTimedOut = false, at = new Date().toISOString(),
 }) {
@@ -1495,19 +1497,18 @@ function recordBlocked({
       : !isDeepStrictEqual(withoutCount(current), withoutCount(observedDelivery)))) ||
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
-    const refs = readUpstreamRefs(root)
-    const { blocked_ref } = blockedRef(root, refs)
-    const repeated = current.blocked && current.reason === "deadline" && refs &&
-      current.blocked_ref === blocked_ref && current.deadline_target === refs.target
+    // A checkout can switch branches during the push. Count the attempted refs and the oldest save still waiting.
+    const target = attempted && `${handoffTarget(attempted)} ${oldest}`
+    const repeated = target && current.blocked && current.reason === "deadline" && current.deadline_target === target
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
       deadline_count: reason === "deadline" ? (repeated ? current.deadline_count + 1 : 1) : undefined,
-      deadline_target: reason === "deadline" ? refs?.target : undefined,
+      deadline_target: target,
       replay_safe_error: replayFailed ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       // When the guard was asked, on a record of what it withheld. Any other failure needs a new delivery.
       withheld_at: withheldAt,
-      blocked_ref,
+      ...blockedRef(root, attempted),
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
     if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure

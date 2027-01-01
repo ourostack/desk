@@ -185,8 +185,14 @@ test("#4811: repeated push timeouts are visible until publication succeeds", asy
   assert.match(compactStatus({ state: "ready", ...status }).notes.join(" "), /timed out 3 times/u)
   assert.notEqual(onMain(root, "notes/shared.md"), "waiting\n")
   git(root, ["remote", "set-head", "origin", "-d"])
-  git(root, ["switch", "-q", "-c", "another"])
-  git(root, ["branch", "--set-upstream-to=origin/main"])
+  const switchDuringPush = (cmd, args, opts) => {
+    if (args.includes("push")) {
+      git(root, ["switch", "-q", "-c", "another"])
+      git(root, ["branch", "--set-upstream-to=origin/main"])
+    }
+    return pushTimeout(cmd, args, opts)
+  }
+  await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
   await worker(root, { spawnGit: pushTimeout, retryDelaysMs: [] })
   assert.equal(readSyncStatus({ root, env: process.env }).deadline_count, 1)
   git(root, ["switch", "-q", "main"])
@@ -198,6 +204,17 @@ test("#4811: repeated push timeouts are visible until publication succeeds", asy
   assert.notEqual(delivered.result, "blocked")
   assert.equal(onMain(root, "notes/shared.md"), "waiting\n")
   assert.doesNotMatch(compactStatus({ state: "ready", ...await desk_status({ deskRoot: root }) }).notes.join(" "), /timed out/u)
+})
+
+test("#4811: repeated deadlines on a custom tracking ref are reported too", async () => {
+  const { root } = await desk()
+  git(root, ["config", "remote.origin.fetch", "+refs/heads/*:refs/custom/origin/*"])
+  git(root, ["fetch", "-q", "origin"])
+  git(root, ["update-ref", "-d", "refs/remotes/origin/main"])
+  await commit(root, "notes/shared.md", "waiting\n", "custom target")
+  const result = await worker(root, { spawnGit: cutAt("fetch"), retryDelaysMs: [1, 1] })
+  assert.equal(result.reason, "deadline")
+  assert.equal((await desk_status({ deskRoot: root })).sync.deadline_count, 3)
 })
 
 function level({ root }, ...texts) {

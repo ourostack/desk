@@ -49,11 +49,12 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spa
 function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
     const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? stoppable(spawnGit)("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
+    const interrupted = result.status === null || Boolean(result.error || result.signal)
     return {
-      status: result.status,
+      status: interrupted ? null : result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
       stderr: typeof result.stderr === "string" ? result.stderr : "",
-      timedOut: result.status === null,
+      timedOut: interrupted,
     }
   }
 }
@@ -662,7 +663,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (landed !== null) target = landed
         else if (pushed.status !== 0) {
           if (!pushed.timedOut && REJECTED.test(pushed.stderr)) continue
-          return fail(relPaths, `the remote refused the push to ${defaultBranch}`, pushed.timedOut ? "the push was cut off" : "the remote rejected the commit", `git -C ${root} push ${REMOTE} HEAD:refs/heads/${defaultBranch}`, "the card is still staged, so the next write retries the publication", pushed.timedOut ? "unknown" : "absent")
+          if (pushed.timedOut) return fail(relPaths, `Desk could not confirm the push to ${defaultBranch}`, "the push was cut off", `git -C ${root} ls-remote ${REMOTE} refs/heads/${defaultBranch}`, "preserve the staged files and check the remote before retrying", "unknown")
+          return fail(relPaths, `the remote refused the push to ${defaultBranch}`, "the remote rejected the commit", `git -C ${root} push ${REMOTE} HEAD:refs/heads/${defaultBranch}`, "the card is still staged, so the next write retries the publication")
         } else target = commit
       }
       for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch: defaultBranch, publication }) })

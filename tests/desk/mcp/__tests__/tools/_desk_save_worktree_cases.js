@@ -159,6 +159,23 @@ test("a folder save publishes its captured children and removes deleted children
   assert.equal(git(worktree, ["status", "--porcelain"]), "")
 })
 
+for (const lands of [false, true]) test(`#4811: exit zero with a timed-out worktree push earns credit only after read-back (lands: ${lands})`, async () => {
+  const { root, worktree } = await fixture()
+  let pushes = 0
+  const interrupted = (command, args, options) => {
+    if (!args.includes("push")) return spawnSync(command, args, options)
+    pushes++
+    if (lands) assert.equal(spawnSync(command, args, options).status, 0)
+    return { status: 0, error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+  }
+  const result = await save(worktree, "proof", { spawnGit: interrupted, schedulePush() {} })
+  assert.equal(pushes, 1)
+  assert.equal(result.status, lands ? "committed" : "commit_unknown", JSON.stringify(result))
+  assert.equal(result.desk_pushed === true, lands)
+  git(root, ["fetch", "-q", "origin", "main"])
+  assert.equal(git(root, ["ls-tree", "-r", "--name-only", "origin/main", "--", "track/outcome/proof.md"]), lands ? "track/outcome/proof.md" : "")
+})
+
 test("a timed-out push names the save commit even when a later remote commit replaces its bytes", async () => {
   const { root, worktree } = await fixture({ diverged: true })
   let replaced = false
