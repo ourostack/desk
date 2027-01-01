@@ -159,6 +159,17 @@ test("the agent is ended when the card is done or asks for something else, not f
   assert.equal(await seen.ended, 1)
   assert.match(seen.text, /card is done/u)
   assert.match(oak.work("run", ID).stderr, /published card is done/u)
+  // One that saved that itself and is still writing its last words. Desk asks it to archive the card too.
+  for (const [id, last] of [[ID, "garden/shed"], ["home/desks/robin/garden/shed", "desks/robin/garden/_archive/shed"]]) {
+    const first = id.replace("home/", "")
+    writeFileSync(file, "")
+    publish({ [`${first}/task.md`]: OPEN })
+    seen = oak.start("run", id, "--", "node", "-e", `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500)); ${ticking(file)[2]}`)
+    await until(() => read(file), { say: () => seen.text })
+    publish({ [`${first}/task.md`]: null, [`${last}/task.md`]: card("shed", { status: "done" }) })
+    assert.equal(await seen.ended, 0, seen.text)
+    assert.doesNotMatch(seen.text, /Stopped/u)
+  }
 })
 
 test("an issue or pull request is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {
@@ -207,8 +218,7 @@ test("work nobody can start is refused with what's wrong", { skip }, () => {
   assert.match(say(host("elm", { claim: ["/no/such/claim"] }), "o/r#1"), /no\/such\/claim/u)
   const ash = host("ash", { agent: ["/no/such/agent"] }).work("run", ID)
   assert.equal(ash.status, 1)
-  assert.match(ash.stderr, /no\/such\/agent/u)
-  assert.match(ash.stdout, /exit code 127/u)
+  assert.match(ash.stderr, /couldn't be started, because the program \/no\/such\/agent didn't run: .*ENOENT/u)
   assert.equal(refs(), "")
   renameSync(desk, `${desk}.away`)
   assert.match(say(oak, ID), /nobody can tell who has it/u)
@@ -283,7 +293,8 @@ test("the brief says why the agent was opened, and that the one before went sile
   publish({ shed: card("shed", { next: "Water it. Look again by: 2026-12-02" }) })
   const oak = host("oak", { agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
   assert.match(oak.work("run", ID).stdout, /opened:\*\* the next step waited, and its date has come\.\n/u)
-  assert.match(oak.work("run", ID, "--reason", "it costs $& now").stdout, /opened:\*\* it costs \$& now\.\n/u)
+  assert.match(oak.work("run", ID, "--reason", "the next step can be done. The last 3 tries got no further").stdout, /opened:\*\* the next step waited, and its date has come\. The last 3 tries got no further\.\n/u, "what the card says now counts")
+  assert.match(oak.work("run", "o/r#1", "--reason", "it costs $& now").stdout, /opened:\*\* it costs \$& now\.\n/u)
   assert.match(oak.work("run", "o/r#1").stdout, /opened:\*\* somebody started you by hand\.\n/u)
   const file = path.join(dir, "ticks")
   const first = oak.start("run", ID, "--", ...ticking(file))

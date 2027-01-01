@@ -340,8 +340,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const labels = labelsOf(issue)
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || (issue.assignees.totalCount > 0 && busy(issue)) || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
-      // A look is quick.
-      return { id, title: issue.title, ...placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : 3), created: issue.createdAt, print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
+      // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
+      return { id, title: issue.title, ...placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3), created: issue.createdAt, print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
     })),
     ...pulls.filter((pull) => free(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (!free(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
@@ -367,7 +367,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     if (why) waiting.push({ id, title, reason: why })
     else ready.push({ id, title, reason: same >= 2 ? `${reason}. The last ${same} tries got no further` : reason, group, place, created, cut: cut && cuts === 0 })
   }
-  const ended = ({ id }) => memory[id]?.ended ?? 0
+  // Work whose last worker got no further lets the others go first.
+  const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
   ready.sort((a, b) => a.group - b.group || b.cut - a.cut || ended(a) - ended(b) || a.place - b.place || b.created.localeCompare(a.created))
   return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), waiting, problems, at, prints }
 }

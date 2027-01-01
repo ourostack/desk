@@ -1,6 +1,6 @@
 // Refreshes both shard duration tables (the Windows suite's and the coverage shards') from their last few main runs, using suite-durations.mjs's own `refresh`.
 // Usage: node refresh-suite-durations.mjs [--runs 4] [--dry-run]   (GH_TOKEN and GITHUB_REPOSITORY set; writes `changed=true|false` to $GITHUB_OUTPUT)
-// It leaves a table alone when nothing moved enough to matter, so a quiet week opens no pull request and spends no CI on one.
+// It leaves a table alone when nothing moved enough to matter, so a quiet day opens no pull request and spends no CI on one.
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
