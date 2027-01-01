@@ -1015,7 +1015,7 @@ async function currentIssue(api, drain, state, key, now) {
   // GitHub answers for an issue moved to another repository with the one it became there.
   if (isText(body?.repository_url) && Number.isSafeInteger(body.number) && body.number !== Number(key) &&
       !body.repository_url.toLowerCase().endsWith(`/${drain.repo.toLowerCase()}`)) {
-    throw Object.assign(new Error(`#${key} was moved to another repository.`), { code: "drains_issues_deferred", status: 410 })
+    throw Object.assign(new Error(`Look for #${key} in the repository it was moved to: it is no longer in ${drain.repo}.`), { code: "drains_issues_deferred", status: 410 })
   }
   if (body?.number !== Number(key) || body.pull_request || !["open", "closed"].includes(body.state) || !validTime(body.updated_at) ||
       beforeTime(body.updated_at, state.seen[key]?.updatedAt) || (drain.claimAs && !completeClaimIssue(body)) ||
