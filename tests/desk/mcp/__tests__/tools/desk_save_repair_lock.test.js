@@ -160,6 +160,27 @@ for (const tidy of [true, false]) test(`a repair that interrupts git add gets th
   assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
 })
 
+for (const release of [false, true]) test(`#4121: a live Desk takes the lock during git add (released before the reply: ${release})`, async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  const index = path.join(root, ".git", "index")
+  const spawn = (cmd, args, options) => {
+    if (args[2] !== "add") return realSpawn(cmd, args, options)
+    assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+    const result = realSpawn(cmd, args, options)
+    if (release) fsModule.unlinkSync(`${index}.lock`)
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, { files: [{ path: "notes/a.md", content: "ours\n" }] }))
+  assert.match(answer.next, /index\.lock.*save again/u)
+  assert.equal(existsSync(`${index}.lock`), !release)
+  if (!release) await fs.unlink(`${index}.lock`)
+  const retry = answer.commit.route_around.steps[1]
+  assert.deepEqual(retry.arguments, { paths: ["notes/a.md"], message: "ours" })
+  assert.equal((await save(root, retry.arguments)).status, "committed")
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+})
+
 for (const tidy of [true, false]) test(`a live repair that starts during the commit keeps its lock and HEAD (tidy: ${tidy})`, async t => {
   yieldLock(t)
   const root = await makeDesk()
@@ -260,6 +281,8 @@ test("a repair that wins the final lock keeps its index and the branch", async t
     assert.equal(answer.status, "commit_failed")
     assert.equal(git(root, ["rev-parse", "HEAD"]), target)
     assert.equal(await fs.readFile(lock, "utf8"), holder)
+    assert.match(answer.next, /index\.lock.*save again/u)
+    assert.deepEqual(answer.commit.route_around.steps[1].arguments, { paths: ["notes"], message: "ours" })
   } finally {
     t.mock.restoreAll()
     syncBuiltinESMExports()

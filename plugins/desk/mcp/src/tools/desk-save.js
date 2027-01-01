@@ -549,7 +549,7 @@ function retrySave(deskRoot, paths, message, reason, { tidy = false, clearsAt } 
   const route = heldFileRouteFor({ dir: deskRoot, names: paths, message, change: "your changes" })
   if (route.publication_deferred) return commitNotMade(failedCommit(reason, route))
   const after = clearsAt ? new Date(clearsAt).toISOString() : null
-  const wait = after ? `A stopped Desk's Git may still be writing. Wait until ${after}. ` : clearsAt === null ? "Wait for Desk to finish with the index. " : ""
+  const wait = after ? `A stopped Desk's Git may still be writing. Wait until ${after}. ` : clearsAt === null ? "Wait until the writer releases index.lock. " : ""
   const advice = "Check the files and save again with only the paths you changed."
   const [look, save] = route.steps
   route.summary = `${reason} ${wait}${advice}`

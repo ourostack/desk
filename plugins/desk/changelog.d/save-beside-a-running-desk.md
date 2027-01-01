@@ -1,0 +1,1 @@
+**When another process holds the index lock, `desk_save` tells you when to save again.** This also works for deletions and for locks taken while the save is in progress. Desk leaves the lock alone and gives you steps to check the files before you retry ([#4121](https://github.com/ourostack/desk/issues/4121)).
