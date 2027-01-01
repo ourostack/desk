@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs, realpathSync } from "node:fs"
+import { promises as fs, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -15,6 +15,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "../../../../plugins/desk/
 import { readPendingIsolations, recordedPublication } from "../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { recordToolCommit } from "../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { removeTree } from "./_remove_tree.js"
+import { realSpawn, withSpawn } from "./tools/_other_commits.js"
 
 const POLICY = {
   schema_version: 1,
@@ -62,6 +63,83 @@ const snapshot = async (root) => ({
   index: git(root, ["ls-files", "--stage"]),
   status: git(root, ["status", "--porcelain"]),
   card: await fs.readFile(path.join(root, cardPath), "utf8"),
+})
+
+for (const [mixed, byHand] of [[true, true], [true, false], [false, true]]) test(`a locked save's path-only retry keeps the declaration for each subject (mixed: ${mixed}, path: ${byHand})`, async t => {
+  const root = await fixture(t)
+  const lock = path.join(root, ".git", "index.lock")
+  await fs.writeFile(lock, `Desk process ${process.pid} is repairing this checkout to ${git(root, ["rev-parse", "HEAD"])}. Its prepared index is index.desk-${process.pid}.\n`)
+  await fs.writeFile(path.join(root, "by-hand.md"), "notes\n")
+  const refused = await save(root, {
+    ...(byHand ? { paths: ["by-hand.md"] } : {}), files: [{ path: "new.md", content: "context\n" }],
+    content_home: mixed ? { purpose: "mixed", sections: [...(byHand ? [{ subject: "paths/0", ...context() }] : []), { subject: "files/0/content", ...context("metadata") }] } : context(),
+  })
+  const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save")
+  await fs.unlink(lock)
+  const saved = await save(root, retry.arguments)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(git(root, ["show", "HEAD:new.md"]), "context")
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "by-hand.md"]), byHand ? "by-hand.md" : "")
+})
+
+test("a retry retains both declarations for two spellings of one path", async t => {
+  const root = await fixture(t)
+  const lock = path.join(root, ".git", "index.lock")
+  await fs.writeFile(lock, "")
+  await fs.writeFile(path.join(root, "note.md"), "notes\n")
+  const absolute = path.resolve(root, "note.md").split(path.sep).join("/")
+  const refused = await save(root, { paths: [absolute, "./note.md"],
+    content_home: { purpose: "mixed", sections: [{ subject: "paths/0", ...context() }, { subject: "paths/1", ...context("metadata") }] } })
+  const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save").arguments
+  await fs.unlink(lock)
+  assert.deepEqual(retry.content_home.sections.map(section => section.subject), ["paths/0", "paths/1"])
+  assert.equal((await save(root, retry)).status, "committed")
+})
+
+test("a retry keeps purposes with their files when Git reorders changes and omits an unchanged path", async t => {
+  const root = await fixture(t)
+  await fs.writeFile(path.join(root, "a.md"), "a\n")
+  await fs.writeFile(path.join(root, "b.md"), "b\n")
+  const spawn = (cmd, args, opts) => {
+    const result = realSpawn(cmd, args, opts)
+    if (args.includes("--name-status") && args.includes("--cached")) git(root, ["restore", "--staged", "a.md"])
+    return result
+  }
+  const refused = await withSpawn(spawn, () => save(root, {
+    paths: ["b.md", cardPath, "a.md"],
+    content_home: { purpose: "mixed", sections: ["metadata", "project-plan", "coordination"].map((purpose, i) => ({ subject: `paths/${i}`, ...context(purpose) })) },
+  }))
+  const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save").arguments
+  const purposes = retry.content_home.sections.map(({ subject, purpose }) => [retry.paths[subject.split("/")[1]], purpose])
+  assert.deepEqual(purposes, [["b.md", "metadata"], ["a.md", "coordination"]])
+  assert.equal((await save(root, retry)).status, "committed")
+})
+
+for (const late of [false, true]) test(`a policy-bound Crew retry never bypasses a dirty shared target (late lock: ${late})`, async t => {
+  const root = await fixture(t)
+  await fs.mkdir(path.join(root, "_shared"))
+  const lock = path.join(root, ".git/index.lock")
+  const text = `Desk process ${process.pid} is repairing this checkout to ${git(root, ["rev-parse", "HEAD"])}. Its prepared index is index.desk-${process.pid}.\n`
+  const input = { files: [{ path: "_shared/new.md", content: "ours\n" }], message: "save", content_home: context() }
+  const call = input => desk_save({ deskRoot: root, person: "pat", input, schedulePush() {} })
+  if (!late) await fs.writeFile(lock, text)
+  const spawn = (cmd, args, opts) => {
+    const result = realSpawn(cmd, args, opts)
+    if (late && args.includes("commit-tree")) writeFileSync(lock, text)
+    return result
+  }
+  const answer = await withSpawn(spawn, () => call(input))
+  await fs.unlink(lock)
+  const retry = answer.commit.route_around.steps.find(step => step.tool === "desk_save")
+  if (late) {
+    assert.equal(retry, undefined)
+    assert.match(answer.commit.reason, /clean target/u)
+    assert.equal(await fs.readFile(path.join(root, "_shared/new.md"), "utf8"), "ours\n")
+  } else {
+    await assert.rejects(fs.access(path.join(root, "_shared/new.md")), { code: "ENOENT" })
+    assert.equal((await call(retry.arguments)).status, "committed")
+    assert.equal(git(root, ["show", "HEAD:_shared/new.md"]), "ours")
+  }
 })
 
 test("task_update requires a purpose before changing an opted-in published card", async (t) => {
