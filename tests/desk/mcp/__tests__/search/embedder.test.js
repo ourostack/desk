@@ -474,3 +474,88 @@ test("a network's sign-in page is never kept as the start of the model, and cost
     }
   }
 })
+
+// The model's folder with its tokenizer in place, and the first bytes of its vectors left by earlier servers: `{ name: length }`.
+async function folderWithParts(server, parts) {
+  const stateDir = await mkTempRoot("desk-embedder-parts-")
+  const dir = modelDirOf(stateDir)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, "tokenizer.json"), server.files["tokenizer.json"])
+  for (const [name, length] of Object.entries(parts)) writeFileSync(path.join(dir, `${WEIGHTS}.${name}`), server.files[WEIGHTS].subarray(0, length))
+  return { stateDir, dir }
+}
+
+// Runs `run` while one call of node:fs/promises is replaced by `replacement(original)`.
+async function withFileCall(t, name, replacement, run) {
+  const mocked = t.mock.method(fsPromises, name, replacement(fsPromises[name]))
+  syncBuiltinESMExports()
+  try {
+    return await run()
+  } finally {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+}
+
+test("an error answer to the request for the rest keeps the part, even when its connection is already broken (#4477)", async (t) => {
+  const server = await slowServer(t)
+  const { stateDir } = await folderWithParts(server, { "other.paused": 100 })
+  const broken = { cancel: async () => { throw new Error("connection reset") } }
+  const unavailable = async () => ({ ok: false, status: 503, headers: new Headers(), body: broken })
+  await assert.rejects(loadEmbedder({ stateDir, model: server.model, fetch: unavailable }), /failed with HTTP 503/u)
+  await loadEmbedder({ stateDir, model: server.model })
+  assert.deepEqual(server.asked, ["bytes=100-"])
+})
+
+test("an answer with another part of the file than was asked for is not used (#4477)", async (t) => {
+  for (const headers of [{}, { "content-range": "bytes 50-149/150" }]) {
+    const server = await slowServer(t)
+    const { stateDir, dir } = await folderWithParts(server, { "other.paused": 100 })
+    const otherPart = async (url, options) => options.headers.range ? new Response("another part", { status: 206, headers }) : fetch(url, options)
+    await loadEmbedder({ stateDir, model: server.model, fetch: otherPart })
+    assert.deepEqual(server.asked, ["all"])
+    assert.deepEqual(readFileSync(path.join(dir, WEIGHTS)), server.files[WEIGHTS])
+  }
+})
+
+test("a compressed answer is not refused for its length, which counts the compressed bytes (#4477)", async (t) => {
+  const server = await slowServer(t)
+  const { stateDir, dir } = await folderWithParts(server, {})
+  const compressed = async () => new Response(server.files[WEIGHTS], { headers: { "content-encoding": "gzip", "content-length": "10" } })
+  await loadEmbedder({ stateDir, model: server.model, fetch: compressed })
+  assert.deepEqual(readFileSync(path.join(dir, WEIGHTS)), server.files[WEIGHTS])
+})
+
+test("when another server takes the longest part first, the next longest is used (#4477)", async (t) => {
+  const server = await slowServer(t)
+  const { stateDir, dir } = await folderWithParts(server, { "longer.paused": 150, "shorter.paused": 50 })
+  const taken = path.join(dir, `${WEIGHTS}.longer.paused`)
+  await withFileCall(t, "utimes", (utimes) => async (file, ...times) => {
+    if (file === taken) rmSync(taken)
+    return utimes(file, ...times)
+  }, () => loadEmbedder({ stateDir, model: server.model }))
+  assert.deepEqual(server.asked, ["bytes=50-"])
+})
+
+test("a shorter part that cannot be removed does not stop the download (#4477)", async (t) => {
+  const server = await slowServer(t)
+  const { stateDir, dir } = await folderWithParts(server, { "longer.paused": 150, "shorter.paused": 50 })
+  const held = path.join(dir, `${WEIGHTS}.shorter.paused`)
+  await withFileCall(t, "rm", (rm) => async (file, ...rest) => {
+    if (file === held) throw Object.assign(new Error("held open"), { code: "EPERM" })
+    return rm(file, ...rest)
+  }, () => loadEmbedder({ stateDir, model: server.model }))
+  assert.deepEqual(server.asked, ["bytes=150-"])
+  assert.ok(existsSync(path.join(dir, WEIGHTS)))
+})
+
+test("a full disk gets back the space the part took (#4477)", async (t) => {
+  const server = await slowServer(t)
+  const { stateDir, dir } = await folderWithParts(server, { "other.paused": 100 })
+  await withFileCall(t, "open", (open) => async (...args) => {
+    const handle = await open(...args)
+    handle.write = async () => { throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" }) }
+    return handle
+  }, () => assert.rejects(loadEmbedder({ stateDir, model: server.model }), { code: "ENOSPC" }))
+  assert.deepEqual(readdirSync(dir), ["tokenizer.json"])
+})

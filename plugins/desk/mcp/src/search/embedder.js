@@ -124,10 +124,15 @@ async function requestFile(url, from, { fetchImpl, signal }) {
   const response = await fetchImpl(url, { ...(signal ? { signal } : {}), headers })
   if (from === 0 || response.status === 200) return { response, from: 0 }
   if (response.status === 206 && response.headers.get("content-range")?.startsWith(`bytes ${from}-`)) return { response, from }
-  await response.body?.cancel?.().catch(() => {})
+  await discard(response)
   // A part longer than the file (416), or an answer for another range: only the whole file will do.
   if (response.ok || response.status === 416) return requestFile(url, 0, { fetchImpl, signal })
   return { response, from }
+}
+
+// Lets go of an answer nobody will read. Its connection may be broken already.
+async function discard(response) {
+  await response.body?.cancel?.().catch(() => {})
 }
 
 // Whether an answer can be the whole file. A network's sign-in page or a proxy's error page also comes with status 200.
@@ -196,7 +201,7 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
     const { response, from } = await requestFile(`${model.url}/${name}`, size, { fetchImpl, signal })
     if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
     if (from === 0 && !canBeWhole(response, model.sizes?.[name])) {
-      await response.body?.cancel?.().catch(() => {})
+      await discard(response)
       throw notTheFile(name)
     }
     let hash = hashSoFar
