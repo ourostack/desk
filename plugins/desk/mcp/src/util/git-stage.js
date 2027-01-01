@@ -965,7 +965,7 @@ function commitSaved(root, { files, staged, base }, message, spawnGit, stateBran
  * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index or HEAD no longer holds one of them as read. `folders` is
  * where a publication may put a log that only the default branch has.
  */
-export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0, saves = null } = {}) {
+export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], requireUnchanged = false, again = 0, saves = null } = {}) {
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
@@ -974,7 +974,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     if (target !== null) {
       // A folder can't stand in for its files here: publishing it would undo what others published in it since this checkout last took them in.
       if (saves !== null && !fitsCommandLine(saves.files)) return { ok: false, stderr: `these ${saves.files.length} files are too many for one save from a worktree, so nothing was published; save one part of them at a time`, readback: "absent" }
-      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, listing: saves.listing, folders: saves.folders, before: saves.before }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, listing: saves.listing, folders: saves.folders, before: saves.before }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer, requireUnchanged })
     }
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)

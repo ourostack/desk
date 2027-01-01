@@ -598,7 +598,7 @@ function joinLessons({ base, main, mine }) {
   if (maps.some((map, i) => map.size !== parts[i].length)) return clash
   const [old, theirs, ours] = maps
   let text = main
-  let replay = base ?? SHELF_HEADER
+  let replay = base?.trim() ? base : SHELF_HEADER
   for (const topic of new Set([...old.keys(), ...ours.keys()])) {
     const before = old.get(topic), published = theirs.get(topic), local = ours.get(topic)
     if (local === before) continue

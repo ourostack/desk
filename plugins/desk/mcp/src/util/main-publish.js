@@ -23,6 +23,7 @@ import * as path from "node:path"
 
 import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { SHELF_FILE } from "../runtime/lessons-shelf.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { stoppable } from "../runtime/spawn-git-sync.js"
@@ -334,7 +335,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, stoppedMove, clas
     ? `${take} save the whole file with desk_save (\`files\`), ${wanted}: it may hold a newer version of a line. The same edit made by hand and saved with \`paths\` is stopped again`
     : target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
-    : target === file ? `${take} make the change again with ${path.posix.basename(file) === "LESSONS.md" ? "lesson_add" : "track_update"} or desk_save (\`files\`)`
+    : target === file ? `${take} make the change again with ${path.posix.basename(file) === SHELF_FILE ? "lesson_add" : "track_update"} or desk_save (\`files\`)`
     : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it${own ? `, ${wanted}` : ""}`
   return {
     ...fail(relPaths, what, own ? "the change was committed on this branch with Git" : "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
@@ -449,19 +450,20 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const joined = new Set()
   const over = new Map()
   const brought = new Map()
+  const checkHistory = (file) => !NEWER_TEXT_FILE.test(file) || path.posix.basename(file) === SHELF_FILE
   const publishedFrom = (commit, made) => {
-    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
+    if (!logs) rememberPublished({ gitDir, top, files: full.filter(checkHistory), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
-  const others = !worktreePublication() && !requireUnchanged && !movedFolders && !logs
-    ? (asked ? staged.map((change) => change.path) : full).filter((file) => !guarded.includes(file) && !NEWER_TEXT_FILE.test(file))
+  const checked = !worktreePublication() && !requireUnchanged && !movedFolders && !logs
+    ? (asked ? staged.map((change) => change.path) : full).filter((file) => !guarded.includes(file) && checkHistory(file))
     : []
-  const head = others.length > 0 ? probe(["rev-parse", "--verify", "HEAD"]).stdout.trim() : ""
-  const merging = others.length > 0 ? mergingIn(gitDir) : []
-  const headLines = others.length > 0 ? treeLines(spawnGit, top, head, full) : []
+  const head = checked.length > 0 ? probe(["rev-parse", "--verify", "HEAD"]).stdout.trim() : ""
+  const merging = checked.length > 0 ? mergingIn(gitDir) : []
+  const headLines = checked.length > 0 ? treeLines(spawnGit, top, head, full) : []
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // A move removes the entire source tree. The staged paths alone cannot name everything it would delete.
@@ -561,6 +563,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           }
         }
       }
+      // Only two existing shelves can be joined. A deletion or a file replaced by a folder still needs the history check.
+      const others = checked.filter((file) => path.posix.basename(file) !== SHELF_FILE || !entries.has(file) || !lineOf(previous, file))
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
         const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked?.before ?? [], files: others, full })
@@ -643,7 +647,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       } catch (error) {
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
-      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
+      if (checked.length > 0) rememberSent({ gitDir, files: checked, wanted, onto, commit, head, branch: checkout.branch, merging })
       const stopped = linkedMoveFailure()
       if (stopped) return stopped
       let target

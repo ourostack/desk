@@ -130,7 +130,8 @@ export async function archiveTaskFile({
       ...note(),
     })
   }
-  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch)
+  // A source deleted on the remote must not reappear at the destination, even though both writers removed it.
+  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch, { requireUnchanged: true })
   if (!committed.ok) {
     return withNext({
       status: "archived",

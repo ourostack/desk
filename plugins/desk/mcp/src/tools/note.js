@@ -17,14 +17,14 @@ import { randomBytes } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { slugify } from "../util/fm.js"
 import { resolveWriteTarget } from "../util/paths.js"
-import { isGitRepository, hasUnstagedWork } from "../util/git-stage.js"
+import { isGitRepository, hasUnstagedWork, headHoldsStaged } from "../util/git-stage.js"
 import { chooseAccount as chooseAccountDefault, ghRunner } from "../factory/flush.js"
 import { withAmbientToken } from "../runtime/boot.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { crewWorkspace, parseCrewRoster } from "../desk/crew-roster.js"
 import { INBOX, acknowledgeNote, parseNote, renderNote } from "../runtime/inbox.js"
 import { stageAndCommitFiles } from "./_card-commit.js"
-import { commitFailureWords, pullRequestRoute, retryRoute, UNFINISHED, withNext } from "../util/route-around.js"
+import { commitFailureWords, heldFileRouteFor, pullRequestRoute, retryRoute, UNFINISHED, withNext } from "../util/route-around.js"
 import { Failed, githubStore, pause, requireSharedPublication, runGit, sharedWrite } from "./shared-write.js"
 
 // Every field the note tool reads off `input`; __tests__/tool_schema_parity.test.js checks these against tool-schemas.js.
@@ -251,7 +251,12 @@ export async function ackNote({ deskRoot, input, person = null, spawnGit = spawn
   const isGit = isGitRepository(dir, spawnGit)
   if (next === null) {
     if (parsed?.status !== "acknowledged") throw Object.assign(new Error(`note: Pass a note from your inbox: ${rel} is not a note (no open or acknowledged status in its frontmatter)`), { code: "note_is_not_a_note_no" })
-    return { status: "unchanged", note: rel, from: parsed.from, subject: parsed.subject, committed: isGit && !hasUnstagedWork(dir, [name], spawnGit), message: `Leave it as it is: ${rel} is already acknowledged.` }
+    const result = { status: "unchanged", note: rel, from: parsed.from, subject: parsed.subject }
+    if (isGit && !headHoldsStaged(dir, [name], spawnGit)) {
+      const route_around = heldFileRouteFor({ dir, names: [name], message: `note ack: ${name}`, change: "the acknowledgement", deskRoot })
+      return withNext({ ...result, committed: false, message: `The acknowledgement of ${rel} is staged here. Check the changes before saving it.`, route_around })
+    }
+    return { ...result, committed: isGit && !hasUnstagedWork(dir, [name], spawnGit), message: `Leave it as it is: ${rel} is already acknowledged.` }
   }
   // Checked before this call's own write, so a change someone else left in the file is never committed as this call's.
   const stage = isGit && !hasUnstagedWork(dir, [name], spawnGit)
