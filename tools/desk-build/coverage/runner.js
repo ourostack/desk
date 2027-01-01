@@ -245,8 +245,13 @@ export function collectCoverageTestFiles({ repoRoot, offline }) {
         if (entry.endsWith(".test.mjs")) files.push(path.join(offlineTests, entry))
       }
     }
-    const contractTest = path.join(repoRoot, "scripts", "test-skill-evals.cjs")
-    if (existsSync(contractTest)) files.push(contractTest)
+    // The standalone script runs all groups. In shards each group gets its own timing and worker.
+    const contracts = path.join(offlineTests, "skill-evals")
+    if (existsSync(contracts)) {
+      for (const entry of readdirSync(contracts)) {
+        if (entry.endsWith(".cjs")) files.push(path.join(contracts, entry))
+      }
+    }
   }
   return files.map((file) => normalizePath(path.relative(repoRoot, file))).sort()
 }
