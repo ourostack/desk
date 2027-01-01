@@ -98,6 +98,8 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   let still = true
   let seat = null
   let end = { failed: true }
+  // Without a seat, says that nobody works under this worker's claim any more, or yet.
+  let idle = noop
   // While an agent works, no Git command may take so long that the agent isn't still by the time somebody else could start.
   const limit = () => (still ? MINUTE : Math.min(MINUTE, Math.max(250, shown + 0.8 * stale - Date.now())))
   try {
@@ -130,6 +132,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
     const agentEnv = pushes ? watchPushes(pushes) : env
     const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
+    if (release && !seat) idle = () => { try { writeStates(endedFile(env, id), { worker }) } catch { /* the claim then has to lapse first */ } }
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
@@ -181,6 +184,8 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started, because the program ${program} didn't run: ${error.message}`, fix: "see that it is on this machine and may run" })
     }
     child.on("error", noop)
+    const ended = idle
+    idle = noop
     const posix = process.platform !== "win32"
     guarded.watch(child.pid)
     serve.started()
@@ -347,10 +352,11 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     for (const name of names) signals.off(name, told)
     const ms = over - started
     if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
-    if (release && !seat && !left) try { writeStates(endedFile(env, id), { worker }) } catch { /* the claim then has to lapse first */ }
+    if (!left) ended()
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
   } catch (error) {
+    idle()
     end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape?.code !== "work-refused" }
     throw error
   } finally {

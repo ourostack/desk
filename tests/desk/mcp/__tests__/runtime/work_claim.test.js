@@ -56,7 +56,7 @@ setInterval(() => {
   it.github({ refs: Object.fromEntries([7, 8, 9].map((number) => [`robin/garden#${number}`, issue(`robin/garden#${number}`)])) })
   Object.assign(host.env, { TEMP: host.home, TMP: host.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${it.desk.replaceAll("\\", "/")}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
   // The stand-in for gh needs a shebang, and an agent's own command is started without asking GitHub.
-  const open = (id) => host.start("run", `robin/garden#${id}`, ...(posix ? [] : ["--", ...agent(`robin/garden#${id}`)]))
+  const open = (id, ...command) => host.start("run", `robin/garden#${id}`, ...(command.length > 0 ? ["--", ...command] : posix ? [] : ["--", ...agent(`robin/garden#${id}`)]))
   const start = async (id) => {
     const run = open(id)
     const file = at(`beat-${id}`)
@@ -173,6 +173,10 @@ test("on every system, a machine without desks goes on with its own work once it
   }
   await refused()
   await end(one.run, "")
+  const before = who()
+  const unstarted = run(7, path.join(path.dirname(file(7)), "no-such-program"))
+  assert.equal(await unstarted.ended, 1)
+  assert.notEqual(who(), before, "it has the claim, and nobody works under it")
   const second = await goesOn()
   // What it started still has its output, and may still be at work.
   await end(second, "leaves something")
