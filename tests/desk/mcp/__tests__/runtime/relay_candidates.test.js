@@ -97,8 +97,8 @@ function fakeGithub({ passes = () => true } = {}) {
     commits: [...ancestors(pull.head)].filter((sha) => !ancestors(pull.from).has(sha)).length, comments: pull.notes.length,
     head: { sha: pull.head, ref: `work/${pull.number}`, repo: { full_name: REPO } }, base: { ref: "main", sha: pull.from, repo: { full_name: REPO } },
   })
-  const runBody = (run) => ({ id: run.id, workflow_id: run.workflow ?? 1, name: run.workflow === 2 ? "xray" : "ci", path: `.github/workflows/${run.workflow === 2 ? "xray" : "ci"}.yml`, head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: run.tries ?? 1, run_started_at: iso(run.at), html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
-  const jobsOf = (run) => [{ id: run.id, name: run.workflow === 2 ? "xray" : "test", started_at: iso(run.at), ...(world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
+  const runBody = (run) => ({ id: run.id, workflow_id: run.workflow ?? 1, name: run.workflow === 2 ? "xray" : "ci", path: `.github/workflows/${run.workflow === 2 ? "xray" : "ci"}.yml`, head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: run.tries ?? 1, run_started_at: iso(run.at), updated_at: iso(Math.min(world.now, run.at + (Number.isFinite(run.took) ? run.took : 0))), html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
+  const jobsOf = (run) => [{ id: run.id, name: run.workflow === 2 ? "xray" : "test", started_at: iso(run.at), ...(world.jobOf?.(run) ?? {}), ...(world.jobOf?.(run) ? {} : world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
   const shaOf = (name) => (commits.has(name) ? name : refs.get(decodeURIComponent(name)))
   const compare = (from, to) => {
     const [a, b] = [shaOf(from), shaOf(to)]
@@ -302,7 +302,7 @@ test("together: two that break together only in another workflow they ran can't 
   assert.deepEqual(landed(world), [1, 3])
   assert.match(lineOf(poll, 2), /failed twice/u)
   assert.ok(world.runs.some(({ kind, workflow }) => kind === "workflow_dispatch" && workflow === 2))
-  const third = world.writes.filter(({ body }) => /desk-relay\/main\/3\//u.test(body?.ref ?? "") && body.sha === undefined)
+  const third = world.writes.filter(({ body }) => /desk-relay\/\w+\/main\/3\//u.test(body?.ref ?? "") && body.sha === undefined)
   assert.deepEqual(third, [], "#3 never ran it, so its test branch needn't either")
 })
 
@@ -515,14 +515,14 @@ test("together: checks that never answer count as a failure after an hour, so th
   const stuck = new Set()
   world.open(1, { a: "new" })
   world.open(2, { b: "new" })
-  world.slow = (branch) => { if (branch.includes("/1/")) stuck.add(branch); return branch.includes("/1/") ? Infinity : CI_MS }
+  world.slow = (branch) => { if (branch.includes("/main/1/")) stuck.add(branch); return branch.includes("/main/1/") ? Infinity : CI_MS }
   world.push({ base: "1" })
   const poll = await machine(world)
   await run(world, poll, 110)
   assert.deepEqual(landed(world), [2])
   await run(world, poll, 80)
   assert.equal(stuck.size, 2)
-  assert.match(lineOf(poll, 1), /no answer from ci within an hour/u)
+  assert.match(lineOf(poll, 1), /no answer from ci within 60 minutes/u)
 })
 
 test("together: a push to a change just before it lands means the new head is tested, not the old one landed", async () => {
@@ -755,6 +755,128 @@ test("together: a line that waits costs few counted reads, and changes that are 
   await run(out, second, 40)
   const idle = await counted(out, second, 40)
   assert.ok(idle <= 5, `${idle} counted reads in 40 minutes with everybody out`)
+})
+
+test("together: a job that ran on the pull request but is skipped on the test branch proves nothing", async () => {
+  for (const workflow of [1, 2]) {
+    const world = fakeGithub()
+    world.workflows = WORKFLOWS
+    world.open(1, { a: "new" })
+    alsoRan(world)
+    world.push({ base: "1" })
+    world.jobOf = (run) => (run.workflow ?? 1) === workflow && run.branch.startsWith("desk-relay/") && world.now - run.at >= CI_MS ? { status: "completed", conclusion: "skipped" } : undefined
+    const poll = await machine(world, { ...RELAY, skippedPasses: true })
+    await run(world, poll, 100)
+    assert.deepEqual(landed(world), [])
+    assert.match(lineOf(poll, 1), /ran on the pull request but was skipped on the test branch/u)
+  }
+})
+
+test("together: another workflow that failed only in an advisory job passes, as it does on the pull request", async () => {
+  const world = fakeGithub({ passes: (_, { workflow }) => workflow !== 2 })
+  world.workflows = WORKFLOWS
+  world.open(1, { a: "new" })
+  alsoRan(world)
+  world.runs.at(-1).conclusion = undefined
+  world.push({ base: "1" })
+  const poll = await machine(world, { ...RELAY, strict: { ...RELAY.strict, advisoryJobs: ["xray"] } })
+  await run(world, poll, 40)
+  assert.deepEqual(landed(world), [1])
+})
+
+test("together: a check that turns red after its branch passed ends that turn, so the ones behind go on", async () => {
+  const world = fakeGithub()
+  for (let number = 1; number <= 4; number++) world.open(number, { [`f${number}`]: "new" })
+  world.push({ base: "1" })
+  world.slow = (branch) => (branch.includes("/main/1/") ? 50 * MIN : CI_MS)
+  const poll = await machine(world)
+  await run(world, poll, 38)
+  const turned = world.runs.find(({ branch }) => branch.includes("/main/2/")).sha
+  onRead(world, (api, route, options) => (route.includes(`/commits/${turned}/status`) ? { body: { total_count: 1, statuses: [{ context: "coverage", state: "failure" }] }, etag: "late", next: false } : api.get(route, options)))
+  await run(world, poll, 120)
+  assert.deepEqual([...landed(world)].sort(), [1, 2, 3, 4], "#2 gets its second try and the others don't wait for it")
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: on a red main, a fix that doesn't work is out after two tries, and the one that does lands", async () => {
+  for (const step of [MIN / 2, 5 * MIN]) {
+    const world = fakeGithub({ passes: (files) => files.base !== "broken" })
+    world.push({ base: "broken" })
+    world.now += CI_MS
+    world.open(1, { z: "1" }, { title: "Fixes main: one" })
+    world.open(2, { base: "fixed" }, { title: "Fixes main: two" })
+    for (let number = 3; number <= 5; number++) world.open(number, { [`f${number}`]: "new" }, { green: false })
+    world.push({ q: "1" })
+    world.now += CI_MS
+    const poll = await machine(world)
+    for (const end = world.now + 240 * MIN; world.now <= end; world.now += step) assert.deepEqual((await poll()).errors, [])
+    assert.ok(landed(world).includes(2), `polled every ${step / MIN} minutes`)
+    const tests = world.runs.filter(({ branch }) => branch.includes("/main/1/")).length
+    assert.ok(tests <= 3, `${tests} tests of the one that doesn't work`)
+    assert.deepEqual(world.untested, [])
+  }
+})
+
+test("together: one refused merge is tried again in place, and costs nobody another test", async () => {
+  for (const status of [405, 502]) {
+    const world = fakeGithub()
+    for (let number = 1; number <= 5; number++) world.open(number, { [`f${number}`]: "new" })
+    world.push({ base: "1" })
+    let once = true
+    world.refuse = (asked) => {
+      if (!once || !asked.startsWith("PUT /pulls/2/merge")) return undefined
+      once = false
+      return no(status, "Try the merge again.")
+    }
+    const poll = await machine(world)
+    for (const end = world.now + 50 * MIN; world.now <= end; world.now += MIN) await poll()
+    assert.deepEqual(landed(world), [1, 2, 3, 4, 5])
+    assert.equal(world.runs.filter(({ branch }) => branch.startsWith("desk-relay/")).length, 5)
+    assert.equal(world.writes.filter(({ route }) => route.endsWith("/update-branch")).length, 0)
+  }
+})
+
+test("together: one that GitHub always refuses leaves the line", async () => {
+  const world = fakeGithub()
+  for (let number = 1; number <= 4; number++) world.open(number, { [`f${number}`]: "new" })
+  world.push({ base: "1" })
+  world.refuse = (asked) => (asked.startsWith("PUT /pulls/1/merge") ? no(405, "A rule stops this") : undefined)
+  const poll = await machine(world)
+  for (const end = world.now + 100 * MIN; world.now <= end; world.now += MIN) await poll()
+  assert.deepEqual(landed(world), [2, 3, 4])
+  world.pulls.get(1).notes.unshift({ id: 1, author_association: "OWNER", body: "Waiting on a decision" })
+  const before = world.merges()
+  for (const end = world.now + 100 * MIN; world.now <= end; world.now += MIN) await poll()
+  assert.equal(world.merges(), before, "a hold stops the retries too")
+})
+
+test("together: long checks, and a long wait for a machine, don't undo the line", async () => {
+  const slow = fakeGithub()
+  const queued = fakeGithub()
+  queued.jobOf = (run) => (run.branch.startsWith("desk-relay/") && queued.now - run.at < 80 * MIN ? { status: "queued", conclusion: null } : undefined)
+  for (const world of [slow, queued]) {
+    for (let number = 1; number <= 6; number++) {
+      world.open(number, { [`f${number}`]: "new" })
+      if (world === slow) Object.assign(world.runs.at(-1), { at: NOW - 100 * MIN, took: 100 * MIN })
+    }
+    world.push({ base: "1" })
+    world.slow = () => 100 * MIN
+    const poll = await machine(world)
+    await run(world, poll, 110)
+    assert.deepEqual(landed(world), [1, 2, 3, 4, 5, 6])
+    assert.equal(world.runs.filter(({ branch }) => branch.startsWith("desk-relay/")).length, 6)
+  }
+})
+
+test("together: relays with different labels leave each other's branches alone", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" }, { labels: ["other"] })
+  world.push({ base: "1" })
+  onRead(world, (api, route, options) => (route.includes("labels=other") ? { body: [...world.pulls.values()].filter((pull) => pull.state === "open" && pull.labels.includes("other")).map(({ number }) => ({ number, pull_request: {} })), etag: String(world.now), next: false } : api.get(route, options)))
+  await run(world, [await machine(world), await machine(world, { ...RELAY, name: "second", label: "other" })], 70)
+  assert.deepEqual([...landed(world)].sort(), [1, 2])
+  assert.deepEqual(world.untested, [])
 })
 
 test("together: the config refuses what would let an untested change land", () => {

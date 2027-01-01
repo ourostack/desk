@@ -14,11 +14,13 @@ const STRAY_MS = 10 * 60_000
 
 const digest = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 20)
 const refPath = (name) => name.split("/").map(encodeURIComponent).join("/")
-const nameOf = (base, number, below, head, attempt) => `${TESTED}${base}/${number}/${digest(below, head, attempt)}`
+/** Relays with different labels keep separate lines, so each only ever sees its own branches. */
+const lineName = (git, base) => `${TESTED}${digest(git.label).slice(0, 8)}/${base}`
+const nameOf = (git, base, number, below, head, attempt) => `${lineName(git, base)}/${number}/${digest(below, head, attempt)}`
 
 const refused = (action, answer) => Object.assign(new Error(`Check that the relay's account can ${action}, then try again: GitHub answered HTTP ${answer.status}${answer.body?.message ? ` (${answer.body.message})` : ""}`), { code: "relays_candidate_refused", status: answer.status })
 
-const CHANGE = /^desk-relay\/(.+)\/(\d+)\/[0-9a-f]{20}$/u
+const CHANGE = /^(desk-relay\/[0-9a-f]{8}\/(.+))\/(\d+)\/[0-9a-f]{20}$/u
 
 const commitSummary = (body) => ({ tree: body.tree.sha, parents: body.parents.map((parent) => parent.sha), at: Date.parse(body.committer.date) })
 
@@ -36,8 +38,8 @@ export async function readCandidates(git) {
   const refs = await git.read(`/repos/${git.repo}/git/matching-refs/heads/desk-relay`, (body) => body.map(({ ref, object }) => ({ name: ref.replace(/^refs\/heads\//u, ""), sha: object.sha })))
   const candidates = []
   for (const ref of refs) {
-    const [, base, number] = CHANGE.exec(ref.name) ?? []
-    if (!base) continue
+    const [, line, base, number] = CHANGE.exec(ref.name) ?? []
+    if (!base || line !== lineName(git, base)) continue
     const { tree, parents, at } = await readCommit(git, ref.sha)
     candidates.push({ ...ref, base, number: Number(number), tree, below: parents[0], head: parents[1], at })
   }
@@ -78,7 +80,7 @@ const messageOf = (base, number, line) => `Test ${number} on ${base}${line.lengt
 
 /** Whether what this candidate was built on is known to pass: only then is its failure its own. */
 const standsAlone = (candidate, candidates) => !candidates.some((other) => other.sha === candidate.below && other.status !== "green")
-/** A candidate on a base commit whose own checks failed (`onRed`) says nothing against its change. */
+/** On a base commit that fails by itself (`onRed`), a failure says nothing against the change, unless the change is there to repair it. */
 const isOwnFailure = (candidate, candidates) => candidate.status === "red" && !candidate.onRed && standsAlone(candidate, candidates)
 const failuresOf = ({ number, head }, candidates) => candidates.filter((candidate) => candidate.number === number && candidate.head === head && isOwnFailure(candidate, candidates))
 
@@ -102,7 +104,7 @@ export async function planLine(git, { base, tip, ready, candidates, limit, build
   const rest = [...waiting, ...again]
   let below = tip
   const existing = (pull) => {
-    const names = [below.tree, ...(below === tip ? [tip.sha] : [])].map((files) => nameOf(base, pull.number, files, pull.head, pull.attempt))
+    const names = [below.tree, ...(below === tip ? [tip.sha] : [])].map((files) => nameOf(git, base, pull.number, files, pull.head, pull.attempt))
     // One built on the exact tip replaces one whose files turned out to differ from GitHub's merge.
     return candidates.filter(({ name }) => names.includes(name)).sort((a, b) => names.indexOf(b.name) - names.indexOf(a.name))[0]
   }
@@ -155,7 +157,7 @@ export async function planLine(git, { base, tip, ready, candidates, limit, build
 
 /** Creating the branch starts its checks. When another machine created it first, that one is the candidate. */
 async function publish(git, { base, pull, files, built, now }) {
-  const name = nameOf(base, pull.number, files, pull.head, pull.attempt)
+  const name = nameOf(git, base, pull.number, files, pull.head, pull.attempt)
   const made = await git.send("POST", `/repos/${git.repo}/git/refs`, { ref: `refs/heads/${name}`, sha: built.sha })
   if (made.ok) return { name, base, number: pull.number, ...built, at: now, status: "pending", waiting: ["its checks to start"] }
   if (made.status !== 422) throw refused("create branches", made)

@@ -614,7 +614,7 @@ const workflowNamed = (run, name) => sameName(run.name, name) || sameName(path.p
 /** A job is named exactly, or as a matrix job that starts with the name and a parenthesis (`resource-macos (14)`). */
 const jobNamed = (job, names) => names.some((name) => sameName(job, name) || job.toLowerCase().startsWith(`${name.toLowerCase()} (`))
 
-const workflowRunSummary = (run) => ({ id: run.id, workflowId: run.workflow_id, name: run.name, path: run.path, status: run.status, conclusion: run.conclusion ?? null, runNumber: run.run_number, event: run.event ?? null, branch: run.head_branch ?? null, tries: run.run_attempt ?? 1, startedAt: run.run_started_at ? Date.parse(run.run_started_at) : null })
+const workflowRunSummary = (run) => ({ id: run.id, workflowId: run.workflow_id, name: run.name, path: run.path, status: run.status, conclusion: run.conclusion ?? null, runNumber: run.run_number, event: run.event ?? null, branch: run.head_branch ?? null, tries: run.run_attempt ?? 1, took: run.status === "completed" ? Date.parse(run.updated_at) - Date.parse(run.run_started_at) || 0 : 0 })
 
 /** Every workflow run on the head. */
 async function readAllRuns(ctx, state, repo, sha) {
@@ -1302,6 +1302,10 @@ async function handlePull(relay, state, ctx, number) {
   return processPull(relay, state, ctx, number, pr)
 }
 
+/** In a line tested together, one that GitHub keeps refusing is tried less often, so that it can't hold the front for ever. */
+const MAX_REFUSALS = 3
+const refusedPause = (relay, record) => (relay.strict?.testTogether && record.refused?.times >= MAX_REFUSALS ? LINE_MS : REFUSED_MS)
+
 async function qualifyPull(relay, state, ctx, number, pr, record) {
   const { strict } = relay
   let checking = false
@@ -1311,6 +1315,8 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   let warnings = []
   let cloud
   let failures = []
+  let unpassed = false
+  let paused = false
   let comparison
   const reverted = new Map()
   // Only a head proven to roll back a suspect of this failure may lack a job that failed on the base: the rollback is what removed it.
@@ -1383,6 +1389,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
       if (!ctx.rechecking && relay.updateBehind && waiting.length > 0 && red && (await headIsBehind(ctx, state, relay, pr))) waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
     }
     const unchecked = waiting.length
+    unpassed = unchecked > 0
     if (relay.requireMainWorkflowGreen) {
       mainBranch = await cached(ctx, state, `/repos/${relay.repo}`, (body) => body.default_branch)
       const main = await readMain(ctx, state, relay.repo, relay.requireMainWorkflowGreen, mainBranch)
@@ -1406,13 +1413,15 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
     // rollback of what broke it, keeps its place.
     if (!ctx.line.fixes?.has(number) && (failures.length ? !record.update?.repair : waiting.length > unchecked)) checking = false
   }
-  if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) {
+  const pause = refusedPause(relay, record)
+  if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < pause) {
     checking = false
-    waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + REFUSED_MS).toISOString()}`]
+    paused = true
+    waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + pause).toISOString()}`]
   }
   if (waiting.length === 0) delete record.lapsed
   if (strict && !strict.testTogether) keepLine(relay, ctx, record, number, checking)
-  return { waiting, judged, warnings, cloud, comparison, failures, rollsBack }
+  return { waiting, judged, warnings, cloud, comparison, failures, rollsBack, unpassed, paused }
 }
 
 async function processPull(relay, state, ctx, number, pr) {
@@ -1471,7 +1480,8 @@ async function processPull(relay, state, ctx, number, pr) {
   }
   if (!response.ok) {
     const reason = response.body.message ?? `HTTP ${response.status}`
-    record.refused = { sha: pr.headSha, at: new Date(ctx.now).toISOString(), reason }
+    const times = record.refused?.sha === pr.headSha ? (record.refused.times ?? 1) + 1 : 1
+    record.refused = { sha: pr.headSha, at: new Date(ctx.now).toISOString(), reason, ...(relay.strict?.testTogether ? { times } : {}) }
     note(state, ctx.now, { event: "refused", number, reason })
     throw httpProblem(`merge #${number}`, relay.repo, response)
   }
@@ -1655,12 +1665,17 @@ const READY_KEPT_MS = 15 * 60_000
 const CANDIDATE_JOBS_MS = 5 * 60_000
 /** A required workflow that hasn't started on a new test branch by then doesn't run on a push there, so the relay starts it. */
 const CANDIDATE_START_MS = 2 * 60_000
+/** When every job still waits for a machine, the ones behind would wait for one too. */
+const QUEUED_MS = 3 * LINE_MS
+/** However long a pull request's own checks took, a test branch where nothing moves for this long has failed. */
+const MAX_QUIET_MS = 6 * 60 * 60_000
 /** Two merges that conflict are not tried again for this long. The pair is named by its exact files, so this only bounds the list. */
 const CONFLICT_KEPT_MS = 24 * 60 * 60_000
 
 /** What the candidates module needs of GitHub. `fixed` is for an answer that can't change: once kept, it is not asked for again. */
 const gitOf = (relay, state, ctx) => ({
   repo: relay.repo,
+  label: relay.label,
   send: ctx.api.send,
   read: (route, reduce) => cached(ctx, state, route, reduce),
   fixed: (route, reduce) => {
@@ -1703,14 +1718,31 @@ async function candidateWorkflows(ctx, state, relay, candidate, runs) {
   ]
 }
 
-/** Judges a candidate whose runs have all ended: `strictChecks`, plus the workflows only the pull request named. One of those that was cancelled or never got to run proves nothing. */
+/**
+ * Judges a candidate whose runs have all ended: `strictChecks`, plus the workflows only the pull request named. Any job that passed on the
+ * pull request has to have run here too: one that was skipped on the test branch, by its event say, tested nothing of the changes together.
+ */
 async function candidateChecks(ctx, state, relay, candidate, failures, rollsBack) {
   const judged = await strictChecks(relay, state, ctx, candidate.sha, failures, undefined, rollsBack)
+  const { advisoryJobs } = relay.strict
   const runs = await readWorkflowRuns(ctx, state, relay.repo, candidate.sha)
+  const own = (await readAllRuns(ctx, state, relay.repo, candidate.head)).filter((run) => run.event === "pull_request")
   for (const { id, name, run } of await candidateWorkflows(ctx, state, relay, candidate, runs)) {
-    if (id === undefined || (run?.status === "completed" && (run.conclusion === "success" || SKIPPED_PASSES.has(run.conclusion)))) continue
-    judged.waiting.push(`${name} ${run?.status === "completed" ? `finished ${run.conclusion}` : "to finish"}`)
-    judged.red ||= run?.status === "completed"
+    if (run?.status !== "completed") {
+      if (id !== undefined) judged.waiting.push(`${name} to finish`)
+      continue
+    }
+    const counted = (await readJobs(ctx, state, relay.repo, run.id)).jobs.filter((job) => !jobNamed(job.name, advisoryJobs))
+    const before = own.filter((other) => other.workflowId === run.workflowId).sort((a, b) => b.runNumber - a.runNumber)[0]
+    const passed = before ? (await readJobs(ctx, state, relay.repo, before.id)).jobs.filter((job) => job.conclusion === "success").map((job) => job.name) : []
+    const skipped = counted.filter((job) => SKIPPED_PASSES.has(job.conclusion) && passed.includes(job.name))
+    const said = skipped.map((job) => `${name} job ${job.name} ran on the pull request but was skipped on the test branch`)
+    // A run that failed in nothing but advisory jobs passed, as it does on the pull request.
+    const failed = counted.some((job) => !NOT_AGAINST.has(job.conclusion) || job.conclusion === "cancelled")
+    const passes = run.conclusion === "success" || (run.conclusion === "failure" && counted.length > 0 && !failed)
+    if (id !== undefined && !passes && !said.length) said.push(`${name} finished ${run.conclusion}`)
+    judged.waiting.push(...said)
+    judged.red ||= said.length > 0
   }
   return judged
 }
@@ -1718,7 +1750,7 @@ async function candidateChecks(ctx, state, relay, candidate, failures, rollsBack
 /** Sets a candidate's `status` (`pending`, `green` or `red`) and what it waits on or failed at. A rerun of a red one counts. */
 async function judgeCandidate(ctx, state, relay, candidate) {
   const verdicts = (state.candidates ??= {})
-  const kept = (verdicts[candidate.sha] ??= { status: "pending", waiting: ["its checks to start"] })
+  const kept = (verdicts[candidate.sha] ??= { status: "pending", waiting: ["its checks to start"], movedAt: ctx.now })
   const settle = (status, waiting = []) => {
     Object.assign(kept, { status, waiting })
     Object.assign(candidate, { status, waiting })
@@ -1731,6 +1763,7 @@ async function judgeCandidate(ctx, state, relay, candidate) {
   // A failure stands until somebody runs the checks again, and the list of runs says so for free.
   const seen = JSON.stringify(runs.map(({ id, tries, status }) => [id, tries, status]))
   if (kept.status === "red" && kept.seen === seen) return
+  if (kept.seen !== seen) kept.movedAt = ctx.now
   kept.seen = seen
   const workflows = await candidateWorkflows(ctx, state, relay, candidate, runs)
   if (workflows.every(({ run }) => run?.status === "completed")) {
@@ -1740,20 +1773,44 @@ async function judgeCandidate(ctx, state, relay, candidate) {
     settle("pending", waiting)
   } else {
     const started = (kept.started ??= {})
-    for (const { name, id, run } of workflows) if (!run && !(name in started) && ctx.now - candidate.at >= CANDIDATE_START_MS) started[name] = (await startWorkflow(ctx, state, relay, candidate, { name, id })) ?? null
+    for (const { name, id, run } of workflows) if (!run && !(name in started) && ctx.now - candidate.at >= CANDIDATE_START_MS) {
+      started[name] = (await startWorkflow(ctx, state, relay, candidate, { name, id })) ?? null
+      kept.movedAt = ctx.now
+    }
     settle("pending", workflows.filter(({ run }) => run?.status !== "completed").map(({ name, run }) => (run ? `${name} to finish` : `${name} to start${started[name] ? `, which the relay could not do (${started[name]})` : ""}`)))
     // A job that already failed settles it, so the ones behind it don't wait for the slowest job to be tested again.
     if (ctx.now - (kept.jobsAt ?? candidate.at) >= CANDIDATE_JOBS_MS) {
       kept.jobsAt = ctx.now
+      const states = []
       for (const { name, run } of workflows) {
         if (!run) continue
         const { jobs } = await readJobs(ctx, state, relay.repo, run.id)
+        states.push(...jobs.map((job) => [name, job.name, job.status]))
         const failed = jobs.filter((job) => job.status === "completed" && !jobNamed(job.name, relay.strict.advisoryJobs) && !NOT_AGAINST.has(job.conclusion))
         if (failed.length > 0) return settle("red", failed.map((job) => `${name} job ${job.name} finished ${job.conclusion}`))
       }
+      const jobs = digest(JSON.stringify(states))
+      if (kept.jobs !== jobs) kept.movedAt = ctx.now
+      kept.jobs = jobs
+      kept.queued = states.length > 0 && !states.some(([, , status]) => status === "in_progress")
     }
   }
-  if (ctx.now - Math.max(candidate.at, ...runs.map(({ startedAt }) => startedAt ?? 0)) >= LINE_MS) settle("red", [`no answer from ${workflows.filter(({ run }) => run?.status !== "completed").map(({ name }) => name).join(", ") || "its checks"} within an hour`])
+  // Waiting for a machine and long checks are both normal. What counts is how long nothing has started or ended, against how long these checks took on the pull request.
+  const took = Math.max(0, ...(await readAllRuns(ctx, state, relay.repo, candidate.head)).map((run) => run.took))
+  const limit = Math.min(MAX_QUIET_MS, Math.max(kept.queued ? QUEUED_MS : LINE_MS, 2 * took))
+  if (ctx.now - kept.movedAt >= limit) settle("red", [`no answer from ${workflows.filter(({ run }) => run?.status !== "completed").map(({ name }) => name).join(", ") || "its checks"} within ${Math.round(limit / 60_000)} minutes`])
+}
+
+/** Looks at a green candidate once more before it lands. A check that turned since ends its turn: it must not stay at the front, never landing. */
+async function recheckCandidate(ctx, state, relay, candidate, failures, rollsBack) {
+  const now = await candidateChecks(ctx, state, relay, candidate)
+  const judged = now.waiting.length ? now : await candidateChecks(ctx, state, relay, candidate, failures, rollsBack)
+  if (judged.waiting.length) {
+    // What failed on the base and isn't answered here won't be by waiting.
+    Object.assign(state.candidates[candidate.sha], { status: now.waiting.length && !now.red ? "pending" : "red", waiting: judged.waiting, movedAt: ctx.now })
+    delete state.candidates[candidate.sha].readAt
+  }
+  return judged
 }
 
 const numbers = (list) => list.map((number) => `#${number}`).join(", ")
@@ -1776,6 +1833,17 @@ function togetherWaiting(relay, base, { ahead, candidate, out, failed, conflict,
 async function broughtUpToDate(git, state, ctx, relay, pr) {
   const { parents } = await readCommit(git, pr.headSha)
   return parents.length === 2 && ["ahead", "identical"].includes(await cached(ctx, state, `/repos/${relay.repo}/compare/${parents[1]}...${encodeURIComponent(pr.baseRef)}?per_page=1`, (body) => body.status))
+}
+
+/** The base's commits known to fail by themselves, kept because most polls don't look at the base's own runs again. */
+function brokenCommits(state, ctx, base) {
+  const { health } = ctx.line
+  const all = (state.broken ??= {})
+  if (health?.branch === base) {
+    const known = (all[base] ?? []).filter((sha) => sha !== health.tip)
+    all[base] = health.failures.length ? [...new Set([...known, ...health.failures.flatMap(({ red = [] }) => red), health.tip])].slice(-HISTORY) : known
+  }
+  return all[base] ?? []
 }
 
 /** One poll of a relay that tests the line together: judge every pull request by itself, lay out the line, land what is proven, tidy up. */
@@ -1811,10 +1879,11 @@ async function runTogether(relay, state, ctx, labelled) {
     record.readAt = new Date(ctx.now).toISOString()
     if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
     record.headSha = pr.headSha
-    const { waiting, comparison, failures, rollsBack } = await qualifyPull(relay, state, ctx, number, pr, record)
+    const { waiting, comparison, failures, rollsBack, unpassed, paused } = await qualifyPull(relay, state, ctx, number, pr, record)
     delete record.ready
     const late = comparison !== undefined && behind(comparison)
-    if (waiting.length === 0) {
+    // A refused merge is tried again in place for a while: leaving the line would restart the tests of everyone behind it.
+    if (waiting.length === 0 || (paused && record.refused.times < MAX_REFUSALS)) {
       const repair = failures.length > 0 && (fixesRedBase(pr, failures) || (await Promise.all(failures.map(rollsBack))).every(Boolean))
       const tip = await tipOf(pr.baseRef)
       // The base can move between two reads, so only the tip the comparison named counts.
@@ -1824,7 +1893,7 @@ async function runTogether(relay, state, ctx, labelled) {
       return
     }
     // A head whose checks ended without a pass on an older base may pass on this one, and running them again would use the old files.
-    const { runs } = late ? await readChecks(ctx, state, relay.repo, pr.headSha) : { runs: [] }
+    const { runs } = late && unpassed ? await readChecks(ctx, state, relay.repo, pr.headSha) : { runs: [] }
     if (runs.length && !failures.length && record.update?.from !== pr.headSha && runs.every((run) => run.status === "completed") && !(await broughtUpToDate(git, state, ctx, relay, pr))) {
       await updateBranch(ctx, state, relay, record, pr, number)
     }
@@ -1878,8 +1947,9 @@ async function runTogether(relay, state, ctx, labelled) {
       // These files passed as a candidate before they landed, so a failure on the base since is chance and the line goes on.
       const proven = state.proven?.[base] === tip.sha
       const here = candidates.filter((candidate) => candidate.base === base)
-      const broken = new Set((ctx.line.health?.branch === base ? ctx.line.health.failures : []).flatMap(({ red = [] }) => red))
-      for (const candidate of here) candidate.onRed = broken.has(candidate.below)
+      const broken = brokenCommits(state, ctx, base)
+      const repairs = new Set(mine.filter(({ repair }) => repair).map(({ number }) => number))
+      for (const candidate of here) candidate.onRed = broken.includes(candidate.below) && !(proven && candidate.below === tip.sha) && !repairs.has(candidate.number)
       const ready = mine.map(({ number, head, current, red, repair }) => ({ number, head, current, start: !red || proven || repair, first: repair && !proven }))
       unplanned.add(base)
       const { line, aside } = await planLine(git, { base, tip, ready, candidates: here, limit: relay.strict.testTogether, build, conflicts, now: ctx.now })
@@ -1889,7 +1959,7 @@ async function runTogether(relay, state, ctx, labelled) {
         const { pr, record, red } = pulls.get(number)
         await attempt(number, () => wait(number, pr, record, togetherWaiting(relay, base, { ...why, red: why.base && red })))
       }
-      await land({ relay, state, ctx, git, base, tip, line, pulls, build, attempt })
+      await land({ relay, state, ctx, git, base, tip, line, pulls, build, attempt, proven })
       for (const [index, { number, candidate }] of line.entries()) {
         const { pr, record } = pulls.get(number)
         if (!state.prs[number] || state.prs[number].status === "merged") continue
@@ -1908,10 +1978,11 @@ async function runTogether(relay, state, ctx, labelled) {
 }
 
 /** Lands from the front while each next one is proven on the base as it then is. Nobody lands past one that is still waiting. */
-async function land({ relay, state, ctx, git, base, tip, line, pulls, build, attempt }) {
+async function land({ relay, state, ctx, git, base, tip, line, pulls, build, attempt, proven }) {
   for (const { number, head, attempt: tries, candidate } of line) {
     const { record } = pulls.get(number)
     const landed = await attempt(number, async () => {
+      if (record.refused?.sha === head && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) return false
       if (!(await provesMerge(git, { base, tip, front: { number, head, attempt: tries, candidate }, build, now: ctx.now }))) return false
       const pr = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
       // What passed was this head. A newer one starts over.
@@ -1923,7 +1994,7 @@ async function land({ relay, state, ctx, git, base, tip, line, pulls, build, att
         on: candidate.own ? undefined : `\`${short(candidate.sha)}\`, the same files this put on ${base},`,
         recheck: async ({ comparison, failures, rollsBack }) => {
           if (candidate.own) return behind(comparison) || comparison.base !== tip.sha ? { waiting: [`another look because ${base} moved`], warnings: [] } : strictChecks(relay, state, ctx, head, failures, undefined, rollsBack)
-          return candidateChecks(ctx, state, relay, candidate, failures, rollsBack)
+          return recheckCandidate(ctx, state, relay, candidate, proven ? [] : failures, rollsBack)
         },
         holds: async () => (await readTip(git, base)).sha === tip.sha,
       }
@@ -1944,6 +2015,7 @@ async function land({ relay, state, ctx, git, base, tip, line, pulls, build, att
       return
     }
     state.proven = { ...state.proven, [base]: sha }
+    proven = true
     ctx.save()
     tip = { sha, tree }
   }
