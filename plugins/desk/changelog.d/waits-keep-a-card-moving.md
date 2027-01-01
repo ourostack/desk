@@ -1,0 +1,1 @@
+The skills now say that a wait for a pull request, a release or a date leaves a card at the status it had. `blocked` is for what only a person can decide or do, and `paused` is for a request or a blocker that none of those will end.

@@ -19,8 +19,8 @@ Every task moves through a state machine with 8 states. The `status` field in `t
 | `processing` | Writing code, running tests, implementing | Selected Superpowers execution skill |
 | `validating` | Verifying the approved delivery endpoint, including authorized PR/release/smoke work | `superpowers:verification-before-completion` through the Desk adapter |
 | `collaborating` | Human gate — waiting for operator input or a required approval, never for acceptance of finished work | Paused for human |
-| `paused` | Suspended at the operator’s request or for a verified blocker | No active work |
-| `blocked` | External dependency, unclear requirement | No active work |
+| `paused` | Suspended at the operator’s request or for a verified blocker that no pull request, release or date will end | No active work |
+| `blocked` | Only a person can decide or do what's left. A wait for a pull request, a release or a date stays `processing` or `validating`, and its step says `Waits for …` | No active work |
 | `done` | Terminal delivery verified and archived | Terminal |
 | `cancelled` | Abandoned by operator | Terminal |
 
@@ -86,8 +86,8 @@ Each transition's checkpoint type says how the human takes part at that gate.
 | `processing` → `validating` | AUTO | Implementation is complete; record the authorized delivery ref and open a PR only when repository policy calls for one; no new human go |
 | `validating` → `done` | AUTO | The selected Superpowers implementation owner verifies the agreed terminal state through `verification-before-completion` and the recorded repository policy, including applicable release/install, consuming-surface smoke, resource dispositions and durable state. Normal merge tasks require the exact green merge; a preview-only task preserves its branch without main promotion. Explicit owner policies can still route a required approval through `collaborating`. |
 | Any → `collaborating` | NOTIFY | Worker records the specific unsatisfied human gate and tells the operator what's needed; resume when that required input/approval is recorded, without another go |
-| Any → `paused` | NOTIFY | Record the operator’s exact request or evidence of a verified blocker in `pause_reason` (see `task-card-format`). Leave a clear handoff. “Eventually” alone leaves work moving. |
-| Any → `blocked` | NOTIFY | External blocker; worker emits the blocker reason + escalation path |
+| Any → `paused` | NOTIFY | Record the operator’s exact request or evidence of a verified blocker (one that no pull request, release or date will end) in `pause_reason` (see `task-card-format`). Leave a clear handoff. “Eventually” alone leaves work moving. |
+| Any → `blocked` | NOTIFY | A person has to decide or do something; the worker puts the exact question in a step set to `blocked` |
 | Any → `cancelled` | CONFIRM | Operator confirms abandonment; rare; worker doesn't auto-cancel |
 | `done` → `processing` | NOTIFY | Reopen: another round of the same job (a follow-up, re-review or retry) continues the existing task; the agent records why in the card and says so in one line (`start-task`). Moving out of `done` is a return: give `return_reason` (see Returns); a refusal recorded with `task_signoff` is this move, made by the tool. |
 | Any → `drafting`, `processing` or `validating`, below the furthest the task has reached | NOTIFY | A return: give `return_reason`, one of four codes (see Returns); say in one line what went back and why |
