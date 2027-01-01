@@ -314,25 +314,25 @@ const labelsOf = (node) => node.labels.nodes.map(({ name }) => name)
 const saidByPeople = (node) => (node.comments?.nodes ?? []).filter(({ author }) => author?.__typename !== "Bot")
 /** A pull request whose work is done and that only has to be fitted to main again. */
 const onlyConflicts = (pull) => {
-  const committed = pull.commits.nodes[0]?.commit.committedDate
+  const committed = pull?.commits.nodes[0]?.commit.committedDate
   // GitHub drops auto-merge when a pull request leaves the queue.
-  return pull.mergeable === "CONFLICTING" && !pull.isDraft && (pull.autoMergeRequest !== null || pull.queued.nodes[0]?.createdAt > committed) &&
+  return pull?.mergeable === "CONFLICTING" && !pull.isDraft && (pull.autoMergeRequest !== null || pull.queued.nodes[0]?.createdAt > committed) &&
     pull.reviewThreads.nodes.every(({ isResolved }) => isResolved) && ![...HOLDS, "on-hold"].some((label) => labelsOf(pull).includes(label)) &&
     !saidByPeople(pull).some(({ body, updatedAt }) => updatedAt > committed && /\blook again by\b/iu.test(body))
 }
+/** The pull request an issue's agent gets. A required failure comes first, because these aren't offered separately. */
+const stoppedOf = (pulls) => pulls.find((pull) => pull?.requiredFailure) ?? pulls.find(onlyConflicts) ?? pulls[0]
 /** What an issue labelled `waiting` waits for. Without a time nobody can tell, so it stays. */
 const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)].join("\n"), issue.repository.nameWithOwner) : null)
 
 async function judgeIssue(issue, pulls, known) {
-  // These pull requests aren't offered separately, so a required failure needs the issue's worker.
-  const failed = pulls.find((pull) => pull?.requiredFailure)
-  if (!failed) {
+  const stopped = stoppedOf(pulls)
+  if (!stopped?.requiredFailure) {
     if (pulls.some((pull) => pull === undefined || stoppedBy(pull) === undefined)) return { waits: `a pull request fixes it, and ${UNREAD}` }
     const moving = pulls.find((pull) => stoppedBy(pull) === null)
     if (moving) return { waits: `${refOf(moving)} fixes it and merges by itself` }
   }
   const hold = HOLDS.find((label) => labelsOf(issue).includes(label))
-  const stopped = failed ?? pulls.find(onlyConflicts) ?? pulls[0]
   if (!hold) return { reason: stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "an open issue nobody has a card for" }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
@@ -417,7 +417,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const ref = refOf(node).toLowerCase()
     return !taken(node) || (places.has(ref) && !held(places.get(ref).card).some((name) => name.toLowerCase() === ref))
   }
-  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...fixes(issue)]), ...pulls.filter((pull) => !taken(pull)).flatMap((pull) => [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)])])].filter((ref) => !claims.has(ref)) : []
+  const ownOf = (issue) => [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(refOf(issue)))]
+  const withIssues = (pull) => (pull ? [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)] : [])
+  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
   // A takeover names the worker before it too, so only the marker says whose a claim is.
   const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim)
@@ -440,18 +442,18 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
-      const own = [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(id))]
+      const own = ownOf(issue)
       const labels = labelsOf(issue)
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
-      const somebody = free(issue) && (claimed(id, [id, ...own.filter(Boolean).map(refOf)]) || (issue.assignees.totalCount > 0 && busy(issue)))
+      const somebody = free(issue) && (claimed(id, [id, ...own.flatMap(withIssues)]) || (issue.assignees.totalCount > 0 && busy(issue)))
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
-      const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : own.some((pull) => pull && onlyConflicts(pull)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
+      const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
-      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(refOf(pull), [pull, ...pull.closingIssuesReferences.nodes].map(refOf)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : "it merges by itself" }) }
+      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(refOf(pull), withIssues(pull)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : "it merges by itself" }) }
     }),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
