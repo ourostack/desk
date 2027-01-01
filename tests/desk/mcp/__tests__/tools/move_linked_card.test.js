@@ -384,7 +384,7 @@ for (const kind of ["task", "track"]) {
     git("switch", "-q", "feature")
     assert.deepEqual(statuses(), [0, 0])
     git("switch", "-q", "main")
-    git("rm", "-qr", kind === "task" ? "t/work" : "v/job")
+    git("rm", "-qr", kind === "task" ? "t/work" : "v/keeper")
     commitAll(f.root)
     git("push", "-q", "origin", "main")
     git("switch", "-q", "feature")
@@ -561,7 +561,8 @@ for (const wait of [false, true]) test(`task rename stops when the branch change
   assert.equal(git("rev-parse", branch), before)
 })
 
-for (const feature of [true, false]) test(`a branch switch after staging cannot ${feature ? "publish the linked move" : "commit the linked move on the new branch"}`, async () => {
+for (const phase of ["symbolic-ref", "--refresh", "commit-tree", "push"]) test(`a branch switch after ${phase} never updates the new branch`, async () => {
+  const feature = phase !== "symbolic-ref"
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = feature ? await onFeatureBranch(f.root) : gitIn(f.root)
   const head = git("rev-parse", "HEAD"), branch = git("branch", "--show-current").trim()
@@ -570,7 +571,7 @@ for (const feature of [true, false]) test(`a branch switch after staging cannot 
   const spawnGit = (cmd, args, options) => {
     const result = spawnSync(cmd, args, options)
     if (args.includes("--refresh")) staged = true
-    if (staged && !changed && (feature || args.includes("symbolic-ref"))) {
+    if (staged && !changed && args.includes(phase)) {
       git("symbolic-ref", "HEAD", "refs/heads/side")
       changed = true
     }
@@ -578,11 +579,12 @@ for (const feature of [true, false]) test(`a branch switch after staging cannot 
   }
   const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
   assert.ok(changed)
-  assert.equal(result.commit?.status, "failed")
+  assert.equal(result.commit?.status, phase === "push" ? undefined : "failed")
   for (const name of [branch, "side"]) assert.equal(git("rev-parse", name), head)
   if (feature) {
     git("fetch", "-q", "origin")
-    assert.equal(git("rev-parse", "origin/main"), head)
+    if (phase === "push") assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
+    else assert.equal(git("rev-parse", "origin/main"), head)
   }
 })
 
@@ -626,7 +628,27 @@ test("a link replaced before the private add stays outside the linked move commi
   assert.ok(changed)
   assert.equal(result.commit, undefined)
   assert.equal(gitIn(f.root)("show", "HEAD:t/work/task.md"), "../shared.md")
-  assert.equal(await fs.readlink(file), "../keeper/task.md")
+  assert.equal(await fs.realpath(file), await fs.realpath(path.join(f.root, "t/keeper/task.md")))
+})
+
+test("a regular card replaced by a link during a mixed track rename stays regular in the commit", async () => {
+  const f = await linkedCard({ git: true, link: () => "../shared.md" })
+  const git = gitIn(f.root)
+  const file = path.join(f.root, "v/keeper/task.md")
+  let changed = false
+  const spawnGit = (cmd, args, options) => {
+    if (!changed && args.includes("add") && options.env?.GIT_INDEX_FILE) {
+      unlinkSync(file)
+      symlinkSync("../shared.md", file)
+      changed = true
+    }
+    return spawnSync(cmd, args, options)
+  }
+  const result = await renameTrack({ deskRoot: f.root, input: { track: "t", to: "v" }, spawnGit, schedulePush: () => {} })
+  assert.equal(result.commit, undefined)
+  assert.match(git("ls-tree", "HEAD", "v/keeper/task.md"), /^100644 /u)
+  assert.match(git("show", "HEAD:v/keeper/task.md"), /^track: v$/mu)
+  assert.ok((await fs.lstat(file)).isSymbolicLink())
 })
 
 test("allow_dirty does not stage a new draft in a linked target inside the track", async () => {
@@ -647,14 +669,16 @@ test("allow_dirty does not stage a new draft in a linked target inside the track
   assert.equal(gitStatus(f.root), " M t/shared.md\n")
 })
 
-for (const phase of ["add", "read-back"]) test(`a failed linked move ${phase} reports what happened without promising a retry`, async () => {
+for (const phase of ["add", "locked read", "read-back"]) test(`a failed linked move ${phase} reports what happened without promising a retry`, async () => {
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = gitIn(f.root)
   const before = git("rev-parse", "HEAD")
-  let staged = false
+  let staging = false, staged = false
   const spawnGit = (cmd, args, options) => {
+    if (storingTarget(args)) staging = true
     if (linkedUpdate(args, options)) staged = true
-    if (phase === "add" ? args.includes("add") : staged && args.includes("ls-files") && args.includes("-s")) {
+    const failRead = phase === "locked read" ? staging : staged
+    if (phase === "add" ? args.includes("add") : failRead && args.includes("ls-files") && args.includes("-s")) {
       return { status: 128, stdout: "", stderr: "fatal: failed" }
     }
     return spawnSync(cmd, args, options)
@@ -662,7 +686,7 @@ for (const phase of ["add", "read-back"]) test(`a failed linked move ${phase} re
   const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
   assert.equal(result.commit.status, "failed")
   assert.match(result.commit.reason, phase === "add" ? /git add/i : /ls-files/i)
-  assert.doesNotMatch(result.commit.reason, /another writer|call the move tool again/i)
+  assert.doesNotMatch(JSON.stringify(result), /another writer|call the move tool again|the same write commits/i)
   assert.equal(git("rev-parse", "HEAD"), before)
   assert.equal(await exists(path.join(f.root, "t/work/task.md")), true)
 })
