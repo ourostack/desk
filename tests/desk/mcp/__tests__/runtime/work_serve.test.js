@@ -138,6 +138,19 @@ test("claimed issues are passed by without a wait each, and GitHub is asked once
   assert.equal(count(asked(), "is:issue"), 1)
 })
 
+test("an issue that was refused isn't opened again before GitHub has been read again", { skip }, async (t) => {
+  const { host, publish, github, asked } = world()
+  publish({ a: card("a", { status: "done" }) })
+  github({ issues: [issue("o/r#1")] })
+  const serve = host("oak", { issues: "org:o", githubSeconds: 6, retrySeconds: 0.2, retryMaxSeconds: 0.2, claim: ["node", "-e", "console.error('o/r#1 is closed: nothing to claim'); process.exit(1)"] }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => count(serve.text, "refused o/r#1") === 1, { say: () => serve.text })
+  github({ issues: [] })
+  await until(() => count(asked(), "is:issue") === 2, { say: () => serve.text })
+  await sleep(1000)
+  assert.equal(count(serve.text, "opened o/r#1"), 1)
+})
+
 test("nothing opens until the agent opened before it has started, so there's no second one a full machine didn't ask for", { skip }, async (t) => {
   const { dir, host, publish } = world()
   publish(Object.fromEntries(["a", "b", "c"].map((name) => [name, open(name)])))

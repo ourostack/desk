@@ -87,11 +87,11 @@ async function readCard(deskRoot, item) {
 }
 
 /**
- * The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row.
+ * The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, or with nothing left in it, the next step is the one row.
  * A merged step waits for its release. When it says no wait itself and every step after it does, those stand for it, so their waits count.
  */
 export function openRows({ rows, next, repos }) {
-  if (rows === null) return [{ id: null, state: "pending", evidence: next ?? "", repo: null }]
+  if (rows === null || (next !== null && rows.every((row) => SETTLED.includes(row.state)))) return [{ id: null, state: "pending", evidence: next ?? "", repo: null }]
   const ready = readyOf(rows)
   const known = new Map(rows.map((row) => [row.id, row]))
   const waits = (row) => readWait(row.evidence, row.repo ?? repos[0]?.name).waits !== null
