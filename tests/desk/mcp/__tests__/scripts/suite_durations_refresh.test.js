@@ -1,4 +1,4 @@
-// The weekly shard-duration refresh picks only full main runs, leaves a quiet table alone, and runs as a locked-down Linux workflow.
+// The daily shard-duration refresh picks only full main runs, leaves a quiet table alone, and runs as a locked-down Linux workflow.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
@@ -80,9 +80,10 @@ test("a run whose medians match the tables changes nothing, and one moved file o
   }
 })
 
-test("the workflow is weekly and manual, Linux only, bounded, never overlaps, and writes only through its own branch", () => {
+test("the workflow is daily and manual, Linux only, bounded, never overlaps, and writes only through its own branch", () => {
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "suite-durations-refresh.yml"), "utf8"))
   assert.ok(workflow.on.schedule.length === 1 && "workflow_dispatch" in workflow.on)
+  assert.match(workflow.on.schedule[0].cron, /^\d+ \d+ \* \* \*$/u, "a new test file counts as a few seconds until the next refresh, so it runs every day")
   assert.equal(workflow.concurrency["cancel-in-progress"], false)
   assert.ok(workflow.concurrency.group)
   assert.deepEqual(workflow.permissions, {})
