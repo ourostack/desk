@@ -23,18 +23,22 @@ export const lineOf = (lines, file) => [lines].flat().find((line) => String(line
 // see agreement there and miss the resurrection at the new name. Keep the commit with each path so
 // the answer can name an archive even if another push followed it.
 export function movedMeanwhile(git, folders, base, onto) {
-  const log = git(["--literal-pathspecs", "log", "--full-history", "--sparse", "--diff-merges=first-parent", "--topo-order",
-    "--no-show-signature", "--format=%H", "--name-status", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", `${base}..${onto}`, "--", ...folders])
-  if (log.status !== 0) return null
+  const log = (...how) => git(["--literal-pathspecs", "log", ...how, "--no-show-signature", "--format=%H", "--name-status",
+    "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", `${base}..${onto}`, "--", ...folders])
+  // Attribute removals to the default branch, not a side branch whose changes a merge discarded.
+  // Still check the side history for an edit that was undone before it merged.
   const changes = new Map()
-  const parts = log.stdout.split("\0")
-  let commit
-  // With renames disabled each one-letter status is followed by exactly one literal path.
-  for (let i = 0; i < parts.length - 1; i++) {
-    if (parts[i].length === onto.length) commit = parts[i]
-    else {
-      const file = parts[++i]
-      if (!changes.has(file)) changes.set(file, commit)
+  for (const read of [log("--first-parent", "--diff-merges=first-parent"), log("--full-history", "--sparse", "--no-merges")]) {
+    if (read.status !== 0) return null
+    const parts = read.stdout.split("\0")
+    let commit
+    // With renames disabled each one-letter status is followed by exactly one literal path.
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (parts[i].length === onto.length) commit = parts[i]
+      else {
+        const file = parts[++i]
+        if (!changes.has(file)) changes.set(file, commit)
+      }
     }
   }
   return changes

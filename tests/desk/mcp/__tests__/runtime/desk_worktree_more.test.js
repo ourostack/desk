@@ -339,14 +339,34 @@ for (const archive of [false, true]) test(`a PR-bound rename checks the whole fo
   const f = fixture(t)
   const file = archive ? card : "track/existing/extra.md"
   const reviewer = advanceDuringWrite(f, file, archive)
+  const changed = git(reviewer, "rev-parse", "HEAD")
+  if (archive) {
+    mkdirSync(join(reviewer, "track/work"))
+    writeFileSync(join(reviewer, "track/work/task.md"), "Other task\n")
+    git(reviewer, "add", "track/work")
+    git(reviewer, "commit", "-qm", "Use the destination separately")
+  }
   const result = await f.call("task_update", { ...task, to_slug: "work" })
   assert.equal(result.commit?.status, "failed", JSON.stringify(result))
   assert.ok(result.commit.reason.includes(file), result.commit.reason)
-  assert.ok(result.commit.reason.includes(git(reviewer, "rev-parse", "HEAD")), result.commit.reason)
+  assert.ok(result.commit.reason.includes(changed), result.commit.reason)
   const retry = result.commit.route_around.steps.find(step => step.argv.includes("--publish-saved"))
   await runRoute(retry.argv, f.options.env, 1, /changed on main/u)
   assert.equal(f.provider.pushes.length, 0)
-  assert.equal(git(f.origin, "ls-tree", "main", "--", "track/work"), "")
+  assert.equal(git(f.origin, "ls-tree", "main", "--", "track/work"), git(reviewer, "ls-tree", "HEAD", "--", "track/work"))
+})
+
+test("a file pushed during the linked branch push stops the PR opening", async t => {
+  const f = fixture(t)
+  advanceDuringWrite(f, "track/existing/extra.md")
+  const advance = f.provider.onCheck
+  f.provider.onCheck = undefined
+  f.provider.onPush = () => advance(2)
+  const result = await f.call("task_update", { ...task, to_slug: "work" })
+  assert.match(result.commit.reason, /track\/existing\/extra\.md/u)
+  assert.equal(result.desk_push, undefined)
+  assert.equal(f.provider.creates, 0)
+  assert.equal(git(f.origin, "show", "main:track/existing/extra.md"), "parallel edit")
 })
 
 test("a PR-bound rename permits a push outside both folders", async t => {

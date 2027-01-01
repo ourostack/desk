@@ -192,6 +192,12 @@ for (const removal of ["archive", "rename", "delete"]) test(`a stale rename name
   }
   git(f.main, ["commit", "-qm", `Another session: ${removal}`])
   const removed = git(f.main, ["rev-parse", "HEAD"])
+  if (removal === "archive") {
+    git(f.main, ["switch", "-qc", "side"])
+    await change(f.main, "add", "source/job/task.md")
+    git(f.main, ["switch", "-q", "main"])
+    git(f.main, ["merge", "-q", "--no-ff", "-s", "ours", "-m", "Keep the archive", "side"])
+  }
   await change(f.main, "add", "unrelated.md")
   publish(f)
   const result = await invoke(f, rename)
@@ -200,6 +206,18 @@ for (const removal of ["archive", "rename", "delete"]) test(`a stale rename name
   assert.ok(result.commit.reason.includes(removed), result.commit.reason)
   assert.equal(git(f.origin, ["rev-parse", "main"]), git(f.main, ["rev-parse", "HEAD"]))
   assert.equal(git(f.origin, ["ls-tree", "main", "--", "source/work"]), "")
+})
+
+test("when the destination card is occupied, the readback still shows the source and its files", async () => {
+  const f = await fixture()
+  await change(f.main, "add", "other/job/task.md")
+  publish(f)
+  const result = await invoke(f, operations.task)
+  const [cmd, ...argv] = result.commit.route_around.published_when.argv
+  const tree = spawnSync(cmd, argv, { encoding: "utf8", timeout: 30_000 })
+  assert.equal(tree.status, 0, tree.stderr)
+  assert.match(tree.stdout, /source\/job\/notes\.md/u)
+  assert.match(tree.stdout, /other\/job\/task\.md/u)
 })
 
 test("a task the default branch never had can still be renamed", async () => {
@@ -446,11 +464,12 @@ test("a move stops if Git cannot read the folder history", async () => {
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
 })
 
-test("the move still checks pushed files when the remote has no recorded fork point", async () => {
+for (const expired of ["before", "after"]) test(`the move still checks pushed files when remote history expired ${expired} the push`, async () => {
   const f = await fixture()
   await change(f.main, "add", "source/job/extra.md")
+  if (expired === "before") git(f.mine, ["reflog", "expire", "--expire=now", "refs/remotes/origin/main"])
   publish(f)
-  git(f.mine, ["reflog", "expire", "--expire=now", "refs/remotes/origin/main"])
+  if (expired === "after") git(f.mine, ["reflog", "expire", "--expire=now", "refs/remotes/origin/main"])
   const result = await invoke(f, operations.task)
   assert.match(result.commit.reason, /source\/job\/extra\.md/u)
   assert.equal(git(f.origin, ["rev-parse", "main"]), git(f.main, ["rev-parse", "HEAD"]))
@@ -479,7 +498,23 @@ test("a nested log without a matching task has move-specific recovery", async ()
   assert.equal(git(f.origin, ["rev-parse", "main"]), git(f.main, ["rev-parse", "HEAD"]))
 })
 
-for (const step of ["--fork-point", "diff"]) test(`a failed ${step} check during a remote rewind cannot publish a move`, async () => {
+test("a rewind during the push cannot restore the discarded change as a fast-forward", async () => {
+  const f = await fixture()
+  const original = git(f.main, ["rev-parse", "HEAD"])
+  await change(f.main, "edit", "source/job/notes.md")
+  publish(f)
+  git(f.mine, ["merge", "--ff-only", "origin/main"])
+  let pushes = 0
+  const result = await invoke(f, operations.task, (command, args, options) => {
+    if (args.includes("push") && ++pushes === 1) git(f.origin, ["update-ref", "refs/heads/main", original])
+    return spawnSync(command, args, options)
+  })
+  assert.equal(pushes, 1)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), original)
+  assert.match(result.commit.reason, /source\/job\/notes\.md/u)
+})
+
+for (const step of ["--fork-point", "diff", "reflog"]) test(`a failed ${step} check during a remote rewind cannot publish a move`, async () => {
   const f = await fixture()
   const original = git(f.main, ["rev-parse", "HEAD"])
   await change(f.main, "edit", "source/job/notes.md")
@@ -487,9 +522,13 @@ for (const step of ["--fork-point", "diff"]) test(`a failed ${step} check during
   const tip = git(f.main, ["rev-parse", "HEAD"])
   git(f.mine, ["merge", "--ff-only", "origin/main"])
   git(f.origin, ["update-ref", "refs/heads/main", original])
+  if (step === "reflog") {
+    git(f.mine, ["fetch", "origin", "main"])
+    git(f.mine, ["reflog", "expire", "--expire=now", "refs/remotes/origin/main"])
+  }
   let refused = false
   const result = await invoke(f, operations.task, (command, args, options) => {
-    if (args.includes(tip) && args.includes(step) && (step === "--fork-point" || args.includes(original))) {
+    if (args.includes(step) && (step === "reflog" || (args.includes(tip) && (step === "--fork-point" || args.includes(original))))) {
       refused = true
       return { status: 128, stderr: "unreadable" }
     }
@@ -500,7 +539,7 @@ for (const step of ["--fork-point", "diff"]) test(`a failed ${step} check during
   assert.equal(git(f.origin, ["rev-parse", "main"]), original)
 })
 
-for (const fetched of [0, 1, 2]) test(`a move stops after a remote rewind and ${fetched} fetches, but a clean retry works`, async () => {
+for (const fetched of [0, 1, 2, "expired"]) test(`a move stops after a remote rewind and ${fetched} fetches, but a clean retry works`, async () => {
   const f = await fixture()
   const original = git(f.main, ["rev-parse", "HEAD"])
   await change(f.main, "edit", "source/job/notes.md")
@@ -509,6 +548,7 @@ for (const fetched of [0, 1, 2]) test(`a move stops after a remote rewind and ${
   git(f.mine, ["merge", "--ff-only", "origin/main"])
   git(f.origin, ["update-ref", "refs/heads/main", original])
   if (fetched) git(f.mine, ["fetch", "origin", "main"])
+  if (fetched === "expired") git(f.mine, ["reflog", "expire", "--expire=now", "refs/remotes/origin/main"])
   if (fetched === 2) {
     const other = path.join(path.dirname(f.mine), "outside")
     git(f.main, ["worktree", "add", "-q", "-b", "outside", other, original])

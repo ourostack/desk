@@ -194,10 +194,15 @@ function movedChanges(git, folders, base, onto, remoteRef) {
   const changes = movedMeanwhile(git, folders, base, onto)
   if (changes === null) return null
   const fork = git(["merge-base", "--fork-point", remoteRef, base])
-  if (fork.status === 1) return changes
-  if (fork.status !== 0) return null
-  const tip = fork.stdout.trim()
-  if (tip !== onto) {
+  if (fork.status !== 0 && fork.status !== 1) return null
+  let tip = fork.stdout.trim()
+  if (base !== onto && (!tip || tip === onto)) {
+    const history = git(["reflog", "show", "--format=%H", "-1", remoteRef])
+    if (history.status !== 0) return null
+    // Without a tracking history, a branch ahead of the remote may have followed a discarded tip.
+    if (!history.stdout) tip = base
+  }
+  if (tip && tip !== onto) {
     const diff = git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", tip, onto, "--", ...folders])
     if (diff.status !== 0) return null
     for (const file of diff.stdout.split("\0").filter(Boolean)) if (!changes.has(file)) changes.set(file, null)
@@ -635,7 +640,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           }
         }
       } else {
-        const pushed = git(["push", "--quiet", REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
+        // The candidate's parent is exactly onto. Require that parent even for a fast-forward:
+        // otherwise a rewind during the push would put the discarded commits straight back.
+        const lease = folders ? [`--force-with-lease=refs/heads/${defaultBranch}:${onto}`] : []
+        const pushed = git(["push", "--quiet", ...lease, REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
         const landed = pushed.timedOut ? landedOn(git, commit, defaultBranch, fetchedRef) : null
         if (landed !== null) target = landed
         else if (pushed.status !== 0) {

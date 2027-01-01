@@ -292,7 +292,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
           ? "Compares this staged move only. A retry in another checkout can succeed while the original still differs (exit 1)."
           : "exits 0 once the default branch holds this file as it is here" },
         ...(staged && { published_when: {
-          argv: ["git", "-C", top, "ls-tree", "-r", remoteRef, "--", ...files.map(literalPath)],
+          argv: ["git", "-C", root, "ls-tree", "-r", remoteRef, "--", ...paths.map(literalPath)],
           expect: "After fetching the default branch, check that the old location is empty and the new one has the intended files, including the other session's changes.",
         } }),
       },
