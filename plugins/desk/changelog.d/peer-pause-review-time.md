@@ -1,0 +1,1 @@
+When a drain corrects a pause based only on another agent's word, it now leaves the old review date off the issue, even in the final update. Checking which records to keep doesn't put the work back on hold.

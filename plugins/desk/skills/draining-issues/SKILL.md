@@ -53,6 +53,8 @@ When you stop work, reuse searchable wording for the same reason where it's safe
 
 **Correct every issue you stopped for that reason in the same turn.** Record the withdrawal and the queues to check in the same private task record before editing, so a restart can resume the sweep. Don't wait for a poll or a review time.
 
+If [Told to stop](../preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to) says to ask another agent which records to keep and carry on, say in your own note what's going ahead or done. Remove the pause's `Look again by:` line. Don't put that time back as a review date in later updates. Schedule any one-day records check separately. Keep other waits even if their times match.
+
 1. Check all open issues across the queues you drain, including blocked and waiting issues outside this wake. Match your notes to your records, including older vague notes. The same wording or GitHub login alone doesn't establish the same reason or owner.
 2. Reread each match for current claims, instructions and independent blockers. Edit your own note in place, replacing the mistaken stop with what changed and what's next. Remove only reminders and labels that served that reason alone. Keep every other wait and genuine hold in force. Never offer held work for pickup.
 3. **A correction grants no permission.** Continue authorized work with the current writer. If nobody is continuing, save the work for a successor and explicitly release only your own claim. Read back each change.
