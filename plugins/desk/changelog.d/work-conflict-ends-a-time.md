@@ -1,0 +1,1 @@
+- Desk's `work`: an issue that waits only until a time is ready sooner when its own pull request, set to merge by itself, gets a conflict or fails a required check after that.
