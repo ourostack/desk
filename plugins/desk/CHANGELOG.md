@@ -1,5 +1,31 @@
 # desk plugin — changelog
 
+## 3.2.1672 — 2027-01-01
+
+Issue drains now act on claims, status updates and releases that GitHub timestamps up to two seconds after the issue update. A later status update no longer repeats a comment or hides another comment with the same timestamp.
+
+On a Mac with many Copilot sessions open, each command an agent ran could keep a whole processor core busy for seconds. Copilot retries in a tight loop until a hook reads its input, and when the Mac is short of pipe memory almost none of that input fits in the pipe. Desk's checks on shell commands and file edits now take their input in the shell before they start Node, so the loop ends sooner. Sessions already open keep the old checks until they restart.
+
+Every review of a wait now tells an issue drain what gives a hold a source. A condition that only agents wrote, such as approval or evidence from a role nobody can name, holds nothing however often it is repeated or linked: the drain drops it where it wrote it. A stop a person made, a reported fault or detection, and anything the drain can't tell still count, even without a link. A hold covers only its own step, so what can only be seen after a merge doesn't hold the merge.
+
+- **`work` keeps a worker's brief off the command line.** The agent reads the full brief from a private file in its work folder before it starts. A command that stops processes by matching a word in their arguments can no longer hit a worker just because that word was in its brief.
+
+Saving no longer asks GitHub twice each time which signed-in account can push to your own desk. Desk uses the account that owns it straight away, and asks only if GitHub refuses, so a lost permission still shows at once. Where several agents share one GitHub account, this leaves more of its hourly allowance for their work.
+
+A wait review now tells an issue drain that an order in another agent's signed comment, such as "keep this branch intact", is no person's stop, and to write facts that can be checked instead. A wait on an issue or pull request ends when it closes, merged or not, and after one that closed without merging the drain looks for what took its place.
+
+- Desk's `work`: an issue that waits only until a time is ready sooner when its own pull request, set to merge by itself, gets a conflict or fails a required check after that. A conflict also ends a wait for that pull request or for a run of its newest commit.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1671 — 2027-01-01
+
+Released work is offered to a drain even when Desk read the issue just before it was unassigned. `gh ouro-pr release` posts the release first and unassigns after it. A poll between the two took whoever was leaving for somebody new and kept the issue out for as long as that release stood. Desk now goes by GitHub's events: once nobody is assigned, only an assignment made after the release keeps the work out, or one in the same second that Desk couldn't put in order. An issue hidden this way before is judged again the next time it's read. See [issue drains](docs/issue-drains.md).
+
+- **More folders of finished work go by themselves.** `work serve` kept a folder when its branch was deleted after the merge and its pull request had got more commits elsewhere, such as from GitHub's "Update branch". It said the commits were on no remote, though GitHub keeps them in the pull request. Now it asks GitHub which pull request has them, fetches that and looks again. Commits that are in no pull request, or that somebody pushed over, still keep the folder.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1670 — 2027-01-01
 
 **Claiming an issue no longer makes shared pickup offer that issue again.** A claim assigns the issue to whoever made it, and Desk took that for news, so the runner started a second session for work somebody already had. Claims, renewals and takeovers are now quiet, whoever makes them, and so is a mention by whoever has the issue at the time, such as their own pull request or follow-up issue. If somebody claims an issue before its pickup has reached a worker, the check before dispatch answers `drains_pickup_claimed` until that claim is released or two hours after it was last renewed. Comments, edits, mentions by others, assignments made by others and releases still come through.

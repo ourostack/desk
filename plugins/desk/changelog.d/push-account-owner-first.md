@@ -1,1 +1,0 @@
-Saving no longer asks GitHub twice each time which signed-in account can push to your own desk. Desk uses the account that owns it straight away, and asks only if GitHub refuses, so a lost permission still shows at once. Where several agents share one GitHub account, this leaves more of its hourly allowance for their work.
