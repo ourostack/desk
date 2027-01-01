@@ -143,19 +143,21 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const logged = await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")
   const told = logged.includes(hide(history))
   // `told` only says the log has its entry: the card's own save can have been refused after it. So the steps and next step go by the card as it is.
-  // Only the very same row was carried: one that shares just its name is the older card's own, and is still named.
-  const row = ({ id, state, repo, depends_on, evidence }) => JSON.stringify([id, state, repo, depends_on, evidence])
-  const has = new Set((told ? readSteps(keeper.card.content).rows ?? [] : []).map(row))
+  const oldNext = nextStepText(keeper.card.content)
+  const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
+  const stepsOn = { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track: target.track, slug: target.slug }
   // One the call itself puts on the kept card needs no mention.
-  const asked = (readSteps(card.content).rows ?? []).filter((step) => step.id !== rest.step?.id && !has.has(row(step)))
-  const { steps: carriedSteps, ...notAdded } = stepsFor(keeper.card.content, asked, { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track: target.track, slug: target.slug })
+  const came = (readSteps(card.content).rows ?? []).filter(({ id }) => id !== rest.step?.id)
+  const all = stepsFor(keeper.card.content, came, stepsOn)
+  // The sentence is on the card, so its save went through, and the log names no step left out: the steps of these names are the ones it carried, whatever state the save gave them.
+  const carried = told && nextStep === oldNext && !(all.told && logged.includes(hide(all.told)))
+  const names = new Set(carried ? readSteps(keeper.card.content).rows?.map(({ id }) => id) : [])
+  const { steps: carriedSteps, ...notAdded } = carried ? stepsFor(keeper.card.content, came.filter(({ id }) => !names.has(id)), stepsOn) : all
   const words = wordsOf(card.content)
   const entry = [
     `"${redactTitle(String(card.data.title ?? slug))}", asked ${iterationDate(card.data.created)}, was folded into this task. Its own card is ${history}.`,
     words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`, notAdded.told, rest.log,
   ].filter(Boolean).join("\n\n")
-  const oldNext = nextStepText(keeper.card.content)
-  const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
   const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined
   const left = hide(stayedBehind({ card, words, rest, goesBack, status, where: shownRelPath(deskRoot, path.join(planned.destDir, "merged-task.md")), into: input.into_task }))

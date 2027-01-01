@@ -275,6 +275,20 @@ for (const refused of ["save", "move"]) for (const own of ["bleed", "valve"]) te
   assert.equal(log.match(/was folded into this task/gu).length, 1)
 })
 
+test("a fold sent again after a refused move doesn't call a carried step left out when its save changed the step", async () => {
+  const { root, worktree } = await fixture({ policy: false, track: true })
+  await fs.appendFile(path.join(root, "track/existing/task.md"), "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| valve | - | - | blocked | - |\n")
+  git(root, ["commit", "-qam", "Block the valve"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "--no-edit", "origin/main"])
+  const fold = (spawnGit = spawnSync) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, spawnGit, schedulePush() {} })
+  await assert.rejects(fold((command, args, options) => args[2] === "mv" ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)))
+  assert.match(await fs.readFile(path.join(worktree, "track/keeper/task.md"), "utf8"), /\| valve \|.*no reason given/u)
+  assert.equal((await fold()).kept_task?.steps_not_added, undefined)
+  assert.doesNotMatch(await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8"), /not added to this task's own/u)
+})
+
 test("an occupied merge destination cannot publish just the accompanying update, even on a push retry", async () => {
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
   await fs.mkdir(path.dirname(path.join(root, history)), { recursive: true })
