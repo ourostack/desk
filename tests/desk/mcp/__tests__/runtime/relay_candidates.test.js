@@ -119,6 +119,7 @@ function fakeGithub({ passes = () => true } = {}) {
     [/^\/commits\/(\w+)\/status/u, () => ({ total_count: 0, statuses: [] })],
     [/^\/actions\/runs\?head_sha=(\w+)/u, (sha) => { const list = runs.filter((run) => run.sha === sha).map(runBody); return { total_count: list.length, workflow_runs: list } }],
     [/^\/actions\/runs\/(\d+)\/jobs/u, (id) => { const list = jobsOf(runs[id - 1]); return { total_count: list.length, jobs: list } }],
+    [/^\/contents\/\.github\/workflows\/(\w+)\.yml\?ref=(\w+)$/u, (name, sha) => ({ sha: hash(name, commits.get(sha).files[`${name}.yml`] ?? "first") })],
     [/^\/actions\/workflows\?/u, () => ({ workflows: world.workflows ?? [{ id: 1, name: "ci", path: ".github/workflows/ci.yml" }] })],
     [/^\/actions\/runs\?branch=main/u, () => ({ workflow_runs: runs.filter((run) => run.branch === "main").map(runBody).reverse() })],
     [/^\/git\/commits\/(\w+)$/u, (sha) => ({ sha, tree: { sha: commits.get(sha).tree }, parents: commits.get(sha).parents.map((parent) => ({ sha: parent })), committer: { date: iso(commits.get(sha).at) } })],
@@ -877,6 +878,72 @@ test("together: relays with different labels leave each other's branches alone",
   await run(world, [await machine(world), await machine(world, { ...RELAY, name: "second", label: "other" })], 70)
   assert.deepEqual([...landed(world)].sort(), [1, 2])
   assert.deepEqual(world.untested, [])
+})
+
+test("together: a skipped matrix or called workflow, a later skipped run and a missing job all count as not tested", async () => {
+  const onBranch = (run) => run.branch.startsWith("desk-relay/")
+  const passed = (name) => ({ name, status: "completed", conclusion: "success" })
+  const skipped = { name: "xray", status: "completed", conclusion: "skipped" }
+  const cases = {
+    matrix: (run) => (onBranch(run) ? skipped : passed("xray (14)")),
+    called: (run) => (onBranch(run) ? skipped : passed("xray / scan")),
+    missing: (run) => passed(onBranch(run) ? "other" : "xray"),
+    "second run": (run) => (onBranch(run) || run.second ? skipped : passed("xray")),
+  }
+  for (const [name, jobOf] of Object.entries(cases)) {
+    const world = fakeGithub()
+    world.workflows = WORKFLOWS
+    world.open(1, { a: "new" })
+    alsoRan(world)
+    if (name === "second run") {
+      alsoRan(world)
+      world.runs.at(-1).second = true
+    }
+    world.push({ base: "1" })
+    world.jobOf = (run) => (run.workflow === 2 ? jobOf(run) : undefined)
+    const poll = await machine(world, { ...RELAY, skippedPasses: true })
+    await run(world, poll, 100)
+    assert.deepEqual(landed(world), [], name)
+  }
+})
+
+test("together: a job that a change ahead split into others doesn't keep the ones behind out", async () => {
+  const world = fakeGithub()
+  world.open(1, { "ci.yml": "split" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  world.jobOf = (run) => (world.commits.get(run.sha).files["ci.yml"] === "split" && world.now - run.at >= CI_MS ? { name: "test (1)", status: "completed", conclusion: "success" } : undefined)
+  const poll = await machine(world, { ...RELAY, requiredChecks: ["test*"] })
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1, 2])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: machines that disagree about a chance failure on main still give a bad change only two tries", async () => {
+  const world = fakeGithub({ passes: (files, { branch }) => files.b !== "bad" && !(branch === "main" && files.a === "new") })
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const [first, second] = [await machine(world), await machine(world)]
+  await run(world, first, 70)
+  assert.deepEqual(landed(world), [1])
+  world.open(2, { b: "bad" })
+  await run(world, [first, second], 240)
+  assert.deepEqual(landed(world), [1])
+  const tests = world.runs.filter(({ branch }) => branch.includes("/main/2/")).length
+  assert.ok(tests <= 2, `${tests} tests`)
+})
+
+test("together: one that GitHub always refuses doesn't hold up a line that is looked at every few hours", async () => {
+  for (const step of [60 * MIN, 240 * MIN]) {
+    const world = fakeGithub()
+    for (let number = 1; number <= 4; number++) world.open(number, { [`f${number}`]: "new" })
+    world.push({ base: "1" })
+    world.refuse = (asked) => (asked.startsWith("PUT /pulls/1/merge") ? no(405, "A rule stops this") : undefined)
+    const poll = await machine(world)
+    for (let i = 0; i < 9; i++, world.now += step) await poll()
+    assert.deepEqual(landed(world), [2, 3, 4], `looked at every ${step / MIN} minutes`)
+    assert.deepEqual(world.untested, [])
+  }
 })
 
 test("together: the config refuses what would let an untested change land", () => {

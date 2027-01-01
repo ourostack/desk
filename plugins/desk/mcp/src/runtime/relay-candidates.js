@@ -80,7 +80,10 @@ const messageOf = (base, number, line) => `Test ${number} on ${base}${line.lengt
 
 /** Whether what this candidate was built on is known to pass: only then is its failure its own. */
 const standsAlone = (candidate, candidates) => !candidates.some((other) => other.sha === candidate.below && other.status !== "green")
-/** On a base commit that fails by itself (`onRed`), a failure says nothing against the change, unless the change is there to repair it. */
+/**
+ * `onRed`: it was built on a base commit that failed by itself and that the base has left since, so its failure is forgotten. While the base is
+ * still there it counts, whatever a machine makes of the base's own failure, or two that disagree would test it over and over.
+ */
 const isOwnFailure = (candidate, candidates) => candidate.status === "red" && !candidate.onRed && standsAlone(candidate, candidates)
 const failuresOf = ({ number, head }, candidates) => candidates.filter((candidate) => candidate.number === number && candidate.head === head && isOwnFailure(candidate, candidates))
 
@@ -89,7 +92,7 @@ const failuresOf = ({ number, head }, candidates) => candidates.filter((candidat
  * being tested, and appends the rest in the order given. One that failed on files known to pass goes behind everyone for its second
  * try, then out until its head changes. One that failed on files still being tested stands aside until those have answered.
  * `ready` is `{ number, head, current, start, first }`. `current` says the head already holds the base's tip and passed there, so it needs no
- * candidate. Without `start` (the base is red) it keeps a candidate it has and gets no new one; `first` marks a fix for a red base.
+ * candidate. Without `start` (the base is red) it keeps a candidate it has and gets no new one; `first` marks a fix for a red base, `last` one GitHub keeps refusing.
  */
 export async function planLine(git, { base, tip, ready, candidates, limit, build, conflicts, now }) {
   const line = []
@@ -115,10 +118,13 @@ export async function planLine(git, { base, tip, ready, candidates, limit, build
       aside.set(pull.number, { failed })
       rest.splice(rest.indexOf(pull), 1)
     }
-    const started = rest.map((pull) => ({ pull, candidate: existing(pull) })).filter(({ candidate }) => candidate)
+    // One GitHub keeps refusing goes behind everybody else, or its next refusal would hold them up again.
+    const willing = rest.filter(({ last }) => !last)
+    const pool = willing.length ? willing : rest
+    const started = pool.map((pull) => ({ pull, candidate: existing(pull) })).filter(({ candidate }) => candidate)
       .sort((a, b) => a.candidate.at - b.candidate.at || a.pull.number - b.pull.number)[0]
     // What can land now goes before starting anything, but never before a change being tested: landing it would void those checks.
-    const pull = rest.find(({ first }) => first) ?? started?.pull ?? (below === tip ? rest.find(({ current }) => current) : undefined) ?? rest[0]
+    const pull = pool.find(({ first }) => first) ?? started?.pull ?? (below === tip ? pool.find(({ current }) => current) : undefined) ?? pool[0]
     if (!pull) break
     rest.splice(rest.indexOf(pull), 1)
     let candidate = existing(pull)
