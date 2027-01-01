@@ -47,7 +47,7 @@
 // the script finished and returned a complete result, not that everything
 // it found is healthy.
 
-import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process"
+import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -85,7 +85,8 @@ import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pend
 import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
-import { staleCheckoutWarning } from "./sync-worker.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
+import { heldBackWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
@@ -103,7 +104,9 @@ import { logConflictFields } from "./log-conflicts.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
+import { shownPauseReason } from "../desk/pause-reason.js"
 import { unpushedWork } from "../desk/unpushed-work.js"
+import { deliveredWaits, landedIssues, waitedLinks } from "../desk/delivered-waits.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -413,6 +416,9 @@ const UNPUSHED_BUDGET_MS = 10_000
 const UNPUSHED_LAST_WAIT_MS = 1500
 const HOOK_WAIT_MS = 7000
 export const unpushedLastWait = (elapsedMs) => elapsedMs >= HOOK_WAIT_MS ? UNPUSHED_LAST_WAIT_MS : Math.max(0, Math.min(UNPUSHED_LAST_WAIT_MS, HOOK_WAIT_MS - 500 - elapsedMs))
+// The same for the issues tasks wait on. Past the hook's wait the report is late already, so a slow GitHub gets a little longer there.
+const LANDED_LAST_WAIT_MS = 4000
+export const landedLastWait = (elapsedMs) => elapsedMs >= HOOK_WAIT_MS ? LANDED_LAST_WAIT_MS : Math.max(0, HOOK_WAIT_MS - 500 - elapsedMs)
 const VALID_STATUSES = new Set(LIFECYCLE_STATES)
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const REQUIRED_TEXT_FIELDS = ["title", "status", "created", "updated", "track"]
@@ -668,11 +674,22 @@ function openCardBodies(cards) {
   return cards.filter((card) => !TERMINAL_STATUSES.has(card.data.status)).flatMap((card) => {
     // Whole, because a later note that says not to push is at the end.
     try {
-      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body: readFileSync(card.file, "utf8") }]
+      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, card, body: readFileSync(card.file, "utf8") }]
     } catch {
       return []
     }
   })
+}
+
+// The open cards as desk/delivered-waits.js reads them: their text without its frontmatter, and their times as numbers, 0 for one that can't be read.
+function waitingCards(cards) {
+  const pauseWords = (reason) => [reason?.operator_words, ...Object.values(reason?.blocker ?? {})].filter(Boolean).join(" ")
+  const time = (value) => Date.parse(value instanceof Date ? value.toISOString() : value) || 0
+  return openCardBodies(cards).map(({ name, body, card: { desk, data } }) => ({
+    card: desk === null ? name : `desks/${redactName(desk)}/${name}`,
+    created: time(data.created), updated: time(data.updated), repos: data.repos, pause: pauseWords(shownPauseReason(data.pause_reason)),
+    body: body.replace(/^---\r?\n[\s\S]*?\n---\r?\n/u, ""),
+  }))
 }
 
 /**
@@ -968,13 +985,6 @@ function hostLineHostname(cardText) {
 
 const REPO_FETCH_TIMEOUT_MS = 10000
 
-/** A `git fetch` run off the event loop; its caller reads only whether it succeeded (`status` 0). */
-function fetchAsync(cmd, args, { timeout }) {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { timeout, windowsHide: true }, (error) => resolve({ status: error ? 1 : 0 }))
-  })
-}
-
 /**
  * `git fetch` plus branch and dirty state for every locally-cloned repo of every open task, within the deadline. The
  * fetches run at once and off the event loop: run one after another with `spawnSync`, they held up the push checks
@@ -982,7 +992,7 @@ function fetchAsync(cmd, args, { timeout }) {
  */
 export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = os.homedir(), now, deadline }) {
   // The real `spawnSync` fetches asynchronously; a test's stand-in answers as it is.
-  const fetchGit = spawnGit === spawnSync ? fetchAsync : async (...args) => spawnGit(...args)
+  const fetchGit = spawnGit === spawnSync ? spawnGitAsync : async (...args) => spawnGit(...args)
   const repos = []
   const pending = []
   for (const card of cards) {
@@ -1299,6 +1309,7 @@ function emptyResult({ status, degraded, pending, instructions = [], root, host 
     push_accounts: [],
     repo_states: [],
     open_prs: [],
+    delivered_waits: null,
     task: null,
     stale_desk: null,
     plugin_update: null,
@@ -1538,6 +1549,7 @@ export async function bootOnce({
   localOnlyFn = recordLocalOnlyOnCards,
   stateBranchFn = resolveStartupStateBranch,
   prFn = openPullRequests,
+  landedFn = landedIssues,
   lastSyncFn = lastSyncedAt,
   cardGuardFn = installCardGuard,
   agentsFn = readAgentsMd,
@@ -1653,6 +1665,16 @@ export async function bootOnce({
   // Called now (a promise executor runs at once), not in a later microtask: the card guard below blocks the event loop
   // for a moment, and the search must already be under way.
   const prsStarted = earlyStores.length === 0 ? null : new Promise((resolve) => resolve(prFn({ stores: earlyStores, runner: ghAuth }))).catch((error) => ({ error }))
+  // The issues open cards wait on (desk/delivered-waits.js). In a shared workspace this waits until boot knows whose cards to ask about.
+  const askLanded = async (list) => {
+    const links = waitingCards(list).flatMap(waitedLinks)
+    try {
+      return links.length === 0 ? { landed: new Map(), pending: [] } : await landedFn({ links, runner: ghAuth })
+    } catch (error) {
+      return { error }
+    }
+  }
+  const earlyLanded = earlyCards.some(({ desk }) => desk !== null) ? null : askLanded(earlyCards)
   const pushRunner = withAmbientToken(gh, env)
   const pushFor = (selected) => resolvePushAccounts({ root: root.path, cards: selected, runner: pushRunner, now, deadlineMs: Math.max(deadline - now(), 0), spawnGit, homeDir })
   const earlyNamed = taskQuery === null ? [] : namedCards(resolveTaskQuery(taskQuery, earlyCards, root.path), earlyCards)
@@ -1699,7 +1721,7 @@ export async function bootOnce({
     }
   }
 
-  const checkoutWarning = sync === null && !headless ? staleCheckoutWarning({ root: root.path, env }) : sync?.checkout_warning
+  const checkoutWarning = sync === null && !headless ? heldBackWarning({ root: root.path, env }) : sync?.checkout_warning
   const syncProblem = checkoutWarning ? `sync: ${checkoutWarning}` : syncDegradation(sync)
   if (syncProblem !== null) degraded.push(syncProblem)
   let lastSyncAt = null
@@ -1811,6 +1833,7 @@ export async function bootOnce({
     return !rel.startsWith("..") && !path.isAbsolute(rel)
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
+  const landedStarted = earlyLanded ?? askLanded(own)
   // Runs alongside the rest of boot, with its own limit; it never rejects.
   const unpushedStop = new AbortController()
   const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS, stop: unpushedStop.signal })).catch(() => [])
@@ -1855,6 +1878,17 @@ export async function bootOnce({
     degraded.push(`open_prs: ${error.message}`)
   }
 
+  let delivered = null
+  try {
+    const found = await withinBudget(landedStarted, landedLastWait(now() - startedAt), { landed: new Map(), pending: ["issues that open tasks wait on: GitHub was slow to answer, so ones that have closed aren't listed"] })
+    if (found.error) throw found.error
+    // The cards as they are after the sync, so one that another session has brought up to date is left out.
+    delivered = deliveredWaits(waitingCards(own), found.landed)
+    pending.push(...found.pending)
+  } catch (error) {
+    degraded.push(`delivered_waits: ${error.message}`)
+  }
+
   const task = taskQuery === null ? null : namedTaskResult(taskQuery, cards, { root, host, homeDir })
 
   const staleFinding = await staleDesk
@@ -1893,6 +1927,7 @@ export async function bootOnce({
     push_accounts: pushAccounts,
     repo_states: repoStateList,
     open_prs: openPrs,
+    delivered_waits: delivered,
     task,
     stale_desk: staleFinding,
     plugin_update: pluginUpdate,

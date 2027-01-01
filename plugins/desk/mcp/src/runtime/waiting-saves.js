@@ -13,6 +13,7 @@ import { settleCapture, waitingCaptures } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { waitingLogs } from "./append-lane.js"
 import { checkoutOf, readLogRecords } from "./log-entries.js"
+import { stoppable } from "./spawn-git-sync.js"
 
 // How long the worker gives one Git call, and one whole commit. A commit that takes under a second on an idle machine is some fifteen Git calls.
 const SLOW_GIT_MS = 60_000
@@ -23,7 +24,7 @@ const STATUS_GIT_MS = 3000
 
 /** `spawnGit` with at least a minute for every call. `real` says it is still the real Git. */
 export function patientGit(spawnGit) {
-  const patient = (command, args, options) => spawnGit(command, args, { ...options, windowsHide: true, timeout: Math.max(options.timeout, SLOW_GIT_MS) })
+  const patient = (command, args, options) => stoppable(spawnGit)(command, args, { ...options, windowsHide: true, timeout: Math.max(options.timeout, SLOW_GIT_MS) })
   patient.real = spawnGit.real ?? spawnGit
   return patient
 }
@@ -114,7 +115,7 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
       const paths = waiting.paths.filter((file) => !logs.includes(file))
       const expected = waiting.expected.filter((line) => !logs.includes(line.slice(line.indexOf("\t") + 1)))
       const left = withoutHalfMoves(record, { root: waiting.root, paths, expected }, spawnGit)
-      const finish = (commit) => finishCommit({ ...record, ...left, commit, recorded: true, asOnDisk: true, spawnGit, env })
+      const finish = (commit) => finishCommit({ ...record, ...left, whole: record, commit, recorded: true, asOnDisk: true, spawnGit, env })
       const answer = left.paths.length === 0 ? { state: "committed" } : finish(true)
       if (["committed", "finished"].includes(answer.state)) {
         if (left.paths.length === waiting.paths.length) settle(record, env)

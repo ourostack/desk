@@ -667,15 +667,8 @@ if (agent === "desk:worker") {
 
   // Missing log.md before rejection still appends log cleanly; rejection with observerReport having defects & unobserved logs both lines.
   const logMissWs = scratch("launch-logmiss-")
-  await runLaunch({ workspace: logMissWs, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
+  await assert.rejects(() => runLaunch({ workspace: logMissWs, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
   const lm = scratch("launch-lm-tmp-")
-  runGit(lm, ["clone", "-q", path.join(logMissWs, "repo.git"), "repo"])
-  runGit(path.join(lm, "repo"), ["config", "user.name", "S"])
-  runGit(path.join(lm, "repo"), ["config", "user.email", "s@example.invalid"])
-  writeFileSync(path.join(lm, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(lm, "repo"), ["add", "-A"])
-  runGit(path.join(lm, "repo"), ["commit", "-q", "-m", "Break"])
-  runGit(path.join(lm, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
   runGit(lm, ["clone", "-q", path.join(logMissWs, "desk.git"), "desk"])
   runGit(path.join(lm, "desk"), ["config", "user.name", "S"])
   runGit(path.join(lm, "desk"), ["config", "user.email", "s@example.invalid"])

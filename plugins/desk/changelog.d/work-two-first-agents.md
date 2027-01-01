@@ -1,0 +1,1 @@
+- **`work`: two agents that start at the same moment on a new machine both start.** They made the same small folder at once, and then one of them was refused.

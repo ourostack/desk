@@ -18,7 +18,7 @@ const offlineEsmSource = "evals/offline/subject.mjs"
 const offlineTypeScriptSource = "evals/offline/vendor/gauntlet/src/subject.ts"
 const offlineBridgeSource = "scripts/skill-evals.cjs"
 
-function runProducerFixture(t, { complete, includeUnexecuted = false, viaChild = false, childFromRepoRoot = false, offline = false, offlineTests = true, offlinePinnedTypeScript = true, offlineRegistration = true, offlineTypeScriptUnchanged = false, bridgeExecuted = true, exclusions = [] }) {
+function runProducerFixture(t, { complete, includeUnexecuted = false, viaChild = false, childFromRepoRoot = false, childWithOwnLoader = false, offline = false, offlineTests = true, offlinePinnedTypeScript = true, offlineRegistration = true, offlineTypeScriptUnchanged = false, bridgeExecuted = true, exclusions = [] }) {
   const root = mkdtempSync(path.join(tmpdir(), "desk-coverage-producer-"))
   t.after(() => removeTreeSync(root))
   const repoRoot = path.join(root, "repo")
@@ -124,7 +124,15 @@ function runProducerFixture(t, { complete, includeUnexecuted = false, viaChild =
   writeSource("tests/desk/mcp/__tests__/subject.test.js", [
     'import { test } from "node:test"',
     'import { strict as assert } from "node:assert"',
-    ...(viaChild ? ['import { spawnSync } from "node:child_process"'] : subjectImports),
+    ...(viaChild || childWithOwnLoader ? ['import { spawnSync } from "node:child_process"'] : []),
+    ...(viaChild ? [] : subjectImports),
+    ...(childWithOwnLoader ? [
+      'test("a child that replaces NODE_OPTIONS and registers its own loader", () => {',
+      `  const preload = ${JSON.stringify(`data:text/javascript,${encodeURIComponent('import { register } from "node:module"; register("data:text/javascript,export{}")')}`)}`,
+      '  const child = spawnSync(process.execPath, ["--import", preload, "--eval", "console.log(1)"], { env: { ...process.env, NODE_OPTIONS: "" }, encoding: "utf8", timeout: 10000 })',
+      '  assert.equal(child.status, 0, child.stderr)',
+      '})',
+    ] : []),
     'test("ESM and CommonJS execution witness", () => {',
     ...(viaChild ? [
       `  const child = spawnSync(process.execPath, [${JSON.stringify(childPath)}], { env: process.env, cwd: ${JSON.stringify(childFromRepoRoot ? repoRoot : undefined)}, encoding: "utf8", timeout: 10000 })`,
@@ -295,6 +303,11 @@ test("the installed producer admits complete ESM and CommonJS execution from an 
   assert.equal(run.summary.total.statements.total, 5)
   assert.equal(run.summary.total.statements.pct, 100)
   assert.equal(Object.keys(run.coverage).length, 2)
+})
+
+test("a measured test can start a child that replaces NODE_OPTIONS and registers its own loader", t => {
+  const run = runProducerFixture(t, { complete: true, childWithOwnLoader: true })
+  assert.equal(run.result, 0, JSON.stringify(run.output))
 })
 
 test("the selected producer measures unloaded required source rather than omitting or inventing coverage", t => {

@@ -40,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { APPLE_RENEWED_TAG, KEY_ID_TAG, SUBSCRIPTION, VAULT, appleActiveSecretName, appleActiveSetArgs, appleCertificateData, appleKeyProblem, appleKeySecretName, entraSecretName, environment, isRevoked, loadRecord } from "./identity-record.mjs";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
-import { adminKeychainService, createAdminGraph, readAdminSecret } from "./admin-graph.mjs";
+import { adminKeychainService, createAdminGraph, mayHaveWorked, readAdminSecret } from "./admin-graph.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GRAPH = "https://graph.microsoft.com/v1.0/";
@@ -96,6 +96,8 @@ export const ALERT_PHRASES = {
     "resent-live": "the next key slot is revoked or missing; re-sent the live slot on {date}, and the renewal date is unchanged",
     "renewed-unrecorded": "sent the other key slot on {date}, but the renewal date could not be recorded",
     refused: "Graph refused the update; the renewal date is unchanged",
+    unreached: "Microsoft couldn't be reached or didn't sign the check in, so Apple's key and the renewal date are unchanged",
+    unclear: "the update failed partway, so Apple's key may or may not have changed; the renewal date is unchanged",
     "no-usable-slot": "neither key slot is usable; nothing was sent",
     "unverified-key": "a key slot doesn't match its recorded Key ID or import fingerprint; nothing was sent",
     unconfirmed: "Graph accepted the update, but the provider read back doesn't show the new key; the renewal date is unchanged",
@@ -222,7 +224,7 @@ async function checkAdminTenant(ctx, expected) {
       ctx.log(`The keychain has no ${adminKeychainService(expected)} item for app ${appId}; provision-identity.mjs --env ${ctx.env} makes one.`);
       return result("graph-tenant", "no-admin-secret");
     }
-    const admin = createAdminGraph({ tenantId: expected, appId, secret, fetch: ctx.fetch, sleep: async () => {} });
+    const admin = createAdminGraph({ tenantId: expected, appId, secret, fetch: ctx.fetch, sleep: ctx.sleep });
     try {
       await admin.token();
     } catch (error) {
@@ -365,6 +367,15 @@ async function renewApple(ctx) {
     try {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
+      if (error?.unsent || error?.code === "no-connection") {
+        ctx.log(`apple-renewal: the update to slot ${send} wasn't made. ${error.message}`);
+        return result("apple-renewal", "unreached");
+      }
+      // The message could be Graph's own words, so it isn't shown.
+      if (mayHaveWorked(error)) {
+        ctx.log(`apple-renewal: the PATCH of slot ${send} to graph.microsoft.com failed${error?.status ? ` with HTTP ${error.status}` : " without a clear answer"}, so it may or may not have worked. Run --show-apple-key to see which slot is in use.`);
+        return result("apple-renewal", "unclear");
+      }
       // Graph's error body is never passed on; only its status words or number, which can't hold the key,
       // and the fixed-vocabulary hints graphRefusalReason keeps.
       const status = /ERROR: ([A-Za-z ]{3,40})\(/.exec(`${error?.stderr ?? ""}`)?.[1]?.trim() ?? (error?.status ? `HTTP ${error.status}` : undefined);
@@ -451,12 +462,12 @@ async function checkAzureCredit(ctx) {
 
 // --- Entry -------------------------------------------------------------------------------------------------------
 
-export async function runChecks({ env, renewApple: renew = false, recordAppleUpload, showAppleKey: show = false, adminApp = false, runner = defaultRunner, fetch = globalThis.fetch, now = Date.now, recordDir = HERE, log = () => {} }) {
+export async function runChecks({ env, renewApple: renew = false, recordAppleUpload, showAppleKey: show = false, adminApp = false, runner = defaultRunner, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), recordDir = HERE, log = () => {} }) {
   environment(env);
   const record = loadRecord(env, recordDir);
   const accountId = record.ari?.accountId;
   const redact = (text) => (accountId ? String(text).split(accountId).join("<accountId>") : String(text));
-  const ctx = { env, record, runner, fetch, useAdmin: adminApp, now: now(), log: (line) => log(redact(line)), redact };
+  const ctx = { env, record, runner, fetch, sleep, useAdmin: adminApp, now: now(), log: (line) => log(redact(line)), redact };
   const results = [await checkTenant(ctx)];
   if (results[0].ok) {
     if (show) {

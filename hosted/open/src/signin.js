@@ -5,6 +5,7 @@ import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
 import { code, count, finishedSignIn, fullToday, makeDesk, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
+import { inUse } from "./in-use.js";
 import { use } from "./move.js";
 import { ACCOUNT, addToClaude, AGREE, ALWAYS_ALLOW, back as goBack, button, escapeHtml, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
@@ -45,6 +46,7 @@ export async function ask(request, env) {
   const oauth = env.OAUTH_PROVIDER;
   const wanted = await oauth.parseAuthRequest(request);
   if (!redirects.allows(wanted.redirectUri)) return show("This app can't connect", `<p>${NOT_YET}. You can use Desk with a free Claude account instead. <a href="/">See how</a>.</p>`, { status: 400 });
+  await inUse(env, request);
   const { handle, headers } = await oauth.beginConsent(wanted);
   return show(
     "Connect your desk",
@@ -56,8 +58,8 @@ export async function ask(request, env) {
 
 /** Whether Ouro's sign-in is up, as far as we can tell from here. Only signing in needs it: an app's own access is renewed without it. */
 const answers = (env) => fetch(`${env.ENTRA_URL}/discovery/v2.0/keys`, { signal: AbortSignal.timeout(5000) }).then(({ status }) => status < 500, () => false);
-async function notWorking(env, headers, back) {
-  await count(env, false, "error_sign_in_down");
+async function notWorking(env, headers, back, person = true) {
+  if (person) await count(env, false, "error_sign_in_down");
   return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If an app already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to the app you came from and connect again."}</p>`, { status: 503, headers });
 }
 
@@ -66,7 +68,7 @@ export const byPerson = (request) => request.headers.get("sec-fetch-dest") === "
 
 // To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js). `person` is false when it may be a program that asked.
 export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again, person = true } = {}) {
-  if (!(await answers(env))) return notWorking(env, headers, back);
+  if (!(await answers(env))) return notWorking(env, headers, back, person);
   // Microsoft would turn them away as a newcomer (newcomers.js), though they have a desk.
   if (change?.step === "new" && (await fullToday(env))) return show("You can't add a way to sign in right now", `<p>Desk takes a limited number of new sign-ins each day, and there's no room for more today. Places open again ${placesOpen()}. The way you sign in now still works.</p>${goBack}`, { status: 429, headers });
   if (person) await sentToSignIn(env);
@@ -93,6 +95,7 @@ async function identity(env, code, { verifier: proof, nonce }) {
 export async function cameBack(request, env) {
   const oauth = env.OAUTH_PROVIDER;
   const { request: wanted, data, headers } = await oauth.finishUpstream(request);
+  await inUse(env, request);
   const code = new URL(request.url).searchParams.get("code");
   if (!code || !data.verifier) return startAgain("Signing in stopped before it finished, so nothing changed.", headers, data.back);
   const person = await identity(env, code, data).catch(() => null);
@@ -153,6 +156,7 @@ export async function cameBack(request, env) {
 
 export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
+  await inUse(env, request);
   if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
   const pressed = await request.formData();
   if (data.repositories) return use(env, data, pressed.get("repository"), headers);
@@ -197,5 +201,7 @@ async function remember(env, account, headers) {
 export async function whoIsHere(request, env, seconds = HOUR) {
   const [, account, since, proof] = new RegExp(`(?:^|; )${COOKIE}=([\\w-]+)\\.(\\d+)\\.(\\w+)`).exec(request.headers.get("cookie") ?? "") ?? [];
   if (!account || Date.now() - since > seconds * 1000 || proof !== (await code(env, `page ${account}.${since}`))) return null;
-  return openAccount(env, { account, since: Number(since) });
+  const here = await openAccount(env, { account, since: Number(since) });
+  if (here) await inUse(env, request);
+  return here;
 }

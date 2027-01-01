@@ -272,6 +272,23 @@ test("commits that change nothing net are moved onto a base that has moved on", 
   assert.equal(git(root, ["rev-parse", "HEAD"]), newer)
 })
 
+test("#4284: an ignored file the base would replace stays, and the checkout is not moved onto that base", async (t) => {
+  const { root, base } = await aheadOfBase(t)
+  git(root, ["revert", "--no-edit", "HEAD"])
+  const held = git(root, ["rev-parse", "HEAD"])
+  git(root, ["checkout", "-q", "--detach", base])
+  await fs.writeFile(path.join(root, "newer.md"), "Newer.\n")
+  git(root, ["add", "newer.md"])
+  git(root, ["commit", "-qm", "Newer"])
+  const newer = git(root, ["rev-parse", "HEAD"])
+  git(root, ["checkout", "-q", "-B", "main", held])
+  await fs.writeFile(path.join(root, ".git/info/exclude"), "/newer.md\n")
+  await fs.writeFile(path.join(root, "newer.md"), "Personal.\n")
+  assertPublishedContentBase(root, { policy_commit: newer, policy_sha256: policySha(root) }, "task_update")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), held)
+  assert.equal(await fs.readFile(path.join(root, "newer.md"), "utf8"), "Personal.\n")
+})
+
 // Another writer's squash puts HEAD's bytes, and newer ones, on the upstream, which then moves past the base the session was admitted at.
 function publishElsewhere(root, files) {
   const held = git(root, ["rev-parse", "HEAD"])
@@ -300,6 +317,30 @@ test("commits whose bytes the current upstream holds are accepted though the adm
   git(root, ["checkout", "-q", "-B", "main", held])
   publishElsewhere(root, { "held.md": "Held.\n", ".desk/content-home.json": JSON.stringify({ ...POLICY, repository: "sample/other" }) })
   assert.throws(() => assertPublishedContentBase(root, { policy_commit: base, policy_sha256: policySha(root) }, "task_update"), /content_home_unpublished_base/u)
+})
+
+test("a commit by hand of versions already published is accepted where it stands, and one that changes nothing is not", async (t) => {
+  const { root, base } = await aheadOfBase(t)
+  const held = git(root, ["rev-parse", "HEAD"])
+  const admission = { policy_commit: base, policy_sha256: policySha(root) }
+  const tip = publishElsewhere(root, { "held.md": "Held.\n" })
+  writeFileSync(path.join(root, "staged.md"), "About to be saved.\n")
+  git(root, ["add", "staged.md"])
+  assertPublishedContentBase(root, admission, "desk_save")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), held)
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]), "staged.md")
+  git(root, ["reset", "-q"])
+  assertPublishedContentBase(root, admission, "desk_save")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), tip)
+
+  writeFileSync(path.join(root, "held.md"), "Held, then more.\n")
+  git(root, ["commit", "-qam", "Newer"])
+  git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  git(root, ["checkout", "-q", "-B", "main", held])
+  assertPublishedContentBase(root, admission, "desk_save")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), held)
+  git(root, ["commit", "-q", "--allow-empty", "-m", "Nothing"])
+  assert.throws(() => assertPublishedContentBase(root, admission, "desk_save"), /content_home_unpublished_base/u)
 })
 
 test("a base that cannot be read at all is named, and no admission means no check", async (t) => {

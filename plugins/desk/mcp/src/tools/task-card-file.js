@@ -42,16 +42,16 @@ export function trackCardOf(file) {
   return path.join(path.basename(parent) === "_archive" ? path.dirname(parent) : parent, "track.md")
 }
 
-/** The command that takes a task out of an archived track, which no tool does yet. */
-export function trackBackCommand({ deskRoot, file, track, slug }) {
+/** The command that takes a task out of an archived track, which no tool does yet. `from` names the folder to run it in, and `trackLive` says the live track is about to be there. */
+export function trackBackCommand({ deskRoot, file, track, slug, from = "the desk root", trackLive = false }) {
   const shown = (target) => deskRelativePath(deskRoot, target)
   const archivedTrack = path.dirname(trackCardOf(file))
   const liveTrack = path.join(path.dirname(path.dirname(archivedTrack)), track)
   const [move, commit] = isGitRepository(deskRoot, spawnSync) ? ["git mv", " and commit that"] : ["mv", ""]
   // With a live track of the same name, moving the archived track would nest it inside: only the task moves.
-  return existsSync(liveTrack)
-    ? `A live track ${track} exists too: from the desk root, move the task into it with \`${move} ${shown(path.dirname(file))} ${shown(path.join(liveTrack, slug))}\`${commit}`
-    : `From the desk root, bring the track back with \`${move} ${shown(archivedTrack)} ${shown(liveTrack)}\`${commit}`
+  return trackLive || existsSync(liveTrack)
+    ? `A live track ${track} exists too: from ${from}, move the task into it with \`${move} ${shown(path.dirname(file))} ${shown(path.join(liveTrack, slug))}\`${commit}`
+    : `From ${from}, bring the track back with \`${move} ${shown(archivedTrack)} ${shown(liveTrack)}\`${commit}`
 }
 
 /** What the answer to an edit of an archived card adds, or nothing for a live one. */

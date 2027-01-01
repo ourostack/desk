@@ -62,10 +62,10 @@ function env(pathValue, extra = {}) {
   return { PATH: pathValue, HOME: home, USERPROFILE: home, ...WINDOWS_SYSTEM, ...extra }
 }
 
-function run(shell, command, environment) {
+function run(shell, command, environment, input = "") {
   const args = /powershell|pwsh/iu.test(path.basename(shell)) ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command] : ["-c", command]
   const started = performance.now()
-  const result = spawnSync(shell, args, { env: environment, encoding: "utf8", cwd: ROOT, windowsHide: true })
+  const result = spawnSync(shell, args, { env: environment, encoding: "utf8", cwd: ROOT, input, windowsHide: true })
   return { ...result, ms: performance.now() - started }
 }
 
@@ -220,7 +220,7 @@ test("with no node and nvm-windows installed, the PowerShell message says to ins
 // Git Bash takes Windows paths with forward slashes, so the reported path is written that way.
 const SCRIPT = path.join(plugin, "hooks", "node-missing.sh")
 const forwardSlashes = (file) => file.split(path.sep).join("/")
-const FOUND = (file) => `To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js ${floor} or newer. It is installed at ${file}, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool servers (desk, desk-web) cannot run and Desk tools do not work in this session.`
+const FOUND = (file) => `To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js ${floor} or newer. It is installed at ${file}, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool server cannot run and Desk tools do not work in this session.`
 
 // The Windows branch uses `${var//\\//}`, which only bash has, so these run the script under bash whatever sh is.
 function windowsShellHook(environment) {
@@ -287,4 +287,79 @@ test("Copilot on Windows with node.exe under ProgramFiles but not on PATH: the P
   assert.equal(payload.additionalContext, FOUND(node))
   assert.doesNotMatch(payload.additionalContext, /winget|nvm install/u)
   t.diagnostic(`copilot via ${path.basename(SHELLS.powershell)} with node under ProgramFiles: ${payload.additionalContext.slice(0, 120)}`)
+})
+
+// ---- a check before a tool call that could not run (#4307) ----
+
+// Copilot refuses the tool when one of these commands fails, and names no cause. Each runs in the shell Copilot uses on this platform, and in PowerShell wherever there is one.
+const checks = readJson("hooks", "copilot-hooks.json").hooks.preToolUse
+const CHECK_SHELLS = [!WINDOWS && SHELLS.bash && ["bash", SHELLS.bash], SHELLS.powershell && ["powershell", SHELLS.powershell]].filter(Boolean)
+const DATE = JSON.stringify({ sessionId: "pre-tool", toolName: "bash", toolArgs: { command: "date" }, cwd: ROOT })
+
+function assertGoesAhead(environment, why, root = plugin) {
+  assert.ok(CHECK_SHELLS.length > 0, "a shell Copilot uses is here")
+  for (const [field, shell] of CHECK_SHELLS) {
+    // These checks need only the built-in modules. Don't index every SDK on the runner
+    // again for each fresh home. Session-start probes above still use the original environment.
+    const childEnv = WINDOWS && field === "powershell"
+      ? { ...environment, PSModulePath: path.join(path.dirname(shell), "Modules"), PSModuleAnalysisCachePath: process.env.PSModuleAnalysisCachePath }
+      : environment
+    for (const check of checks) {
+      const result = run(shell, check[field].split("${PLUGIN_ROOT}").join(root), childEnv, DATE)
+      const label = `${field}: ${check.matcher}`
+      assert.equal(result.status, 0, `${label} exits 0, or Copilot refuses the tool: ${result.stderr}`)
+      const payload = JSON.parse(result.stdout)
+      assert.deepEqual(Object.keys(payload), ["additionalContext"], `${label} neither refuses nor skips the person's own permission prompt`)
+      assert.ok(payload.additionalContext.startsWith("Carry on: "), payload.additionalContext)
+      assert.match(payload.additionalContext, why, label)
+      assert.match(payload.additionalContext, /To fix this, .*start a new session/u, label)
+    }
+  }
+}
+
+// A `node` that answers --version, unless `version` is null, and fails to run anything else.
+function brokenNode(version, code) {
+  const bin = mkdtempSync(path.join(ROOT, "broken-node-"))
+  if (WINDOWS) writeFileSync(path.join(bin, "node.cmd"), `@echo off\r\n${version ? `if "%~1"=="--version" (echo ${version}& exit /b 0)\r\n` : ""}exit /b ${code}\r\n`)
+  else {
+    writeFileSync(path.join(bin, "node"), `#!/bin/sh\n${version ? `if [ "$1" = --version ]; then echo ${version}; exit 0; fi\n` : ""}exit ${code}\n`)
+    chmodSync(path.join(bin, "node"), 0o755)
+  }
+  return bin
+}
+
+test("Copilot with no node: every check before a tool lets the call through and says what to install", () => {
+  assertGoesAhead(env(mkdtempSync(path.join(ROOT, "no-node-"))), /there is no `node` on this session's PATH\. .*(?:install|nodejs)/u)
+})
+
+test("Copilot with a node too old to run a check: the call goes ahead, naming the version found and the one needed", () => {
+  for (const version of ["v14.21.3", "v22.17.1"]) {
+    assertGoesAhead(env(brokenNode(version, 1)), new RegExp(`runs Node\\.js ${version.replaceAll(".", "\\.")}, and Desk needs ${floor.replace(".", "\\.")} or newer`, "u"))
+  }
+})
+
+test("Copilot with a node that doesn't run at all: the call goes ahead, and nothing says it is too old", () => {
+  assertGoesAhead(env(brokenNode(null, 1)), /`node` is on the PATH of this session but does not run\./u)
+})
+
+test("Copilot when a check crashes on a node Desk can use: the call goes ahead, naming the check and its exit code", () => {
+  for (const version of [`v${floor}.0`, "v26.0.0"]) assertGoesAhead(env(brokenNode(version, 3)), /(?:git-guard|copilot-durable-files|copilot-lane-model)\.cjs stopped with exit code 3\./u)
+})
+
+test("Copilot when the session's copy of Desk is gone: the call goes ahead and says so, from a folder that is still there", () => {
+  assertGoesAhead(env(path.dirname(process.execPath)), /this session's copy of Desk was removed while it ran/u, path.join(ROOT, "gone"))
+  // Copilot starts a plugin's hook in the plugin's folder unless told otherwise, and with that gone it can't start the command at all.
+  assert.deepEqual(checks.map((check) => check.cwd), checks.map(() => "/"))
+})
+
+test("a refusal Desk makes on purpose still refuses through the registered Copilot commands", () => {
+  const guard = checks.find((check) => check.bash.includes("git-guard.cjs"))
+  for (const [field, shell] of CHECK_SHELLS) {
+    const payload = JSON.stringify({ sessionId: `refusal-${field}`, toolName: "bash", toolArgs: { command: "cat ~/.netrc" }, cwd: ROOT })
+    const result = run(shell, guard[field].split("${PLUGIN_ROOT}").join(plugin), env(path.dirname(process.execPath)), payload)
+    assert.equal(result.status, 0, result.stderr)
+    const answer = JSON.parse(result.stdout)
+    assert.equal(answer.permissionDecision, "deny", field)
+    assert.match(answer.permissionDecisionReason, /^Ask the tool for one setting instead/u)
+  }
 })

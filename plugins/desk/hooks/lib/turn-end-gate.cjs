@@ -358,9 +358,10 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
     return;
   }
   if (!call.target) return;
-  if (call.kind === "task_create" && call.focus && value?.status === "created") {
+  // A card whose name was taken gets another one, and not the focus. One that was already there can be further along than the call says.
+  if (call.kind === "task_create" && call.focus && value?.focused === true) {
     if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
-    s.target = call.target; s.status = call.status ?? "drafting";
+    s.target = call.target; s.status = value.work_context?.status ?? call.status ?? "drafting";
     if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
     return;
   }
@@ -552,33 +553,64 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
   }
 }
 
+// Why a transcript could not be read, without any of its content: the stage, the line number and byte offset, and the error's name. A handler
+// error also names its first frame in this file, since its message may quote no content but its place says which host shape broke the gate.
+function errorDetail(error, where, parsed = false) {
+  if (!parsed && error instanceof SyntaxError) return `${where} is not JSON (${error.name})`;
+  if (!parsed && error instanceof TypeError && error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") return `${where} is not UTF-8`;
+  const frame = String(error?.stack ?? "").split("\n").find(line => line.includes("turn-end-gate.cjs"));
+  // Built from parts, so no piece of the install path (which may hold spaces and a user name) gets through.
+  const place = frame?.match(/turn-end-gate\.cjs:\d+:\d+/u)?.[0];
+  const fn = frame?.trim().match(/^at ([\w$.]+) \(/u)?.[1];
+  const at = place ? ` at ${fn ? `${fn} (${place})` : place}` : "";
+  return `${where} broke the gate (${error?.name ?? "error"}${at})`;
+}
+
 // The gate runs in its own child. Scan in order: focus and proof can be arbitrarily far apart.
 // Bound a record before decoding it (readline would first accumulate the whole line).
+// Returns null, a diagnostic code, or { code, detail } when the code needs its reason to be diagnosable.
 async function readTranscript(log, home, giveUpAt, visit) {
   // The gate child runs on the host's Node, which may not support require(esm).
   const { EXACT, sameFile } = await import("../../mcp/src/util/file-identity.js");
   const stat = await fs.promises.lstat(log, EXACT);
-  if (!stat.isFile()) return "transcript_unreadable";
+  if (!stat.isFile()) return { code: "transcript_unreadable", detail: "the transcript is not a regular file" };
   const actual = await fs.promises.realpath(log);
   if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return "foreign_transcript";
   // Claude Code adds lines to the transcript while its Stop hooks run. Only what was there at the start is read, so a file that grew is still good.
   const intact = other => sameFile(stat, other) && (other.size > stat.size || (other.size === stat.size && other.mtimeNs === stat.mtimeNs));
+  const changed = (when, other) => ({ code: "transcript_unreadable", detail: `the transcript was ${!sameFile(stat, other) ? "replaced by another file" : other.size < stat.size ? `shortened from ${stat.size} to ${other.size} bytes` : "rewritten at the same size"} ${when}` });
   const size = Number(stat.size);
   if (!Number.isSafeInteger(size)) return "transcript_limit";
   const buffer = Buffer.allocUnsafe(Math.min(size, MAX_LINE + 1));
   const decoder = new TextDecoder("utf-8", { fatal: true });
+  let line = 0, offset = 0;
   const consume = bytes => {
-    const line = decoder.decode(bytes);
-    if (line.trim()) visit(JSON.parse(line));
+    line += 1;
+    const where = `line ${line} (byte ${offset})`;
+    offset += bytes.length + 1;
+    let value;
+    try {
+      const text = decoder.decode(bytes);
+      if (!text.trim()) return;
+      value = JSON.parse(text);
+    } catch (error) {
+      throw Object.assign(error, { transcriptDetail: errorDetail(error, where) });
+    }
+    try { visit(value); } catch (error) {
+      if (error instanceof TranscriptLimit) throw error;
+      const detail = error?.code === "transcript_unreadable" ? `${where} holds a Desk tool result that is not complete JSON` : errorDetail(error, where, true);
+      throw Object.assign(error, { transcriptDetail: detail });
+    }
   };
   const fd = fs.openSync(log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    if (!intact(fs.fstatSync(fd, EXACT))) return "transcript_unreadable";
+    const opened = fs.fstatSync(fd, EXACT);
+    if (!intact(opened)) return changed("before it was opened", opened);
     let pending = 0, remaining = size;
     while (remaining > 0) {
       if (Date.now() >= giveUpAt) return "deadline";
       const n = fs.readSync(fd, buffer, pending, Math.min(remaining, READ_BYTES, buffer.length - pending));
-      if (!n) return "transcript_unreadable";
+      if (!n) return { code: "transcript_unreadable", detail: `the transcript ended ${remaining} bytes early, at byte ${size - remaining} of ${size}` };
       remaining -= n;
       const bytes = buffer.subarray(0, pending + n);
       let start = 0;
@@ -593,12 +625,15 @@ async function readTranscript(log, home, giveUpAt, visit) {
     }
     if (Date.now() >= giveUpAt) return "deadline";
     const after = fs.lstatSync(log, EXACT);
-    if (!intact(after)) return "transcript_unreadable";
+    if (!intact(after)) return changed("while it was read", after);
     if (pending) try {
       consume(buffer.subarray(0, pending));
     } catch (error) {
       // The start fell inside a line the host was still writing, which came after the turn's reply.
-      if (after.size === stat.size || !(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+      if (after.size === stat.size || !(error instanceof SyntaxError || error instanceof TypeError)) {
+        if (error.transcriptDetail) error.transcriptDetail = `${error.transcriptDetail}; it is the last line and has no line ending`;
+        throw error;
+      }
     }
     return Date.now() >= giveUpAt ? "deadline" : null;
   } finally {
@@ -617,9 +652,9 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   const s = state(id);
   // The ledger says when an ending could not be judged, so a gate that stopped working doesn't look like one with nothing to say. It names the card
   // only when the transcript showed an open one.
-  const cannotJudge = code => {
+  const cannotJudge = (code, detail = null) => {
     const card = s.target && !CLOSED.has(s.status) ? s.target : null;
-    record(env, { session: id, host, at: new Date(now()).toISOString(), card, ...(card === null ? {} : { card_status: s.status }), ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` } });
+    record(env, { session: id, host, at: new Date(now()).toISOString(), card, ...(card === null ? {} : { card_status: s.status }), ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` }, ...(detail ? { detail } : {}) });
     return { ...failure(code), ...(card === null ? {} : { card }) };
   };
   const home = host === "copilot" ? env.COPILOT_HOME || path.join(env.HOME || "", ".copilot") : path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || "", ".claude"), "projects");
@@ -634,8 +669,11 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
       if (!Number.isFinite(time) || time > until) return;
       if (host === "copilot") copilot(s, e, payload, time); else claude(s, e, payload, time);
     });
-    if (diagnostic) return cannotJudge(diagnostic);
-  } catch (error) { return cannotJudge(error instanceof TranscriptLimit ? "transcript_limit" : "transcript_unreadable"); }
+    if (diagnostic) return typeof diagnostic === "string" ? cannotJudge(diagnostic) : cannotJudge(diagnostic.code, diagnostic.detail);
+  } catch (error) {
+    if (error instanceof TranscriptLimit) return cannotJudge("transcript_limit");
+    return cannotJudge("transcript_unreadable", error?.transcriptDetail ?? errorDetail(error, "reading the transcript", true));
+  }
   if (!s.envelope) return cannotJudge("foreign_session");
   if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
   const final = host === "claude" ? payload.last_assistant_message : s.final;
@@ -719,4 +757,4 @@ function cli(argv) {
   return r.code;
 }
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));
-module.exports = { checkTurnEnd, classifyPauseIntent, endingOf, judge, headlessCheck, record };
+module.exports = { checkTurnEnd, classifyPauseIntent, endingOf, errorDetail, judge, headlessCheck, record };
