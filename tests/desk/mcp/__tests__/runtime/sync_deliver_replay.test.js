@@ -116,21 +116,24 @@ for (const pinned of [true, false]) test(`a file monitor cannot block replay pat
   assert.equal(bare(origin, ["show", "main:tasks/other.md"]), "saved\n")
 })
 
-test("an interrupted path batch names diff-tree and leaves both saves pending when replacements are unknown", async () => {
+for (const [step, interrupt, reason] of [
+  ["diff-tree", replayBatch, "replay_failed"],
+  ["show", args => args.includes("--format=%B"), "deadline"],
+]) test(`an interrupted archive check names git ${step} and leaves both saves pending`, async () => {
   const { origin, desk } = await mkArchiveWithReader()
   const tip = bare(origin, ["rev-parse", "main"])
   const pending = undeliveredCommits({ root: desk })
-  let batches = 0
+  let attempts = 0
   const spawnGit = (cmd, args, opts) => {
-    if (args.includes("replace")) return { status: 128, stderr: "cannot list replacements" }
-    if (!replayBatch(args)) return spawnSync(cmd, args, opts)
-    batches++
+    if (step === "diff-tree" && args.includes("replace")) return { status: 128, stderr: "cannot list replacements" }
+    if (!interrupt(args)) return spawnSync(cmd, args, opts)
+    attempts++
     return { status: null, error: { code: "ETIMEDOUT" } }
   }
   const result = deliver({ root: desk, spawnGit })
-  assert.equal(result.reason, "replay_failed")
-  assert.equal(batches, 1)
-  assert.match(result.error, /^git diff-tree failed \(ETIMEDOUT\)/u)
+  assert.equal(result.reason, reason)
+  assert.equal(attempts, step === "diff-tree" ? 1 : 2)
+  assert.match(result.error, new RegExp(`^git ${step} failed .*ETIMEDOUT`, "u"))
   assert.equal(bare(origin, ["rev-parse", "main"]), tip)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
 })

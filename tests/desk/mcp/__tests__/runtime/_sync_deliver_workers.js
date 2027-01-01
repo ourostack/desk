@@ -492,19 +492,19 @@ for (const [step, isStep] of Object.entries({
   assert.deepEqual(await snapshot(desk), before)
 })
 
-test("a stage read with only one side cannot turn an edit into a deletion (#4657)", async () => {
+test("an incomplete or duplicate stage cannot turn an edit into a deletion (#4657)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "shared notes\nremote\n", "remote edit")
   git(elsewhere, ["push", "-q", "origin", "main"])
   await commit(desk, "notes/shared.md", "shared notes\nlocal\n", "local edit")
   const before = bare(origin, ["rev-parse", "main"])
-  for (const status of [128, 0]) {
+  for (const [status, duplicate] of [[128, false], [0, false], [0, true]]) {
     const spawnGit = (cmd, args, opts) => {
       const result = spawnSync(cmd, args, opts)
       if (!args.includes("ls-files") || !args.includes("-u")) return result
       const [base, ours, theirs] = result.stdout.split("\0")
       assert.ok(theirs)
-      return { ...result, status, stdout: `${base}\0${ours}\0` }
+      return { ...result, status, stdout: duplicate ? `${result.stdout}${ours}\0` : `${base}\0${ours}\0` }
     }
     const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem() {} })
     assert.equal(result.result, "blocked")
@@ -793,6 +793,14 @@ test("an empty Crew save cannot hide a failed abort after a timeout (#3454)", as
   const paths = deliveryPaths({ root: desk, env: process.env })
   const run = runner(spawnGit, desk)
   try {
+    // Neither an incomplete index comparison nor an incomplete publication check proves the save is empty.
+    for (const [flag, command] of [["--cached", "diff"], ["--no-replace-objects", "log"]]) {
+      const delayed = intercept(args => args.includes(flag), () => ({ status: 0, stdout: "", error: { code: "ETIMEDOUT" } }))
+      const stopped = replay({ git: run, spawnGit: delayed, paths, onto, commits: [commit], prefix: "", unread: [], originalObjects: true, recordSource: true })
+      assert.equal(stopped.code, "deadline")
+      assert.match(stopped.error, new RegExp(`^git ${command} .*ETIMEDOUT`, "u"))
+      assert.equal(stopped.head, undefined)
+    }
     const result = replay({ git: run, spawnGit, paths, onto, commits: [commit], prefix: "", unread: [], originalObjects: true, recordSource: true })
     assert.equal(aborts, 2)
     assert.match(result.error, /git cherry-pick exited 1.*retried once.*Permission denied/u)
