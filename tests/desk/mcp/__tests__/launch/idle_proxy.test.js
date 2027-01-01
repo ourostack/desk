@@ -2556,6 +2556,7 @@ test("native: a broken index.js under idle-proxy still answers initialize, tools
     mkdirSync(mcp, { recursive: true })
     copyFileSync(bootstrapPath, path.join(mcp, "bootstrap.cjs"))
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "call-outcomes.cjs"), path.join(mcp, "call-outcomes.cjs"))
     writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(mcp, "index.js"), "import './src/missing-file.js'\n")
     const child = spawn(process.execPath, [path.join(mcp, "bootstrap.cjs")], {
@@ -2610,6 +2611,7 @@ test("native: a broken newer sibling session copy falls back to the bundled copy
     mkdirSync(brokenMcp, { recursive: true })
     copyFileSync(bootstrapPath, path.join(ownMcp, "bootstrap.cjs"))
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(ownMcp, "idle-proxy.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "call-outcomes.cjs"), path.join(ownMcp, "call-outcomes.cjs"))
     writeFileSync(path.join(ownPlugin, "plugin.json"), JSON.stringify({ name: "desk", repository: "https://github.com/ourostack/desk", version: "3.2.1022" }))
     writeFileSync(path.join(ownMcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", toolProtocol: 1, type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(ownMcp, "index.js"), [

@@ -17,6 +17,7 @@ var crypto = require("crypto");
 var path = require("path");
 var v8 = require("v8");
 var vm = require("vm");
+var callOutcomes = require("./call-outcomes.cjs");
 
 var DEFAULT_IDLE_MS = 180000;
 // A server that turned a call away because it was still starting is kept this long for the retry. An agent on a busy machine can take longer than the idle time to send it, and a new server would start from nothing and turn it away again (#4199).
@@ -124,6 +125,9 @@ function createIdleProxy(options) {
   var everUp = false;
   var launchTimer = null;
   var buffered = "";
+
+  // Every tool call is followed to its end, whether or not a server is there to take it.
+  var calls = callOutcomes.createCallWatch({ now: options.now, record: options.recordCall || function () {} });
 
   function touch() {
     lastTraffic = options.now();
@@ -323,6 +327,7 @@ function createIdleProxy(options) {
     finished = { code: 1 };
     clearTimer();
     detachListeners();
+    calls.allLost();
     fn(arg, entries.filter(function (entry) { return !isListCheck(entry); }).map(function (entry) {
       return entry.line;
     }));
@@ -344,6 +349,7 @@ function createIdleProxy(options) {
       return error;
     }
     child = started;
+    calls.newServer();
     var g = {
       child: started,
       token: token,
@@ -608,6 +614,7 @@ function createIdleProxy(options) {
     var lost = Object.keys(clientCalls);
     clientCalls = {};
     lost.forEach(function (key) {
+      calls.lost(key);
       toClient(JSON.stringify({
         jsonrpc: "2.0",
         id: JSON.parse(key),
@@ -636,6 +643,7 @@ function createIdleProxy(options) {
     moveServerCalls(g);
     if (stopping) {
       stopping = false;
+      if (!clientEnded && !signalled) Object.keys(clientCalls).forEach(calls.lost);
       clientCalls = {};
       inFlightToolsList = {};
       if (g.retired) handoff = { unknown: "restore_timeout" };
@@ -678,6 +686,7 @@ function createIdleProxy(options) {
         return;
       }
       options.stderr.write("[desk-mcp] idle proxy: the server " + reason + (clientEnded || signalled ? "\n" : " " + quickCrashes + " times in a row; not restarting it\n"));
+      if (!clientEnded && !signalled) calls.allLost();
       return finish(code === null || code === undefined ? 1 : code);
     }
     // A caller was told this server is kept for its next try, so the start it waits for begins again now (#4474).
@@ -737,6 +746,7 @@ function createIdleProxy(options) {
       } else {
         var key = JSON.stringify(message.id);
         delete clientCalls[key];
+        calls.answered(message);
         if (inFlightToolsList[key] && message.result && message.result.tools) toldTools = message.result.tools;
         delete inFlightToolsList[key];
         if (!initAnswered) {
@@ -811,11 +821,14 @@ function createIdleProxy(options) {
         initialized = null;
       } else if (message.method === "notifications/initialized") {
         initialized = line;
+      } else if (message.method === "tools/call" && hasId(message)) {
+        calls.started(message);
       } else if (message.method === "logging/setLevel") {
         logLevel = line;
       } else if (message.method === "notifications/cancelled" && message.params && message.params.requestId !== undefined) {
         var cancelKey = JSON.stringify(message.params.requestId);
         delete clientCalls[cancelKey];
+        calls.cancelled(message.params);
         delete inFlightToolsList[cancelKey];
       }
       if (hasId(message) && message.method === undefined) {
@@ -977,9 +990,18 @@ function runIdleProxy(o) {
   var failedRoots = {};
   var lastNewestRoot = null;
   var usingFallbackNode = false;
+  var runningIndex = o.indexFile;
   var node = o.node;
   var fallbackNode = o.fallbackNode;
   var proxy = createIdleProxy({
+    recordCall: callOutcomes.createRecorder({
+      env: env,
+      now: pick("now"),
+      launch: o.launchFiler,
+      runs: function () {
+        return { node: (usingFallbackNode ? fallbackNode : node) || process.execPath, mcpRoot: path.dirname(runningIndex) };
+      }
+    }),
     makeToken: function () {
       return crypto.randomBytes(16).toString("hex");
     },
@@ -1017,6 +1039,7 @@ function runIdleProxy(o) {
         indexFile = newest.indexFile;
         stderr.write("[desk-mcp] idle proxy: running Desk " + newest.version + " from " + newest.pluginRoot + "\n");
       }
+      runningIndex = indexFile;
       var nodePath = usingFallbackNode ? fallbackNode : node;
       // V8 lets short-lived objects fill 48 MB before it collects them, and a server that goes quiet after its start never gives that back. 4 MB spaces cost a start nothing measurable.
       return spawn(nodePath, ["--max-semi-space-size=4", indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
