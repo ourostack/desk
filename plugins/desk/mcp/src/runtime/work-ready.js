@@ -815,7 +815,7 @@ export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), c
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
  * `judge(prints, sure)` may still change it, before the waits are read from it; `sure` says everything could be read.
  * `github` keeps what GitHub said; its searches are only asked again with `read`, because they are what a look costs.
- * Returns `{ ready, waiting, problems, prints, at }`: `prints` say what each id looked like, to tell whether a worker changed anything, and
+ * Returns `{ ready, turns, waiting, problems, prints, at }`: `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
  * `at` is the next time a date can change the answer.
  */
 export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
@@ -964,17 +964,16 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const since = group !== 0 || (resume && cut) ? 0 : Math.max(Math.min(begun, ...branches), memory[id]?.ended ?? 0, cut ? left.get(ref).at : 0)
     ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, stopped: group === 0 && begun < Infinity, since })
   }
-  // A stopped pull request goes before the asks nobody has begun once one of them is newer than its last turn. Newer asks could pass it for as long as they come, and it could keep them all waiting if it always went first.
-  const newest = Math.max(...ready.filter((item) => item.group === 0 && !item.stopped && !item.resume && !(memory[item.id]?.same > 0)).map((item) => -item.place))
-  for (const item of ready) {
-    item.resume ||= item.stopped && item.since < newest
-    if (!item.resume) item.since = 0
-  }
   // Work whose last worker got no further lets the others go first.
-  const ended = ({ id, resume }) => (!resume && memory[id]?.same > 0 ? memory[id].ended : 0)
+  const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
   // Asks of the same date take turns. What other machines' agents did shows in what they published.
   const turns = new Map(ready.filter((item) => item.group <= 0 && ready.some((other) => other !== item && nearest(other, item) === 0)).map((item) => [item, Math.max(memory[item.id]?.ended ?? 0, item.changed())]))
   const turn = (item) => turns.get(item) ?? 0
-  ready.sort((a, b) => a.group - b.group || b.resume - a.resume || ended(a) - ended(b) || a.since - b.since || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
-  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), waiting, problems, at, prints }
+  ready.sort((a, b) => a.group - b.group || b.resume - a.resume || ended(a) - ended(b) || (a.resume && a.since - b.since) || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
+  // Among the asks, what stopped and everything else take turns, so neither can keep the other waiting, however much of it comes.
+  const line = ready.filter(({ group, resume }) => group === 0 && !resume)
+  const stuck = line.filter((item) => item.stopped).sort((a, b) => a.since - b.since)
+  const pair = [stuck, line.filter((item) => !item.stopped)]
+  ready.splice(ready.indexOf(line[0]), line.length, ...line.flatMap((_, index) => pair.flatMap((items) => items[index] ?? [])))
+  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, at, prints }
 }
