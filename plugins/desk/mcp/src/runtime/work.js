@@ -17,7 +17,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { forgetPushes, holderOf, overtakePushes, watchPushes } from "./work-push.js"
+import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
 import { asksOf, cardName, endedWorker, judgeAgain, lookAt, noteFile, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
@@ -153,7 +153,6 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       const manual = judged?.plain && !config.issues && !selectedPull
       if (judged && !manual) because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
     }
-    if (!issue && !command?.length) await checkWork()
     if (seat) {
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
@@ -165,11 +164,13 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       mayStart()
     }
     here()
-    const handed = pushes && overtakePushes({ ...pushes, check: here }) > 0
-    // Even an idle takeover must hold back the previous worker's pushes before it gives up the claim.
-    const checkIssue = issue && !command?.length
-    if (checkIssue) await checkWork()
-    if (handed || checkIssue) here()
+    const notes = pushes && pendingPushes(pushes)
+    // Leave the branch and its note alone when the card already belongs to somebody else.
+    if (notes?.length && !issue && !command?.length) await checkWork()
+    const handed = pushes && overtakePushes({ ...pushes, check: here }, notes) > 0
+    // Even looking for the previous worker's pushes can take long enough for somebody to claim a step.
+    if (!command?.length) await checkWork()
+    if (handed || !command?.length) here()
     because ??= "somebody started you by hand"
     if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
@@ -408,7 +409,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
   const github = notRead()
-  const asks = () => config.issues || github.refs.size > 0
+  const asks = () => config.issues || github.refs.size > 0 || github.cardClaims.size > 0
   const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()

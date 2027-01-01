@@ -1,1 +1,0 @@
-In a busy repository, an issue drain now catches up in a few checks when it can't read everything in one. It no longer rereads the edit history of notes that haven't changed, and it checks claims that ran out a few at a time instead of all of them on every poll. Each offer is still checked first.
