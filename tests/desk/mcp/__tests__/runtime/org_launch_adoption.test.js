@@ -528,7 +528,7 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
   assert.equal(rPostStat.ok, false)
   assert.equal(rPostStat.holdReason, "org_critic_publish_failed:card_status_processing")
 
-  // Adopted leader post-push audit mismatch (pushed.pushed === true, target drifted right after push -> audit_mismatch!).
+  // The target changed just after recording the adopted leader's verdict.
   const sAdPost = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
   let adMoved = false
   const adPostTmp = scratch("ad-post-")
@@ -556,7 +556,7 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
       return res
     },
   })
-  assert.equal(rAdPost.orgChart.find((s) => s.role === "schema-lead").holdReason, "adopted_observer_publish_failed:audit_mismatch")
+  assert.equal(rAdPost.orgChart.find((s) => s.role === "schema-lead").holdReason, "adopted_observer_publish_failed:target_repo_changed")
 
   // Adopted leader with widened org.authority outside judgment.authorityScope fails closed (Defect #7 regression),
   // unrecorded commit past done leader lacking observer log spawns 0 observers (Defect #6 regression),

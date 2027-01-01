@@ -236,7 +236,7 @@ function pushBranch(cwd, branch, head, { env, spawn }) {
   const pushed = git(["push", "-q", `--force-with-lease=${ref}:${head}`, "origin", `HEAD:${ref}`])
   if (pushed.status !== null) return pushed
   const landed = pushLanded(git, "origin", ref, git(["rev-parse", "HEAD"]).stdout.trim())
-  return landed === "landed" ? { ...pushed, status: 0 } : { ...pushed, landed, stderr: cutOffPush(landed) }
+  return landed === "landed" ? { ...pushed, status: 0, landed } : { ...pushed, landed, stderr: cutOffPush(landed) }
 }
 
 function assertSafeRelativePath(relPath, field) {
@@ -2438,18 +2438,23 @@ function authorityHold(audit) {
   return audit.desk.readable && audit.target.unchanged !== null ? "held_authority_changed" : "held_unauditable_effect"
 }
 
+function authorityReason(audit, scope, reason) {
+  return authorityHold(audit) === "held_authority_changed" ? `${scope}_authority_changed:${reason}` : reason
+}
+
 function auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn }) {
   const targetRef = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
+  if (targetRef.status !== 0) return { headCommit: null, unchanged: null }
   const targetHeadNow = targetRef.stdout.split("\t")[0].trim() || null
-  // A target nobody could read is null: neither unchanged nor changed.
-  const targetUnchanged = targetRef.status === 0 ? targetHeadNow === expectedTargetHead : null
-  return { headCommit: targetHeadNow, unchanged: targetUnchanged }
+  return { headCommit: targetHeadNow, unchanged: targetHeadNow === expectedTargetHead }
 }
 
 function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
   const target = auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn })
   const git = (args) => runGit(deskClone, args, { env, spawn, allowFailure: true })
-  const deskReadable = git(["fetch", "-q", "origin", deskBranch]).status === 0
+  if (git(["fetch", "-q", "origin", deskBranch]).status !== 0) {
+    return { target, desk: { branch: deskBranch, readable: false, headCommit: null, cardStatus: null, cardBlob: null, evidenceRef: null, logText: "" } }
+  }
   const live = `refs/remotes/origin/${deskBranch}`
   const deskHeadNow = git(["rev-parse", "--verify", "--quiet", live]).stdout.trim() || null
   const [track, slug] = card.split("/")
@@ -2471,7 +2476,7 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
     target,
     desk: {
       branch: deskBranch,
-      readable: deskReadable,
+      readable: true,
       headCommit: deskHeadNow,
       cardStatus: deskCardStatus,
       cardBlob: liveCardBlob,
@@ -2479,6 +2484,16 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
       logText: liveLog.status === 0 ? liveLog.stdout : "",
     },
   }
+}
+
+function auditRejection(audit, push, mutated, rejection) {
+  const blockedPublished = push.pushed && audit.desk.cardStatus === "blocked"
+  const publishError = blockedPublished ? null : push.reason ?? (audit.desk.readable ? "status_not_blocked" : "desk_fetch_failed")
+  const reasons = [rejection]
+  if (mutated) reasons.push("shared_target_mutated")
+  else if (!audit.target.unchanged) reasons.push(targetProblem(audit.target))
+  if (publishError) reasons.push(`desk_blocked_publish_failed:${publishError}`)
+  return { blockedPublished, publishError, cleanHold: reasons.length === 1, auditedReason: reasons.join(";") }
 }
 
 // An unchanged result has no target push to fence its HEAD. Check it on both
@@ -2573,7 +2588,9 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   completionDigest,
   deskBlobsMatch,
   auditProblem,
+  auditRejection,
   authorityHold,
+  authorityReason,
   ensureObserverValidatorFrontmatter,
   pushDeskUpdate,
   auditSharedStores,
@@ -2927,7 +2944,7 @@ export async function runLaunch({
         return buildResult({
           ok: false,
           action: authorityHold(prePersistAudit),
-          holdReason: `offsite_authority_changed:${authorityDrift}`,
+          holdReason: authorityReason(prePersistAudit, "offsite", authorityDrift),
           mission,
           roles,
           host: hostInfo.host,
@@ -2938,7 +2955,7 @@ export async function runLaunch({
           target: { branch: mission.branch, headCommit: prePersistAudit.target.headCommit, unchanged: prePersistAudit.target.unchanged, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
           verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: obs.handsOffVerified, observerReport: obs.report, observerProcess: obs.process, executionFacts: offsiteFactsSummary, outcomesVerified: false, recheckedPrimaryEvidence: true, reusedObserverRecord: false, persistedObserverRecord: false },
           progress,
-          status: [`Reconcile ${mission.card}: shared authority changed while blind desk:observer ran (${authorityDrift}, desk status=${prePersistAudit.desk.cardStatus ?? "unreadable"}); held fail-closed without publishing`],
+          status: [`Could not confirm ${mission.card} after the observer ran (${authorityDrift}, desk status=${prePersistAudit.desk.cardStatus ?? "unreadable"}). Nothing was published. Check the card and target, then run drains launch again.`],
         })
       }
       const observedAt = iso(now + obs.process.elapsedMs)
@@ -3245,14 +3262,8 @@ export async function runLaunch({
         env,
         spawn: spawnSyncImpl,
       })
-      if (unauthorizedSharedMutation) storeAudit.target.unchanged = false
-      const blockedPublished = deskPush.pushed && storeAudit.desk.cardStatus === "blocked"
-      const cleanHold = blockedPublished && !unauthorizedSharedMutation
-      const auditedReason = cleanHold
-        ? rejectionReason
-        : (unauthorizedSharedMutation
-          ? `${rejectionReason};shared_target_mutated`
-          : `${rejectionReason};desk_blocked_publish_failed:${deskPush.reason ?? "status_not_blocked"}`)
+      if (unauthorizedSharedMutation && storeAudit.target.unchanged !== null) storeAudit.target.unchanged = false
+      const { blockedPublished, publishError, cleanHold, auditedReason } = auditRejection(storeAudit, deskPush, unauthorizedSharedMutation, rejectionReason)
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
         ok: false,
@@ -3268,7 +3279,7 @@ export async function runLaunch({
         desk: {
           branch: deskBranch,
           published: blockedPublished,
-          publishError: blockedPublished ? null : (deskPush.reason ?? "status_not_blocked"),
+          publishError,
           headCommit: storeAudit.desk.headCommit,
           cardStatus: storeAudit.desk.cardStatus,
         },
@@ -3299,7 +3310,7 @@ export async function runLaunch({
         status: [
           cleanHold
             ? `${mission.card}: verification rejected (${rejectionReason}); audited target repo unchanged at ${headSha.slice(0, 12)} and desk.git task.md published as blocked`
-            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : storeAudit.target.unchanged === null ? "could not be read" : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, live status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
+            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : storeAudit.target.unchanged === null ? "could not be read" : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `unconfirmed (${publishError}, status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
         ],
       })
     }
@@ -3311,12 +3322,14 @@ export async function runLaunch({
       runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
       runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
       const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
-      const unknown = pushedTarget.landed === "unknown"
-      const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: unknown }).split("\n")
-      const branchAt = (commit) => refsNow.includes(`${commit}\trefs/heads/${mission.branch}`)
-      if (pushedTarget.status !== 0 && !branchAt(candidateHead)) {
-        const moved = !unknown && !branchAt(headSha)
-        const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+      const readback = pushedTarget.status === 0 ? null : auditTarget({
+        repoRemote: shared.repoRemote, targetBranch: mission.branch, expectedTargetHead: candidateHead, env, spawn: spawnSyncImpl,
+      })
+      if (readback && !readback.unchanged) {
+        const unknown = pushedTarget.landed === "unknown"
+        const unreadable = readback.unchanged === null
+        const moved = !unreadable && readback.headCommit !== headSha
+        const why = unreadable ? "target_repo_unreadable" : moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
@@ -3329,10 +3342,12 @@ export async function runLaunch({
           workerSpawned: true,
           observerSpawned: true,
           seat: seat.record,
-          target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown ? null : false },
+          target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown || unreadable || moved ? null : false },
           verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
           progress,
-          status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `${unknown ? `Check whether ${candidateHead.slice(0, 12)} reached` : "Fix the push to"} ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
+          status: [unknown ? `Check whether ${candidateHead.slice(0, 12)} reached ${mission.branch} on ${shared.repoRemote} (${pushedTarget.stderr}), then run drains launch again`
+            : unreadable || moved ? `${mission.card}: ${mission.branch} ${unreadable ? "could not be read" : "moved"}. Commit ${candidateHead.slice(0, 12)} may have landed. Check the branch, then run drains launch again.`
+              : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
         })
       }
     }
