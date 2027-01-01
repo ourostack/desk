@@ -1,0 +1,1 @@
+When a look-again time passes on an issue a drain holds, the drain now starts the missing test or design that the hold is waiting for and nobody has taken. Before, it could set a new time every day because the proof hadn't been posted. The hold itself stays: nothing it covers starts until its condition is met. [Review a wait](docs/issue-drains.md#review-a-wait) has the rule.
