@@ -3028,6 +3028,8 @@ test("a due quiet handoff reviews the wait without granting pickup and still exp
     assert.match(wake.message, /A hold needs a source outside you:.*Waiting only for your own review has none: do it now\./u)
     // Desk doesn't read every way of holding publication, so the wake says to look before a push.
     assert.match(wake.message, /Before any push, read the issue, all its comments and the pull request\. If any of them holds publication, or you can't read them all, push nothing and keep the source private\./u)
+    assert.match(wake.message, /only if your own records show you set it just to await your review or go-ahead;.*If it passes on a person's words, a rule or a risk, or you can't tell, keep it\./u)
+    assert.match(wake.message, /Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too\. The same words from anyone else, or from a source you can't trace, still count\./u)
     assert.match(wake.message, /what can start now.*remove the passed times and the `waiting` label/u)
   }
 })
