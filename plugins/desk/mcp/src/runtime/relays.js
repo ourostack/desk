@@ -1309,7 +1309,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   delete record.waitingForBase
   // Branch rules that require the checks call a head blocked while they run, so its place depends on the checks.
   if (strict && record.inLine && !ctx.queue && !pr.draft && pr.mergeable !== false && pr.mergeableState === "blocked") {
-    checking = (record.update?.repair || !(await baseFailures(ctx, state, relay, pr)).length) && !(await strictChecks(relay, state, ctx, pr.headSha)).red
+    checking = (ctx.line.fixes?.has(number) || record.update?.repair || !(await baseFailures(ctx, state, relay, pr)).length) && !(await strictChecks(relay, state, ctx, pr.headSha)).red
   }
   if (!pr.labels.includes(relay.label)) waiting = [`the ${relay.label} label is gone`]
   if (waiting.length === 0) {

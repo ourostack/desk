@@ -1759,6 +1759,11 @@ test("strict: while main is red, a forward fix that says so is brought up to dat
   assert.deepEqual((await two.poll()).errors, [])
   assert.deepEqual(two.turn(), ["12/update-branch"])
   assert.equal(two.state("pages merge").prs[13].waitingOn[0], "queued behind #12: it fixes the red main, so it is brought up to date first")
+  // #12's updated head is published, and branch rules call it blocked while its checks run: it keeps the front.
+  headOf(two, 12, "e", 112, [job("typecheck", null, "in_progress")], "in_progress", { title: two.pulls.get(12).title, base: two.base, mergeable_state: "blocked" })
+  assert.deepEqual((await two.poll(NOW + 5 * MIN)).errors, [])
+  assert.deepEqual(two.turn(), ["12/update-branch"], "#13 waits while #12 is checked")
+  assert.equal(two.state("pages merge").prs[12].inLine, true)
 
   // A shared journal admits the fix's update on the red base too.
   const shared = await brokenLine({ shared: true })
