@@ -299,7 +299,14 @@ test("a gh command runs as the repository's owner without asking GitHub, and as 
   // Nothing runs twice when it may have worked: it was cut off, or GitHub can't say.
   const cut = { status: null, stderr: "" }
   assert.deepEqual(go({ logins: ["sam", "kim"], access: { kim: may } }, { "secret-sam": cut }), { ran: ["secret-sam"], asked: 0, result: cut })
-  for (const answer of [{ status: null, stdout: null, stderr: null }, { status: 1, stdout: "", stderr: "HTTP 502" }]) assert.deepEqual(go(both, { "secret-kim": done }, { answer }).ran, ["secret-sam"])
+  for (const answer of [{ status: null, stdout: null, stderr: null }, { status: 1, stdout: "", stderr: "HTTP 502" }, { status: 1, stdout: "", stderr: "gh: API rate limit exceeded (HTTP 403)" }]) assert.deepEqual(go(both, { "secret-kim": done }, { answer }).ran, ["secret-sam"])
+
+  // The owner's token is gone by the time Desk asks, so an answer would be about gh's active account.
+  let tokens = 0
+  const fading = fakeSpawn({ logins: ["sam", "kim"], access: { kim: may } })
+  const once = []
+  runGhFor({ ...repo, cache: new Map(), now: () => 0, run: (env) => { once.push(env.GH_TOKEN); return { status: 1 } }, spawn: (command, args, options) => (args[1] === "token" && (tokens += 1) > 1 ? { status: 1, stdout: "" } : fading.spawn(command, args, options)) })
+  assert.deepEqual(once, ["secret-sam"])
 
   // An organization, a signed-out owner, another host and a caller's own token go the way they did.
   assert.deepEqual(go({ logins: ["kim"], access: { kim: may } }, { "secret-kim": done }, { owner: "team" }).ran, ["secret-kim"])
