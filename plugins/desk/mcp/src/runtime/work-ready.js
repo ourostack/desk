@@ -415,7 +415,7 @@ async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
       } else claims.set(ref, latestClaim(claim, node))
     }
     const missing = unread.filter((ref) => !claims.has(ref))
-    if (missing.length) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read for claims on ${missing.join(", ")}`, fix: "check access to those repositories and try work ready again" })
+    if (missing.length) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub returned an incomplete answer for claims on ${missing.join(", ")}`, fix: "check access to those repositories and try work ready again" })
   })
   return claims
 }

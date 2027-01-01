@@ -102,6 +102,7 @@ if (query.includes("search(")) {
     if (world.unsure?.includes(ref)) errors.push({ type: "FORBIDDEN", path: [alias] })
     else {
       const item = world.refs[ref]
+      if (query.includes("issueOrPullRequest(") && !item) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
       const comments = item?.comments?.nodes ?? []
       const at = Math.max(0, comments.length - 30)
       data[alias] = {
@@ -110,8 +111,8 @@ if (query.includes("search(")) {
       }
     }
   }
-  console.log(JSON.stringify({ data, errors }))
-  if (errors.length) { console.error("gh: FORBIDDEN"); process.exitCode = 1 }
+  console.log(JSON.stringify({ data, ...(errors.length && { errors }) }))
+  if (errors.length) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}

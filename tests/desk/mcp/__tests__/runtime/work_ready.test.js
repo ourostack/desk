@@ -987,10 +987,19 @@ test("one inaccessible repository leaves other steps' claims readable, including
   const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
   const { ready, waiting, problems } = oak.ready()
   assert.match(why(ready, "home/garden/shed"), /^step build is pending.*step lost.*couldn't be read/u)
-  assert.match(problems.join(), /gone\/private#8/u)
+  assert.match(problems.join(), /incomplete answer for claims on gone\/private#8/u)
   assert.match(why(waiting, "home/garden/tree"), /elm.*2099-01-05T12:00/u)
   assert.match(oak.work("run", "home/garden/shed").stdout, /opened:\*\* step build is pending/u)
   assert.match(host("ash").work("run", "home/garden/tree").stderr, /nothing to do now: .*elm/u)
+})
+
+test("a readable claim does not stand in for the status of a review GitHub omitted", { skip }, () => {
+  const { host, publish } = world({ noRefs: true, refs: { "o/r#12": pull("o/r#12") } })
+  publish({ shed: card("shed", { steps: [["land", "in review", "o/r#12"]] }) })
+  const { ready, waiting, problems } = host("oak", { claims: "refs/ouro-claims/" }).ready()
+  assert.deepEqual(ready, [])
+  assert.match(why(waiting, "home/garden/shed"), /step land waits for o\/r#12 .*couldn't be read/u)
+  assert.match(problems.join(), /502/u)
 })
 
 test("work run reads card claims again before dispatch, even without an issue search", { skip }, () => {
