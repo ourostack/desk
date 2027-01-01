@@ -1305,7 +1305,9 @@ async function handlePull(relay, state, ctx, number) {
 /** In a line tested together, one that GitHub keeps refusing is tried less often, so that it can't hold the front for ever. */
 const MAX_REFUSALS = 3
 const MAX_REFUSED_MS = 24 * LINE_MS
-const keepsBeingRefused = (record, head) => record.refused?.sha === head && record.refused.times >= MAX_REFUSALS
+/** It also sits out this many looks: the ones behind need one to start their tests without it and another to land, however rarely a machine looks. */
+const REFUSED_LOOKS = 3
+const sitsOut = (relay, record, now) => now - Date.parse(record.refused.at) < refusedPause(relay, record) || (record.refused.times >= MAX_REFUSALS && (record.refused.looks ?? 0) < REFUSED_LOOKS)
 const refusedPause = (relay, record) => (relay.strict?.testTogether && record.refused?.times >= MAX_REFUSALS ? Math.min(MAX_REFUSED_MS, LINE_MS * 2 ** (record.refused.times - MAX_REFUSALS)) : REFUSED_MS)
 
 async function qualifyPull(relay, state, ctx, number, pr, record) {
@@ -1416,9 +1418,10 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
     if (!ctx.line.fixes?.has(number) && (failures.length ? !record.update?.repair : waiting.length > unchecked)) checking = false
   }
   const pause = refusedPause(relay, record)
-  if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < pause) {
+  if (waiting.length === 0 && record.refused?.sha === pr.headSha && sitsOut(relay, record, ctx.now)) {
     checking = false
     paused = true
+    if (record.refused.times >= MAX_REFUSALS) record.refused.looks = (record.refused.looks ?? 0) + 1
     waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + pause).toISOString()}`]
   }
   if (waiting.length === 0) delete record.lapsed
@@ -1720,32 +1723,23 @@ async function candidateWorkflows(ctx, state, relay, candidate, runs) {
   ]
 }
 
-/** The workflow file's content at a commit, by its Git id, or null when it isn't there. */
-async function workflowFile(ctx, state, relay, run, sha) {
-  try {
-    return await cached(ctx, state, `/repos/${relay.repo}/contents/${encodeURI(run.path.split("@")[0])}?ref=${sha}`, (body) => body.sha)
-  } catch (error) {
-    if (error.status !== 404) throw error
-    return null
-  }
-}
-
 /**
- * The jobs that passed on the pull request and didn't on the test branch, as lines to show. GitHub names a skipped matrix or called workflow
- * without its parts (`scan`, not `scan (14)`), so a name is looked for, not a skip. A job that is missing because a change renamed it, or
- * split it up, is fine: the workflow's file then differs and nothing was skipped in its place.
+ * The jobs skipped on the test branch that stand for one that passed on the pull request: they tested nothing of the changes together. GitHub
+ * names a skipped matrix or called workflow without its parts (`scan` for `scan (14)`), or with the expression it never filled in. It lists
+ * every job it skips, so one that is merely gone was renamed or removed by a change, and the jobs there now are the ones that count.
  */
-async function untestedJobs(ctx, state, relay, candidate, run, jobs, own) {
-  const passed = new Set()
+async function untestedJobs(ctx, state, relay, run, jobs, own) {
+  const skipped = jobs.filter((job) => SKIPPED_PASSES.has(job.conclusion) && !jobNamed(job.name, relay.strict.advisoryJobs)).map((job) => job.name)
+  if (skipped.length === 0) return []
+  const passed = []
   for (const other of own.filter(({ workflowId }) => workflowId === run.workflowId)) {
-    for (const job of (await readJobs(ctx, state, relay.repo, other.id)).jobs) if (job.conclusion === "success" && !jobNamed(job.name, relay.strict.advisoryJobs)) passed.add(job.name)
+    for (const job of (await readJobs(ctx, state, relay.repo, other.id)).jobs) if (job.conclusion === "success") passed.push(job.name)
   }
-  const missing = [...passed].filter((name) => !jobs.some((job) => job.name === name && !SKIPPED_PASSES.has(job.conclusion)))
-  if (missing.length === 0) return []
-  const skipped = jobs.filter((job) => SKIPPED_PASSES.has(job.conclusion)).map((job) => job.name)
-  const inPlace = (name) => skipped.some((other) => name === other || name.startsWith(`${other} (`) || name.startsWith(`${other} / `))
-  const changed = await workflowFile(ctx, state, relay, run, candidate.head) !== await workflowFile(ctx, state, relay, run, candidate.sha)
-  return missing.filter((name) => inPlace(name) || !changed).map((name) => `${run.name} job ${name} ran on the pull request but ${inPlace(name) ? "was skipped" : "is missing"} on the test branch`)
+  const standsFor = (name) => {
+    const filled = globPattern(name.replace(/\$\{\{.*?\}\}/gu, "*"))
+    return passed.find((job) => filled.test(job) || job.startsWith(`${name} (`) || job.startsWith(`${name} / `))
+  }
+  return skipped.map((name) => [name, standsFor(name)]).filter(([, job]) => job).map(([name, job]) => `${run.name} job ${job} ran on the pull request but was skipped on the test branch${name === job ? "" : ` as ${name}`}`)
 }
 
 /** Judges a candidate whose runs have all ended: `strictChecks`, the workflows only the pull request named, and that every job which passed on the pull request ran here too. */
@@ -1759,7 +1753,7 @@ async function candidateChecks(ctx, state, relay, candidate, failures, rollsBack
       continue
     }
     const { jobs } = await readJobs(ctx, state, relay.repo, run.id)
-    const said = await untestedJobs(ctx, state, relay, candidate, run, jobs, own)
+    const said = await untestedJobs(ctx, state, relay, run, jobs, own)
     // A run that failed in nothing but advisory jobs passed, as it does on the pull request.
     const failed = jobs.some((job) => !jobNamed(job.name, relay.strict.advisoryJobs) && (!NOT_AGAINST.has(job.conclusion) || job.conclusion === "cancelled"))
     const passes = run.conclusion === "success" || (run.conclusion === "failure" && jobs.length > 0 && !failed)
@@ -1973,7 +1967,7 @@ async function runTogether(relay, state, ctx, labelled) {
       const broken = brokenCommits(state, ctx, base)
       const repairs = new Set(mine.filter(({ repair }) => repair).map(({ number }) => number))
       for (const candidate of here) candidate.onRed = candidate.below !== tip.sha && broken.includes(candidate.below) && !repairs.has(candidate.number)
-      const ready = mine.map(({ number, head, current, red, repair }) => ({ number, head, current, start: !red || proven || repair, first: repair && !proven, last: keepsBeingRefused(pulls.get(number).record, head) }))
+      const ready = mine.map(({ number, head, current, red, repair }) => ({ number, head, current, start: !red || proven || repair, first: repair && !proven }))
       unplanned.add(base)
       const { line, aside } = await planLine(git, { base, tip, ready, candidates: here, limit: relay.strict.testTogether, build, conflicts, now: ctx.now })
       unplanned.delete(base)
@@ -1996,7 +1990,7 @@ async function runTogether(relay, state, ctx, labelled) {
     await attempt(undefined, () => build.done())
   }
   // A line that could not be laid out says nothing about which branches it needs.
-  if (unplanned.size === 0) await attempt(undefined, () => tidy(git, { candidates, unfinished, used, heads, strays: (state.strays ??= {}), runsOf: (sha) => readWorkflowRuns(ctx, state, relay.repo, sha), now: ctx.now }))
+  if (unplanned.size === 0) await attempt(undefined, () => tidy(git, { candidates, unfinished, used, heads, strays: (state.strays ??= {}), refused: new Set(labelled.filter((number) => state.prs[number]?.refused?.times >= MAX_REFUSALS)), runsOf: (sha) => readWorkflowRuns(ctx, state, relay.repo, sha), now: ctx.now }))
   if (errors.length > 0) throw new Error(errors.join("; "))
 }
 

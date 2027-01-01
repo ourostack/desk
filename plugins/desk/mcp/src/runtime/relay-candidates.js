@@ -11,6 +11,8 @@ const BUILT = "desk-relay-build/"
 export const TRIES = 2
 /** A branch the line no longer uses is kept this long, in case another machine sees a line this one doesn't yet. */
 const STRAY_MS = 10 * 60_000
+/** One this machine has stopped trying, because GitHub kept refusing it, can still be in another's line: its tests get time to end. */
+const REFUSED_STRAY_MS = 6 * 60 * 60_000
 
 const digest = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 20)
 const refPath = (name) => name.split("/").map(encodeURIComponent).join("/")
@@ -92,7 +94,7 @@ const failuresOf = ({ number, head }, candidates) => candidates.filter((candidat
  * being tested, and appends the rest in the order given. One that failed on files known to pass goes behind everyone for its second
  * try, then out until its head changes. One that failed on files still being tested stands aside until those have answered.
  * `ready` is `{ number, head, current, start, first }`. `current` says the head already holds the base's tip and passed there, so it needs no
- * candidate. Without `start` (the base is red) it keeps a candidate it has and gets no new one; `first` marks a fix for a red base, `last` one GitHub keeps refusing.
+ * candidate. Without `start` (the base is red) it keeps a candidate it has and gets no new one; `first` marks a fix for a red base.
  */
 export async function planLine(git, { base, tip, ready, candidates, limit, build, conflicts, now }) {
   const line = []
@@ -118,13 +120,10 @@ export async function planLine(git, { base, tip, ready, candidates, limit, build
       aside.set(pull.number, { failed })
       rest.splice(rest.indexOf(pull), 1)
     }
-    // One GitHub keeps refusing goes behind everybody else, or its next refusal would hold them up again.
-    const willing = rest.filter(({ last }) => !last)
-    const pool = willing.length ? willing : rest
-    const started = pool.map((pull) => ({ pull, candidate: existing(pull) })).filter(({ candidate }) => candidate)
+    const started = rest.map((pull) => ({ pull, candidate: existing(pull) })).filter(({ candidate }) => candidate)
       .sort((a, b) => a.candidate.at - b.candidate.at || a.pull.number - b.pull.number)[0]
     // What can land now goes before starting anything, but never before a change being tested: landing it would void those checks.
-    const pull = pool.find(({ first }) => first) ?? started?.pull ?? (below === tip ? pool.find(({ current }) => current) : undefined) ?? pool[0]
+    const pull = rest.find(({ first }) => first) ?? started?.pull ?? (below === tip ? rest.find(({ current }) => current) : undefined) ?? rest[0]
     if (!pull) break
     rest.splice(rest.indexOf(pull), 1)
     let candidate = existing(pull)
@@ -192,9 +191,11 @@ export async function provesMerge(git, { base, tip, front, build, now }) {
  * use goes once this machine has seen it unused for a while. A change's own failures stay, because they are what keeps it out. What was
  * built on a branch that never passed goes with it, and first: alone, its failure would look like its own.
  */
-export async function tidy(git, { candidates, unfinished, used, heads, strays, runsOf, now }) {
+export async function tidy(git, { candidates, unfinished, used, heads, strays, refused, runsOf, now }) {
   const all = [...candidates, ...unfinished]
   const gone = new Set()
+  const elsewhere = new Set(candidates.filter(({ number }) => refused.has(number)))
+  for (const branch of elsewhere) for (const above of candidates) if (above.below === branch.sha) elsewhere.add(above)
   for (const branch of all) {
     const replaced = heads.has(branch.number) && heads.get(branch.number) !== branch.head
     if (!replaced && (used.has(branch.sha) || (heads.has(branch.number) && isOwnFailure(branch, candidates)))) {
@@ -202,7 +203,7 @@ export async function tidy(git, { candidates, unfinished, used, heads, strays, r
       continue
     }
     strays[branch.name] ??= now
-    if (replaced || now - strays[branch.name] >= STRAY_MS) gone.add(branch)
+    if (replaced || now - strays[branch.name] >= (elsewhere.has(branch) ? REFUSED_STRAY_MS : STRAY_MS)) gone.add(branch)
   }
   // A set hands out what is added while it is walked, so this reaches every level.
   for (const branch of gone) if (branch.status !== "green") for (const above of candidates) if (above.below === branch.sha && !used.has(above.sha)) gone.add(above)

@@ -119,7 +119,6 @@ function fakeGithub({ passes = () => true } = {}) {
     [/^\/commits\/(\w+)\/status/u, () => ({ total_count: 0, statuses: [] })],
     [/^\/actions\/runs\?head_sha=(\w+)/u, (sha) => { const list = runs.filter((run) => run.sha === sha).map(runBody); return { total_count: list.length, workflow_runs: list } }],
     [/^\/actions\/runs\/(\d+)\/jobs/u, (id) => { const list = jobsOf(runs[id - 1]); return { total_count: list.length, jobs: list } }],
-    [/^\/contents\/\.github\/workflows\/(\w+)\.yml\?ref=(\w+)$/u, (name, sha) => ({ sha: hash(name, commits.get(sha).files[`${name}.yml`] ?? "first") })],
     [/^\/actions\/workflows\?/u, () => ({ workflows: world.workflows ?? [{ id: 1, name: "ci", path: ".github/workflows/ci.yml" }] })],
     [/^\/actions\/runs\?branch=main/u, () => ({ workflow_runs: runs.filter((run) => run.branch === "main").map(runBody).reverse() })],
     [/^\/git\/commits\/(\w+)$/u, (sha) => ({ sha, tree: { sha: commits.get(sha).tree }, parents: commits.get(sha).parents.map((parent) => ({ sha: parent })), committer: { date: iso(commits.get(sha).at) } })],
@@ -880,14 +879,14 @@ test("together: relays with different labels leave each other's branches alone",
   assert.deepEqual(world.untested, [])
 })
 
-test("together: a skipped matrix or called workflow, a later skipped run and a missing job all count as not tested", async () => {
+test("together: a skipped matrix or called workflow, an unfilled name and a later skipped run all count as not tested", async () => {
   const onBranch = (run) => run.branch.startsWith("desk-relay/")
   const passed = (name) => ({ name, status: "completed", conclusion: "success" })
   const skipped = { name: "xray", status: "completed", conclusion: "skipped" }
   const cases = {
     matrix: (run) => (onBranch(run) ? skipped : passed("xray (14)")),
     called: (run) => (onBranch(run) ? skipped : passed("xray / scan")),
-    missing: (run) => passed(onBranch(run) ? "other" : "xray"),
+    unfilled: (run) => (onBranch(run) ? { ...skipped, name: "Scan (${{ matrix.os }})" } : passed("Scan (mac)")),
     "second run": (run) => (onBranch(run) || run.second ? skipped : passed("xray")),
   }
   for (const [name, jobOf] of Object.entries(cases)) {
@@ -905,6 +904,18 @@ test("together: a skipped matrix or called workflow, a later skipped run and a m
     await run(world, poll, 100)
     assert.deepEqual(landed(world), [], name)
   }
+})
+
+test("together: a job the base renamed counts under its new name", async () => {
+  const world = fakeGithub()
+  world.workflows = WORKFLOWS
+  world.open(1, { a: "new" })
+  alsoRan(world)
+  world.push({ base: "1" })
+  world.jobOf = (run) => (run.workflow === 2 && run.branch.startsWith("desk-relay/") ? { name: "renamed (2)", status: "completed", conclusion: "success" } : undefined)
+  const poll = await machine(world)
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1], "a job a change renamed without touching the workflow's file is fine")
 })
 
 test("together: a job that a change ahead split into others doesn't keep the ones behind out", async () => {
@@ -944,6 +955,42 @@ test("together: one that GitHub always refuses doesn't hold up a line that is lo
     assert.deepEqual(landed(world), [2, 3, 4], `looked at every ${step / MIN} minutes`)
     assert.deepEqual(world.untested, [])
   }
+})
+
+test("together: one that GitHub refused for a while lands later, however many keep arriving", async () => {
+  const world = fakeGithub()
+  world.open(1, { f1: "new" })
+  world.open(2, { f2: "new" })
+  const root = [...world.commits.keys()][0]
+  world.push({ base: "1" })
+  const opens = world.now + 60 * MIN
+  world.refuse = (asked) => (world.now < opens && asked.startsWith("PUT /pulls/1/merge") ? no(405, "A rule stops this") : undefined)
+  const poll = await machine(world)
+  for (let number = 3; number <= 20; number++) {
+    world.open(number, { [`f${number}`]: "new" }, { from: root })
+    for (let i = 0; i < 20; i++, world.now += MIN) await poll()
+  }
+  assert.ok(landed(world).includes(1))
+  assert.ok(world.landed.find(({ number }) => number === 1).at - NOW <= 180 * MIN)
+  const tests = world.runs.filter(({ branch }) => branch.includes("/main/1/")).length
+  assert.ok(tests <= 4, `${tests} tests`)
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a machine that stopped trying a refused change leaves another machine's tests of it alone", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  let refusing = true
+  world.refuse = (asked) => (refusing && asked.startsWith("PUT /pulls/1/merge") ? no(405, "A rule stops this") : undefined)
+  const first = await machine(world)
+  for (const end = world.now + 300 * MIN; world.now <= end; world.now += MIN) await first()
+  refusing = false
+  const before = world.runs.length
+  const second = await machine(world)
+  await run(world, [first, second], 45)
+  assert.deepEqual(landed(world), [1])
+  assert.ok(world.runs.length - before <= 2)
 })
 
 test("together: the config refuses what would let an untested change land", () => {
