@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import { appendFileSync, mkdirSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
-import { archiveFixture, git, interrupted, retry, assertPendingUnchanged, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
+import { archiveFixture, commitOutside, git, interrupted, retry, assertPendingUnchanged, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
 import { argvsOf, assertRoute } from "./_route_around.js"
 import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { realGit } from "./_real_git.js"
@@ -493,4 +493,79 @@ test("recovery does not adopt a card-body edit that arrives after its initial ad
   assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
   assert.equal(git(f.root,"ls-files","-s"),f.index)
   assert.match(await fs.readFile(card,"utf8"),/FOREIGN_AFTER_ADMISSION/u)
+})
+
+// The worker commits the moved log while task_archive commits, and Desk's own recheck can't answer (a busy Mac's Git timing out).
+async function overtakenUnconfirmed({ unfinished = true } = {}) {
+  const f = await taskWithLog()
+  if (unfinished) {
+    const card = path.join(f.source,"task.md")
+    await fs.writeFile(card,(await fs.readFile(card,"utf8")).replace(/^status: done$/mu,"status: processing"))
+    git(f.root,"commit","-qam","still processing")
+  }
+  let raced = false, stalled = false
+  const spawnGit = (command,args,options) => {
+    const staged = !raced && args.includes("commit-tree") && spawnSync("git",["-C",f.root,"rev-parse","-q","--verify",`:${destination}/log.md`],{encoding:"utf8"})
+    if (staged?.status === 0) {
+      raced = true
+      commitOutside(f,`${destination}/log.md`,{sha:staged.stdout.trim()})
+    }
+    if (raced && !stalled && args.includes("--show-toplevel")) {
+      stalled = true
+      return { status:null,signal:"SIGTERM",stdout:"",stderr:"",error:Object.assign(new Error("spawnSync git ETIMEDOUT"),{code:"ETIMEDOUT"}) }
+    }
+    return spawnSync(command,args,options)
+  }
+  const pending = await retry(f,{input:{track:"t",slug:"mode-proof",...(unfinished ? {evidence:"https://example.invalid/proof"} : {})},spawnGit})
+  assert.ok(stalled)
+  assert.equal(pending.status,"archive_pending")
+  assert.match(pending.commit.reason,/another commit changed these paths first/u)
+  assertRoute(pending.route_around)
+  const [check,recover] = pending.route_around.steps
+  const read = () => spawnSync(check.argv[0],check.argv.slice(1),{encoding:"utf8"})
+  return { ...f,check,recover,read }
+}
+
+test("an archive that marked its card done finishes after the worker's log commit wins and the recheck can't answer",async () => {
+  const f = await overtakenUnconfirmed()
+  assert.ok(f.check.argv.includes("--check-archive") && f.check.argv.includes("--capture-id"),JSON.stringify(f.check.argv))
+  const answer = f.read()
+  assert.equal(answer.status,3,answer.stdout || answer.stderr)
+  assert.equal(f.recover.tool,"task_archive")
+  const head = git(f.root,"rev-parse","HEAD")
+  const done = await retry(f,{input:f.recover.arguments})
+  assert.equal(done.status,"archived",done.publication?.reason)
+  assert.equal(git(f.root,"rev-parse","HEAD^"),head)
+  assert.equal(git(f.root,"ls-tree","HEAD","--",source),"")
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: done$/mu)
+  assert.equal(git(f.root,"status","--porcelain","-uall"),"")
+})
+
+test("the overtaken archive's check still holds another writer's edit to the moved card",async () => {
+  const f = await overtakenUnconfirmed()
+  const card = path.join(f.destination,"task.md")
+  await fs.appendFile(card,"\nAnother writer\n")
+  git(f.root,"add","--",`${destination}/task.md`)
+  const index = git(f.root,"ls-files","-s")
+  const answer = f.read()
+  assert.ok([4,5].includes(answer.status),answer.stdout || answer.stderr)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+  assert.match(await fs.readFile(card,"utf8"),/Another writer/u)
+})
+
+for (const folder of [destination,source])
+test(`following the overtaken archive's route keeps an unstaged edit to ${folder === source ? "a recreated source" : "the moved"} card out of the commit`,async () => {
+  const f = await overtakenUnconfirmed()
+  const card = path.join(f.root,folder,"task.md")
+  await fs.mkdir(path.dirname(card),{recursive:true})
+  await fs.appendFile(card,"\nAnother writer\n")
+  const head = git(f.root,"rev-parse","HEAD"), index = git(f.root,"ls-files","-s")
+  const answer = f.read()
+  // The check sees only Git, so it says ready; task_archive is what reads the disk and refuses.
+  assert.equal(answer.status,3,answer.stdout || answer.stderr)
+  const refused = await retry(f,{input:f.recover.arguments}).catch(error => ({ status:error.code }))
+  assert.equal(refused.status,folder === source ? "task_archive_the_old_folder_came_back" : "archive_pending")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+  assert.match(await fs.readFile(card,"utf8"),/Another writer/u)
 })

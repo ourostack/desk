@@ -32,7 +32,7 @@ function makeFixture() {
       prompt: "Evaluate the fixture.",
       checks: [
         { id: "check-must", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required evidence." },
-        { id: "check-must-not", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Forbidden evidence." },
+        { id: "check-must-not", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "No forbidden evidence." },
       ],
     }],
   };
@@ -2931,7 +2931,7 @@ isolation.confined = (command, { env, previewPort }) => {
       requirements: [{ id: "r1", description: "First." }, { id: "r2", description: "Second." }],
       cases: [{ id: "c1", description: "Case.", prompt: "Go.", checks: [
         { id: "m", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required." },
-        { id: "n", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Forbidden." },
+        { id: "n", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Nothing forbidden." },
       ] }],
     };
     validateSuite(suite, mainCheckout, "plugins-root", null, { pluginsRoot: second });

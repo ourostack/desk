@@ -77,6 +77,8 @@ const GATE_REJOINS = 3
 const GATE_RETRY = Symbol("gate retry")
 // How long task_focus waits for a session that is still admitting: short, because the call is a declaration, not work.
 const FOCUS_WAIT_MS = 2000
+// How long the branch repair waits for Desk to check the branch it switched to. The call may have waited for a start already, and its answer is lost if the host gives up.
+const BRANCH_CHECK_WAIT_MS = 10_000
 // The most a focus restore may wait, whatever the proxy asks for: the same as RESTORE_WAIT_MS in idle-proxy.cjs.
 const RESTORE_WAIT_MS = 10000
 // How long the idle proxy keeps a server for a call it turned away: the same as STARTING_KEEP_MS in idle-proxy.cjs.
@@ -1138,8 +1140,9 @@ export function createDeskSession(deps) {
     }
   }
 
-  function runtimeCall(name, input, signal, search = context.search, requestId, release) {
+  function runtimeCall(name, input, signal, search = context.search, requestId, release, arrived = Date.now()) {
     const status = statusContext(search)
+    status.waitedMs = Date.now() - arrived
     if (context.runtimeServer.logConflictFields) status.checkLogs = options => {
       // The tool has finished. Let the next operation start before waiting for optional local Git reads.
       release?.()
@@ -1178,7 +1181,8 @@ export function createDeskSession(deps) {
         revalidateOnly,
         signal,
       })
-      if (signal?.aborted || Date.now() >= deadline) return pending()
+      // A wait that ended together with the admission it waited for, as on a busy computer, is not refused.
+      if (signal?.aborted || (Date.now() >= deadline && admission.running)) return pending()
       const result = await operation((release) => {
         if (disposed || signal?.aborted) return pending()
         if (admission.running && !onlyChecking) return gate < GATE_REJOINS ? GATE_RETRY : pending()
@@ -1191,7 +1195,7 @@ export function createDeskSession(deps) {
     }
   }
 
-  async function callTool({ name, input = {}, signal, requestId }) {
+  async function callTool({ name, input = {}, signal, requestId, heldMs = 0 }) {
     if (!TOOL_NAMES.includes(name)) {
       return { content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }], structuredContent: { code: "unknown_door" }, isError: true }
     }
@@ -1199,6 +1203,7 @@ export function createDeskSession(deps) {
     const hostedRefused = hostedRefusal(name, input, env)
     if (hostedRefused !== null) return { content: [{ type: "text", text: JSON.stringify(hostedRefused) }], isError: true }
     settle(name, input)
+    const arrived = Date.now() - heldMs
     try {
       // Before anything is awaited, so a save sent together with it is covered.
       if (name === "desk_doctor" && typeof input?.hold_pushes === "boolean") return await holdPushes(input.hold_pushes)
@@ -1209,16 +1214,17 @@ export function createDeskSession(deps) {
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
       const requirement = toolRequirement(name)
-      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
+      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : Math.max(GATE_WAIT_MS - heldMs, 1000)
       let startupDestination
       // Without a focus handoff the write can be the first message to start admission.
       // Start or join it before choosing the fresh check, so we don't queue a second full admission.
       if (requirement === "write" && !context.startupDone) {
         const deadline = Date.now() + waitMs
         await admission.refresh({ waitMs, signal })
-        waitMs = deadline - Date.now()
+        // A busy server can notice the end of the start and the end of the wait together: the start counts, and the check before the write still needs a moment.
+        waitMs = Math.max(deadline - Date.now(), 1000)
         if (signal?.aborted) return cancelled(name, input)
-        if (disposed || !context.startupDone || waitMs <= 0) return pendingRefusal(name, input)
+        if (disposed || !context.startupDone) return pendingRefusal(name, input)
         if (!requirementMet(requirement, context)) return refusal(name, requirement, input)
         startupDestination = resolvedOwnershipKey
       }
@@ -1226,7 +1232,7 @@ export function createDeskSession(deps) {
         waitMs, signal, read: requirement === "read",
         revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
         pending: () => signal?.aborted ? cancelled(name, input) : pendingRefusal(name, input),
-        work: (release) => dispatch(name, input, signal, release, requestId, startupDestination),
+        work: (release) => dispatch(name, input, signal, release, requestId, startupDestination, arrived),
       })
     } catch (error) {
       return toolException(name, error, input)
@@ -1276,7 +1282,7 @@ export function createDeskSession(deps) {
     }, REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination")
   }
 
-  async function dispatch(name, input, signal, release, requestId, startupDestination) {
+  async function dispatch(name, input, signal, release, requestId, startupDestination, arrived) {
     const requirement = toolRequirement(name)
     if (requirement === "doctor") return deskDoctor(input, signal, release)
     // Looking up a member's card without the person would silently search the workspace instead.
@@ -1293,7 +1299,7 @@ export function createDeskSession(deps) {
       }, true)
     }
     if (requirement === "write") return write(name, input, signal, requestId, release)
-    return runtimeCall(name, input, signal, undefined, requestId, release)
+    return runtimeCall(name, input, signal, undefined, requestId, release, arrived)
   }
 
   // Right before a write, HEAD must still be on the state branch; it can move under a ready session. `sent` is what the agent sent, where `input` is only part of it.
@@ -1628,7 +1634,7 @@ export function createDeskSession(deps) {
     invalidateStatus()
     if (admission.snapshot().state === "ready") admission.fail({ ...headUncertainOutcome(), repair: repaired.line })
     release()
-    let snapshot = await admission.refresh({ force: true, waitMs: GATE_WAIT_MS })
+    let snapshot = await admission.refresh({ force: true, waitMs: BRANCH_CHECK_WAIT_MS })
     verification.replied = true
     if (context.branchRepair === verification && verification.readyAttempt !== null) context.branchRepair = null
     if (snapshot.state === "ready" && verification.readyAttempt !== snapshot.attempts) {
