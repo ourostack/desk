@@ -134,7 +134,7 @@ function waitForIndex(root, spawnGit, deadline, lock) {
 // A repair moves HEAD before installing its prepared index. Until then even a
 // read of what's staged can mistake the old index for edits to the new HEAD.
 export function saveIndexRefusal(root, spawnGit, lock = indexLockPath(root, spawnGit)) {
-  if (lock === null) return { reason: "Git could not locate the index lock, so Desk could not check what was staged and committed nothing." }
+  if (lock === null) return { reason: "Git did not locate the index lock, so Desk committed nothing. Run git rev-parse --git-path index.lock in the checkout and report its output." }
   if (waitForIndex(root, spawnGit, Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS), lock)) return null
   const reason = `Desk could not use the index because of '${lock}': File exists. Nothing was committed.`
   const index = indexOf(lock)
@@ -772,10 +772,10 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     const blocked = saveIndexRefusal(root, step, lock)
     if (blocked) return { state: "held", blocked }
     const taken = lockIndex(indexOf(lock), "archiving in this checkout")
-    if (taken !== "locked") return { state: "held", blocked: { reason: `Desk could not take '${lock}' for the branch update (${taken}). Nothing was committed.` } }
+    if (taken !== "locked") return { state: "held", blocked: { reason: `Taking '${lock}' for the branch update returned: ${taken}. Nothing was committed. Leave the lock in place and check the staged files.` } }
     try { return update() } finally {
       try { removeWithRetry(lock, { force: true }) } catch (error) {
-        lockNote = `Desk could not remove '${lock}' (${error.code}). Leave the lock in place and restart Desk before the next save.`
+        lockNote = `Removing '${lock}' returned ${error.code}. Leave the lock in place and restart Desk before the next save.`
       }
     }
   }

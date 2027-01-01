@@ -574,7 +574,7 @@ function blockedSave(deskRoot, paths, message, tidy, { reason, clearsAt }) {
 // A private commit must not take a new sibling, replacement or deletion that
 // appeared between git add and the first read of its result. When HEAD moved,
 // stagedSince and the comparison with the original HEAD qualify that race.
-function checkStaging({ deskRoot, prefix, paths, message, tidy, caller, read, left, spawnGit }) {
+function checkStaging({ deskRoot, prefix, paths, message, tidy, base, caller, read, left, spawnGit }) {
   const fromDesk = file => path.posix.relative(prefix, file)
   const refused = reason => commitNotMade(notCommitted(deskRoot, paths, message, reason))
   const held = new Set(read.staged.map(change => fromDesk(change.path)))
@@ -595,7 +595,11 @@ function checkStaging({ deskRoot, prefix, paths, message, tidy, caller, read, le
     const file = fromDesk(change.path)
     if (!caller.had.has(file) || (change.entry === "" && !caller.removing.has(file) && !caller.untracking.has(file)) ||
         (change.entry.startsWith("100") && !caller.removing.has(file) && !caller.kept(file))) {
-      return refused(`${file} changed during staging. Desk could not confirm which version was yours and committed nothing.`)
+      // A peer may have committed this exact file since the staged read.
+      // Leave that race to the commit comparison and its recovery steps.
+      const now = headOf(deskRoot, spawnGit)
+      if (now !== null && changedBetween(deskRoot, [file], base, now, null, spawnGit)?.length) continue
+      return refused(`${file} changed during staging, so the index no longer identifies your edit. Nothing was committed. Compare the staged and working copies before changing either.`)
     }
   }
   return null
@@ -900,7 +904,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     if (theirs === null) return unread("the Git call that lists what other commits changed while Desk was saving failed or was cut off")
     if (theirs.length > 0) return beaten({ theirs, now })
   }
-  const conflict = checkStaging({ deskRoot, prefix, paths, message, tidy, caller, read, left, spawnGit })
+  const conflict = checkStaging({ deskRoot, prefix, paths, message, tidy, base, caller, read, left, spawnGit })
   if (conflict) return conflict
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
   // content stays staged here (the old path listed), so both paths must be listed, as a tidy requires.
@@ -1145,7 +1149,7 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   if (read === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
   const left = unstaged.length ? unstagedFiles(deskRoot, prefix, rels, spawnGit, { submodules: false }) : []
   if (left === null) return commitNotMade(notCommitted(deskRoot, paths, message, "Git could not check the tidy after staging. Nothing was committed."))
-  const conflict = checkStaging({ deskRoot, prefix, paths, message, tidy: true, caller, read, left, spawnGit })
+  const conflict = checkStaging({ deskRoot, prefix, paths, message, tidy: true, base, caller, read, left, spawnGit })
   if (conflict) return conflict
   const fromDesk = (file) => path.posix.relative(prefix, file)
   const staged = read.staged.map((change) => ({ ...change, path: fromDesk(change.path) }))
