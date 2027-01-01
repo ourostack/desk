@@ -1096,7 +1096,7 @@ test("strict: a red base that advances while the repair runs needs another updat
 test("strict: a current rollback may lack the job that failed on the base, but nothing else may", async () => {
   for (const reason of ["removed", "skipped", "not a rollback", "still failing", "skipped without skippedPasses"]) {
     const w = await brokenLine({ skippedPasses: reason !== "skipped without skippedPasses" })
-    w.world.on("GET", /\/actions\/runs\/1[12]\/jobs/u, () => ({ total_count: 2, jobs: [job("typecheck"), job("new-job", "failure")] }))
+    w.world.on("GET", /\/actions\/runs\/1[12]\/jobs/u, () => ({ total_count: 3, jobs: [job("typecheck"), job("new-job", "failure"), job("other-job", "failure")] }))
     w.pulls.get(17).head.sha = SHA
     w.forks.set(SHA, HEAD_B)
     w.edits.set(SHA, reason === "not a rollback" ? ["source"] : [])
@@ -1121,6 +1121,23 @@ test("strict: a failed workflow whose file is gone from the base no longer holds
     const label = `${gone} ${replacement}`
     assert.deepEqual((await w.poll()).errors, [], label)
     assert.deepEqual(w.turn(), [expected], label)
+  }
+})
+
+test("strict: a failing replacement keeps its own last green run, and another failing workflow never takes the renamed one's", async () => {
+  for (const reason of ["own green", "other workflow"]) {
+    const w = await brokenLine({ requiredWorkflows: reason === "other workflow" ? ["ci", "lint"] : ["ci"] })
+    const as = (id, sha, conclusion, workflow_id, path) => ({ ...w.push(id, sha, conclusion), workflow_id, path, ...(workflow_id === 4 ? { name: "lint" } : {}) })
+    // The replacement went red on the newest commit; with its own green on the one before, #17's rollback of that one isn't the repair.
+    const replacement = [as(32, HEAD_B, "failure", 3, ".github/workflows/checks.yml"), ...(reason === "own green" ? [as(31, HEAD_A, "success", 3, ".github/workflows/checks.yml")] : [])]
+    // lint fails on both commits and has no green run to compare with.
+    const lint = reason === "other workflow" ? [as(42, HEAD_B, "failure", 4, ".github/workflows/lint.yml"), as(41, HEAD_A, "failure", 4, ".github/workflows/lint.yml")] : []
+    w.history.unshift(...replacement, ...lint)
+    w.world.on("GET", /\/actions\/runs\/[34][12]\/jobs/u, () => ({ total_count: 1, jobs: [job("typecheck", "failure")] }))
+    w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=2{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    assert.deepEqual((await w.poll()).errors, [], reason)
+    assert.deepEqual(w.turn(), [], reason)
+    assert.match(w.state("pages merge").prs[17].waitingOn[0], /waiting for a repair/u, reason)
   }
 })
 
