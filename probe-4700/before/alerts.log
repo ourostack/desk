@@ -1,0 +1,9 @@
+release=1b616e5c430d888d40a67f01b066da451ad51164 lane=alerts node=v26.13.1 utc=2027-01-01T02:30:33Z
+designated {"round":1,"readable":true,"before":0,"after":0,"attempts":0}
+replay {"round":1,"people":1,"pending":true,"attempts":2,"stable":true,"stored":1}
+recreated {"round":1,"attempts":3,"fresh":false,"stored":1}
+designated {"round":2,"readable":true,"before":0,"after":0,"attempts":0}
+replay {"round":2,"people":1,"pending":true,"attempts":2,"stable":true,"stored":1}
+recreated {"round":2,"attempts":3,"fresh":false,"stored":1}
+migration {"available":false}
+observer exited 0

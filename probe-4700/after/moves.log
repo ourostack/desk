@@ -1,0 +1,13 @@
+release=cb116f2e3c59716fcd8d8eed89917c5b3d1a3b5f lane=moves node=v26.13.1 utc=2027-01-01T02:33:23Z
+late-stop {"round":1,"stop":1,"observed":true,"outcome":"interrupted","taking":"1"}
+late-stop {"round":1,"stop":2,"observed":true,"outcome":"interrupted","taking":"2"}
+daily-retry {"round":1,"found":true,"partial":true,"initialCanMove":false,"advanced":1,"stillFound":true,"canMove":true}
+move-back {"round":1,"moved":true}
+late-stop {"round":2,"stop":1,"observed":true,"outcome":"interrupted","taking":"1"}
+late-stop {"round":2,"stop":2,"observed":true,"outcome":"interrupted","taking":"2"}
+daily-retry {"round":2,"found":true,"partial":true,"initialCanMove":false,"advanced":1,"stillFound":true,"canMove":true}
+move-back {"round":2,"moved":true}
+still-large {"refused":true,"accepted":true,"advanced":1,"found":true,"canMove":false}
+smaller {"refused":true,"accepted":true,"advanced":1,"found":true,"canMove":true}
+after-shortening {"saved":true,"moved":true,"kept":true}
+observer exited 0

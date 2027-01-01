@@ -1,0 +1,12 @@
+release=1b616e5c430d888d40a67f01b066da451ad51164 lane=catchup node=v26.13.1 utc=2027-01-01T02:30:41Z
+scheduled {"round":1,"job":false,"active":0,"idle":0,"failed":0,"immediate":0,"attempts":0,"first":null,"second":null,"next":null}
+first-offline {"round":1,"ms":57,"latest":false,"incomplete":false,"cached":true,"recovered":false,"idle":0}
+next-online {"round":1,"ms":115,"latest":false,"incomplete":false}
+concurrent-edit {"round":1,"ok":true,"remote":"# List\n\ncoffee\nbread\n\nmilk"}
+while-pushing {"round":1,"found":true,"readMs":36,"push":{"saved":true,"ms":10238}}
+scheduled {"round":2,"job":false,"active":0,"idle":0,"failed":0,"immediate":0,"attempts":0,"first":null,"second":null,"next":null}
+first-offline {"round":2,"ms":47,"latest":false,"incomplete":false,"cached":true,"recovered":false,"idle":0}
+next-online {"round":2,"ms":71,"latest":false,"incomplete":false}
+concurrent-edit {"round":2,"ok":true,"remote":"# List\n\ncoffee\nbread\n\nmilk"}
+while-pushing {"round":2,"found":true,"readMs":23,"push":{"saved":true,"ms":10094}}
+observer exited 0

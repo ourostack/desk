@@ -1,0 +1,30 @@
+export default async ({run,append,log,assert,delay})=>{
+  for(let round=1;round<=2;round++)await run(async({make,s,state})=>{
+    const d=await make('recent',[['a.md','boat\n']]);
+    assert.match((await d.desk.search({words:'boat'})).text,/boat/);
+    const reads=()=>state.looks.filter(n=>n===d.repo.full_name).length;
+    const old=reads();
+    const many=Array.from({length:4271},(_,i)=>[`winter/${i%2500}.md`,`# Ship ${i}\n\n${'crew '.repeat(120)}\n`]);
+    append(d.at,[...many,['latest.md','# Latest\n\nnarwhal\n']],true);
+    await s.tick();
+    await delay(90000);
+    const background=reads()-old;
+    const start=Date.now();
+    const first=await d.desk.search({words:'narwhal'});
+    const ms=Date.now()-start;
+    const second=await d.desk.search({words:'narwhal'});
+    log('online',{round,background,firstMs:ms,secondMs:Date.now()-start-ms,latest:first.text.includes('# Latest'),incomplete:/still reading/.test(first.text),repeat:second.text.includes('# Latest')});
+    const test=await make('waited',[['list.md','- tea\n']]);
+    await test.desk.search({words:'tea'});
+    state.down=true;
+    assert.match((await test.desk.save({note:'list.md',add:'- milk'})).text,/safely saved/);
+    append(test.at,[['list.md','- tea\n- bread\n']]);
+    state.down=false;
+    await s.tick();
+    state.down=true;
+    const found=await test.desk.search({words:'bread'});
+    state.down=false;
+    await delay(70000);
+    log('waiting',{round,immediate:found.text.includes('bread')&&found.text.includes('milk'),remote:test.show('list.md')});
+  });
+};

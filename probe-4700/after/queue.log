@@ -1,0 +1,8 @@
+release=cb116f2e3c59716fcd8d8eed89917c5b3d1a3b5f lane=queue node=v26.13.1 utc=2027-01-01T02:30:53Z
+push {"round":1,"atPush":1,"atAnswer":1,"ms":341,"reportedSaved":true,"unread":"still reading 400"}
+settled {"round":1,"refused":400,"published":1}
+push {"round":2,"atPush":1,"atAnswer":1,"ms":301,"reportedSaved":true,"unread":"still reading 400"}
+settled {"round":2,"refused":400,"published":1}
+push {"round":3,"atPush":1,"atAnswer":1,"ms":123,"reportedSaved":true,"unread":"still reading 400"}
+settled {"round":3,"refused":400,"published":1}
+observer exited 0

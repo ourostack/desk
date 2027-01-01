@@ -1,0 +1,18 @@
+release=cb116f2e3c59716fcd8d8eed89917c5b3d1a3b5f lane=monitor node=v26.13.1 utc=2027-01-01T02:29:30Z
+sample {"round":1,"stage":"healthy","outcome":"OK someone new can sign up by email","code":0,"incident":false,"codes":1,"unchanged":true}
+sample {"round":1,"stage":"outage","outcome":"DOWN microsoft-error","code":1,"incident":true,"codes":2,"unchanged":true}
+sample {"round":1,"stage":"repeat","outcome":"DOWN microsoft-error","code":1,"incident":true,"codes":3,"unchanged":true}
+sample {"round":1,"stage":"paused","outcome":"DOWN microsoft-error","code":1,"incident":true,"codes":3,"unchanged":true}
+sample {"round":1,"stage":"restored","outcome":"OK someone new can sign up by email","code":0,"incident":false,"codes":5,"unchanged":true}
+sample {"round":1,"stage":"no-mail","outcome":"DOWN no-code","code":1,"incident":false,"codes":5,"unchanged":true}
+sample {"round":1,"stage":"mail-unreadable","outcome":"UNREAD mail-not-read","code":78,"incident":false,"codes":5,"unchanged":true}
+sample {"round":1,"stage":"no-question","outcome":"OK it only got as far as the emailed code","code":0,"incident":false,"codes":5,"unchanged":true}
+sample {"round":2,"stage":"healthy","outcome":"OK someone new can sign up by email","code":0,"incident":false,"codes":1,"unchanged":true}
+sample {"round":2,"stage":"outage","outcome":"DOWN microsoft-error","code":1,"incident":true,"codes":2,"unchanged":true}
+sample {"round":2,"stage":"repeat","outcome":"DOWN microsoft-error","code":1,"incident":true,"codes":3,"unchanged":true}
+sample {"round":2,"stage":"paused","outcome":"DOWN microsoft-error","code":1,"incident":true,"codes":3,"unchanged":true}
+sample {"round":2,"stage":"restored","outcome":"OK someone new can sign up by email","code":0,"incident":false,"codes":5,"unchanged":true}
+sample {"round":2,"stage":"no-mail","outcome":"DOWN no-code","code":1,"incident":false,"codes":5,"unchanged":true}
+sample {"round":2,"stage":"mail-unreadable","outcome":"UNREAD mail-not-read","code":78,"incident":false,"codes":5,"unchanged":true}
+sample {"round":2,"stage":"no-question","outcome":"OK it only got as far as the emailed code","code":0,"incident":false,"codes":5,"unchanged":true}
+observer exited 0

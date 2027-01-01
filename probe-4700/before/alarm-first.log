@@ -1,0 +1,10 @@
+release=1b616e5c430d888d40a67f01b066da451ad51164 lane=alarm node=v26.13.1 utc=2027-01-01T02:26:33Z
+ask {"round":1,"second":0,"unread":true,"refused":1,"requests":0,"postedAt":null}
+ask {"round":1,"second":50,"unread":true,"refused":2,"requests":0,"postedAt":null}
+ask {"round":1,"second":100,"unread":true,"refused":3,"requests":0,"postedAt":null}
+progress-before-general-search {"round":1,"refused":3,"requests":0,"postedAt":null,"pushes":0,"readingAtSearch":"still reading 18","visible":false}
+ask {"round":2,"second":0,"unread":true,"refused":1,"requests":0,"postedAt":null}
+ask {"round":2,"second":50,"unread":true,"refused":2,"requests":0,"postedAt":null}
+ask {"round":2,"second":100,"unread":true,"refused":3,"requests":0,"postedAt":null}
+progress-before-general-search {"round":2,"refused":3,"requests":0,"postedAt":null,"pushes":0,"readingAtSearch":"still reading 18","visible":false}
+observer exited 0

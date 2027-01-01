@@ -1,0 +1,7 @@
+release=1b616e5c430d888d40a67f01b066da451ad51164 lane=upgrade node=v26.13.1 utc=2027-01-01T02:29:46Z
+seed=ddde24d3c23848412f6db453e9b9423ac99a2e2c
+legacy-repair {"round":1,"heads":2,"accepted":true,"stale":true,"remote":"Cable car.\nFunicular.","trip":"By train.\n\nFriday."}
+opened {"round":1,"found":false,"direct":false,"saved":true,"remote":"Cable car.\n\nSunday.","reopened":false}
+legacy-repair {"round":2,"heads":2,"accepted":true,"stale":true,"remote":"Cable car.\nFunicular.","trip":"By train.\n\nFriday."}
+opened {"round":2,"found":false,"direct":false,"saved":true,"remote":"Cable car.\n\nSunday.","reopened":false}
+observer exited 0

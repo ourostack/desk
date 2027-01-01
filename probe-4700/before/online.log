@@ -1,0 +1,6 @@
+release=1b616e5c430d888d40a67f01b066da451ad51164 lane=online node=v26.13.1 utc=2027-01-01T02:34:40Z
+online {"round":1,"background":0,"firstMs":14501,"secondMs":125,"latest":true,"incomplete":true,"repeat":true}
+waiting {"round":1,"immediate":false,"remote":"- tea\n- bread\n- milk"}
+online {"round":2,"background":0,"firstMs":5891,"secondMs":64,"latest":true,"incomplete":true,"repeat":true}
+waiting {"round":2,"immediate":false,"remote":"- tea\n- bread\n- milk"}
+observer exited 0

@@ -1,0 +1,9 @@
+release=cb116f2e3c59716fcd8d8eed89917c5b3d1a3b5f lane=recovery node=v26.13.1 utc=2027-01-01T02:29:30Z
+after-alarms {"kind":"exact","incoming":true,"original":"# W\n\ntapir","later":1,"ack":true,"waiting":false,"named":false,"fsck":""}
+after-alarms {"kind":"absent","incoming":true,"original":"","later":1,"ack":true,"waiting":false,"named":true,"fsck":""}
+same-title-and-body {"kind":"absent","ack":true,"named":false,"copies":1}
+after-alarms {"kind":"wrong","incoming":true,"original":"","later":1,"ack":true,"waiting":false,"named":true,"fsck":""}
+same-title-and-body {"kind":"wrong","ack":true,"named":false,"copies":1}
+after-alarms {"kind":"folder","original":"mole\n\ntapir","other":["bat","seal"],"later":1,"ack":true,"waiting":false,"named":false,"fsck":""}
+after-alarms {"kind":"siblings","original":"mole\n\ntapir","other":["bat","seal\n\nibex"],"later":1,"ack":true,"waiting":false,"named":false,"fsck":""}
+observer exited 0

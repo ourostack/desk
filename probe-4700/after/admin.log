@@ -1,0 +1,52 @@
+release=cb116f2e3c59716fcd8d8eed89917c5b3d1a3b5f lane=admin node=v26.13.1 utc=2027-01-01T02:35:45Z
+newcomers {"round":1,"mode":"app","on":"GET /v1.0/applications","how":"every address timed out","exit":0,"tried":2,"arrived":1,"left":0,"host":true,"listeners":0}
+newcomers {"round":1,"mode":"on","on":"POST /v1.0/applications","how":"connect timed out","exit":0,"tried":4,"arrived":2,"left":0,"host":true,"listeners":1}
+newcomers {"round":1,"mode":"off","on":"POST /made-up/oauth2/v2.0/token","how":"connect timed out","exit":0,"tried":2,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":1,"mode":"on","on":"DELETE /v1.0/applications","how":"connect timed out","exit":0,"tried":2,"arrived":1,"left":0,"host":true,"listeners":1}
+newcomers {"round":1,"mode":"off","on":"DELETE /v1.0/directory/deletedItems","how":"connect timed out","exit":0,"tried":3,"arrived":2,"left":0,"host":true,"listeners":0}
+newcomers {"round":1,"mode":"app","on":"GET /v1.0/applications","how":"connect timed out","exit":1,"tried":6,"arrived":0,"left":0,"host":true,"listeners":0}
+newcomers {"round":1,"mode":"on","on":"POST /v1.0/applications","how":"lost after it arrived","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":1,"mode":"on","on":"POST /v1.0/applications","how":"refused by Microsoft","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":1,"mode":"on","on":"POST /v1.0/applications","how":"moved nearby","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":1,"mode":"on","on":"POST /made-up/oauth2/v2.0/token","how":"refused by Microsoft","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":2,"mode":"app","on":"GET /v1.0/applications","how":"every address timed out","exit":0,"tried":2,"arrived":1,"left":0,"host":true,"listeners":0}
+newcomers {"round":2,"mode":"on","on":"POST /v1.0/applications","how":"connect timed out","exit":0,"tried":4,"arrived":2,"left":0,"host":true,"listeners":1}
+newcomers {"round":2,"mode":"off","on":"POST /made-up/oauth2/v2.0/token","how":"connect timed out","exit":0,"tried":2,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":2,"mode":"on","on":"DELETE /v1.0/applications","how":"connect timed out","exit":0,"tried":2,"arrived":1,"left":0,"host":true,"listeners":1}
+newcomers {"round":2,"mode":"off","on":"DELETE /v1.0/directory/deletedItems","how":"connect timed out","exit":0,"tried":3,"arrived":2,"left":0,"host":true,"listeners":0}
+newcomers {"round":2,"mode":"app","on":"GET /v1.0/applications","how":"connect timed out","exit":1,"tried":6,"arrived":0,"left":0,"host":true,"listeners":0}
+newcomers {"round":2,"mode":"on","on":"POST /v1.0/applications","how":"lost after it arrived","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":2,"mode":"on","on":"POST /v1.0/applications","how":"refused by Microsoft","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":2,"mode":"on","on":"POST /v1.0/applications","how":"moved nearby","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+newcomers {"round":2,"mode":"on","on":"POST /made-up/oauth2/v2.0/token","how":"refused by Microsoft","exit":1,"tried":1,"arrived":1,"left":0,"host":false,"listeners":0}
+admin {"round":1,"where":"token","kind":"transient","attempts":3,"ok":true}
+admin {"round":1,"where":"token","kind":"persistent","attempts":6,"ok":false,"host":true,"uncertain":false}
+admin {"round":1,"where":"token","kind":"503","attempts":1,"ok":false,"host":true,"uncertain":false}
+admin {"round":1,"where":"token","kind":"307","attempts":1,"ok":false,"host":true,"uncertain":false}
+admin {"round":1,"where":"token","kind":"reset","attempts":1,"ok":false,"host":true,"uncertain":false}
+admin {"round":1,"where":"graph","kind":"transient","attempts":3,"ok":true}
+admin {"round":1,"where":"graph","kind":"persistent","attempts":6,"ok":false,"host":true,"uncertain":false}
+admin {"round":1,"where":"graph","kind":"503","attempts":1,"ok":false,"host":true,"uncertain":true}
+admin {"round":1,"where":"graph","kind":"307","attempts":1,"ok":false,"host":true,"uncertain":true}
+admin {"round":1,"where":"graph","kind":"reset","attempts":1,"ok":false,"host":true,"uncertain":true}
+admin {"round":2,"where":"token","kind":"transient","attempts":3,"ok":true}
+admin {"round":2,"where":"token","kind":"persistent","attempts":6,"ok":false,"host":true,"uncertain":false}
+admin {"round":2,"where":"token","kind":"503","attempts":1,"ok":false,"host":true,"uncertain":false}
+admin {"round":2,"where":"token","kind":"307","attempts":1,"ok":false,"host":true,"uncertain":false}
+admin {"round":2,"where":"token","kind":"reset","attempts":1,"ok":false,"host":true,"uncertain":false}
+admin {"round":2,"where":"graph","kind":"transient","attempts":3,"ok":true}
+admin {"round":2,"where":"graph","kind":"persistent","attempts":6,"ok":false,"host":true,"uncertain":false}
+admin {"round":2,"where":"graph","kind":"503","attempts":1,"ok":false,"host":true,"uncertain":true}
+admin {"round":2,"where":"graph","kind":"307","attempts":1,"ok":false,"host":true,"uncertain":true}
+admin {"round":2,"where":"graph","kind":"reset","attempts":1,"ok":false,"host":true,"uncertain":true}
+grant {"status":503,"finished":false,"uncertain":true,"attempts":1,"same":1}
+grant {"status":400,"finished":true,"attempts":7,"same":2}
+sign-in {"status":503,"injected":true,"finished":false,"host":true,"added":0}
+sign-in {"status":401,"injected":true,"finished":true,"added":1}
+stale-list {"target":"consent","served":true,"made":1,"finished":true}
+stale-list {"target":"provider","served":true,"made":1,"finished":true}
+renewal {"how":"connect","attempts":6,"code":"unreached","host":true,"refusal":false,"writes":0}
+renewal {"how":"reset","attempts":1,"code":"unclear","host":true,"refusal":false,"writes":0}
+renewal {"how":"503","attempts":1,"code":"unclear","host":true,"refusal":false,"writes":0}
+renewal {"how":"400","attempts":1,"code":"refused","host":false,"refusal":true,"writes":0}
+observer exited 0

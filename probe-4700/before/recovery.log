@@ -1,0 +1,9 @@
+release=1b616e5c430d888d40a67f01b066da451ad51164 lane=recovery node=v26.13.1 utc=2027-01-01T02:29:30Z
+after-alarms {"kind":"exact","incoming":false,"original":"","later":0,"ack":false,"waiting":true,"named":false,"fsck":""}
+after-alarms {"kind":"absent","incoming":false,"original":"","later":0,"ack":false,"waiting":true,"named":false,"fsck":""}
+same-title-and-body {"kind":"absent","ack":true,"named":false,"copies":1}
+after-alarms {"kind":"wrong","incoming":false,"original":"","later":0,"ack":false,"waiting":true,"named":false,"fsck":""}
+same-title-and-body {"kind":"wrong","ack":true,"named":false,"copies":2}
+after-alarms {"kind":"folder","original":"mole","other":["bat","seal"],"later":0,"ack":false,"waiting":true,"named":false,"fsck":""}
+after-alarms {"kind":"siblings","original":"mole","other":["bat","seal"],"later":0,"ack":false,"waiting":true,"named":false,"fsck":""}
+observer exited 0
