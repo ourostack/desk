@@ -73,15 +73,55 @@ function waitLines(body) {
       if (/^ {0,3}Hold:/u.test(line) && !/^ {0,3}Look again by:/u.test(lines[index - 1] ?? "")) found.push({ loose: true })
       continue
     }
-    const time = match[1].trimEnd()
+    // Agents also write a space for the T. A time nobody reads wakes nobody (ourostack/.github#1350).
+    const time = match[1].trimEnd().replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d)(?:Z| UTC)$/u, "$1T$2Z")
     if (!validTime(time)) {
       found.push({ problem: time ? "invalid" : "missing" })
       continue
     }
     const key = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])?.[1].trimEnd()
-    found.push({ time, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
+    found.push({ time, index, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
   }
   return found
+}
+
+/** Read the old, complete Markdown, not just the hunk (which may start inside a fence). */
+export function priorReviewEdit(diff, body) {
+  const current = body.split(/\r?\n/u)
+  const old = []
+  const removed = new Set()
+  let at = 0
+  let end = 0
+  let oldEnd = 0
+  let hunk = false
+  for (const line of diff.replace(/\r\n/gu, "\n").replace(/\n$/u, "").split("\n")) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line)
+    if (header) {
+      if (at !== end || old.length !== oldEnd) return null
+      const oldCount = Number(header[2] ?? 1)
+      const count = Number(header[4] ?? 1)
+      const start = Number(header[3]) - (count ? 1 : 0)
+      if (start < at || start + count > current.length) return null
+      old.push(...current.slice(at, start))
+      if (old.length !== Number(header[1]) - (oldCount ? 1 : 0)) return null
+      oldEnd = old.length + oldCount
+      at = start
+      end = start + count
+      hunk = true
+    } else if (hunk && /^[ +\-]/u.test(line)) {
+      const kind = line[0]
+      const text = line.slice(1)
+      if (kind !== "-" && (at >= end || current[at++] !== text)) return null
+      if (kind === "-") removed.add(old.length)
+      if (kind !== "+") old.push(text)
+    } else if (hunk && line !== "\\ No newline at end of file") return null
+  }
+  if (!hunk || at !== end || old.length !== oldEnd) return null
+  old.push(...current.slice(at))
+  const previous = old.join("\n")
+  const indexed = withoutFences(previous).replace(/<!--[\s\S]*?(?:-->|$)/gu, comment => comment.replace(/[^\n]/gu, ""))
+  return { body: previous, removedTime: waitLines(indexed).some(wait =>
+    wait.time && !wait.key && !wait.invalidHold && removed.has(wait.index)) }
 }
 
 const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()
@@ -105,7 +145,7 @@ export function draftWaits(item, comments, login, priorRestriction) {
 }
 
 // A marker is live until it is removed. A later comment does not cancel a different hold.
-export function issueWaits(issue, comments, login, previous) {
+export function issueWaits(issue, comments, login, previous, progress) {
   const times = new Set()
   const holds = new Map()
   const labels = waitLabels(issue)
@@ -143,7 +183,7 @@ export function issueWaits(issue, comments, login, previous) {
   }
   read(issue.body)
   for (const comment of comments) {
-    if (ownComment(comment, login)) read(comment.body, comment)
+    if (ownComment(comment, login) || progress?.has(comment)) read(comment.body, comment)
   }
   if (times.size) {
     waits.times = [...times].sort()

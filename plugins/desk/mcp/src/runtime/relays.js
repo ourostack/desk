@@ -925,12 +925,15 @@ const placeLasts = (ctx, record) => ctx.now - Math.max(Date.parse(record.firstRe
  * Keeps or frees the front of a serial line after a pull request was judged. It is held while the head has the base, or is being updated
  * to it, and its checks can still pass: otherwise the next poll updates the next one, and every merge restarts the checks of all that wait.
  * One whose hour ran out goes behind the others (`lapsed`) until somebody pushes to it, or it would take another hour at its next turn.
+ * A fix for a red base takes the front from one that isn't (`goesFirst`): a head that holds a red base usually fails the same job, so
+ * its checks are mostly lost anyway, and every hour the base stays red holds back everyone's work.
  * A shared journal keeps its own order.
  */
 function keepLine(relay, ctx, record, number, checking) {
   if (ctx.queue || !relay.strict.serial) return
   if (checking && record.inLine && !placeLasts(ctx, record)) record.lapsed = true
-  if (checking && !record.lapsed && (ctx.line.head ?? number) === number && placeLasts(ctx, record)) {
+  const front = ctx.line.head ?? number
+  if (checking && !record.lapsed && (front === number || goesFirst(ctx, record, number, front)) && placeLasts(ctx, record)) {
     record.inLine = true
     ctx.line.head = number
     return
@@ -944,10 +947,13 @@ function keepLine(relay, ctx, record, number, checking) {
 async function updateInTurn(ctx, state, relay, record, pr, number) {
   // One that queued earlier in this poll keeps its turn when the front frees up before the poll ends; the next poll updates it.
   const ahead = ctx.line.head ?? ctx.line.queued
-  if (relay.strict?.serial !== false && ahead !== undefined && ahead !== number) {
+  if (relay.strict?.serial !== false && ahead !== undefined && ahead !== number && !goesFirst(ctx, record, number, ahead)) {
     if (!ctx.queue) ctx.line.queued ??= number
-    return [`queued behind #${ahead}: the oldest labelled pull request is brought up to date first, so a busy ${pr.baseRef} cannot starve it`]
+    return [ctx.line.fixes?.has(ahead)
+      ? `queued behind #${ahead}: it fixes the red ${pr.baseRef}, so it is brought up to date first`
+      : `queued behind #${ahead}: the oldest labelled pull request is brought up to date first, so a busy ${pr.baseRef} cannot starve it`]
   }
+  if (relay.strict?.serial !== false && ahead !== undefined && ahead !== number) note(state, ctx.now, { event: "fix-goes-first", number, ahead })
   const waiting = await updateBranch(ctx, state, relay, record, pr, number)
   if (!record.update.failed) ctx.line.head = number
   return waiting
@@ -1264,7 +1270,8 @@ async function handlePull(relay, state, ctx, number) {
   const prs = state.prs
   // One that queued is read again as soon as the line is free, and keeps its turn in a poll that skips it.
   const queued = !ctx.queue && relay.strict?.serial && QUEUED.test(prs[number]?.waitingOn?.[0] ?? "")
-  if (!prs[number]?.waitingForBase && !(queued && ctx.line.head === undefined) && skipRead(relay, state, ctx, number)) {
+  // A fix for a red base is read every poll, so it can take the front the moment it needs to; so is one waiting for its base's repair.
+  if (!prs[number]?.waitingForBase && !ctx.line.fixes?.has(number) && !(queued && ctx.line.head === undefined) && skipRead(relay, state, ctx, number)) {
     if (queued) ctx.line.queued ??= number
     return
   }
@@ -1370,8 +1377,9 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
         }
       }
     }
-    // A red main isn't this head's to wait out: the one that heals main may be behind it.
-    if (failures.length ? !record.update?.repair : waiting.length > unchecked) checking = false
+    // A red main isn't this head's to wait out: the one that heals main may be behind it. One that says it fixes main, or a proven
+    // rollback of what broke it, keeps its place.
+    if (!ctx.line.fixes?.has(number) && (failures.length ? !record.update?.repair : waiting.length > unchecked)) checking = false
   }
   if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) {
     checking = false
@@ -1447,10 +1455,23 @@ async function processPull(relay, state, ctx, number, pr) {
   await writeStatus(ctx, relay, number, prs[number], mergedText(relay, pr, response.body.sha, deleted, judged, warnings), { final: true })
 }
 
+/** What the open pull request list says of each labelled one: enough to tell a fix for a red base before any of them is read. */
+const labelledSummary = (relay) => (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label))
+  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null }))
+
+/** Returns the labelled numbers, oldest first, and keeps the open list's summary of each in `ctx.labelled` for `redBaseFixes`. */
 async function labelledPulls(relay, state, ctx) {
   const listed = await cached(ctx, state, `/repos/${relay.repo}/issues?state=open&labels=${encodeURIComponent(relay.label)}&per_page=100`, (body) => body.filter((issue) => issue.pull_request).map((issue) => issue.number))
   // GitHub's label-filtered issue list can lag by tens of minutes; the pull request list carries each pull request's labels, so a labelled one the first list misses is still found.
-  const direct = await cached(ctx, state, `/repos/${relay.repo}/pulls?state=open&per_page=100`, (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label)).map((pull) => pull.number))
+  const openRoute = `/repos/${relay.repo}/pulls?state=open&per_page=100`
+  let open = await cached(ctx, state, openRoute, labelledSummary(relay))
+  // A state saved before the summary kept only numbers, and GitHub answers 304 to it while nothing changes.
+  if (open.some((pull) => typeof pull === "number")) {
+    delete state.cache[openRoute]
+    open = await cached(ctx, state, openRoute, labelledSummary(relay))
+  }
+  ctx.labelled = open
+  const direct = open.map((pull) => pull.number)
   const missed = direct.filter((number) => !listed.includes(number))
   if (missed.length === 0) delete state.listLagNoted
   else if (JSON.stringify(state.listLagNoted) !== JSON.stringify(missed)) {
@@ -1464,6 +1485,43 @@ async function labelledPulls(relay, state, ctx) {
   for (const [number] of merged.slice(MERGED_KEPT)) delete state.prs[number]
   return labelled.sort((a, b) => a - b)
 }
+
+/**
+ * A pull request says it fixes its red base on purpose: with the `fixes-main` label, which red-main reports are filed under and
+ * ourostack's merge queue moves first, or with a title that starts `Fixes <base>:`. Neither lands on an ordinary pull request by
+ * accident, and either counts only while the base is red, so a label left on after the base went green moves nothing.
+ * `headHealsMain` can't decide this: it needs a head that already holds the base, and a fix waiting in line usually doesn't yet.
+ */
+const FIX_LABEL = "fixes-main"
+const saysItFixes = (pull) => Boolean(pull.base) && (pull.labels.includes(FIX_LABEL) || pull.title.trim().toLowerCase().startsWith(`fixes ${pull.base.toLowerCase()}:`))
+
+/**
+ * Whether a base is red, from reads the relay makes anyway or a cheap one: the default branch's `requireMainWorkflowGreen` run, or
+ * the newest completed run on the base of each required workflow, a cancelled one skipped as `readMain` does.
+ */
+async function baseIsRed(relay, state, ctx, base) {
+  if (relay.requireMainWorkflowGreen) {
+    const mainBranch = await cached(ctx, state, `/repos/${relay.repo}`, (body) => body.default_branch)
+    const main = base === mainBranch ? await readMain(ctx, state, relay.repo, relay.requireMainWorkflowGreen, mainBranch) : null
+    if (main && main.conclusion !== "success") return true
+  }
+  const { runs } = await cached(ctx, state, `/repos/${relay.repo}/actions/runs?branch=${encodeURIComponent(base)}&status=completed&per_page=50&exclude_pull_requests=true`, (body) => ({ runs: body.workflow_runs.map((run) => ({ name: run.name, path: run.path, conclusion: run.conclusion })) }))
+  return relay.strict.requiredWorkflows.some((name) => RED.has(runs.find((run) => workflowNamed(run, name) && run.conclusion !== "cancelled")?.conclusion))
+}
+
+/** The labelled pull requests that say they fix their base while it is red. A base that can't be read is taken as not red: the line keeps today's order. */
+async function redBaseFixes(relay, state, ctx) {
+  const fixes = new Set()
+  const red = new Map()
+  for (const pull of ctx.labelled.filter(saysItFixes)) {
+    if (!red.has(pull.base)) red.set(pull.base, await baseIsRed(relay, state, ctx, pull.base).catch(() => false))
+    if (red.get(pull.base)) fixes.add(pull.number)
+  }
+  return fixes
+}
+
+/** A fix for a red base, whose place hasn't lapsed, goes before one that isn't a fix, even one already holding the front. */
+const goesFirst = (ctx, record, number, ahead) => Boolean(ctx.line.fixes?.has(number) && !record.lapsed && !ctx.line.fixes.has(ahead))
 
 /** A read can exhaust the shared quota before any pull has a ticket, including while listing the queue. */
 async function runMerge(relay, state, ctx) {
@@ -1516,6 +1574,15 @@ async function runMerge(relay, state, ctx) {
   if (!ctx.queue && relay.strict?.serial) {
     ctx.line.head = labelled.find((number) => state.prs[number]?.inLine && placeLasts(ctx, state.prs[number]))
     labelled.sort((a, b) => Boolean(state.prs[a]?.lapsed) - Boolean(state.prs[b]?.lapsed) || a - b)
+  }
+  // A fix for a red base is read first and brought up to date first; a lapsed one still goes behind. A shared journal keeps its own order.
+  if (!ctx.queue && relay.strict?.requireCurrentBase && relay.strict.serial) {
+    const fixes = await redBaseFixes(relay, state, ctx)
+    if (fixes.size > 0) {
+      ctx.line.fixes = fixes
+      const lapsed = (number) => Boolean(state.prs[number].lapsed)
+      labelled.sort((a, b) => lapsed(a) - lapsed(b) || fixes.has(b) - fixes.has(a) || a - b)
+    }
   }
   for (const number of new Set([...deferred, ...labelled])) {
     if (ctx.queue?.retryAt > ctx.now) {

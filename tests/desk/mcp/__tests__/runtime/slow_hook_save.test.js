@@ -32,5 +32,7 @@ test("a hook that outlasts the commit's time budget does not cut the save off", 
 
   const committed = commitPaths(root, ["card.md"], "save two", spawnSync)
   assert.equal(committed.ok, true, JSON.stringify(committed))
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+  assert.equal(git(root, ["show", "HEAD:card.md"]), "two\n")
   assert.equal(git(root, ["log", "-1", "--format=%s"]).trim(), "save two")
 })
