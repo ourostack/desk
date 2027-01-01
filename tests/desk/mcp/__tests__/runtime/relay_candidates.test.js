@@ -1,0 +1,608 @@
+// `strict.testTogether`: several waiting pull requests tested at once. The GitHub here keeps real commits (files and parents), merges
+// them three ways and runs `ci` on every test branch for CI_MS, so a case says only what each change does to the files.
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { writeFileSync } from "node:fs"
+import path from "node:path"
+import { test } from "node:test"
+import { mkTempRoot } from "../_temp_roots.js"
+import { parseRelayConfig, pollRelays, readRelayStates, relayStatusLines } from "../../../../../plugins/desk/mcp/src/runtime/relays.js"
+
+const NOW = Date.parse("2026-11-14T12:00:00Z")
+const MIN = 60_000
+const CI_MS = 30 * MIN
+const REPO = "o/app"
+const LABEL = "merge-when-green"
+const RELAY = { name: "app merge", type: "merge-when-green", repo: REPO, requiredChecks: ["test"], strict: { requiredWorkflows: ["ci"], testTogether: 10 } }
+
+const iso = (at) => new Date(at).toISOString()
+const hash = (...parts) => createHash("sha1").update(JSON.stringify(parts)).digest("hex")
+const ok = (status, body = {}) => ({ ok: true, status, body })
+const no = (status, message) => ({ ok: false, status, body: { message } })
+
+/** `passes(files, { kind, sha })` decides what `ci` says of a commit's files. */
+function fakeGithub({ passes = () => true } = {}) {
+  const world = { now: NOW, writes: [], landed: [], untested: [], comments: [], race: null }
+  const commits = new Map()
+  const refs = new Map()
+  const pulls = new Map()
+  const runs = []
+  const tested = new Set()
+
+  const commit = (files, parents, message = "") => {
+    const tree = hash("tree", Object.entries(files).sort())
+    const sha = hash("commit", tree, parents, message, commits.size)
+    commits.set(sha, { sha, tree, files, parents, message, at: world.now })
+    return sha
+  }
+  const known = new Map()
+  const ancestors = (sha) => {
+    if (known.has(sha)) return known.get(sha)
+    const seen = new Set()
+    known.set(sha, seen)
+    for (const queue = [sha]; queue.length;) {
+      const next = queue.pop()
+      if (seen.has(next)) continue
+      seen.add(next)
+      queue.push(...commits.get(next).parents)
+    }
+    return seen
+  }
+  const forkOf = (a, b) => [...ancestors(a)].filter((sha) => ancestors(b).has(sha)).sort((x, y) => ancestors(y).size - ancestors(x).size)[0]
+  const mergeFiles = (ours, theirs) => {
+    const [fork, a, b] = [forkOf(ours, theirs), ours, theirs].map((sha) => commits.get(sha).files)
+    const files = {}
+    for (const name of new Set([fork, a, b].flatMap(Object.keys))) {
+      if (a[name] !== b[name] && a[name] !== fork[name] && b[name] !== fork[name]) return null
+      const value = a[name] === fork[name] ? b[name] : a[name]
+      if (value !== undefined) files[name] = value
+    }
+    return files
+  }
+  const start = (sha, kind, branch) => runs.push({ id: runs.length + 1, sha, kind, branch, at: world.now, took: world.slow?.(branch) ?? CI_MS })
+  const stateOf = (run) => {
+    if (run.cancelled) return { status: "completed", conclusion: "cancelled" }
+    if (world.now - run.at < run.took) return { status: "in_progress", conclusion: null }
+    run.conclusion ??= passes(commits.get(run.sha).files, { kind: run.kind, sha: run.sha, branch: run.branch }) ? "success" : "failure"
+    if (run.conclusion === "success") tested.add(commits.get(run.sha).tree)
+    return { status: "completed", conclusion: run.conclusion }
+  }
+  const settle = () => runs.forEach(stateOf)
+  const root = commit({ base: "0" }, [], "root")
+  refs.set("main", root)
+  start(root, "push", "main")
+  runs[0].at -= CI_MS
+  settle()
+
+  const push = (files) => {
+    const sha = commit({ ...commits.get(refs.get("main")).files, ...files }, [refs.get("main")], "push")
+    refs.set("main", sha)
+    start(sha, "push", "main")
+    return sha
+  }
+  const open = (number, files, { green = true, labels = [LABEL], title = `Change ${number}`, from = refs.get("main") } = {}) => {
+    const head = commit({ ...commits.get(from).files, ...files }, [from], `work ${number}`)
+    pulls.set(number, { number, head, from, labels, title, state: "open", draft: false, notes: [] })
+    runs.push({ id: runs.length + 1, sha: head, kind: "pull_request", branch: `work/${number}`, at: world.now - CI_MS, took: CI_MS, conclusion: green ? "success" : "failure" })
+  }
+  const repush = (number, files) => {
+    const pull = pulls.get(number)
+    pull.head = commit({ ...commits.get(pull.head).files, ...files }, [pull.head], `again ${number}`)
+    runs.push({ id: runs.length + 1, sha: pull.head, kind: "pull_request", branch: `work/${number}`, at: world.now - CI_MS, took: CI_MS, conclusion: "success" })
+  }
+
+  const pullBody = (pull) => ({
+    number: pull.number, state: pull.state, draft: pull.draft, title: pull.title, body: "Why.", labels: pull.labels.map((name) => ({ name })),
+    mergeable: mergeFiles(refs.get("main"), pull.head) !== null, mergeable_state: mergeFiles(refs.get("main"), pull.head) ? "clean" : "dirty",
+    commits: [...ancestors(pull.head)].filter((sha) => !ancestors(pull.from).has(sha)).length, comments: pull.notes.length,
+    head: { sha: pull.head, ref: `work/${pull.number}`, repo: { full_name: REPO } }, base: { ref: "main", sha: pull.from, repo: { full_name: REPO } },
+  })
+  const runBody = (run) => ({ id: run.id, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: 1, html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
+  const jobsOf = (run) => [{ id: run.id, name: "test", started_at: iso(run.at), ...(world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
+  const shaOf = (name) => (commits.has(name) ? name : refs.get(decodeURIComponent(name)))
+  const compare = (from, to) => {
+    const [a, b] = [shaOf(from), shaOf(to)]
+    const fork = forkOf(a, b)
+    const ahead = [...ancestors(b)].filter((sha) => !ancestors(a).has(sha))
+    const changed = (x, y) => [...new Set([...Object.keys(commits.get(x).files), ...Object.keys(commits.get(y).files)])].filter((name) => commits.get(x).files[name] !== commits.get(y).files[name])
+    return { status: a === b ? "identical" : fork === a ? "ahead" : fork === b ? "behind" : "diverged", base_commit: { sha: a }, merge_base_commit: { sha: fork }, total_commits: ahead.length, commits: ahead.map((sha) => ({ sha, commit: { message: commits.get(sha).message } })), files: changed(fork, b).map((filename) => ({ filename })) }
+  }
+
+  const reads = [
+    [/^\/issues\?state=open/u, () => [...pulls.values()].filter((pull) => pull.state === "open" && pull.labels.includes(LABEL)).map(({ number }) => ({ number, pull_request: {} }))],
+    [/^\/pulls\?state=open/u, () => [...pulls.values()].filter((pull) => pull.state === "open").map(pullBody)],
+    [/^\/pulls\/(\d+)$/u, (number) => pullBody(pulls.get(Number(number)))],
+    [/^\/issues\/(\d+)\/comments\?/u, (number) => pulls.get(Number(number)).notes],
+    [/^\/compare\/([^?]+)\.\.\.([^?]+)\?/u, compare],
+    [/^\/commits\/(\w+)$/u, (sha) => ({ parents: commits.get(sha).parents.map((parent) => ({ sha: parent })), files: [] })],
+    [/^\/commits\/(\w+)\/check-runs/u, (sha) => { const list = runs.filter((run) => run.sha === sha).flatMap(jobsOf); return { total_count: list.length, check_runs: list } }],
+    [/^\/commits\/(\w+)\/status/u, () => ({ total_count: 0, statuses: [] })],
+    [/^\/actions\/runs\?head_sha=(\w+)/u, (sha) => { const list = runs.filter((run) => run.sha === sha).map(runBody); return { total_count: list.length, workflow_runs: list } }],
+    [/^\/actions\/runs\/(\d+)\/jobs/u, (id) => { const list = jobsOf(runs[id - 1]); return { total_count: list.length, jobs: list } }],
+    [/^\/actions\/workflows\?/u, () => ({ workflows: world.workflows ?? [{ id: 1, name: "ci", path: ".github/workflows/ci.yml" }] })],
+    [/^\/actions\/runs\?branch=main/u, () => ({ workflow_runs: runs.filter((run) => run.branch === "main").map(runBody).reverse() })],
+    [/^\/git\/commits\/(\w+)$/u, (sha) => ({ sha, tree: { sha: commits.get(sha).tree }, parents: commits.get(sha).parents.map((parent) => ({ sha: parent })), committer: { date: iso(commits.get(sha).at) } })],
+    [/^\/git\/ref\/heads\/(.+)$/u, (name) => refs.has(decodeURIComponent(name)) ? { ref: `refs/heads/${name}`, object: { sha: refs.get(decodeURIComponent(name)) } } : undefined],
+    [/^\/git\/matching-refs\/heads\/desk-relay$/u, () => [...refs].filter(([name]) => name.startsWith("desk-relay")).map(([name, sha]) => ({ ref: `refs/heads/${name}`, object: { sha } }))],
+  ]
+  const writes = [
+    [/^POST \/git\/refs$/u, ({ ref, sha }) => {
+      const name = ref.replace("refs/heads/", "")
+      if (refs.has(name)) return no(422, "Reference already exists")
+      refs.set(name, sha)
+      if (name.startsWith("desk-relay/") && !world.noPushRuns) start(sha, "push", name)
+      return ok(201)
+    }],
+    [/^POST \/actions\/workflows\/1\/dispatches$/u, ({ ref }) => {
+      if (world.noDispatch) return no(422, "Workflow does not have 'workflow_dispatch' trigger")
+      start(refs.get(ref), "workflow_dispatch", ref)
+      return ok(204)
+    }],
+    [/^PATCH \/git\/refs\/heads\/(.+)$/u, ({ sha }, name) => { refs.set(decodeURIComponent(name), sha); return ok(200) }],
+    [/^DELETE \/git\/refs\/heads\/(.+)$/u, (_, name) => (refs.delete(name.split("/").map(decodeURIComponent).join("/")) ? ok(204) : no(422, "Reference does not exist"))],
+    [/^POST \/merges$/u, ({ base, head, commit_message }) => {
+      if (world.unmergeable?.has(head)) return no(404, "Head does not exist")
+      const files = mergeFiles(refs.get(base), head)
+      if (!files) return no(409, "Merge conflict")
+      const sha = commit(files, [refs.get(base), head], commit_message)
+      refs.set(base, sha)
+      return ok(201, { sha, commit: { tree: { sha: commits.get(sha).tree } } })
+    }],
+    [/^PUT \/pulls\/(\d+)\/merge$/u, ({ sha }, number) => {
+      world.race?.()
+      const pull = pulls.get(Number(number))
+      if (pull.state !== "open") return no(405, "Pull Request is not mergeable")
+      if (pull.head !== sha) return no(409, "Head branch was modified")
+      settle()
+      const landed = commit(mergeFiles(refs.get("main"), sha), [refs.get("main")], `${pull.title} (#${number})`)
+      refs.set("main", landed)
+      start(landed, "push", "main")
+      pull.state = "closed"
+      world.landed.push({ number: pull.number, at: world.now })
+      if (!tested.has(commits.get(landed).tree)) world.untested.push(pull.number)
+      return ok(200, { merged: true, sha: landed })
+    }],
+    [/^PUT \/pulls\/(\d+)\/update-branch$/u, (_, number) => {
+      const pull = pulls.get(Number(number))
+      pull.head = commit(mergeFiles(pull.head, refs.get("main")), [pull.head, refs.get("main")], "update")
+      start(pull.head, "pull_request", `work/${number}`)
+      return ok(202)
+    }],
+    [/^POST \/actions\/runs\/(\d+)\/cancel$/u, (_, id) => { runs[id - 1].cancelled = true; return ok(202) }],
+    [/^POST \/issues\/(\d+)\/comments$/u, ({ body }, number) => {
+      const id = 1000 + world.comments.push(body)
+      pulls.get(Number(number)).notes.push({ id, body, user: { login: "relay-bot" }, author_association: "MEMBER" })
+      return ok(201, { id })
+    }],
+    [/^PATCH \/issues\/comments\/(\d+)$/u, ({ body }, id) => { for (const pull of pulls.values()) for (const item of pull.notes) if (item.id === Number(id)) item.body = body; return ok(200, { id: Number(id) }) }],
+  ]
+  const prefix = `/repos/${REPO}`
+  world.connect = async () => ({
+    login: "relay-bot",
+    get: async (route, { etag } = {}) => {
+      assert.ok(route.startsWith(prefix), route)
+      const rest = route.slice(prefix.length)
+      for (const [pattern, answer] of reads) {
+        const match = pattern.exec(rest)
+        const body = match && answer(...match.slice(1))
+        if (!body) continue
+        const tag = `"${hash(body)}"`
+        return etag === tag ? { notModified: true } : { body: structuredClone(body), etag: tag, next: false }
+      }
+      throw Object.assign(new Error(`no answer for ${route}`), { status: 404 })
+    },
+    send: async (method, route, body) => {
+      world.writes.push({ method, route, body })
+      const asked = `${method} ${route.slice(prefix.length)}`
+      for (const [pattern, answer] of writes) {
+        const match = pattern.exec(asked)
+        if (match) return world.refuse?.(asked, body) ?? answer(body, ...match.slice(1))
+      }
+      throw new Error(`no answer for ${asked}`)
+    },
+    quota: () => ({ remaining: 4000, limit: 5000, reset: world.now / 1000 + 3600, at: iso(world.now) }),
+    calls: () => ({ total: 0, notModified: 0 }),
+  })
+  return Object.assign(world, { open, push, repush, pulls, refs, runs, commits, tested, settle, rerun: (run) => Object.assign(run, { at: world.now, conclusion: undefined, cancelled: false }), branches: () => [...refs.keys()].filter((name) => name.startsWith("desk-relay")), merges: () => world.writes.filter(({ route, method }) => method === "PUT" && route.endsWith("/merge")).length })
+}
+
+/** A machine that polls: its own state file, the same GitHub. */
+async function machine(world, relay = RELAY) {
+  const dir = await mkTempRoot("desk-candidates-")
+  const paths = { config: path.join(dir, "relays.json"), state: path.join(dir, "relays-state.json") }
+  const drainFiles = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
+  writeFileSync(paths.config, JSON.stringify({ relays: [relay] }))
+  writeFileSync(drainFiles.config, JSON.stringify({ drains: [] }))
+  const poll = () => pollRelays({ paths, drainFiles, connect: world.connect, now: world.now })
+  return Object.assign(poll, { state: () => readRelayStates(paths.state)[relay.name], status: () => relayStatusLines(parseRelayConfig(JSON.stringify({ relays: [relay] }), "relays.json"), readRelayStates(paths.state), world.now)[0] })
+}
+
+const lineOf = (poll, number) => poll.state().prs[number].waitingOn[0]
+/** Polls every minute, as the runtime does, until `minutes` have passed or `until` holds. */
+async function run(world, polls, minutes, until = () => false) {
+  for (const end = world.now + minutes * MIN; world.now <= end && !until(); world.now += MIN) {
+    for (const poll of [polls].flat()) assert.deepEqual((await poll()).errors, [])
+  }
+}
+const landed = (world) => world.landed.map(({ number }) => number)
+const minutes = (world) => world.landed.map(({ at }) => (at - NOW) / MIN)
+
+test("together: ten that wait behind a moved main all land in about one test run, in order and each tested", async () => {
+  const world = fakeGithub()
+  for (let number = 1; number <= 10; number++) world.open(number, { [`f${number}`]: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 60)
+  assert.deepEqual(landed(world), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  assert.ok(Math.max(...minutes(world)) <= 45, `the last landed after ${Math.max(...minutes(world))} minutes`)
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: two that pass apart and fail together can't both land", async () => {
+  const world = fakeGithub({ passes: (files) => !(files.a === "new" && files.b === "new") })
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.open(3, { c: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 200)
+  assert.deepEqual(landed(world), [1, 3])
+  assert.deepEqual(world.untested, [])
+  assert.match(lineOf(poll, 2), /^a push that fixes it.*failed twice.*ci job test finished failure/u)
+  const before = world.runs.length
+  await run(world, poll, 120)
+  assert.equal(world.runs.length, before, "a change that is out of the line isn't tested again and again")
+
+  world.repush(2, { b: "fixed" })
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1, 3, 2])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a workflow that doesn't run on the test branch's push is started there once", async () => {
+  const world = fakeGithub()
+  world.noPushRuns = true
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1, 2])
+  assert.equal(world.runs.filter(({ kind }) => kind === "workflow_dispatch").length, 2)
+  assert.deepEqual(world.untested, [])
+
+  const stuck = fakeGithub()
+  Object.assign(stuck, { noPushRuns: true, noDispatch: true })
+  stuck.open(1, { a: "new" })
+  stuck.push({ base: "1" })
+  const other = await machine(stuck)
+  await run(stuck, other, 5)
+  assert.match(lineOf(other, 1), /ci to start, which the relay could not do \(add `workflow_dispatch:`, or a push to `desk-relay\/\*\*`, under `on:` in \.github\/workflows\/ci\.yml: GitHub answered HTTP 422/u)
+  assert.equal(stuck.writes.filter(({ route }) => route.endsWith("/dispatches")).length, 1)
+
+  const unnamed = fakeGithub()
+  Object.assign(unnamed, { noPushRuns: true, workflows: [] })
+  unnamed.open(1, { a: "new" })
+  unnamed.push({ base: "1" })
+  const third = await machine(unnamed)
+  await run(unnamed, third, 3)
+  assert.match(lineOf(third, 1), /the repository has no workflow called ci/u)
+})
+
+test("together: two that conflict wait for each other, and the rest go on", async () => {
+  const world = fakeGithub()
+  world.open(1, { shared: "one" })
+  world.open(2, { shared: "two" })
+  world.open(3, { c: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await poll()
+  assert.match(lineOf(poll, 2), /^#1 to land or leave the line: it conflicts/u)
+  const merges = () => world.writes.filter(({ route }) => route.endsWith("/merges")).length
+  await run(world, poll, 2)
+  const before = merges()
+  await run(world, poll, 10)
+  assert.equal(merges(), before, "a known conflict isn't tried again each poll")
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1, 3])
+  assert.match(lineOf(poll, 2), /^it has merge conflicts/u)
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a bad change in the middle costs the ones behind it one more run, and the ones ahead nothing", async () => {
+  const world = fakeGithub({ passes: (files) => files.f3 !== "bad" })
+  for (let number = 1; number <= 6; number++) world.open(number, { [`f${number}`]: number === 3 ? "bad" : "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 90)
+  assert.deepEqual(landed(world), [1, 2, 4, 5, 6])
+  assert.ok(minutes(world)[1] <= 40)
+  assert.ok(minutes(world)[4] <= 75, `the last landed after ${minutes(world)[4]} minutes`)
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a job that fails early frees the ones behind it before the slowest job ends", async () => {
+  const world = fakeGithub({ passes: (files) => files.f1 !== "bad" })
+  world.early = (run) => run.branch.startsWith("desk-relay/") && world.commits.get(run.sha).files.f1 === "bad"
+  world.open(1, { f1: "bad" })
+  world.open(2, { f2: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 60, () => world.landed.length > 0)
+  assert.deepEqual(landed(world), [2])
+  assert.ok(minutes(world)[0] <= 45, `landed after ${minutes(world)[0]} minutes`)
+})
+
+test("together: main moving during the tests means they are made again on the new main", async () => {
+  const world = fakeGithub({ passes: (files) => !(files.base === "2" && files.a === "new") })
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 10)
+  world.push({ base: "2" })
+  await run(world, poll, 150)
+  assert.deepEqual(landed(world), [2], "#1 passed on the old main only")
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a push to main just before the merge stops it", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 29)
+  const connect = world.connect
+  let moved = false
+  world.connect = async () => {
+    const api = await connect()
+    return { ...api, get: async (route, options) => {
+      // The last reads before the merge are the pull request and then main's tip.
+      if (!moved && route.endsWith("/pulls/1") && world.now >= NOW + CI_MS) {
+        const answer = await api.get(route, options)
+        if (world.writes.length && poll.state().candidates && Object.values(poll.state().candidates).length) {
+          moved = true
+          world.push({ base: "2" })
+        }
+        return answer
+      }
+      return api.get(route, options)
+    } }
+  }
+  await run(world, poll, 60)
+  assert.ok(moved)
+  assert.deepEqual(landed(world), [1])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: when a push beats the merge by a moment, the relay says so and builds on what is there", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  world.race = () => { world.race = null; world.push({ base: "2" }) }
+  await run(world, poll, 100)
+  assert.deepEqual(world.untested, [1])
+  assert.ok(poll.state().history.some(({ event, number }) => event === "landed-untested" && number === 1))
+  assert.deepEqual(landed(world), [1, 2], "#2 is tested on what really landed")
+})
+
+test("together: two machines share one line, and a third that arrives late joins it", async () => {
+  const world = fakeGithub({ passes: (files) => files.f2 !== "bad" })
+  for (let number = 1; number <= 5; number++) world.open(number, { [`f${number}`]: number === 2 ? "bad" : "new" })
+  world.push({ base: "1" })
+  const [first, second, third] = [await machine(world), await machine(world), await machine(world)]
+  const both = async () => {
+    const answers = await Promise.all([first(), second()])
+    // The slower of two that merge the same one is told it's closed, and nothing else may go wrong.
+    return { errors: answers.flatMap(({ errors }) => errors).filter(({ error }) => !/^#\d+: .*not mergeable/u.test(error)) }
+  }
+  await run(world, both, 20)
+  const names = world.branches()
+  assert.equal(names.length, 5, "one test branch each, whoever made it")
+  await third()
+  assert.deepEqual(world.branches(), names)
+  await run(world, both, 70)
+  assert.deepEqual([...landed(world)].sort(), [1, 3, 4, 5])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: machines that start different lines agree on the one that began first", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  const [first, second] = [await machine(world), await machine(world)]
+  world.pulls.get(1).labels = []
+  await first()
+  world.pulls.get(1).labels = [LABEL]
+  world.now += MIN
+  await second()
+  await run(world, [first, second], 45)
+  assert.deepEqual(landed(world), [2, 1], "#2 was being tested already, so #1 goes behind it")
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: one that holds the newest main and is green lands at once, unless another is being tested", async () => {
+  const world = fakeGithub()
+  world.push({ base: "1" })
+  world.now += CI_MS
+  world.open(1, { a: "new" })
+  const poll = await machine(world)
+  await poll()
+  assert.deepEqual(landed(world), [1])
+  assert.deepEqual(world.branches(), [], "it needed no test branch")
+  assert.match(world.comments.at(-1), /on the head finished green and the head contained main/u)
+})
+
+test("together: a red main gets only its fix tested, and the line goes on as soon as the fix lands", async () => {
+  const world = fakeGithub({ passes: (files) => files.base !== "broken" })
+  world.open(1, { a: "new" })
+  world.open(3, { base: "fixed" }, { title: "Fixes main: put the base back", from: world.push({ base: "broken" }) })
+  world.now += CI_MS
+  const poll = await machine(world)
+  await poll()
+  assert.match(lineOf(poll, 1), /^main's ci failed; waiting for a repair/u)
+  // Its own head is green and holds main, so it is the repair and lands at once. #1 needn't wait for main's own run of the same files.
+  assert.deepEqual(landed(world), [3])
+  await run(world, poll, 40)
+  assert.deepEqual(landed(world), [3, 1])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a chance failure on main after a tested merge doesn't stop the line", async () => {
+  let unlucky = false
+  const world = fakeGithub({ passes: (_, { branch }) => !(unlucky && branch === "main") })
+  world.open(1, { a: "new" })
+  const poll = await machine(world)
+  await poll()
+  assert.deepEqual(landed(world), [1])
+  unlucky = true
+  world.now += CI_MS
+  world.settle()
+  assert.equal(world.runs.findLast(({ branch }) => branch === "main").conclusion, "failure")
+  world.open(2, { b: "new" }, { from: [...world.commits.keys()][0] })
+  await run(world, poll, 40)
+  assert.deepEqual(landed(world), [1, 2])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: a chance failure gets one more try without anybody asking", async () => {
+  let failures = 1
+  const world = fakeGithub({ passes: (_, { branch }) => !branch.startsWith("desk-relay/") || failures-- <= 0 })
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 70)
+  assert.deepEqual(landed(world), [1])
+})
+
+test("together: running the failed checks of a change that is out again brings it back", async () => {
+  let bad = true
+  const world = fakeGithub({ passes: (_, { branch }) => !(bad && branch.startsWith("desk-relay/")) })
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 70)
+  assert.deepEqual(landed(world), [])
+  bad = false
+  world.rerun(world.runs.findLast(({ branch }) => branch.startsWith("desk-relay/")))
+  await run(world, poll, 70)
+  assert.deepEqual(landed(world), [1])
+  assert.deepEqual(world.untested, [])
+})
+
+test("together: checks that never answer count as a failure after an hour, so the rest go on", async () => {
+  const world = fakeGithub()
+  const stuck = new Set()
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.slow = (branch) => { if (branch.includes("/1/")) stuck.add(branch); return branch.includes("/1/") ? Infinity : CI_MS }
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 110)
+  assert.deepEqual(landed(world), [2])
+  await run(world, poll, 80)
+  assert.equal(stuck.size, 2)
+  assert.match(lineOf(poll, 1), /no answer from ci within an hour/u)
+})
+
+test("together: a hold, a lost label or a draft stops a change that already passed", async () => {
+  for (const stop of [(pull) => pull.notes.unshift({ id: 1, author_association: "OWNER", body: "Waiting on a decision" }), (pull) => { pull.labels = [] }, (pull) => { pull.draft = true }]) {
+    const world = fakeGithub()
+    world.open(1, { a: "new" })
+    world.open(2, { b: "new" })
+    world.push({ base: "1" })
+    const poll = await machine(world)
+    await run(world, poll, 28)
+    stop(world.pulls.get(1))
+    await run(world, poll, 45)
+    assert.deepEqual(landed(world), [2])
+    assert.deepEqual(world.untested, [])
+  }
+})
+
+test("together: a head that failed on an older main is brought up to date once, and never again and again", async () => {
+  const world = fakeGithub({ passes: (files) => files.a !== "bad" })
+  world.open(1, { a: "new" }, { green: false })
+  world.open(2, { a: "bad" }, { green: false })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await run(world, poll, 100)
+  assert.deepEqual(landed(world), [1])
+  const updates = () => world.writes.filter(({ route }) => route.endsWith("/pulls/2/update-branch")).length
+  assert.equal(updates(), 1)
+  world.push({ base: "2" })
+  await run(world, [poll, await machine(world)], 60)
+  assert.equal(updates(), 1, "not by this machine nor by one that never saw the first")
+})
+
+test("together: one that GitHub can't merge at all doesn't hold up the rest", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  world.unmergeable = new Set([world.pulls.get(1).head])
+  const poll = await machine(world)
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [2])
+  assert.match(lineOf(poll, 1), /^a branch GitHub can merge here \(Head does not exist\)/u)
+})
+
+test("together: no more than the limit are tested at once, and the rest say so", async () => {
+  const world = fakeGithub()
+  for (let number = 1; number <= 3; number++) world.open(number, { [`f${number}`]: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world, { ...RELAY, strict: { ...RELAY.strict, testTogether: 2 } })
+  await poll()
+  assert.equal(world.branches().length, 2)
+  assert.match(lineOf(poll, 3), /^a free place: 2 are being tested at once$/u)
+  assert.match(lineOf(poll, 2), /^its checks on main with #1 \(\[its test branch\]/u)
+  assert.match(poll.status(), /#3 waiting on a free place/u)
+})
+
+test("together: branches nobody needs are deleted and their checks stopped; the scratch branch never outlives its poll", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.open(2, { b: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await poll()
+  assert.equal(world.branches().filter((name) => name.startsWith("desk-relay-build/")).length, 0)
+  world.refs.set("desk-relay-build/left-behind", world.refs.get("main"))
+  const old = world.runs.filter(({ branch }) => branch.startsWith("desk-relay/"))
+  world.now += MIN
+  world.repush(1, { a: "newer" })
+  await poll()
+  assert.ok(old.every(({ cancelled }) => cancelled), "what was built on the old head goes with it")
+  await run(world, poll, 60)
+  assert.deepEqual(landed(world).sort(), [1, 2])
+  await run(world, poll, 15)
+  assert.deepEqual(world.branches(), [])
+  assert.ok(world.writes.every(({ body }) => !/#\d/u.test(body?.commit_message?.startsWith("Test ") ? body.commit_message : "")), "a pushed #number would write on that pull request")
+})
+
+test("together: a line that can't be laid out keeps its branches, and says why", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  const poll = await machine(world)
+  await poll()
+  world.open(2, { b: "new" })
+  world.refuse = (asked) => (asked === "POST /git/refs" ? no(403, "Resource not accessible") : undefined)
+  for (let i = 0; i < 15; i++) {
+    world.now += MIN
+    assert.match((await poll()).errors[0].error, /can create branches, then try again: GitHub answered HTTP 403 \(Resource not accessible\)/u)
+  }
+  assert.equal(world.branches().length, 1)
+})
+
+test("together: the config refuses what would let an untested change land", () => {
+  const parse = (extra, strict = {}) => parseRelayConfig(JSON.stringify({ relays: [{ ...RELAY, ...extra, strict: { ...RELAY.strict, ...strict } }] }), "relays.json")[0]
+  assert.equal(parse({}).strict.testTogether, 10)
+  for (const value of [0, 21, 1.5, true]) assert.throws(() => parse({}, { testTogether: value }), /testTogether is not a whole number of pull requests to test at once, from 1 to 20/u)
+  for (const off of [{ requireCurrentBase: false }, { serial: false }]) assert.throws(() => parse({}, off), /testTogether needs requireCurrentBase and serial/u)
+  assert.throws(() => parse({ method: "rebase" }), /a rebase lands files no candidate tested/u)
+  assert.throws(() => parse({ requireMainWorkflowGreen: "ci.yml" }), /leave out requireMainWorkflowGreen/u)
+})
