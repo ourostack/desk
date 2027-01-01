@@ -3066,3 +3066,51 @@ test("a call lost by a server without records is never run again as new, until i
     assert.deepEqual(toolCalls(next).map((message) => message.id), [3, 6])
   }
 })
+
+test("a guarded call that wrote nothing leaves the doubt about the lost one, and one that saved ends it", async (t) => {
+  const hash = { expected_hash: "a".repeat(64) }
+  const guarded = (id) => { const call = UPDATE(id); return { ...call, params: { ...call.params, arguments: { ...call.params.arguments, ...hash } } } }
+  const answered = (id, payload, isError = false) => ({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(payload) }], isError } })
+  const ends = {
+    "not saved": async ({ h }) => h.advance(WAIT),
+    refused: async ({ h, next }) => { next.say(answered(6, { code: "conflict" }, true)); await h.flush() },
+    cancelled: async ({ h }) => h.host({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 6 } }),
+    saved: async ({ h, next }) => { next.say(answered(6, { status: "updated" })); await h.flush() },
+    "still saving": async ({ h, next, dir }) => { lateAnswer.claim(dir, lateAnswer.updateKey(next.token, 6), { v: 1 }); await h.advance(WAIT) },
+  }
+  for (const records of [true, false]) {
+    for (const [name, end] of Object.entries(ends)) {
+      if (!records && !["refused", "saved"].includes(name)) continue
+      const { h, child, dir } = await updating(t, { announced: false })
+      child.leave(1)
+      await h.flush()
+      await h.host(CALL(3))
+      const next = h.last()
+      next.say(RESUMED)
+      await h.advance(2000)
+      if (records) next.ipc("updates", { dir })
+      await h.host(guarded(6))
+      assert.ok(toolCalls(next).some((message) => message.id === 6), name)
+      await end({ h, next, dir })
+      await h.host(UPDATE(7))
+      const ran = toolCalls(next).some((message) => message.id === 7)
+      assert.equal(ran, ["saved", "still saving"].includes(name), `${name}, records: ${records}`)
+    }
+  }
+})
+
+test("a desk_save of paths alone writes no text, so it runs again after its server was lost", async (t) => {
+  const paths = (id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "desk_save", arguments: { message: "save", paths: ["work/a.md", "work/b.md"] } } })
+  const { h, child } = await updating(t, { announced: false })
+  await h.host(paths(3))
+  child.leave(1)
+  await h.flush()
+  const answer = answerOf(h.sees().filter((message) => message.id === 3).at(-1))
+  assert.equal(answer.status, "unknown")
+  assert.match(answer.summary, /^desk_save: Send exactly this call again/u)
+  await h.host(paths(4))
+  const next = h.last()
+  next.say(RESUMED)
+  await h.advance(2000)
+  assert.deepEqual(toolCalls(next).map((message) => message.id), [4])
+})

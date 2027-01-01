@@ -185,24 +185,21 @@ const unreadShared = (relativePath, hidden) => Object.assign(new Error(`desk_sav
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
 // The files where an earlier send of this same call may have been followed by somebody else's text: writing them again would lose it. A file with an expected revision is checked against that instead.
+// One that isn't there any more was moved, archived or deleted by somebody, unless that send stopped before it made it.
 function newerThanEarlierSave(prior, files) {
-  if (!prior) return []
-  const step = prior.steps.find(({ part }) => part === "files")
-  return files.filter(({ file, written, guarded }) => {
-    // A file that isn't there holds nobody's text.
-    if (written || guarded || !existsSync(file)) return false
-    const earlier = step?.files.find((one) => one.file === file)
-    return !(step && !step.done && earlier && fileHash(file) === earlier.before)
-  }).map(({ path: shown }) => shown)
+  const step = prior?.steps.find(({ part }) => part === "files")
+  if (!step) return []
+  const before = new Map(step.files.map((one) => [one.file, one.before]))
+  return files.filter(({ file, written, guarded }) => !written && !guarded && (step.done || fileHash(file) !== before.get(file)))
 }
 
-const changedSince = (files) => Object.assign(new Error(`desk_save: Read ${files.join(", ")} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote. Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
+const changedSince = (files) => Object.assign(new Error(`desk_save: Read ${files.map((file) => file.path).join(", ")} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote.${files.some(({ file }) => !existsSync(file)) ? ` ${files.filter(({ file }) => !existsSync(file)).map((file) => file.path).join(", ")} isn't there any more: it was moved, archived or deleted. To make it again, send another \`message\`.` : ""} Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
 
 // `accepted` is the hash each file had when the same call sent again was let through. Git calls since can have taken seconds, so each is looked at again, and written with nothing awaited between.
 function writeAgain(checked, deskRoot, search, accepted) {
   for (const { absolute } of checked) beforeWrite(absolute, { rewrite: true })
   const newer = checked.filter(({ absolute }, i) => fileHash(absolute) !== accepted[i])
-  if (newer.length > 0) throw changedSince(newer.map(({ relativePath }) => relativePath))
+  if (newer.length > 0) throw changedSince(newer.map(({ relativePath, absolute }) => ({ path: relativePath, file: absolute })))
   for (const { absolute, content } of checked) {
     mkdirSync(path.dirname(absolute), { recursive: true })
     writeFileSync(absolute, content, { flag: fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW })
@@ -832,7 +829,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
 
   // Every write here is recorded first, so a caller is never told that nothing was written when it was.
   const write = async () => {
-    saveReceipt?.begin({ part: "files", files: checked.map(({ absolute }) => ({ file: absolute, before: fileHash(absolute) })) })
+    saveReceipt?.begin({ part: "files", files: checked.map(({ absolute }, i) => ({ file: absolute, before: accepted ? accepted[i] : fileHash(absolute) })) })
     if (accepted) writeAgain(checked, deskRoot, search, accepted)
     else if (checked.length) await writeFiles(checked, deskRoot, search)
     saveReceipt?.endsWith("files")

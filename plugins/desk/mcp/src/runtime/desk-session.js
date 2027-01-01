@@ -1193,27 +1193,31 @@ export function createDeskSession(deps) {
     }
   }
 
+  const deskSaveDone = ({ status, commit }) => !String(status).startsWith("commit_") && commit?.status === undefined
+
   // The same task_update sent again is the same save (save-receipt.js). A release that says what it writes finishes an earlier one itself (tools/task-late-save.js); an older one is run once, and its answer is kept for the call that asks again.
-  async function saveCall(name, saveReceipt, run) {
+  async function saveCall(name, input, saveReceipt, run) {
     const prior = await saveReceipt.find({ deskRoot: context.root.root, person: context.person })
     const reports = (context.runtimeServer.SAVE_RECEIPT ?? 0) >= (name === "desk_save" ? 2 : 1)
     // A release that kept no list of its writes leaves one part, "unknown".
+    const again = lateAnswer.repeatable(input, name)
+    const mayRunAgain = prior !== null && (again || saveReceipt.informed)
     const known = prior === null || prior.steps.every(({ part }) => part !== "unknown")
-    if (reports && (known || (!prior.complete && saveReceipt.informed))) {
+    if (reports && (known || (!prior.complete && mayRunAgain))) {
       if (name === "task_update") return run()
       let complete = false
       try {
         const answer = await run()
-        complete = answer.isError !== true && !/"status":\s*"commit_/u.test(answer.content?.[0]?.text ?? "")
+        complete = answer.isError !== true && deskSaveDone(JSON.parse(answer.content[0].text))
         return answer
       } finally {
-        // The same desk_save runs again, and looks at what this one wrote. Once the caller has this answer, nothing of it is needed.
-        saveReceipt.ended({ complete, final: true })
+        // The same desk_save runs again, and looks at what this one wrote. Text that isn't committed yet keeps its record, so that nobody's newer text is taken for it.
+        saveReceipt.ended({ complete })
       }
     }
-    if (prior !== null && (prior.complete || !saveReceipt.informed)) {
+    if (prior !== null && (prior.complete || !mayRunAgain)) {
       // Kept until the save's answer is known: the same call must not run again on a guess.
-      if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false, name), true)
+      if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false, name, again), true)
       saveReceipt.settle()
       return prior.answer ? { ...prior.answer, content: [...prior.answer.content, { type: "text", text: "This is the answer to the same call sent earlier. Desk did not run it twice." }] }
         : jsonResult({ ...prior.result, status: "already_saved" })
@@ -1335,6 +1339,8 @@ export function createDeskSession(deps) {
     unread.delete(key)
   }
 
+  // A save turned away by a stuck start must hear so from `pendingRefusal`, which has the stuck server replaced (#4199), so that answer comes before the save's own at ANSWER_BUDGET_MS.
+  const START_FIRST_MS = 3000
   async function runTool({ name, input = {}, signal, requestId, heldMs = 0, saveReceipt, place }) {
     if (!TOOL_NAMES.includes(name)) {
       return { content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }], structuredContent: { code: "unknown_door" }, isError: true }
@@ -1355,7 +1361,7 @@ export function createDeskSession(deps) {
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
       const requirement = toolRequirement(name)
-      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : Math.max(GATE_WAIT_MS - heldMs, 1000)
+      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : Math.max(GATE_WAIT_MS - heldMs - (saveReceipt ? START_FIRST_MS : 0), 1000)
       let startupDestination
       // Without a focus handoff the write can be the first message to start admission.
       // Start or join it before choosing the fresh check, so we don't queue a second full admission.
@@ -1468,7 +1474,7 @@ export function createDeskSession(deps) {
       }, true)
     }
     const run = () => runtimeCall(name, input, signal, undefined, requestId, release, undefined, saveReceipt)
-    return saveReceipt ? saveCall(name, saveReceipt, run) : run()
+    return saveReceipt ? saveCall(name, input, saveReceipt, run) : run()
   }
 
   function refusal(name, requirement, input) {

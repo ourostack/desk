@@ -71,7 +71,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
   const written = () => last !== null && kept.length === 0 && record !== null && record.steps.at(-1).part === last && record.steps.every((step) => step.done)
   const tell = () => report({ waiting_on: waiting, saved: saved(), written: written() })
   const gaveUp = () => expired || signal?.aborted === true
-  const savingElsewhere = () => failure(tool, "saving_elsewhere", "Send exactly this call again: another Desk server is saving it, and this one wrote nothing.")
+  const savingElsewhere = () => failure(tool, "saving_elsewhere", "Read the file in a minute, and send this only if its text isn't there: another Desk server took this same call, and this one wrote nothing.")
   const refuseLateWrite = () => failure(tool, "answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
   function dropOldRecords() {
@@ -152,7 +152,8 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     } finally {
       remove(aside)
     }
-    if (lastOver() === overBefore) return true
+    // An old one may lapse meanwhile, which says nothing.
+    if ([null, overBefore].includes(lastOver())) return true
     // The same call was saved and answered by another server meanwhile.
     forget()
     return false
@@ -183,6 +184,8 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     /** The record of the same call sent earlier for this desk and person, once that call no longer runs, or null. */
     async find({ deskRoot, person }) {
       file = path.join(stateDir, `save-${textHash(JSON.stringify([deskRoot, person ?? null, contentKey(input, tool)])).slice(0, 32)}.json`)
+      // Read before the first look, so a save this call waits for, and whose answer is then read, isn't made again.
+      overBefore = lastOver()
       for (;;) {
         prior = load()
         if (gaveUp()) throw refuseLateWrite()
@@ -190,7 +193,6 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         this.step("the same call sent earlier to finish")
         await delay(LOOK_AGAIN_MS)
       }
-      overBefore = lastOver()
       this.step("reading the card and checking Git")
       return prior
     },
@@ -201,7 +203,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     },
 
     /** Whether the sender has read the file since the earlier same call: it expects another revision than that one did. */
-    get informed() { return guardKey(input) !== "" && guardKey(input) !== (prior?.guard ?? "") },
+    get informed() { return guardKey(input) !== "" && guardKey(input) !== prior.guard },
 
     /** This call finishes the earlier save, of which `steps` have landed. */
     resume(steps) {
@@ -274,7 +276,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
       if (!yes) late = true
       if (late) return
       if (record !== null && shared) remove(callFile(stateDir, key))
-      const over = record === null ? settled && prior : (record.complete || record.final) && record
+      const over = record === null ? settled && prior : record.complete && record
       if (!over || load()?.id !== over.id) return
       try {
         writeFileSync(overFile(), over.id)

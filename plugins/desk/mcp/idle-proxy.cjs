@@ -669,7 +669,7 @@ function createIdleProxy(options) {
           // It may have written, so the same call is never run as new.
           keepUnsure(update, {});
           unsure[update.content].gone = true;
-          return answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
+          return answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool, update.repeatable));
         }
       }
       calls.lost(key);
@@ -810,6 +810,7 @@ function createIdleProxy(options) {
         var update = updates[key];
         if (update && update.gen === g) {
           dropUpdate(key);
+          if (g.lateSaves !== null && settles(message)) endDoubt(update);
           sendIpc(g, { op: "update-answer", key: update.key, heard: g.lateSaves === null ? takeAnswer(update, message) : !update.unread });
         } else {
           update = null;
@@ -873,7 +874,7 @@ function createIdleProxy(options) {
   function watchUpdate(entry) {
     var key = JSON.stringify(entry.message.id);
     dropUpdate(key);
-    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), guard: lateAnswer.guardKey(entry.message.params.arguments), entry: entry, timer: null, early: null, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
+    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), guard: lateAnswer.guardKey(entry.message.params.arguments), repeatable: lateAnswer.repeatable(entry.message.params.arguments, entry.message.params.name), doubt: null, entry: entry, timer: null, early: null, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
     update.timer = options.setTimer(function () {
       update.timer = null;
       answerLate(update);
@@ -896,6 +897,7 @@ function createIdleProxy(options) {
   function answerWritten(update) {
     if (update.early !== null || update.timer === null || update.progress === null || !update.progress.written) return;
     stopTimers(update);
+    endDoubt(update);
     update.answered = true;
     update.unread = true;
     answerUpdate(update.id, lateAnswer.written(update.tool));
@@ -963,7 +965,7 @@ function createIdleProxy(options) {
     earlier.gone = true;
     waitingFor(earlier).forEach(function (update) {
       dropUpdate(JSON.stringify(update.id));
-      answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
+      answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool, update.repeatable));
     });
   }
 
@@ -975,16 +977,28 @@ function createIdleProxy(options) {
     toClient(JSON.stringify(copy));
   }
 
+  function statusOf(message) {
+    try {
+      return JSON.parse(message.result.content[0].text).status;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // Whether this answer ends the doubt about an earlier same call: it saved, or its server has a record of it.
+  function settles(message) {
+    return Boolean(message.result) && message.result.isError !== true && statusOf(message) !== "not_saved";
+  }
+
+  function endDoubt(update) {
+    if (update.doubt !== null && unsure[update.content] === update.doubt) delete unsure[update.content];
+  }
+
   // The answer of a server without records. It goes to the calls that asked again, or is kept for the next. Returns whether a caller got it.
   function takeAnswer(update, message) {
     var earlier = unsure[update.content];
     var waiting = earlier ? waitingFor(earlier) : [];
-    var status = null;
-    try {
-      status = JSON.parse(message.result.content[0].text).status;
-    } catch (error) {
-      // Not one of the answers below.
-    }
+    var status = statusOf(message);
     delete unsure[update.content];
     waiting.forEach(function (other) {
       dropUpdate(JSON.stringify(other.id));
@@ -992,13 +1006,14 @@ function createIdleProxy(options) {
     });
     if (status === "saving") keepUnsure(update, { asked: true });
     else if (update.unread && waiting.length === 0 && status !== "not_saved") keepUnsure(update, { message: message });
+    if (update.doubt !== null && !settles(message)) unsure[update.content] = update.doubt;
     return !update.unread || waiting.length > 0;
   }
 
   // Answers the same call sent again from what is known of the first, or lets it wait for that. False when it goes to the server like any other.
   function answerFromEarlier(update) {
     var earlier = unsure[update.content];
-    if (!earlier) return false;
+    if (!earlier || update.repeatable) return false;
     if (options.now() - earlier.at > UNSURE_MS) {
       delete unsure[update.content];
       return false;
@@ -1011,7 +1026,8 @@ function createIdleProxy(options) {
     }
     // Its sender has read the card since, and says at which revision.
     if (earlier.message === null && update.guard !== "" && update.guard !== earlier.guard) {
-      delete unsure[update.content];
+      // The doubt stays until this call is known to have saved or to have a record.
+      update.doubt = earlier;
       return false;
     }
     withdraw(update.id);
@@ -1019,7 +1035,7 @@ function createIdleProxy(options) {
     if (earlier.message !== null) {
       delete unsure[update.content];
       passOn(earlier.message, update.id);
-    } else answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
+    } else answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool, update.repeatable));
     return true;
   }
 
@@ -1041,7 +1057,7 @@ function createIdleProxy(options) {
     withdraw(update.id);
     if (update.earlier !== null) {
       dropUpdate(JSON.stringify(update.id));
-      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool));
+      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool, update.repeatable));
     }
     if (update.gen === null) {
       dropUpdate(JSON.stringify(update.id));
@@ -1053,11 +1069,14 @@ function createIdleProxy(options) {
     update.answered = true;
     update.unread = true;
     if (update.gen.lateSaves === null) {
-      if (!unsure[update.content]) keepUnsure(update, {});
-      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool));
+      if (!unsure[update.content] || update.doubt !== null) keepUnsure(update, {});
+      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool, update.repeatable));
     }
     var progress = update.progress || { waiting_on: "the Desk server, which is busy with something else", saved: null };
-    answerUpdate(update.id, stopUpdate(update) ? lateAnswer.notSaved(seconds, progress.waiting_on, update.tool) : lateAnswer.saving(seconds, progress.waiting_on, progress.saved, update.tool));
+    if (stopUpdate(update)) return answerUpdate(update.id, lateAnswer.notSaved(seconds, progress.waiting_on, update.tool));
+    // It has begun, so its server has a record of it.
+    endDoubt(update);
+    answerUpdate(update.id, lateAnswer.saving(seconds, progress.waiting_on, progress.saved, update.tool));
   }
 
   function fromClient(line) {

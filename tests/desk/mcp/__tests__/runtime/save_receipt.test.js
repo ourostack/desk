@@ -885,3 +885,248 @@ test("a return whose server died before the sync that follows asks for it when i
   assert.equal((await send(input, { finalize: async () => { asked += 1 } })).status, "updated")
   assert.equal(asked, 1)
 })
+
+test("a resent fold names the kept card when an earlier server left it uncommitted and somebody has edited it since", async () => {
+  const { root, receipt, send, crash } = await desk({ slugs: ["slow", "keeper"] })
+  const input = { ...SLOW, into_task: "keeper", log: WORDS.log }
+  const dying = receipt(input)
+  await dying.find({ deskRoot: root, person: null })
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("add") && args.includes("task.md")) throw new Error("the server died here")
+    return spawnSync(cmd, args, opts)
+  }
+  await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt: dying, spawnGit, schedulePush: () => "deferred" }))
+  crash()
+  const keeper = path.join(root, "work", "keeper", "task.md")
+  writeFileSync(keeper, `${readFileSync(keeper, "utf8")}\nAn edit by hand.\n`)
+  const again = await send(input)
+  assert.match(again.to, /^work\/keeper\/_iterations\//u, JSON.stringify(again))
+  const names = ["work/keeper/task.md", "work/keeper/log.md"]
+  assert.deepEqual(again.uncommitted_paths, names.filter((name) => git(root, "status", "--short", "--", name) !== ""), JSON.stringify(again))
+  assert.ok(again.uncommitted_paths.includes("work/keeper/task.md"))
+  assert.match(readFileSync(keeper, "utf8"), /An edit by hand/u)
+})
+
+test("text written between a resent desk_save's check and its write is kept, and the answer names the file", async () => {
+  for (const existing of [true, false]) {
+    const { root, receipt } = await desk()
+    const file = path.join(root, "work", "page.md")
+    if (existing) {
+      writeFileSync(file, "before\n")
+      commitAll(root)
+    }
+    const input = { message: "save the page", files: [{ path: "work/page.md", content: "mine\n" }] }
+    const save = { tool: "desk_save" }
+    const first = receipt(input, save)
+    await first.find({ deskRoot: root, person: null })
+    // The server dies before it writes the file.
+    first.begin({ part: "files", files: [{ file, before: existing ? createHash("sha256").update("before\n").digest("hex") : null }] })
+    first.ended({ complete: false })
+    const second = receipt(input, save)
+    await second.find({ deskRoot: root, person: null })
+    const spawnGit = (cmd, args, opts) => {
+      writeFileSync(file, "somebody newer\n")
+      return spawnSync(cmd, args, opts)
+    }
+    await assert.rejects(server.TOOL_IMPLS.desk_save({ deskRoot: root, input, saveReceipt: second, spawnGit, schedulePush: () => "deferred" }), { code: "desk_save_changed_since", message: /work\/page\.md/u })
+    assert.equal(readFileSync(file, "utf8"), "somebody newer\n")
+  }
+})
+
+const hashOf = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
+
+test("the same call with the card's current hash never writes text again that the earlier one left there", async () => {
+  for (const guard of [{}, { expected_hash: "0".repeat(64) }]) {
+    for (const gone of [null, "log", "note", "body_append"]) {
+      const { root, send, crash, once } = await desk({ onGit: false })
+      const card = path.join(root, "work", "slow", "task.md")
+      const input = { ...SLOW, ...WORDS }
+      if (guard.expected_hash) guard.expected_hash = hashOf(card)
+      await send({ ...input, ...guard }, { heard: false })
+      crash()
+      if (gone === "log") writeFileSync(path.join(root, "work", "slow", "log.md"), "# Log\n")
+      if (gone === "note") writeFileSync(card, readFileSync(card, "utf8").replace(/^.*Kept as a note.*\n/mu, ""))
+      if (gone === "body_append") writeFileSync(card, readFileSync(card, "utf8").replace(WORDS.body_append, ""))
+      // Somebody's own edit, so nothing but the text itself says what landed.
+      writeFileSync(card, `${readFileSync(card, "utf8")}\nAn edit by hand.\n`)
+      const again = await send({ ...input, expected_hash: hashOf(card) })
+      assert.notEqual(again.isError, true)
+      once("work", "slow")
+      if (gone) assert.deepEqual([...again.already_there].sort(), ["body_append", "log", "note"].filter((name) => name !== gone), JSON.stringify(again))
+    }
+  }
+})
+
+test("after a failed commit, the same call with the card's current hash only commits", async () => {
+  const { root, send, block, clear, once } = await desk()
+  block()
+  assert.equal((await send({ ...SLOW, ...WORDS })).commit.status, "failed")
+  clear()
+  const card = path.join(root, "work", "slow", "task.md")
+  assert.equal((await send({ ...SLOW, ...WORDS, expected_hash: hashOf(card) })).status, "updated")
+  once("work", "slow")
+  assert.equal(git(root, "status", "--short", "--", "work/slow/task.md"), "")
+})
+
+test("with its card gone, the same call and a new hash is still told what it can't finish", async () => {
+  const { root, send, crash } = await desk({ onGit: false })
+  await send({ ...SLOW, note: WORDS.note }, { heard: false })
+  crash()
+  rmSync(path.join(root, "work", "slow"), { recursive: true })
+  const again = await send({ ...SLOW, note: WORDS.note, expected_hash: "0".repeat(64) })
+  assert.deepEqual([again.status, again.files], ["unfinished", []], JSON.stringify(again))
+  assert.match(again.summary, /which desk_search finds/u)
+})
+
+const PAGE = { message: "save the page", files: [{ path: "work/page.md", content: "mine\n" }] }
+/** One desk_save through its receipt, ended as the session ends it. */
+async function savePage({ root, receipt }, input = PAGE, { heard = true, ...args } = {}) {
+  const saveReceipt = receipt(input, { tool: "desk_save" })
+  await saveReceipt.find({ deskRoot: root, person: null })
+  let complete = false
+  try {
+    const answer = await server.TOOL_IMPLS.desk_save({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred", ...args })
+    complete = !answer.status.startsWith("commit_") && answer.commit?.status === undefined
+    return answer
+  } finally {
+    saveReceipt.ended({ complete })
+    saveReceipt.heard(heard)
+  }
+}
+const CHANGED = { code: "desk_save_changed_since", message: /work\/page\.md/u }
+
+test("a resent desk_save doesn't bring back a file that was moved or deleted since", async () => {
+  const made = await desk()
+  const file = path.join(made.root, "work", "page.md")
+  assert.equal((await savePage(made, PAGE, { heard: false })).status, "committed")
+  renameSync(file, path.join(made.root, "work", "page-v2.md"))
+  for (const heard of [true, false, true]) await assert.rejects(savePage(made, PAGE, { heard }), { ...CHANGED, message: /isn't there any more/u })
+  assert.equal(existsSync(file), false)
+  // Git still holds the same text at that path, so there may be nothing to commit.
+  await savePage(made, { ...PAGE, message: "make it again" })
+  assert.equal(readFileSync(file, "utf8"), "mine\n")
+})
+
+test("after a failed commit, the same desk_save commits its text and never replaces somebody newer's", async () => {
+  for (const newer of [false, true]) {
+    const made = await desk()
+    const file = path.join(made.root, "work", "page.md")
+    made.block()
+    const failed = await savePage(made)
+    assert.ok(failed.commit?.status ?? failed.status.startsWith("commit_"), JSON.stringify(failed))
+    made.clear()
+    if (!newer) {
+      assert.equal((await savePage(made)).status, "committed")
+      continue
+    }
+    writeFileSync(file, "somebody newer\n")
+    for (const heard of [true, false, true]) {
+      await assert.rejects(savePage(made, PAGE, { heard }), CHANGED)
+      assert.equal(readFileSync(file, "utf8"), "somebody newer\n")
+    }
+  }
+})
+
+test("a desk_save that was refused over newer text stays refused, however often it is sent", async () => {
+  for (const heard of [true, false]) {
+    const made = await desk()
+    const file = path.join(made.root, "work", "page.md")
+    const first = made.receipt(PAGE, { tool: "desk_save" })
+    await first.find({ deskRoot: made.root, person: null })
+    first.begin({ part: "files", files: [{ file, before: null }] })
+    first.ended({ complete: false })
+    const spawnGit = (cmd, args, opts) => {
+      if (!existsSync(file)) writeFileSync(file, "somebody newer\n")
+      return spawnSync(cmd, args, opts)
+    }
+    await assert.rejects(savePage(made, PAGE, { heard, spawnGit }), CHANGED)
+    for (let i = 0; i < 3; i += 1) await assert.rejects(savePage(made, PAGE, { heard }), CHANGED)
+    assert.equal(readFileSync(file, "utf8"), "somebody newer\n")
+    assert.equal((await savePage(made, { ...PAGE, expected_hash: hashOf(file) })).status, "committed")
+    assert.equal(readFileSync(file, "utf8"), "mine\n")
+  }
+})
+
+test("a call that waited for the same call in another server writes nothing once that one's answer was read", async () => {
+  const { root, receipt, once } = await desk({ onGit: false })
+  const input = { ...SLOW, log: WORDS.log }
+  const go = (saveReceipt) => server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred" })
+  const first = receipt(input)
+  await first.find({ deskRoot: root, person: null })
+  first.begin({ part: "log", file: path.join(root, "work", "slow", "log.md"), id: "none" })
+  const second = receipt(input)
+  const waiting = second.find({ deskRoot: root, person: null })
+  writeFileSync(path.join(root, "work", "slow", "log.md"), `${WORDS.log}\n`)
+  first.wrote("log", "the commit")
+  first.ended({ complete: true, result: {} })
+  first.heard(true)
+  await waiting
+  await assert.rejects(go(second), { code: "task_update_saving_elsewhere", message: /only if its text isn't there/u })
+  once("work", "slow", input)
+})
+
+test("the same call more than a day later is saved the first time", async () => {
+  const { root, send, stateDir } = await desk({ onGit: false })
+  await send({ ...SLOW, log: WORDS.log })
+  const old = new Date(Date.now() - 2 * DAY)
+  for (const name of readdirSync(stateDir)) utimesSync(path.join(stateDir, name), old, old)
+  await send({ ...SLOW, log: WORDS.log })
+  assert.equal(count(text(root, "work", "slow", "log.md"), WORDS.log), 2)
+})
+
+test("a resent fold names each path Git didn't answer for", async () => {
+  const { root, receipt, send, crash } = await desk({ slugs: ["slow", "keeper"] })
+  const input = { ...SLOW, into_task: "keeper", log: WORDS.log }
+  const dying = receipt(input)
+  await dying.find({ deskRoot: root, person: null })
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("add") && args.includes("task.md")) throw new Error("the server died here")
+    return spawnSync(cmd, args, opts)
+  }
+  await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt: dying, spawnGit, schedulePush: () => "deferred" }))
+  crash()
+  const silent = (cmd, args, opts) => args.includes("status") && args.at(-1) === "work/keeper/task.md" ? { status: null, stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+  const again = await send(input, { spawnGit: silent })
+  assert.deepEqual(again.unchecked_paths, ["work/keeper/task.md"], JSON.stringify(again))
+})
+
+test("a move that was pushed before its server died is found on the remote, and one Git can't ask about isn't taken for pushed", async () => {
+  for (const reachable of [true, false]) {
+    const fixture = await makeGitDesk("desk-move-asked-")
+    const root = fixture.desk
+    git(root, "config", "user.name", "Desk Test")
+    git(root, "config", "user.email", "desk-test@example.invalid")
+    git(root, "switch", "-c", "elsewhere")
+    const { send, crash } = helpers(root, fixture.root)
+    const input = { track: "ops", slug: "harbor-lights", to_slug: "renamed" }
+    assert.equal((await send(input, { heard: false })).status, "updated")
+    crash()
+    // This checkout hasn't heard of its own push.
+    git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    const spawnGit = (cmd, args, opts) => !reachable && args.includes("fetch") ? { status: 128, stdout: "", stderr: "unreachable" } : spawnSync(cmd, args, opts)
+    const again = await send(input, { spawnGit })
+    if (reachable) assert.deepEqual([again.status, again.to], ["updated", "ops/renamed"], JSON.stringify(again))
+    else assert.notEqual(again.status, "updated", JSON.stringify(again))
+  }
+})
+
+test("a record kept only in memory is taken over by one server", async () => {
+  const { root, receipt, stateDir, records } = await desk({ onGit: false })
+  await left(receipt(SLOW), root, { complete: false })
+  const file = path.join(stateDir, records()[0])
+  const [first, second] = [receipt(SLOW), receipt(SLOW)]
+  const last = receipt(SLOW)
+  for (const one of [first, second, last]) await one.find({ deskRoot: root, person: null })
+  // Nothing can be written there any more.
+  removeTreeSync(stateDir)
+  writeFileSync(stateDir, "in the way\n")
+  first.begin({ part: "card" })
+  assert.throws(() => second.begin({ part: "card" }), { code: "task_update_saving_elsewhere" })
+  first.ended({ complete: false })
+  const next = receipt(SLOW)
+  await next.find({ deskRoot: root, person: null })
+  next.begin({ part: "card" })
+  assert.equal(next.begun, true)
+  assert.throws(() => last.assertCurrent(), { code: "task_update_saving_elsewhere" })
+  assert.ok(file)
+})

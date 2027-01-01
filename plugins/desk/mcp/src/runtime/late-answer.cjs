@@ -43,6 +43,11 @@ function guardKey(args) {
   return guards[0] === null && guards[1] === null ? "" : JSON.stringify(guards);
 }
 
+/** A desk_save without `files` writes no text, so running it again can only commit what is missing. */
+function repeatable(args, tool) {
+  return tool === "desk_save" && !(args && args.files);
+}
+
 function callFile(dir, key) {
   return path.join(dir, key + ".json");
 }
@@ -85,7 +90,8 @@ function written(tool) {
 }
 
 /** For a call whose server can't say what it wrote. `running` when its answer may still come. */
-function cannotTell(running, tool) {
+function cannotTell(running, tool, again) {
+  if (again) return { status: "unknown", tool: tool, summary: tool + ": Send exactly this call again: it writes no text, so it only commits what is still missing. Desk can't tell whether the first one did." };
   if (tool === "desk_save") {
     return {
       status: "unknown", tool: tool,
@@ -102,4 +108,4 @@ function cannotTell(running, tool) {
   };
 }
 
-module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, guardKey: guardKey, notSaved: notSaved, saving: saving, savesLate: savesLate, updateKey: updateKey, written: written };
+module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, guardKey: guardKey, notSaved: notSaved, repeatable: repeatable, saving: saving, savesLate: savesLate, updateKey: updateKey, written: written };

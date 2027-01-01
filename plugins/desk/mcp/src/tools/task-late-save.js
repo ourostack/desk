@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileHash } from "../runtime/save-receipt.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
+import { gitRepositoryState } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { personPrefix } from "../util/paths.js"
 import { TASK_MOVE_FIELDS, finishMove, shownRelPath, taskMoveRequested } from "./move.js"
@@ -40,6 +41,7 @@ function landed(step) {
   return !step.done && now === step.before ? false : null
 }
 
+const GUARDS = ["expected_hash", "expected_mtime", "child_session"]
 const ADDED = ["note", "body_append", "log"]
 /** Which of the call's added texts are in the card at `file` and its log now. Each is `true`, `false`, or left out when the call has none. */
 function textsThere(input, file, entry) {
@@ -57,8 +59,7 @@ function textsThere(input, file, entry) {
 
 /** Somebody else's later change to the card is no loss when this call only added text and all of it is still there. */
 function addedAndThere(input, step, steps) {
-  const guards = ["expected_hash", "expected_mtime", "child_session"]
-  if (step.part !== "card" || Object.keys(input).some((name) => input[name] !== undefined && ![...TARGET_FIELDS, ...ADDED, ...guards].includes(name))) return false
+  if (step.part !== "card" || Object.keys(input).some((name) => input[name] !== undefined && ![...TARGET_FIELDS, ...ADDED, ...GUARDS].includes(name))) return false
   return Object.values(textsThere(input, step.file, steps.find(({ part }) => part === "log"))).every(Boolean)
 }
 
@@ -103,12 +104,33 @@ async function alreadySaved({ deskRoot, person = null, input }, { steps, result,
   }
 }
 
+/** Where the card of these steps is now, or undefined. */
+async function cardNow({ deskRoot, person = null }, steps) {
+  const { file } = steps.findLast((step) => step.file)
+  const card = path.join(path.dirname(file), "task.md")
+  return existsSync(card) ? card : (await findCard({ deskRoot, person, ...taskAt(path.dirname(file)) }))?.file
+}
+
+/** For a caller who has read the card: the call without the texts that are there, or null when nothing else is left. */
+async function stillMissing(args, steps) {
+  const { input } = args
+  const file = await cardNow(args, steps)
+  if (file === undefined) return null
+  const log = steps.find(({ part }) => part === "log")
+  const texts = textsThere(input, file, log)
+  const there = ADDED.filter((name) => texts[name])
+  const left = Object.entries(input).filter(([name]) => !there.includes(name))
+  if (!left.some(([name]) => ![...TARGET_FIELDS, ...GUARDS].includes(name))) return null
+  return { there, input: Object.fromEntries(left), kept: texts.log ? [{ ...log, file: path.join(path.dirname(file), "log.md") }] : [] }
+}
+
 /** The answer when Desk can't finish the save: what landed, and what the caller does. */
-async function unfinished({ deskRoot, person = null, input }, { steps, result, problem }) {
+async function unfinished(args, { steps, result, problem }) {
+  const { deskRoot, input } = args
   const named = [...new Set(steps.flatMap((step) => step.part === "move" ? [step.from, step.to] : step.file ? [step.file] : []))]
   const files = named.filter((file) => existsSync(file))
   // Somebody can have moved the card since.
-  const at = files.length === 0 && steps.at(-1).part !== "move" && (await findCard({ deskRoot, person, ...taskAt(path.dirname(steps.at(-1).file)) }))?.file
+  const at = files.length === 0 && steps.at(-1).part !== "move" && await cardNow(args, steps)
   const there = at ? textsThere(input, at, steps.find(({ part }) => part === "log")) : {}
   if (at) files.push(at)
   const why = problem ?? result?.commit?.reason
@@ -142,10 +164,16 @@ async function namingUncommitted({ deskRoot, spawnGit = spawnSync }, kept, finis
   const files = [...new Set([kept?.file, kept?.card?.file, kept?.log?.file].filter(Boolean))]
   if (files.length === 0 || answer.commit) return answer
   const names = files.map((file) => shownRelPath(deskRoot, file))
+  const unchecked = []
   const left = names.filter((name) => {
     const status = spawnGit("git", ["-C", deskRoot, "--literal-pathspecs", "status", "--porcelain", "--", name], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+    if (status.status !== 0) unchecked.push(name)
     return status.status === 0 && status.stdout !== ""
   })
+  // A desk outside Git has nothing to commit.
+  if (unchecked.length > 0 && ["git", "unreadable"].includes(gitRepositoryState(deskRoot, spawnGit).state)) {
+    Object.assign(answer, { unchecked_paths: unchecked, unchecked_note: "Look at `unchecked_paths` with `git status`, and save what is uncommitted with desk_save `paths`: Git didn't answer for them." })
+  }
   return left.length === 0 ? answer : { ...answer, uncommitted_paths: left, uncommitted_note: "Save `uncommitted_paths` with desk_save `paths`: an earlier Desk server stopped before it committed them." }
 }
 
@@ -160,8 +188,8 @@ export async function withSaveReceipt(args, update) {
     receipt.settle()
     return alreadySaved(args, prior)
   }
-  // Somebody read the card, and sends this at the revision it has now.
-  if (receipt.informed) return run(receipt, args, update)
+  // Nothing says what an earlier server did. Somebody has read the card since, and sends this at the revision it has now.
+  if (prior.steps.some(({ part }) => part === "unknown")) return run(receipt, args, update)
   const kept = prior.steps.find(({ part }) => part === "kept_card")
   if (kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
   if (kept?.card && fileHash(kept.card.file) === kept.card.after) {
@@ -178,6 +206,12 @@ export async function withSaveReceipt(args, update) {
   const halfMerged = merges && has("card") && !has("move") && defaultBranchForPublication(personPrefix(deskRoot, person), args.spawnGit ?? spawnSync) !== null
   // The record stays: until somebody sends what is missing, this same call must not run again.
   if (halfMerged || steps.some((step) => step.landed === null || (step.part === "move" && step.landed && !step.commit)) || worktreePublication()) {
+    const missing = receipt.informed ? await stillMissing(args, steps) : null
+    if (missing !== null) {
+      receipt.resume(missing.kept)
+      const result = await run(receipt, { ...args, input: missing.input }, update)
+      return missing.there.length === 0 ? result : { ...result, already_there: missing.there, already_there_note: "Desk left out `already_there`: an earlier send of this same call had written it." }
+    }
     const answer = await unfinished(args, { ...prior, steps })
     receipt.assertCurrent()
     return answer
