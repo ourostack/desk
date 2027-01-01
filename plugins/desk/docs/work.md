@@ -45,6 +45,7 @@ A JSON file on each machine:
 | `brief` | A file with what else your agents should know. |
 | `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
 | `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. |
+| `release` | How to give back a claim when the issue no longer needs an agent. With `gh ouro-pr claim`, `run` uses `gh ouro-pr release` as the same worker automatically. For a custom claim command, give its counterpart here, with `{issue}` and `{worker}`. It must release only that worker's claim. |
 | `holder` | A command that says who has the claim on an issue or pull request, in the words of `gh ouro-pr status`. With it and `claim`, a replaced agent's pushes are refused on a machine without desks too. |
 
 These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again, which a refused one waits for), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing) and `savedSeconds` (180, how long to wait for an ended agent's last save to be published).
@@ -72,7 +73,9 @@ A step with `task:<track>/<slug>` in its evidence is in that card's hands: it wa
 
 An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, and one that an asked-for card waits for stays ready though another card's step names it.
 
-Once an agent's machine has a card, it judges that card once more from what's published, and starts no agent when there's nothing to do any more. The agent is told what there is to do on it now. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
+Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Your own command after `--` still runs without this check.
+
+The agent is told what there is to do now. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
 
 ## Stop everything
 

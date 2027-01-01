@@ -38,7 +38,7 @@ if (world.slow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wor
 const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
-  if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
+  if ((world.noIssues && args.at(-1).includes("is:issue")) || (world.noPulls && args.at(-1).includes("is:pr"))) { console.error("502"); process.exit(1) }
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
@@ -67,7 +67,15 @@ if (query.includes("search(")) {
   for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{issueOrPullRequest\\(number:(\\d+)\\)/g)) {
     if (world.unsure?.includes(owner + "/" + name + "#" + number)) errors.push({ type: "FORBIDDEN", path: [alias] })
     else if (!world.refs[owner + "/" + name + "#" + number]) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
-    data[alias] = { issueOrPullRequest: world.refs[owner + "/" + name + "#" + number] ?? null, releases: { nodes: world.releases ?? [] } }
+    const item = world.refs[owner + "/" + name + "#" + number] ?? null
+    if (item?.__typename === "Issue") {
+      for (const [, key, after] of query.matchAll(/(labels|comments|closedByPullRequestsReferences)\\(first:100(?:,includeClosedPrs:false)?(?:,after:"(\\d+)")?\\)\\{pageInfo/g)) {
+        if (after && world.noMore) { console.error("502"); process.exit(1) }
+        const nodes = item[key].nodes, start = Number(after ?? 0), end = start + 100
+        item[key] = { nodes: nodes.slice(start, end), pageInfo: { hasNextPage: end < nodes.length, endCursor: String(end) } }
+      }
+    }
+    data[alias] = { issueOrPullRequest: item, releases: { nodes: world.releases ?? [] } }
   }
   console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
   if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
