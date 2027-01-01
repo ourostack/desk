@@ -2,6 +2,9 @@
 // when main moved meanwhile until main's own runs passed on the commit, and holds while a "main is red" issue is open.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
@@ -156,6 +159,91 @@ test("a moved base can ship after both suites, before the Mac and its dependent 
   const tip = "8".repeat(40)
   assert.equal(early({}, { head: tip, candidates: () => [SHA] }).sha, SHA, "release the tested ancestor, not a newer untested merge")
   assert.equal(early({}, { current: SHA, event: "confirm" }).release, true, "post-build confirmation")
+})
+
+test("confirmation accepts a newly scheduled Mac or follow-up job only while it has no verdict", () => {
+  for (const status of ["waiting", "pending", "requested"]) {
+    const report = mainJob("Linux / Report main health", { status, conclusion: null })
+    const jobs = [ready, win, { ...mac, status: "completed", conclusion: "success" }, report]
+    assert.equal(early({ jobs }, { event: "confirm" }).release, true, status)
+    assert.equal(early({ jobs: [ready, win, { ...mac, status }] }).release, true, status)
+    for (const patch of [{ conclusion: "cancelled" }, { conclusion: "failure" }, { conclusion: undefined }, { status: "unknown" }, { name: "Linux / other" }]) {
+      assert.equal(early({ jobs: [...jobs.slice(0, -1), { ...report, ...patch }] }).release, false)
+    }
+  }
+})
+
+// #4852: the PR passed, but Windows and then the Mac added jobs to its parent's still-running attempt.
+test("an exact PR needs one complete read of the changing parent attempt, including a fresh first page", () => {
+  const prior = { ...running, head_sha: parent, id: 61 }
+  const api = fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [prior] } })
+  const jobs = Array.from({ length: 51 }, (_, i) => mainJob(`Shard ${i}`, { head_sha: parent, run_id: 61 }))
+  const judge = (change = {}, unstable = false, initial = {}) => {
+    let reads = 0
+    return decide({ api: route => {
+      if (!route.includes("/runs/61/attempts/2/jobs?")) return api(route)
+      if (route.endsWith("page=1")) {
+        assert.ok(++reads <= 3, "do not wait indefinitely for a stable job list")
+        const first = jobs.slice(0, 50)
+        first[0] = { ...first[0], ...(reads === 1 ? initial : change) }
+        return { total_count: unstable || reads === 1 ? 51 : 52, jobs: first }
+      }
+      return { total_count: 52, jobs: [jobs[50], mainJob("Linux / CI gate", { run_id: 61, head_sha: parent })] }
+    } })
+  }
+  assert.equal(judge().release, true)
+  assert.equal(judge({}, true).release, false)
+  for (const change of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { run_attempt: 3 }, { head_sha: SHA },
+    { id: jobs[50].id }, { name: undefined }, { status: "unknown" }]) {
+    assert.equal(judge(change).release, false)
+    assert.equal(judge({}, false, change).release, false, "a changed count cannot erase a refusal")
+  }
+})
+
+test("the push rechecks the whole watched attempt after jobs appear and still refuses bad evidence", () => {
+  const { load } = createRequire(import.meta.url)("js-yaml")
+  const workflow = load(readFileSync(path.join(scripts, "../workflows/desk-release.yml"), "utf8"))
+  const push = workflow.jobs.push.steps.find(step => step.name === "Verify and push the release").run
+  const check = push.match(/^check_pending\(\) \{[\s\S]*?^\}/mu)[0]
+  const script = `set -euo pipefail
+    gh() {
+      case "$2" in
+        */runs/70/attempts/2/jobs*) IFS= read -r pages && printf '%s\\n' "$pages" ;;
+        */runs/70) printf '%s\\n' "$RUN" ;;
+        *) return 1 ;;
+      esac
+    }
+    ${check}
+    check_pending || exit 1`
+  const first = [...passed, ...Array.from({ length: 47 }, (_, i) => mainJob(`Shard ${i}`))]
+  const pages = (status, count = 52, patch = {}, report = {}) => [
+    { total_count: count, jobs: [{ ...first[0], ...patch }, ...first.slice(1)] },
+    { total_count: 52, jobs: [mainJob("Linux / CI gate"), mainJob("Linux / Report main health", { status, conclusion: null, ...report })] },
+  ]
+  const judge = (reads, run = running) => {
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8", timeout: 10000, input: reads.map(data => JSON.stringify(data) + "\n").join(""),
+      env: { ...process.env, GITHUB_REPOSITORY: REPO, WATCH: `70:2:${SHA}:ready`, RUN: JSON.stringify(run) },
+    })
+    assert.ifError(result.error)
+    assert.ok(result.status === 0 || result.status === 1, result.stderr)
+    return result.status
+  }
+  const changing = pages("queued", 51)
+  const stable = pages("queued")
+  assert.equal(judge([stable]), 0)
+  assert.equal(judge([changing, stable]), 0)
+  for (const status of ["waiting", "pending", "requested"]) assert.equal(judge([pages(status)]), 0, status)
+  assert.equal(judge([changing, changing, changing, stable]), 1)
+  assert.equal(judge([changing, stable], { ...running, run_attempt: 3 }), 1)
+  assert.equal(judge([pages("pending", 51, { conclusion: "failure" }), stable]), 1)
+  for (const report of [{ name: "Linux / other" }, { conclusion: undefined }, { conclusion: "cancelled" }]) {
+    assert.equal(judge([pages("pending", 52, {}, report), stable]), 1)
+  }
+  for (const patch of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { run_attempt: 1 }, { id: first[1].id }, { name: undefined }]) {
+    assert.equal(judge([changing, pages("queued", 52, patch), stable]), 1)
+  }
+  assert.equal(judge([pages("unknown"), stable]), 1)
 })
 
 test("a missing or mixed verdict, a bad last page, or anything but the Mac still pending blocks early release", () => {

@@ -386,34 +386,49 @@ jobs:
           # A merge after confirmation can hide a failure before the red-main issue opens. The writer may use
           # its Actions access to read run status, but must never execute a gate from the checkout or bundle.
           check_pending() {
-            local ref id attempt source kind runs
+            local ref id attempt source kind runs read verdict
             for ref in ${WATCH:-}; do
               [[ "$ref" =~ ^[0-9]+:[0-9]+:[a-f0-9]{40}:(ready|mac|main|linux|windows)$ ]] || return 1
               IFS=: read -r id attempt source kind <<< "$ref"
               runs="repos/$GITHUB_REPOSITORY/actions/runs/$id"
-              gh api "$runs/attempts/$attempt/jobs?per_page=50" --paginate --slurp |
-                jq -e --argjson id "$id" --argjson attempt "$attempt" --arg source "$source" --arg kind "$kind" '
-                  [.[].jobs[]] as $jobs | ($jobs | length) as $count |
-                  def one($name): [$jobs[] | select(.name == $name)] | length == 1;
-                  def green($name): one($name) and all($jobs[] | select(.name == $name); .status == "completed" and .conclusion == "success");
-                  $count > 0 and $count <= 500 and length == ($count / 50 | ceil) and
-                  all(to_entries[]; .value.total_count == $count and (.value.jobs | length) == ([50, $count - .key * 50] | min)) and
-                  ($jobs | unique_by(.id) | length) == $count and
-                  all($jobs[]; (.id | type == "number") and .run_id == $id and .run_attempt == $attempt and .head_sha == $source and
-                    (if .status == "completed" then .conclusion == "success" or .conclusion == "skipped"
-                     else (.status == "queued" or .status == "in_progress") and .conclusion == null end)) and
-                  all($jobs[] | select(.name == "Linux / macOS checks" or .name == "macOS checks"); .conclusion != "skipped") and
-                  (if $kind == "linux" then one("macOS checks") else true end) and
-                  (if $kind == "ready" or $kind == "mac" then one("Linux / macOS checks") else true end) and
-                  (if $kind == "ready" then green("Linux / Release checks") and green("Linux / Main Windows / Windows suite")
-                    and all($jobs[]; .conclusion != "skipped" or .name == "Linux / Windows") else true end)' >/dev/null || return 1
+              # As in release-gate.mjs, discard all pages when a new job changes the count.
+              for read in 1 2 3; do
+                verdict="$(gh api "$runs/attempts/$attempt/jobs?per_page=50" --paginate --slurp |
+                  jq -er --argjson id "$id" --argjson attempt "$attempt" --arg source "$source" --arg kind "$kind" '
+                    [.[].jobs[]] as $jobs | ($jobs | length) as $count |
+                    def positive: type == "number" and . > 0 and . == floor and . <= 9007199254740991;
+                    def one($name): [$jobs[] | select(.name == $name)] | length == 1;
+                    def green($name): one($name) and all($jobs[] | select(.name == $name); .status == "completed" and .conclusion == "success");
+                    def active: has("conclusion") and .conclusion == null and
+                      (.status | IN("requested", "waiting", "pending", "queued", "in_progress")) and
+                      ($kind != "ready" or (.name | IN("Linux / macOS checks", "Linux / CI gate", "Linux / Report main health", "Linux / Start Desk release")));
+                    if type == "array" and $count > 0 and $count <= 500 and length <= 10 and
+                      all(to_entries[]; (.value.total_count | positive and . <= 500) and (.value.jobs | type == "array") and
+                        (.value.jobs | length) == ([50, ([0, .value.total_count - .key * 50] | max)] | min)) and
+                      ($jobs | unique_by(.id) | length) == $count and
+                      all($jobs[]; (.id | positive) and (.name | type == "string" and test("\\S")) and
+                        .run_id == $id and .run_attempt == $attempt and .head_sha == $source and
+                        (if .status == "completed" then .conclusion == "success" or .conclusion == "skipped" else active end)) and
+                      all($jobs[] | select(.name == "Linux / macOS checks" or .name == "macOS checks"); .conclusion != "skipped")
+                    then
+                      if (map(.total_count) | unique | length) > 1 then "changed"
+                      else .[0].total_count == $count and length == ($count / 50 | ceil) and
+                        (if $kind == "linux" then one("macOS checks") else true end) and
+                        (if $kind == "ready" or $kind == "mac" then one("Linux / macOS checks") else true end) and
+                        (if $kind == "ready" then green("Linux / Release checks") and green("Linux / Main Windows / Windows suite")
+                          and all($jobs[]; .conclusion != "skipped" or .name == "Linux / Windows") else true end)
+                      end
+                    else false end' | tr -d '\r')" || return 1
+                [ "$verdict" = changed ] || break
+              done
+              [ "$verdict" = true ] || return 1
               gh api "$runs" | jq -e --argjson id "$id" --argjson attempt "$attempt" --arg source "$source" --arg kind "$kind" '
                 .id == $id and .run_attempt == $attempt and .head_sha == $source and .head_branch == "main" and
                 (if $kind == "linux" then .event == "workflow_dispatch" and .path == ".github/workflows/desk-mcp-tests.yml"
                  elif $kind == "windows" then .event == "workflow_dispatch" and .path == ".github/workflows/desk-windows-suite.yml"
                  else .event == "push" and .path == ".github/workflows/main-tests.yml" end) and
                 (if .status == "completed" then .conclusion == "success"
-                 else (.status == "queued" or .status == "in_progress") and .conclusion == null end)' >/dev/null || return 1
+                 else (.status | IN("requested", "waiting", "pending", "queued", "in_progress")) and has("conclusion") and .conclusion == null end)' >/dev/null || return 1
             done
           }
           check_runs() {
