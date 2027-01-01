@@ -17,11 +17,13 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { forgetPushes, overtakePushes, watchPushes } from "./work-push.js"
+import { forgetPushes, holderOf, overtakePushes, watchPushes } from "./work-push.js"
 import { asksOf, cardName, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
+// A beat comes every second, so a longer time between two means that the machine was asleep.
+const ASLEEP_MS = 30_000
 const ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/u
 
 const parseCard = loadFrontmatterParser()
@@ -218,17 +220,41 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       signal(on ? "STOP" : "CONT")
     }
     still = false
+    const taken = (reason) => {
+      lost = true
+      stop(reason)
+      signal("KILL")
+    }
+    // Without a desk, only the claim says whether the work is still this worker's.
+    const claimed = home !== null && !seat
+    let beaten = started
+    let askedAt = started
+    let asking = null
+    const slept = () => Math.abs(Date.now() - beaten) > ASLEEP_MS
+    const ask = async () => {
+      asking?.abort()
+      const mine = asking = new AbortController()
+      askedAt = Date.now()
+      const now = await holderOf({ ...pushes, signal: mine.signal }).catch(noop)
+      if (asking !== mine) return
+      asking = null
+      // Not read, or from before a sleep: a later beat asks again.
+      if (!now || over || slept()) return
+      // Its own pull request may have closed it. But after a sleep that may have been somebody else's.
+      if (now.who === worker || (now.closed && !now.who && !still)) return pause(false)
+      taken(now.who ? `another worker has it now (${now.who})` : "nobody has its claim any more")
+    }
     const beat = () => {
       const now = Date.now()
+      const woke = claimed && slept()
+      beaten = now
+      if (woke) pause(true)
+      if (claimed && !over && (woke || (!asking && Math.abs(now - askedAt) >= (still ? 5000 : stale)))) ask()
       const late = () => { if (seat && Math.abs(Date.now() - shown) > 0.8 * stale) pause(true) }
       late()
       if (seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
         const there = seat.active()
-        if (there === false) {
-          lost = true
-          stop("another agent has it now")
-          return signal("KILL")
-        }
+        if (there === false) return taken("another agent has it now")
         if (there) {
           shown = now
           pause(false)
@@ -248,7 +274,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
         }
         late()
       }
-      if (!command?.length && now - heard > config.silentSeconds * 1000) stop(`it printed nothing for ${minutes(config.silentSeconds * 1000)}`)
+      if (!command?.length && !still && now - heard > config.silentSeconds * 1000) stop(`it printed nothing for ${minutes(config.silentSeconds * 1000)}`)
     }
     const beats = setInterval(beat, Math.min(1000, config.heartbeatSeconds * 300))
     const names = ["SIGINT", "SIGTERM", "SIGHUP"]
@@ -262,6 +288,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const closed = new Promise((resolve) => child.on("close", resolve))
     const code = await new Promise((resolve) => child.on("exit", async (exit) => {
       over = Date.now()
+      asking?.abort()
       finish()
       if (done && exit === 0) why = null
       const killed = exit === null && why === null
