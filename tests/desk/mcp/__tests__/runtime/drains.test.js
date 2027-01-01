@@ -7798,13 +7798,16 @@ for (const drain of [DRAIN, owner]) for (const seconds of [0, 1, 2]) {
   })
 
   test(`each new reply is news even when the issue still has the previous status time (${label})`, async () => {
-    const rows = [1, 2, 3, 4, 5, 6].map(n => unassigned(n, T(1), { comments: 1 }))
+    const rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => unassigned(n, T(1), { comments: n === 7 ? 0 : 1 }))
     const notes = Object.fromEntries(rows.map(row => [row.number, [status(70, T(1))]]))
+    notes[7] = []
+    notes[9] = [personSays(79, T(0))]
+    notes[10] = [status(80, T(0))]
     const w = await world(rows, { drain, comments: notes })
     const start = Date.parse(T(1)) + 5000
     await w.poll(start)
     const legacy = w.state()
-    delete legacy.seen[6].readAhead
+    for (const n of [6, 7, 8]) delete legacy.seen[n].readAhead
     writeFileSync(w.paths.state, JSON.stringify({ [drain.repo]: legacy }))
     notes[1].push(personSays(71, when(1)))
     notes[2].push(claimPost(72, "peer", when(1)))
@@ -7812,21 +7815,59 @@ for (const drain of [DRAIN, owner]) for (const seconds of [0, 1, 2]) {
     notes[4][0] = personSays(74, when(1))
     notes[5].push(status(75, when(1)))
     notes[6].push(personSays(76, when(1)))
+    notes[7].push(personSays(77, when(1)))
+    notes[8][0] = personSays(78, when(1))
+    Object.assign(notes[9][0], { updated_at: when(1), body: "Edited." })
+    Object.assign(notes[10][0], { updated_at: when(1), body: `Edited.\n<!-- ouro-drain-status: widget-drain -->\n${DRAIN_STATUS_MARKER}` })
     for (const row of rows) row.comments = notes[row.number].length
     const first = await w.poll(start + 60_000)
     assert.deepEqual(first.errors, [])
     assert.deepEqual(first.wakes.flatMap(wake => wake.events.map(event => event.why)), [
       "comment 71 by person", "comment 72 by maintainer", "comment 73 by somebody", "comment 74 by person", "comment 76 by person",
+      "comment 77 by person", "comment 78 by person", "comment 79 by person",
     ])
     for (const row of rows) {
-      notes[row.number].push(status(80, T(2)))
+      notes[row.number].push(status(81, T(2)))
       Object.assign(row, { comments: notes[row.number].length, updated_at: T(2) })
     }
     const next = await w.poll(start + 120_000)
     assert.deepEqual(next.errors, [])
     assert.deepEqual(next.wakes, [])
   })
+
+  test(`a refused assignment is rechecked consistently when comments arrive (${label})`, async () => {
+    const notes = { 1: [], 2: [], 3: [], 4: [] }
+    const w = await world([], { drain, comments: notes })
+    const start = Date.parse(T(1)) + 5000
+    await w.poll(start)
+    w.issues.push(...[1, 2, 3, 4].map(n => unassigned(n, T(1))))
+    w.refuse = "offline"
+    await w.poll(start + 60_000)
+    notes[1].push(claimPost(71, "peer", when(1)))
+    notes[2].push(by("MEMBER", status(72, when(1))))
+    notes[3].push(personSays(73, when(1)))
+    notes[4].push(status(74, when(1)))
+    for (const row of w.issues) row.comments = 1
+    const retry = await w.poll(start + 120_000)
+    assert.deepEqual(retry.errors, [])
+    const reasons = Object.fromEntries(retry.wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])))
+    assert.deepEqual(reasons, { ...(!drain.claimAs && { 1: "new issue" }), 2: "comment 72 by somebody", 3: "comment 73 by person", 4: "new issue" })
+  })
 }
+
+test("a future edit cannot introduce a wait until the issue catches up", async () => {
+  const row = unassigned(7, T(1), { comments: 1 })
+  const note = { ...statusComment(71, T(0)), created_at: T(0) }
+  const w = await world([row], { comments: { 7: [note] } })
+  await w.poll()
+  note.updated_at = T(1).replace(":00Z", ":03Z")
+  note.body = `Look again by: 2026-11-13T06:00Z\n${DRAIN_STATUS_MARKER}`
+  const early = await w.poll(NOW + 60_000)
+  assert.deepEqual(early.wakes, [])
+  assert.equal(early.errors[0]?.code, "drains_comments_incomplete")
+  row.updated_at = note.updated_at
+  assert.deepEqual((await w.poll(NOW + 120_000)).wakes[0].events[0].lookAgain, ["2026-11-13T06:00Z"])
+})
 
 for (const legacy of [false, true]) test(`an incremental status read cannot forget a reply still ahead of the issue (legacy: ${legacy})`, async () => {
   const row = unassigned(7, T(0))
@@ -7875,6 +7916,26 @@ test("an older named drain's cutoff covers the original reply but not a later ed
 })
 
 for (const drain of [DRAIN, owner]) {
+  test(`an upgrade distinguishes a replacement and a fresh edit from a previous notification (${drain.claimAs ?? "unnamed"})`, async () => {
+    const rows = [1, 2].map(n => unassigned(n, T(0)))
+    const notes = { 1: [], 2: [] }
+    const w = await world(rows, { drain, comments: notes })
+    await w.poll()
+    for (const row of rows) {
+      notes[row.number].push(personSays(71, T(1)))
+      Object.assign(row, { comments: 1, updated_at: T(1) })
+    }
+    await w.poll(NOW + 60_000)
+    const legacy = w.state()
+    for (const row of rows) delete legacy.seen[row.number].readAhead
+    writeFileSync(w.paths.state, JSON.stringify({ [drain.repo]: legacy }))
+    notes[1][0] = personSays(72, T(1))
+    Object.assign(notes[2][0], { updated_at: T(1).replace(":00Z", ":01Z"), body: "Changed." })
+    const revised = await w.poll(NOW + 120_000)
+    assert.deepEqual(revised.wakes.flatMap(wake => wake.events.map(event => event.why)), ["comment 72 by person", "comment 71 by person"])
+    assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+  })
+
   test(`a reply edited ahead of an unchanged issue is news once (${drain.claimAs ?? "unnamed"})`, async () => {
     const row = unassigned(7, T(1), { comments: 1 })
     const notes = [personSays(71, T(0))]
