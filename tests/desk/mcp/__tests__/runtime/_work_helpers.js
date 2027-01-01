@@ -96,8 +96,14 @@ if (query.includes("search(")) {
 } else if (query.includes("object(")) {
   if (world.noClaims) { console.error("502"); process.exit(1) }
   const data = {}
-  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) data[alias] = { object: world.claims?.[owner + "/" + name + "#" + number] ?? null }
-  console.log(JSON.stringify({ data }))
+  const errors = []
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) {
+    const ref = owner + "/" + name + "#" + number
+    if (world.unsure?.includes(ref)) errors.push({ type: "FORBIDDEN", path: [alias] })
+    else data[alias] = { object: world.claims?.[ref] ?? null, ...(query.includes("issueOrPullRequest(") && { issueOrPullRequest: world.refs[ref] ?? null }) }
+  }
+  console.log(JSON.stringify({ data, errors }))
+  if (errors.length) { console.error("gh: FORBIDDEN"); process.exitCode = 1 }
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}

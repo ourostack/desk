@@ -911,6 +911,49 @@ test("an issue or pull request claimed elsewhere holds only the step that has it
   assert.match(why(expired.ready, "home/garden/review"), /has a conflict/u)
 })
 
+test("a claim still holds a stopped review repeated in a wait or identified by the card's branch", { skip }, () => {
+  const { host, publish, refs } = world({
+    refs: {
+      "o/r#12": pull("o/r#12", { mergeable: "CONFLICTING" }),
+      "o/r#13": pull("o/r#13", { mergeable: "CONFLICTING", headRefName: cardName("home/garden/branch") }),
+    },
+    claims: Object.fromEntries(["o/r#12", "o/r#13"].map((ref) => [ref, { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" }])),
+  })
+  publish({
+    review: card("review", { steps: [["land", "in review", "o/r#12 is up. Waits for o/r#12 to merge"]] }),
+    branch: card("branch", { next: "Waits for o/r#13 to merge" }),
+    other: card("other", { next: "Waits for o/r#12 to merge" }),
+  })
+  const oak = host("oak", { claims: "refs/ouro-claims/" })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ready, [])
+  assert.equal(why(waiting, "home/garden/other"), "the next step waits for o/r#12")
+  for (const slug of ["review", "branch"]) {
+    const id = `home/garden/${slug}`
+    assert.match(why(waiting, id), /robin.*o\/r#1[23].*T\d\d:/u)
+    assert.match(oak.work("run", id).stderr, /nothing to do now: .*robin/u)
+  }
+  assert.equal(refs(), "")
+})
+
+test("one inaccessible repository leaves other steps' claims readable, including claims in comments", { skip }, () => {
+  const { host, publish } = world({
+    unsure: ["gone/private#8"],
+    refs: { "o/r#21": issue("o/r#21", { comments: [{ body: "Waiting for a test.\nLook again by: 2099-01-05T10:00Z\n<!-- ouro-claim: elm -->", updatedAt: "2026-12-01T00:00:00Z", viewerDidAuthor: true }] }) },
+  })
+  publish({
+    shed: card("shed", { steps: [["lost", "pending", "Fix gone/private#8"], ["build", "pending", "Fix o/r#20"]] }),
+    tree: card("tree", { next: "Fix o/r#21" }),
+  })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const { ready, waiting, problems } = oak.ready()
+  assert.match(why(ready, "home/garden/shed"), /^step build is pending.*step lost.*couldn't be read/u)
+  assert.match(problems.join(), /gone\/private#8/u)
+  assert.match(why(waiting, "home/garden/tree"), /elm.*2099-01-05T12:00/u)
+  assert.match(oak.work("run", "home/garden/shed").stdout, /opened:\*\* step build is pending/u)
+  assert.match(host("ash").work("run", "home/garden/tree").stderr, /nothing to do now: .*elm/u)
+})
+
 test("work run reads card claims again before dispatch, even without an issue search", { skip }, () => {
   const { host, publish, github, refs } = world()
   const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })

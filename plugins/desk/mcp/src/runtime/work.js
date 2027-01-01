@@ -167,9 +167,8 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     here()
     const handed = pushes && overtakePushes({ ...pushes, check: here }) > 0
     // Even an idle takeover must hold back the previous worker's pushes before it gives up the claim.
-    const checkIssue = issue && !command?.length
-    if (checkIssue) await checkWork()
-    if (handed || checkIssue) here()
+    if ((issue || handed) && !command?.length) await checkWork()
+    if (handed || (issue && !command?.length)) here()
     because ??= "somebody started you by hand"
     if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
