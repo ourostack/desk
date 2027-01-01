@@ -42,6 +42,17 @@ if (query.includes("search(")) {
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3)
+  const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
+  const rows = world.reviews?.[id]?.[field]
+  if (!rows) { console.error("cannot read " + field); process.exit(1) }
+  const pages = []
+  for (let i = 0; i < rows.length; i += 100) {
+    pages.push({ data: { node: { [field]: { nodes: rows.slice(i, i + 100) } } } })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(pages))
 } else if (query.includes("contexts(")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const number = args.find((arg) => arg.startsWith("number=")).slice(7)
