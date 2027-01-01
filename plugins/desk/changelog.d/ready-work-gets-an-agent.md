@@ -1,0 +1,5 @@
+Ready work can now get an agent by itself. The new [`work`](docs/work.md) command opens a fresh agent for each card that can go on, each open issue no card has, and each of your own pull requests that stopped moving, for as long as the machine has room. When an agent ends or is killed, the next one picks the work up where it was saved. `work ready` shows the list and what everything else waits for, without starting anything. Nothing runs until you write a config and start `work serve`.
+
+`desk_ready` now lists cards with an open item under `## Asked for` first, and leaves out cards that wait for a date that hasn't come. To make a card wait, end its step's evidence or its next step with `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`. `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z` ends with whichever comes first.
+
+Only one of several machines now starts a card for `drains launch` and `drains launch-org`, also when they try at the same moment: Git refuses the second one. Before, two machines compared their clocks. Update every machine that launches from the same desk, because an older version doesn't see the new one's sessions.

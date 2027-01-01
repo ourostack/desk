@@ -552,3 +552,17 @@ test("the overtaken archive's check still holds another writer's edit to the mov
   assert.equal(git(f.root,"ls-files","-s"),index)
   assert.match(await fs.readFile(card,"utf8"),/Another writer/u)
 })
+
+for (const folder of [destination,source])
+test(`following the overtaken archive's route keeps an unstaged edit to ${folder === source ? "a recreated source" : "the moved"} card out of the commit`,async () => {
+  const f = await overtakenUnconfirmed()
+  const card = path.join(f.root,folder,"task.md")
+  await fs.mkdir(path.dirname(card),{recursive:true})
+  await fs.appendFile(card,"\nAnother writer\n")
+  const head = git(f.root,"rev-parse","HEAD")
+  const answer = f.read()
+  if (answer.status === 3) assert.notEqual((await retry(f,{input:f.recover.arguments}).catch(error => ({ status:error.code }))).status,"archived")
+  else assert.ok([4,5].includes(answer.status),answer.stdout || answer.stderr)
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.match(await fs.readFile(card,"utf8"),/Another writer/u)
+})

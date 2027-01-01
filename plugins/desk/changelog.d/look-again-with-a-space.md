@@ -1,0 +1,1 @@
+A `Look again by:` time written with a space, such as `2026-12-31 15:00Z`, now wakes the drain like one with a `T`. Before, Desk called it invalid and only named it in `drains status`, so the issue stayed with nobody after its time passed. Anything else that isn't a UTC time is still reported as invalid.
