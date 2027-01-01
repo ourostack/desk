@@ -102,4 +102,6 @@ Each look is one sign-up, and a second look a minute later is what confirms a fa
 
 ## Tests
 
-`npm ci` in `hosted` and here, then `npm test`. The tests run the real Worker in Cloudflare's local simulator with a made-up sign-in and a made-up GitHub.
+`npm ci` in `hosted`, `plugins/desk/mcp` and here, then `npm test` here. The tests run the real Worker in Cloudflare's local simulator with a made-up sign-in and a made-up GitHub. The sign-up checks use Google Chrome.
+
+Keep each test file under five minutes. Time one with `node --test --test-reporter=tap test/catch-up.test.js` and read the final `duration_ms`, which includes setup and shutdown. For a waiting save, `retry` in `test/alarms.js` checks that the desk scheduled an alarm within a minute and brings it forward in the simulator. `indexed` waits for the alarm to finish indexing without a search doing the work. Tests of the one-minute search cache itself still use elapsed time.

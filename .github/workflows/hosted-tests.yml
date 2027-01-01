@@ -119,13 +119,13 @@ jobs:
   open-tests:
     name: Open Desk tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # The longest shard takes about 11. The rest is for tests that fail by waiting too long, so that the ones after them still say how they went.
+    # The longest shard is planned for under five minutes. Leave time for later files if a test waits too long.
     timeout-minutes: 25
     strategy:
       # On main every shard says how it went.
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     permissions:
       contents: read
     steps:

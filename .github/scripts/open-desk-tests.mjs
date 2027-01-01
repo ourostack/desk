@@ -1,5 +1,5 @@
 // Runs one shard of my.ouro.bot's tests (hosted/open/test), split by how long each file takes, so that the shards finish at about the same time.
-// Many of these tests wait out the service's own minutes, so one job for all of them came within a minute of its limit and was cut off (#4688).
+// One job for all of them was cut off (#4688). Keep individual files under five minutes so they can be balanced (#4693).
 // Usage: node .github/scripts/open-desk-tests.mjs <shard> <shards>
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -7,14 +7,22 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { assignShards } from "./suite-shards.mjs"
 
-// Seconds on ubuntu-latest, from main's run 53052986705. A file that isn't here counts as the default.
+// Seconds on ubuntu-latest, from runs 53052986705, 53073014577 and 53071216501.
+// Group the cases by their new files, less the waits removed, allowing for each Worker's startup.
 const table = {
   defaultSeconds: 15,
   files: {
-    "github.test.js": 585,
-    "catch-up.test.js": 350,
-    "sign-up-check.test.js": 350,
+    "sign-up-check.test.js": 195,
+    "sign-up-mail.test.js": 150,
+    "catch-up.test.js": 145,
+    "github.test.js": 115,
+    "github-missing.test.js": 115,
+    "github-large.test.js": 100,
     "repo.test.js": 100,
+    "github-sync.test.js": 80,
+    "github-restarts.test.js": 65,
+    "github-lost.test.js": 65,
+    "github-recovery.test.js": 60,
     "open.test.js": 60,
     "check.test.js": 40,
     "account.test.js": 40,
@@ -24,7 +32,7 @@ const table = {
   },
 }
 // Well under the job's own limit: a pull request that makes a shard this slow hears it, before main's runs are cut off.
-const BUDGET_MINUTES = 14
+const BUDGET_MINUTES = 7
 
 const [index, total] = process.argv.slice(2).map(Number)
 const folder = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../hosted/open")
