@@ -1792,8 +1792,10 @@ test("onSpawnError detaches listeners with a plain stdout object and ignores err
     onSpawnError: (error, lines) => spawnErrors.push([error.message, lines]),
   })
   assert.equal(p1.error, null)
+  stdin1.write('{"jsonrpc":')
   child1.emit("error", new Error("ENOENT"))
   assert.deepEqual(spawnErrors, [["ENOENT", []]])
+  assert.equal(stdin1.read(), '{"jsonrpc":', "what was read but not yet handled is left for whoever answers next")
   assert.equal(signals1.listenerCount("SIGTERM"), 0)
 
   // A second child emitting error without pid does not trigger onSpawnError (only the initial spawn does).

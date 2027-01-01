@@ -167,11 +167,7 @@ function tooMany(counts) {
 
 // A name an agent made up is never published: only the tools this Desk lists are.
 function ownTools(mcpRoot) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(mcpRoot, "desk-catalog.json"), "utf8")).tools.map(function (tool) { return tool.name; });
-  } catch (error) {
-    return [];
-  }
+  return JSON.parse(fs.readFileSync(path.join(mcpRoot, "desk-catalog.json"), "utf8")).tools.map(function (tool) { return tool.name; });
 }
 
 function describe(counts, mcpRoot) {

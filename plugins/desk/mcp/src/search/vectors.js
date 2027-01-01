@@ -153,9 +153,9 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     /** Changes whenever a vector may have been added or lost, by this session or another. Null while a repair has no file open. */
     get version() {
       try {
-        return reopen ? null : `${replacements}:${db.version()}`
+        return `${replacements}:${db.version()}`
       } catch {
-        // A damaged file: the read that follows replaces it.
+        // A damaged or closed file: the read that follows replaces or opens it.
         return null
       }
     },

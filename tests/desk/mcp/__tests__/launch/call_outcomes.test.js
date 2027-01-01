@@ -95,6 +95,7 @@ test("each call is counted once by how it ended, and losses to the start are tol
   await s.call("desk_save", "AbortError: This operation was aborted")
   await s.call("desk_save", "AbortError: This operation was aborted", 60_000)
   await s.call("note", "crash")
+  await s.write({ method: "notifications/cancelled", params: { requestId: "not a tool call", reason: TIMED_OUT } })
   assert.deepEqual(s.log(), [
     "desk_recall timeout-starting", "desk_recall starting", "desk_recall busy", "desk_recall ok", "desk_recall timeout",
     "task_update ok", "other ok", "desk_save timeout", "note lost",
@@ -139,6 +140,17 @@ test("failures of several sessions add up and start the filer once in six hours,
   assert.equal(first.launches.length, 0, "old failures no longer count")
   for (let index = 0; index < 9; index += 1) await first.call("desk_recall", TIMED_OUT)
   assert.equal(first.launches.length, 1)
+}))
+
+test("the report names the tool that fails most first, and no tools when only made-up ones failed", () => scratch(async (base) => {
+  const s = session(base)
+  await s.open()
+  for (const [name, times] of [["desk_save", 3], ["desk_recall", 7]]) for (let index = 0; index < times; index += 1) await s.call(name, TIMED_OUT)
+  assert.match(s.launches[0][1][8], /Failed calls by tool: desk_recall 7 of 7, desk_save 3 of 3\./u)
+  s.clock.now += 7 * 3_600_000
+  for (let index = 0; index < 10; index += 1) await s.call("made_up_by_someone", TIMED_OUT)
+  assert.equal(s.launches.length, 2)
+  assert.doesNotMatch(s.launches[1][1][8], /by tool|made_up/u)
 }))
 
 test("one tool that fails mostly is enough, however many other calls work; a third of failures is needed otherwise", () => scratch(async (base) => {

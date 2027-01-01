@@ -1001,6 +1001,7 @@ function runIdleProxy(o) {
   var lastNewestRoot = null;
   var usingFallbackNode = false;
   var runningIndex = o.indexFile;
+  var runningNode = process.execPath;
   var node = o.node;
   var fallbackNode = o.fallbackNode;
   var proxy = createIdleProxy({
@@ -1009,7 +1010,7 @@ function runIdleProxy(o) {
       now: pick("now"),
       launch: o.launchFiler,
       runs: function () {
-        return { node: (usingFallbackNode ? fallbackNode : node) || process.execPath, mcpRoot: path.dirname(runningIndex) };
+        return { node: runningNode, mcpRoot: path.dirname(runningIndex) };
       }
     }),
     makeToken: function () {
@@ -1052,6 +1053,7 @@ function runIdleProxy(o) {
       runningIndex = indexFile;
       var nodePath = usingFallbackNode ? fallbackNode : node;
       // V8 lets short-lived objects fill 48 MB before it collects them, and a server that goes quiet after its start never gives that back. 4 MB spaces cost a start nothing measurable.
+      runningNode = nodePath;
       return spawn(nodePath, ["--max-semi-space-size=4", indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
     },
     onChildStartupFailed: function (reason) {

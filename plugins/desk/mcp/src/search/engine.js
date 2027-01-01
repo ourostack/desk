@@ -670,7 +670,7 @@ export function createSearchEngine(options) {
     if (!inTime) {
       if (hasEarlierRead()) {
         // It goes on, for the next search. A failure is kept by the refresh itself.
-        catchingUp.catch(() => {})
+        void Promise.allSettled([catchingUp])
         return byWords(SEARCH_WORDING.recallBehind)
       }
       await catchingUp
