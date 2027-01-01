@@ -364,6 +364,7 @@ test("a second recovery attempt in one run is refused rather than looped", async
   assert.equal(result.state, "failed", result.message)
   assert.equal(result.stage, "history")
   assert.match(result.reason, /still incomplete after this run's recovery attempt; no further history fetch will be attempted/u)
+  assert.match(result.message, /This run sent nothing to GitHub: it stopped at history/u)
   assert.equal(git(clone, ["status", "--porcelain"]), "")
 })
 
@@ -459,6 +460,7 @@ test("history that turns out shallow after the recovery fails at the ownership c
   assert.equal(result.state, "failed", result.message)
   assert.equal(result.stage, "history")
   assert.match(result.reason, /no claim can be inferred from this shallow history/u)
+  assert.match(result.message, /This run sent nothing to GitHub: it stopped at history/u)
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
 

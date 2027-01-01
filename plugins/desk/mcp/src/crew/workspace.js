@@ -1321,8 +1321,12 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const now0 = holders()
     if (now0.mine !== undefined) return memberResult(now0.mine)
     if (now0.other !== undefined) return refuse(taken(now0.other))
-    if (exists(top, desk)) await recoverHistory(checkout.base)
-    if (exists(top, desk) && deskProblem() !== null) return refuse(deskProblem())
+    const problem = await beforeWriting(async () => {
+      if (!exists(top, desk)) return null
+      await recoverHistory(checkout.base)
+      return deskProblem()
+    })
+    if (problem !== null) return refuse(problem)
     deskPushed = exists(top, desk)
     // A completed adoption needs only the roster row. Its earlier branch can still exist after a blocked switch.
     const byPullRequest = (!deskPushed || adopting) && pullRequestOnly(git, checkout.base)
