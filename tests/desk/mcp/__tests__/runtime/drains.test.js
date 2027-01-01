@@ -6079,7 +6079,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
     "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
     "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
-    "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    "write `Waiting for <one thing>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal.",
     "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check. An app's pull request tool that couldn't sign in hasn't refused.",

@@ -61,7 +61,7 @@ const HANDOUT_MS = 30 * 60_000
 const LOOK_MS = 3_600_000
 
 // From when a wait keeps a claim only by the rules of keptWaits, as waits_strict_from in tools/ouro-pr/ouro-pr.sh in ourostack/.github. One written before keeps the issue out as it did.
-const STRICT_FROM = Date.parse("2027-01-02T12:00:00Z")
+export const STRICT_FROM = Date.parse("2027-01-02T12:00:00Z")
 const WAITS_FOR = /^waiting (?:for|on) (?:\[#\d+\]\()?(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|actions\/runs)\/|([\w.-]+\/[\w.-]+)?#)(\d+)(?=$|[\s).,;:])/iu
 const WAITS_UNTIL = /^waiting (?:for|on) (?:a (?:release|person|date)|something outside github): *\S/iu
 

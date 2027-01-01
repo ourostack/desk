@@ -1,4 +1,5 @@
 import { test } from "node:test"
+import { STRICT_FROM } from "../../../../../plugins/desk/mcp/src/runtime/issue-claims.js"
 import { strict as assert } from "node:assert"
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -1066,29 +1067,31 @@ test("a claim on a pull request holds its issue, and one on an issue its pull re
   assert.match(why(waiting, "o/r#19"), /somebody has claimed o\/r#9, so/u)
 })
 
-test("a claim in a comment of ours holds like one in the repository, and one that waits is kept until two hours after its time", { skip }, () => {
+test("a claim in a comment of ours holds like one in the repository, and one that waits is kept until its time", { skip }, () => {
   const { host, github, publish } = world()
   publish({ done: card("done", { status: "done", next: "Nothing." }) })
   const ago = (hours) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - hours * 3_600_000).toISOString()
   const text = (mark = "ouro-claim", more = "") => `Said by robin.${more}\n\n<!-- ${mark}: robin -->`
-  const waits = (hours, line = "Waiting for the gate.") => text("ouro-claim", `\n${line}\nLook again by: ${ago(hours).slice(0, 16)}Z`)
+  const waits = (hours, line = "Waiting for a date: the gate opens then.") => text("ouro-claim", `\n${line}\nLook again by: ${ago(hours).slice(0, 16)}Z`)
   const said = (hours, body = text(), viewerDidAuthor = true) => ({ body, updatedAt: ago(hours), viewerDidAuthor })
   const commit = (hours, message = text()) => ({ committedDate: ago(hours), message })
   const comments = {
-    1: [said(1)], 2: [said(5, waits(1))], 3: [said(5, waits(1, "Still at it."))], 4: [said(1), said(0.5, text("ouro-claim-release"))], 5: [said(1, text(), false)], 7: [said(1)], 8: [said(5, text("ouro-claim-release"))],
-    10: [said(1, `For example:\n\n\`\`\`\n${text()}\n\`\`\`\n`)], 11: [said(5, `${waits(1)}\nLook again by: ${ago(3).slice(0, 16)}Z\nLook again by: 2026-13-01T10:00Z`)],
+    1: [said(1)], 2: [said(5, waits(-1))], 3: [said(5, waits(-1, "Still at it."))], 4: [said(1), said(0.5, text("ouro-claim-release"))], 5: [said(1, text(), false)], 7: [said(1)], 8: [said(5, text("ouro-claim-release"))],
+    10: [said(1, `For example:\n\n\`\`\`\n${text()}\n\`\`\`\n`)], 11: [said(5, `${waits(-1)}\nLook again by: ${ago(3).slice(0, 16)}Z\nLook again by: 2026-13-01T10:00Z`)],
   }
   github({
     issues: [...[1, 2, 3, 4, 5, 6, 7, 8, 10, 11].map((number) => issue(`o/r#${number}`, { comments: comments[number] })), issue("o/r#12", { pulls: [{ number: 13, repository: { nameWithOwner: "o/r" } }] })],
     refs: { "o/r#13": pull("o/r#13", { mergeable: "CONFLICTING", comments: { nodes: [said(1)] } }) },
     pulls: [pull("o/r#9", { mergeable: "CONFLICTING", comments: { nodes: [said(1)] } })],
-    claims: { "o/r#6": commit(5, waits(1)), "o/r#7": commit(0.5, text("ouro-claim-release")), "o/r#8": commit(1) },
+    claims: { "o/r#6": commit(5, waits(-1)), "o/r#7": commit(0.5, text("ouro-claim-release")), "o/r#8": commit(1) },
   })
   const { ready, waiting } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
   assert.deepEqual(ids(ready).sort(), ["o/r#10", "o/r#3", "o/r#4", "o/r#5", "o/r#7"])
   for (const id of ["o/r#1", "o/r#2", "o/r#6", "o/r#8", "o/r#9", "o/r#11"]) assert.match(why(waiting, id), /somebody has claimed it/u)
   assert.match(why(waiting, "o/r#12"), /somebody has claimed o\/r#13/u)
-  for (const id of ["o/r#2", "o/r#6", "o/r#11"]) assert.ok(why(waiting, id).includes(ago(-1)), why(waiting, id))
+  // One written before the rule keeps the two hours more that it had.
+  const end = ago(Date.parse(ago(5)) < STRICT_FROM ? -3 : -1)
+  for (const id of ["o/r#2", "o/r#6", "o/r#11"]) assert.ok(why(waiting, id).includes(end), why(waiting, id))
 })
 
 test("work that had nothing to do and then read differently doesn't wait again once it reads as before", async () => {
