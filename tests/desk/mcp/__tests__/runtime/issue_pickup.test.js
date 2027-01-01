@@ -46,7 +46,8 @@ function snapshotApi(w) {
     get: async route => ({ body: current(Number(route.split("/").at(-1))) }),
     comments: async (_, number) => comments(number).map(c => ({ created_at: c.updated_at, ...c })),
     issueEvents: async (_, number) => number === 7 ? structuredClone(w.events) : [],
-    timeline: async () => [],
+    timeline: async (_, number) => number === 7 ? structuredClone(w.references ?? []) : [],
+    keptClaims: async (_, numbers) => new Map(numbers.map(number => [number, { claims: structuredClone(w.kept ?? []), ids: [] }])),
     editPage: async (_, number) => {
       const issue = current(number)
       const edits = w.editsByIssue?.[number] ?? w.edits ?? []
@@ -1532,6 +1533,7 @@ function issueEndpoint() {
     const { pathname, searchParams } = new URL(url)
     if (pathname === "/graphql") {
       const { query, variables } = JSON.parse(init.body)
+      if (query.includes("refs/ouro-claims/7")) return Response.json({ data: { repository: { i7: null } } })
       assert.equal(variables.number, 7)
       const fields = query.split("userContentEdits")[0]
       for (const key of ["id", "title", "body", "state", "updatedAt"]) assert.match(fields, new RegExp(`\\b${key}\\b`, "u"))
@@ -1804,4 +1806,289 @@ test("a deleted original reply holds only after complete reads and reconciliatio
   await reconcileHeld(w.journal, before, 7)
   assert.deepEqual((await a.poll(64)).pickups.map(item => item.why), ["comment 42 by reader"])
   assert.deepEqual((await b.poll(65)).pickups, [])
+})
+
+const taker = { login: "maintainer" }
+const assigned = (id, minute, by = taker, to = by) => ({ id, event: "assigned", created_at: at(minute), actor: to, assigner: by, assignee: to })
+const claimText = (name, says = "building this now.") => `Claimed by ${name}: ${says}\n\n<!-- ouro-claim: ${name} -->`
+const keptClaim = (minute, name = "widget-fix", says) => ({ id: "c".repeat(40), order: 0, changed: 0, user: taker, author_association: "MEMBER",
+  body: claimText(name, says), created_at: at(minute), updated_at: at(minute) })
+const comment = (id, minute, body, login = "maintainer", extra) => ({ id, user: { login }, author_association: login === "reader" ? "NONE" : "MEMBER", created_at: at(minute), updated_at: at(minute), body, ...extra })
+const mention = (number, minute, login, extra) => ({ node_id: `R_${number}`, event: "cross-referenced", created_at: at(minute), actor: { login },
+  source: { issue: { id: 900 + number, number, body: "", labels: [], user: { login }, repository_url: `https://api.github.com/repos/${repo}`, ...extra } } })
+const claim = (w, minute, id = 25) => {
+  w.set(minute)
+  w.issues[0].assignees = [taker]
+  w.events.push(assigned(id, minute))
+  w.kept = [keptClaim(minute)]
+}
+
+test("a worker that claims its pickup in git, assigns itself and posts the marked claim is not offered the issue again", async () => {
+  // Two real issues on 1 January 2027: claimed, then offered again for "assigned", and once more for an issue the worker filed.
+  const { w, offer } = await pendingPickup()
+  assert.equal((await w.ack(offer.pickupId)).reason, "saved")
+  claim(w, 125)
+  w.comments = [comment(61, 127, `Building this.\n\n${offer.claimMarker}`)]
+  w.issues[0].updated_at = at(127)
+  const next = await w.poll(131, receipts)
+  assert.deepEqual([next.errors, next.pickups, next.pickupState[repo][0].status], [[], [], "claimed"])
+  w.references = [mention(35, 174, "maintainer"), mention(36, 175, "maintainer", { pull_request: {} })]
+  w.comments[0].updated_at = at(196)
+  w.issues[0].updated_at = at(196)
+  const later = await w.poll(200, receipts)
+  assert.deepEqual([later.errors, later.pickups, later.pickupState[repo][0].status], [[], [], "claimed"])
+})
+
+test("a claim kept as a comment, its renewal, a takeover and a lost race are quiet, whoever makes them", async () => {
+  for (const [body, login] of [
+    [claimText("widget-fix"), "maintainer"], [claimText("box-two"), "helper"], [claimText("widget-fix").replace("Claimed", "Claim renewed"), "helper"],
+    ["Taken over by box-two from widget-fix: its session ended.\n\n<!-- ouro-claim: box-two -->", "helper"],
+    ["For widget-fix: box-two took this issue over from you: your session ended.\n\nIf you have finished work, push it and say here where it is.", "maintainer"],
+    ["Claimed by box-two: building this now.\n\nThis claim was taken back: another session has the issue.", "helper"],
+  ]) {
+    const { w } = await pendingPickup()
+    w.set(5)
+    w.issues[0].assignees = [{ login }]
+    w.events = [assigned(25, 5, { login })]
+    w.comments = [comment(61, 5, body, login)]
+    const next = await w.poll(6, receipts)
+    assert.deepEqual([next.errors, next.pickups.map(item => item.why)], [[], ["new issue"]], body)
+  }
+})
+
+test("real news on a claimed issue still gets through", async () => {
+  const reader = { login: "reader" }
+  for (const [why, change] of [
+    ["comment 62 by reader", w => w.comments.push(comment(62, 9, "It also fails on Windows.", "reader"))],
+    ["comment 62 by reader", w => w.comments.push(comment(62, 9, claimText("widget-fix"), "reader"))],
+    ["comment 62 by maintainer", w => w.comments.push(comment(62, 9, `Ready for review: done\n\n${claimText("widget-fix")}`.replace(/^(.*)\n\n(Claimed[^\n]*)/u, "$2\n$1")))],
+    ["comment 62 by maintainer", w => w.comments.push(comment(62, 9, "Please keep the old handle too."))],
+    ["title or body edited", w => { w.issues[0].title = "Repair both" }],
+    ["assigned reader", w => w.events.push(assigned(26, 9, taker, reader))],
+    ["assigned maintainer", w => w.events.push(assigned(26, 9, reader, taker))],
+    ["unassigned maintainer", w => w.events.push({ ...assigned(26, 9), event: "unassigned" })],
+    ["labeled urgent", w => w.events.push({ id: 26, event: "labeled", label: { name: "urgent" }, actor: reader, created_at: at(9) })],
+    [`cross-reference from ${repo}#40`, w => { w.references = [mention(40, 9, "reader")] }],
+  ]) {
+    const { w, offer } = await pendingPickup()
+    await w.ack(offer.pickupId)
+    claim(w, 5)
+    w.comments = [comment(61, 5, `Building this.\n${offer.claimMarker}`)]
+    assert.deepEqual((await w.poll(6, receipts)).pickups, [])
+    w.issues[0].updated_at = at(9)
+    change(w)
+    const next = await w.poll(10, receipts)
+    assert.deepEqual([next.errors, next.pickups.map(item => item.why)], [[], [why]])
+    assert.match(next.pickups[0].message, /issuecomment-61/u)
+    await w.ack(next.pickups[0].pickupId)
+    const checked = await w.poll(10, check)
+    assert.deepEqual([checked.errors, checked.resumed], [[], next.pickups[0]], why)
+  }
+})
+
+test("a mention from the polling account is news while nobody has the issue", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  w.comments = [comment(61, 2, `Answered.\n${offer.answerMarker}`)]
+  w.set(2)
+  w.references = [mention(35, 2, "maintainer")]
+  assert.deepEqual((await w.poll(3, receipts)).pickups.map(item => item.why), [`cross-reference from ${repo}#35`])
+})
+
+test("a pickup somebody else claims before its worker starts waits for that claim to end", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  claim(w, 5)
+  assert.deepEqual((await w.poll(6, receipts)).pickups, [])
+  const held = await w.poll(7, check)
+  assert.equal(held.resumed, undefined)
+  assert.equal(held.errors[0].code, "drains_pickup_claimed")
+  assert.doesNotMatch(JSON.stringify(held), /widget-fix/u)
+  assert.match(held.errors[0].error, /Start no worker: somebody has claimed the issue since this news/u)
+  // Two hours after the last renewal the claim holds nothing back.
+  assert.equal((await w.poll(125, check)).errors[0].code, "drains_pickup_claimed")
+  assert.deepEqual((await w.poll(126, check)).resumed, offer)
+  // Nor does a released one.
+  w.kept = [keptClaim(5), { ...keptClaim(6), id: "d".repeat(40), order: 1, body: "Released by widget-fix.\n\n<!-- ouro-claim-release: widget-fix -->" }]
+  assert.deepEqual((await w.poll(7, check)).resumed, offer)
+})
+
+test("a reply written after the claim on a new issue still reaches its owner, and an unread claim holds the pickup", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.comments = []
+  claim(w, 1)
+  w.comments.push(comment(61, 3, "It also fails on Windows.", "reader"))
+  w.issues[0].updated_at = at(3)
+  const [offer] = (await w.poll(4, receipts)).pickups
+  assert.equal(offer.why, "new issue")
+  await w.ack(offer.pickupId)
+  assert.deepEqual((await w.poll(5, check)).resumed, offer)
+  assert.equal(offer.newsAt, at(3))
+  w.api.keptClaims = async () => { throw Object.assign(new Error("Refused"), { code: "drains_gh_token_refused" }) }
+  assert.equal((await w.poll(5, check)).errors[0].code, "drains_pickup_unverified")
+  assert.deepEqual((await w.poll(124, check)).resumed, offer)
+  w.api.keptClaims = async () => new Map()
+  assert.equal((await w.poll(5, check)).errors[0].code, "drains_pickup_unverified")
+  assert.deepEqual((await w.poll(124, check)).resumed, offer)
+})
+
+test("a check that spends the last of GitHub's quota waits before it asks who has the issue", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  const get = w.api.get
+  let reads = 0
+  w.api.get = async route => {
+    if (++reads === 2) w.api.quota = () => ({ limit: 5000, remaining: 0, reset: Date.parse(at(60)) / 1000, at: at(2) })
+    return get(route)
+  }
+  w.api.keptClaims = () => assert.fail("no quota for this read")
+  const held = await w.poll(3, check)
+  assert.equal(held.errors[0].code, "drains_rate_limited")
+  assert.equal(reads, 2)
+})
+
+test("whether a claim covers the news is judged by when the news happened, not by the issue's own time", async () => {
+  // A mention doesn't move the issue's time, so one after the claim still goes out.
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  claim(w, 5)
+  w.references = [mention(40, 8, "reader")]
+  const [news] = (await w.poll(9, receipts)).pickups
+  assert.equal(news.newsAt, at(8))
+  await w.ack(news.pickupId)
+  assert.deepEqual((await w.poll(9, check)).resumed, news)
+  // A comment, then a claim, then the worker's own note: the claim came after all the news.
+  w.comments = [comment(62, 20, "It also fails on Windows.", "reader"), comment(63, 24, "Working on it.\n\n<!-- ouro-drain-status -->")]
+  w.kept = [keptClaim(22)]
+  w.issues[0].updated_at = at(24)
+  const [late] = (await w.poll(25, receipts)).pickups
+  assert.deepEqual([late.why, late.newsAt], ["comment 62 by reader", at(20)])
+  await w.ack(late.pickupId)
+  assert.equal((await w.poll(26, check)).errors[0].code, "drains_pickup_claimed")
+})
+
+test("an edit after the claim on a new issue reaches its owner", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  claim(w, 2)
+  const [offer] = (await w.poll(3, receipts)).pickups
+  await w.ack(offer.pickupId)
+  assert.equal((await w.poll(3, check)).errors[0].code, "drains_pickup_claimed")
+  w.issues[0].title = "Repair both"
+  w.issues[0].updated_at = at(6)
+  const [edited] = (await w.poll(7, receipts)).pickups
+  assert.equal(edited.newsAt, at(6))
+  await w.ack(edited.pickupId)
+  assert.deepEqual((await w.poll(7, check)).resumed, edited)
+})
+
+test("a mention made before its author took the issue is news, and one made while they had it isn't", async () => {
+  for (const [when, mentioned] of [[3, true], [4, true], [5, false]]) {
+    const { w, offer } = await pendingPickup()
+    await w.ack(offer.pickupId)
+    w.comments = [comment(61, 2, `Building this.\n${offer.claimMarker}`)]
+    w.set(2)
+    assert.deepEqual((await w.poll(2, receipts)).pickups, [])
+    w.references = [mention(41, when, "helper")]
+    w.events = [assigned(25, 4, { login: "helper" })]
+    w.issues[0].updated_at = at(5)
+    assert.deepEqual((await w.poll(7, receipts)).pickups.map(item => item.why), mentioned ? [`cross-reference from ${repo}#41`] : [])
+  }
+})
+
+test("a mention in the second its author gave up the issue is news", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  w.comments = [comment(61, 2, `Building this.\n${offer.claimMarker}`)]
+  w.events = [assigned(25, 2, { login: "helper" })]
+  w.set(2)
+  assert.deepEqual((await w.poll(2, receipts)).pickups, [])
+  w.references = [mention(41, 4, "helper")]
+  w.events.push({ ...assigned(26, 4, { login: "helper" }), event: "unassigned" })
+  w.issues[0].updated_at = at(4)
+  const [next] = (await w.poll(5, receipts)).pickups
+  assert.equal(next.why, "unassigned helper")
+  // Taken and given up in one second, the later event counts.
+  for (const gaveUp of [1, 2]) {
+    const alone = await pendingPickup()
+    alone.w.events = [{ ...assigned(26, gaveUp, { login: "helper" }), event: "unassigned" }, assigned(25, 1, { login: "helper" })]
+    await alone.w.ack(alone.offer.pickupId)
+    alone.w.comments = [comment(61, 2, `Building this.\n${alone.offer.claimMarker}`)]
+    alone.w.set(2)
+    await alone.w.poll(2, receipts)
+    alone.w.references = [mention(41, 2, "helper")]
+    alone.w.issues[0].updated_at = at(3)
+    assert.deepEqual((await alone.w.poll(4, receipts)).pickups.map(item => item.why), [`cross-reference from ${repo}#41`])
+  }
+})
+
+test("the news in an offer is as new as its newest change that counts", async () => {
+  // Edited by a person after the claim, before Desk first saw it.
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  claim(w, 2)
+  w.edits = [bodyEdit("H", 3)]
+  w.issues[0].updated_at = at(3)
+  const [first] = (await w.poll(4, receipts)).pickups
+  assert.deepEqual([first.why, first.newsAt], ["new issue", at(3)])
+  await w.ack(first.pickupId)
+  assert.deepEqual((await w.poll(4, check)).resumed, first)
+  // A bot's edit after the claim doesn't make the person's edit any newer.
+  w.edits.push(bodyEdit("P", 10), bodyEdit("B", 14, true))
+  w.issues[0].body = "More"
+  w.issues[0].updated_at = at(14)
+  w.kept = [keptClaim(12)]
+  const [second] = (await w.poll(15, receipts)).pickups
+  assert.equal(second.newsAt, at(10))
+  await w.ack(second.pickupId)
+  assert.equal((await w.poll(15, check)).errors[0].code, "drains_pickup_claimed")
+})
+
+test("an issue claimed in the second it was opened waits for that claim, and an assignment by somebody else goes out", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  claim(w, 1)
+  w.issues[0].created_at = at(1)
+  const [offer] = (await w.poll(2, receipts)).pickups
+  await w.ack(offer.pickupId)
+  assert.equal((await w.poll(2, check)).errors[0].code, "drains_pickup_claimed")
+  w.events.push(assigned(26, 4, { login: "reader" }, taker))
+  w.issues[0].updated_at = at(4)
+  w.kept = [keptClaim(3)]
+  const [again] = (await w.poll(5, receipts)).pickups
+  await w.ack(again.pickupId)
+  assert.deepEqual((await w.poll(5, check)).resumed, again)
+})
+
+test("an assignment saved before offers said how new their news is waits for a claim made before Desk saw it", async () => {
+  const { w } = await pendingPickup()
+  claim(w, 3)
+  w.events.push(assigned(26, 4, { login: "reader" }, taker))
+  w.issues[0].updated_at = at(4)
+  await w.poll(5)
+  const older = text => JSON.parse(text, (key, value) => key === "newsAt" ? undefined : value)
+  const saved = older(readFileSync(w.paths.state, "utf8"))
+  delete saved[repo].pickupAttempts[7].offered
+  writeFileSync(w.paths.state, JSON.stringify(saved))
+  w.current = older(JSON.stringify(w.current))
+  const [offer] = (await w.poll(5, receipts)).pickups
+  assert.deepEqual([offer.why, offer.newsAt], ["assigned maintainer", undefined])
+  await w.ack(offer.pickupId)
+  assert.equal((await w.poll(6, check)).errors[0].code, "drains_pickup_claimed")
+  assert.equal((await w.poll(124, check)).resumed?.pickupId, offer.pickupId)
+})
+
+test("whoever has the issue can mention it under any login", async () => {
+  const { w } = await pendingPickup()
+  w.set(5)
+  w.issues[0].assignees = [{ login: "helper" }]
+  w.events = [assigned(25, 5, { login: "helper" })]
+  w.comments = [comment(61, 5, claimText("box-two"), "helper")]
+  w.references = [mention(41, 6, "helper")]
+  const quiet = await w.poll(7, receipts)
+  assert.deepEqual([quiet.errors, quiet.pickups.map(item => item.why)], [[], ["new issue"]])
+  w.references.push(mention(42, 8, "maintainer"))
+  w.issues[0].updated_at = at(8)
+  assert.deepEqual((await w.poll(9, receipts)).pickups.map(item => item.why), [`cross-reference from ${repo}#42`])
 })

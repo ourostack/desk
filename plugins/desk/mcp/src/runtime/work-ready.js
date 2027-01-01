@@ -124,8 +124,8 @@ const PULL = `fragment pull on PullRequest{id number title body state url create
  commits(last:1){nodes{commit{committedDate statusCheckRollup{id state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const CHECKS = `query($id:ID!,$number:Int!,$endCursor:String){node(id:$id){... on StatusCheckRollup{
  contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
- ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion checkSuite{databaseId workflowRun{workflow{id}}}}
- ... on StatusContext{isRequired(pullRequestNumber:$number) state}}}}}}`
+ ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion completedAt checkSuite{databaseId workflowRun{workflow{id}}}}
+ ... on StatusContext{isRequired(pullRequestNumber:$number) state createdAt}}}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
 const ISSUES = search(100, "... on Issue{number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body updatedAt viewerDidAuthor author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
@@ -134,7 +134,7 @@ const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 const sinceOf = (node) => node.timelineItems?.nodes[0]?.createdAt ?? node.createdAt
 
 // Not spawnSync: a big search takes a minute, and `work serve` has to hear its workers meanwhile.
-async function gh(args, env, { partial = false } = {}) {
+export async function gh(args, env, { partial = false } = {}) {
   const asked = promisify(execFile)("gh", ["api", ...args], { encoding: "utf8", env: ghLoopEnv(env, "work"), timeout: 120_000, maxBuffer: 1 << 28, windowsHide: true })
   asked.child.stdin?.end()
   const done = await asked.catch((error) => error)
@@ -178,7 +178,7 @@ export async function readRefs(refs, env, issueFields = "number title state url"
 }
 
 // Unlike the search, a worker can read every page of the one issue it took.
-const issuePages = { labels: "name", comments: "body", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
+const issuePages = { labels: "name", comments: "body updatedAt", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
 const pageOf = (field, after) => `${field}(first:100${field === "closedByPullRequestsReferences" ? ",includeClosedPrs:false" : ""}${after ? `,after:${JSON.stringify(after)}` : ""}){pageInfo{hasNextPage endCursor} nodes{${issuePages[field]}}}`
 async function readIssue(id, env) {
   const fields = Object.keys(issuePages)
@@ -195,7 +195,7 @@ async function readIssue(id, env) {
   return found
 }
 
-/** A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
+/** When the first required check that is red now failed, or false. A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
 async function requiredFailure(id, number, env) {
   const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`], env)
   const checks = pages.flatMap((page) => page.data.node.contexts.nodes)
@@ -205,8 +205,9 @@ async function requiredFailure(id, number, env) {
     const key = workflow(check)
     if (key) latest.set(key, Math.max(latest.get(key) ?? 0, check.checkSuite.databaseId))
   }
-  return checks.some((check) => check.isRequired && BAD_CHECK_STATES.includes(check.conclusion ?? check.state) &&
+  const red = checks.filter((check) => check.isRequired && BAD_CHECK_STATES.includes(check.conclusion ?? check.state) &&
     (!workflow(check) || latest.get(workflow(check)) === check.checkSuite.databaseId))
+  return red.length > 0 && Math.min(...red.map(({ completedAt, createdAt }) => Date.parse(completedAt ?? createdAt) || 1))
 }
 
 function failedRollup(pull) {
@@ -218,8 +219,8 @@ function failedRollup(pull) {
 async function readRun(ref, env) {
   const run = await gh([`repos/${ref}`], env).catch((error) => { if (error.message.includes("HTTP 404")) return null; throw error })
   if (!run) return null
-  if (run.status !== "completed") return { state: "OPEN" }
-  if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return { state: "CLOSED" }
+  const stateOf = ({ status, head_sha: head }) => ({ state: status === "completed" ? "CLOSED" : "OPEN", head })
+  if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return stateOf(run)
   const repo = ref.split("/").slice(0, 2).join("/")
   const query = new URLSearchParams({ branch: run.head_branch, event: run.event, created: `>=${run.created_at}`, per_page: 100, exclude_pull_requests: true })
   let next
@@ -237,17 +238,19 @@ async function readRun(ref, env) {
     until = oldest
     query.set("created", `${run.created_at}..${until}`)
   }
-  if (!next) return { state: "CLOSED" }
-  return { state: next.status === "completed" ? "CLOSED" : "OPEN", replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
+  if (!next) return stateOf(run)
+  return { ...stateOf(next), replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
+}
+
+async function readAll(node, field, fields, env) {
+  const query = `query($id:ID!,$endCursor:String){node(id:$id){... on ${node.__typename}{${field}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${fields}}}}}}`
+  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${node.id}`], env)
+  return pages.flatMap((page) => page.data.node[field].nodes)
 }
 
 /** A thread or a reply outside the search result can change whose turn it is. */
 async function readReviews(pull, env) {
-  const all = async (field, fields) => {
-    const query = `query($id:ID!,$endCursor:String){node(id:$id){... on PullRequest{${field}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${fields}}}}}}`
-    const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${pull.id}`], env)
-    return pages.flatMap((page) => page.data.node[field].nodes)
-  }
+  const all = (field, fields) => readAll(pull, field, fields, env)
   if (pull.reviewThreads.pageInfo?.hasNextPage) pull.reviewThreads.nodes = await all("reviewThreads", "isResolved")
   if (pull.latestOpinionatedReviews?.pageInfo?.hasNextPage) pull.latestOpinionatedReviews.nodes = await all("latestOpinionatedReviews", REVIEW)
   if (pull.comments?.pageInfo?.hasPreviousPage && unanswered(pull)) pull.replies = await all("comments", "createdAt viewerDidAuthor")
@@ -275,19 +278,28 @@ async function readInto(refs, names, env, attempt) {
 }
 
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
-async function readClaims(refs, prefix, env, worker) {
+async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
   const previous = worker ? " parents(first:1){nodes{committedDate message}}" : ""
-  const parts = Array.from({ length: Math.ceil(refs.length / 100) }, (_, at) => refs.slice(at * 100, at * 100 + 100))
+  // A card can name work outside the search, so ask for its claim comments too.
+  const size = card ? 40 : 100
+  const parts = Array.from({ length: Math.ceil(refs.length / size) }, (_, at) => refs.slice(at * size, at * size + size))
   return (await Promise.all(parts.map(async (some) => {
     const asked = some.map((ref, index) => {
       const [, owner, name, number] = /^(.+)\/(.+)#(\d+)$/u.exec(ref)
-      return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){object(expression:${JSON.stringify(prefix + number)}){... on Commit{committedDate message${previous}}}}`
+      const commit = prefix ? `object(expression:${JSON.stringify(prefix + number)}){... on Commit{committedDate message${previous}}}` : ""
+      const comments = "id __typename comments(last:30){pageInfo{hasPreviousPage} nodes{body updatedAt viewerDidAuthor}}"
+      const discussion = card ? `issueOrPullRequest(number:${number}){... on Issue{${comments}} ... on PullRequest{${comments}}}` : ""
+      return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${commit}${discussion}}`
     })
-    const { data } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env)
-    return some.map((ref, index) => {
-      const claim = data[`a${index}`]?.object ?? null
+    const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env, { partial: card })
+    const unsure = new Set(errors.filter(({ type, path }) => type !== "NOT_FOUND" || path?.[1] !== "issueOrPullRequest").map(({ path }) => path?.[0]))
+    return some.flatMap((ref, index) => {
+      const alias = `a${index}`
+      const found = data?.[alias]
+      if (!found || unsure.has(undefined) || unsure.has(alias)) return []
+      const claim = found.object ?? null
       // A claim we just took can't account for an earlier push. The claim before ours can.
-      return [ref, worker && claim?.message.includes(`<!-- ouro-claim: ${worker} -->`) ? claim.parents.nodes[0] : claim]
+      return [[ref, worker && claim?.message.includes(`<!-- ouro-claim: ${worker} -->`) ? claim.parents.nodes[0] : claim, found.issueOrPullRequest]]
     })
   }))).flat()
 }
@@ -373,18 +385,46 @@ const lostWait = (lost, look) => `waited for ${lost.join(" and ")}, closed witho
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
+const soleReview = (names, refs) => new Set(names.filter((ref) => refs.get(ref)?.__typename === "PullRequest").map((ref) => ref.toLowerCase())).size === 1
+const heldByStep = ({ names, waits, state }, { refs, now, branch }) => {
+  const has = (ref) => names.some((name) => name.toLowerCase() === ref.toLowerCase())
+  const own = []
+  const awaited = (waits ?? []).filter(({ ref }) => ref).flatMap(({ ref, by }) => {
+    const pull = refs.get(ref)
+    // A stopped review is the step's work even when the step also waits for it.
+    if (pull?.__typename === "PullRequest" && (pull.headRefName === branch || (state === "in review" && has(ref) && soleReview(names, refs)))) own.push(ref)
+    return [ref, ...(pull?.state === "OPEN" && pull.headRefName !== branch && !has(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
+  }).map((ref) => ref.toLowerCase())
+  return [...new Set([...own, ...names.filter((name) => !awaited.includes(name.toLowerCase()))])]
+}
 /** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for, nor an issue whose pull request it waits for while that isn't the card's own. Without any, its next step is its one step. */
-const heldBy = ({ id, rows, next, repos }, refs, now) => {
+const heldBy = ({ rows, next, repos }, known) => {
   const left = (rows ?? []).filter((row) => !SETTLED.includes(row.state))
-  return (left.length > 0 ? left : [{ evidence: next, repo: null }]).flatMap((row) => {
-    const { waits, names } = readWait(row.evidence, row.repo ?? repos[0]?.name)
-    const has = (ref) => names.some((name) => name.toLowerCase() === ref.toLowerCase())
-    const awaited = (waits ?? []).filter(({ ref }) => ref).flatMap(({ ref, by }) => {
-      const pull = refs.get(ref)
-      return [ref, ...(pull?.state === "OPEN" && pull.headRefName !== cardName(id) && !has(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
-    }).map((ref) => ref.toLowerCase())
-    return names.filter((name) => !awaited.includes(name.toLowerCase()))
+  return (left.length > 0 ? left : [{ evidence: next, repo: null }]).flatMap((row) => heldByStep({ state: row.state, ...readWait(row.evidence, row.repo ?? repos[0]?.name) }, known))
+}
+
+/** Cards can name work outside the issue search. The queue shares its cache; a dispatch always reads afresh. */
+async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
+  const unread = [...new Set(names)].filter((ref) => !claims.has(ref))
+  await attempt(async () => {
+    for (const [ref, claim, node] of await readClaims(unread, prefix, env, { card: true })) {
+      if (node?.comments?.pageInfo?.hasPreviousPage && !latestClaim(null, node)) {
+        await attempt(async () => {
+          node.comments.nodes = await readAll(node, "comments", "body updatedAt viewerDidAuthor", env)
+          claims.set(ref, latestClaim(claim, node))
+        })
+      } else claims.set(ref, latestClaim(claim, node))
+    }
+    const missing = unread.filter((ref) => !claims.has(ref))
+    if (missing.length) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub returned an incomplete answer for claims on ${missing.join(", ")}`, fix: "check access to those repositories and try work ready again" })
   })
+  return claims
+}
+
+function activeClaim(claim, now) {
+  const at = claim && lapses(claim)
+  const holder = /^\s*<!-- ouro-claim: (\S+) -->\s*$/mu.exec(claim?.message)?.[1]
+  return at > now && holder && { holder, at }
 }
 
 /** `{ reason }` for a card to start on now, else `{ waits, at }`: what for, and the first date that could change it. `names` is what its ready steps name. */
@@ -401,9 +441,25 @@ async function judgeSteps(card, known) {
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
   const ready = []
+  const claimed = []
+  const dates = []
   const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
   for (const { id, state, evidence, depends_on: before = [], waits: named, names, cards, ended } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
+    const holds = []
+    for (const ref of heldByStep({ names, waits: named, state }, known)) {
+      // Unlike an issue, a card takes no GitHub claim of its own before launch.
+      if (!known.claims.has(ref)) holds.push(`the claim on ${ref} (${UNREAD})`)
+      const claim = activeClaim(known.claims.get(ref), known.now)
+      if (claim && !claim.holder.includes(known.branch)) {
+        holds.push(`${claim.holder}'s claim on ${ref} to lapse at ${iso(claim.at)}`)
+        dates.push(claim.at)
+      }
+    }
+    if (holds.length) {
+      claimed.push(`${what} waits for ${holds.join(" and ")}`)
+      continue
+    }
     if (cards.length > 0) {
       waits.push(`${what} waits for ${cards.join(" and ")}`)
       continue
@@ -422,7 +478,7 @@ async function judgeSteps(card, known) {
     // Whatever replaced it has to be found, and that is work.
     const lost = lostMerges(named ?? [], known)
     // With several it can't be told which one is the step's own.
-    const alone = new Set(pulls.filter(({ pull }) => pull?.__typename === "PullRequest").map(({ ref }) => ref.toLowerCase())).size === 1
+    const alone = state === "in review" && soleReview(names, known.refs)
     const left = await stillAhead(named ?? [], { ...known, needsWork: Boolean(blocker) || lost.length > 0, own: alone ? blockers.map(({ ref }) => ref) : [] })
     // A draft alone can put a step in review before its prerequisites are done.
     if (blocker?.pull.isDraft && !look && !lost.length) {
@@ -462,9 +518,9 @@ async function judgeSteps(card, known) {
     }
     ready.push({ names, reason: reason + runs })
   }
-  if (ready.length > 0) return { reason: ready[0].reason, names: ready.flatMap(({ names }) => names) }
-  const dates = rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean)
-  return { waits: waits.join("; "), at: Math.min(...dates) }
+  if (ready.length > 0) return { reason: [ready[0].reason, ...claimed].join("; "), names: ready.flatMap(({ names }) => names) }
+  dates.push(...rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean))
+  return { waits: [...waits, ...claimed].join("; "), at: Math.min(...dates) }
 }
 
 const labelsOf = (node) => node.labels.nodes.map(({ name }) => name)
@@ -480,8 +536,10 @@ const onlyConflicts = (pull) => {
 }
 /** The pull request an issue's agent gets. A required failure comes first, because these aren't offered separately. */
 const stoppedOf = (pulls) => pulls.find((pull) => pull?.requiredFailure) ?? pulls.find(onlyConflicts) ?? pulls.find((pull) => pull && stoppedBy(pull)) ?? pulls[0]
-/** What an issue labelled `waiting` waits for. Without a time nobody can tell, so it stays. */
-const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)], issue.repository.nameWithOwner) : null)
+// What a code fence shows is an example. `gh ouro-pr claim` doesn't count it either.
+const unfenced = (text) => text.replace(/^ {0,3}(`{3,}|~{3,})[^]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|$(?![^]))/gmu, "")
+/** What an issue labelled `waiting` waits for. When it names nothing Desk can read, it stays. */
+const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)].map((body) => unfenced(body ?? "")), issue.repository.nameWithOwner) : null)
 
 async function judgeIssue(issue, pulls, known) {
   const stopped = stoppedOf(pulls)
@@ -499,11 +557,18 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
+  const onlyTime = waits.every(({ ref }) => !ref)
+  const names = (pull) => waits.some(({ ref }) => ref?.toLowerCase() === refOf(pull).toLowerCase() || known.refs.get(ref)?.head === pull.headRefOid)
+  // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
+  const said = issue.comments.nodes.findLast((comment) => JSON.stringify(issueWaits({ ...issue, body: null, comments: { nodes: [comment] } })) === JSON.stringify(waits))?.updatedAt
+  // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
+  const over = pulls.find((pull) => pull?.autoMergeRequest && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
-  if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
-  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come"
+  const pull = over ?? stopped
+  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : pull ? `${refOf(pull)} for it ${stoppedBy(pull)}` : "what it waited for has come"
   return { reason: reason + runNote(waits, known), ...(look && { look }) }
 }
 
@@ -541,7 +606,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
     const own = fixing(names, refs)
     const cloud = own.filter((pull) => cloudFor(issue, pull))
     if (cloud.length) {
-      const claims = prefix ? await readClaims([issue, ...cloud.map(refOf)], prefix, env, worker).catch(() => null) : []
+      const claims = prefix ? await readClaims([issue, ...cloud.map(refOf)], prefix, env, { worker }).catch(() => null) : []
       if (!claims) return { waits: UNREAD }
       const hold = activity(withSaid(claims, [found, ...cloud]), now, new Map([[issue, endedWorker(env, issue)]])).cloudBusy(issue, cloud)
       if (hold) return hold
@@ -552,7 +617,8 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
   const card = cards.find((one) => one.path === wanted)
   if (!card) return { waits: "it is finished or gone" }
   await readInto(refs, [...new Set(cardRefs(card))], env, attempt)
-  return judgeCard(card, { refs, now, env, branch })
+  const claims = await readCardClaims(heldBy(card, { refs, now, branch }), prefix, env, attempt)
+  return judgeCard(card, { refs, claims, now, env, branch })
 }
 
 /** The issues a GitHub cloud agent was started on. Its draft names them in the prompt it quotes, and GitHub links none of them. */
@@ -571,14 +637,18 @@ function linkCloudWork(issues, pulls) {
 }
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
-// What a code fence shows is an example. `gh ouro-pr claim` doesn't count it either.
-const unfenced = (text) => text.replace(/^ {0,3}(`{3,}|~{3,})[^]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|$(?![^]))/gmu, "")
+function latestClaim(claim, node) {
+  const said = node?.comments?.nodes.findLast(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
+  return said && !(Date.parse(claim?.committedDate) > Date.parse(said.updatedAt)) ? { committedDate: said.updatedAt, message: unfenced(said.body) } : claim
+}
 /** `claims` and those our account wrote as comments on `nodes`, the later of the two for each. Anybody can write a comment, so others' don't count. */
 function withSaid(claims, nodes) {
   const all = new Map(claims)
   for (const node of nodes) {
-    const said = node?.comments?.nodes.findLast(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
-    if (said && !(Date.parse(all.get(refOf(node))?.committedDate) > Date.parse(said.updatedAt))) all.set(refOf(node), { committedDate: said.updatedAt, message: unfenced(said.body) })
+    if (!node?.comments) continue
+    const id = refOf(node)
+    const claim = latestClaim(all.get(id), node)
+    if (claim) all.set(id, claim)
   }
   return all
 }
@@ -610,7 +680,7 @@ function activity(claims, now, ended) {
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), problems: [] })
+export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), problems: [] })
 
 /**
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
@@ -643,12 +713,14 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)
   }
   const { issues, pulls, refs, problems } = github
-  const held = (card) => heldBy(card, refs, now)
+  const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id) })
   // What cards name is read as soon as a card names it, and again with the rest.
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt)
 
-  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })])))
+  // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
+  const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
+  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) })])))
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
   const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))

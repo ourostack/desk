@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { card, issue, read, redPull, until, world } from "./_work_helpers.js"
+import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { card, issue, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -13,6 +14,82 @@ const count = (text, what) => text.split(what).length - 1
 const staying = (dir) => ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n"); setInterval(() => {}, 1000)`]
 const pids = (dir) => read(path.join(dir, "pids")).split("\n").filter(Boolean).map(Number)
 const lives = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+
+test("neither the terminal, work run nor the agent gets card words or the brief in its arguments", { skip }, async (t) => {
+  const { dir, bin, host, publish } = world()
+  publish({ slughzx: card("titlehqx", { steps: [["stepqzx", "pending", "—"]] }) })
+  const notes = path.join(dir, "notes.md")
+  writeFileSync(notes, "First line.\nLast line: sentinelzqx")
+  const log = path.join(dir, "arguments")
+  const trace = path.join(dir, "trace.cjs")
+  writeFileSync(trace, `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv) + "\\n")`)
+  const record = path.join(dir, "received")
+  const agent = ["node", "-e", `${readBrief} fs.writeFileSync(process.argv[2], brief)`, "{brief}", record]
+  const open = ["node", "-e", `require("child_process").spawn("sh", ["-c", process.argv[3]], { stdio: "ignore" }).unref()`, "{title}", "{id}", "{command}"]
+  const oak = host("oak", { agent, open, brief: notes, settleSeconds: 60, watch: [notes], githubSeconds: 0.1 })
+  writeFileSync(path.join(bin, "lsof"), "#!/bin/sh\necho n/\n", { mode: 0o755 })
+  const serve = oak.start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${trace}"` })
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  await until(() => serve.text.includes("ended home/garden/slughzx: exit 0"), { ms: 60_000, say: () => serve.text })
+  const lines = read(log)
+  assert.match(lines, /"work","run"/u)
+  assert.ok(lines.includes(record))
+  assert.ok(!/slughzx|titlehqx|stepqzx|sentinelzqx/u.test(lines), "a process got card words or the brief in its arguments")
+  assert.match(read(record), /home\/garden\/slughzx[^]*step stepqzx[^]*First line\.\nLast line: sentinelzqx$/u)
+  const folder = path.join(workHome(oak.env), cardName("home/garden/slughzx"))
+  assert.ok(existsSync(folder))
+  publish({ slughzx: card("titlehqx", { status: "done" }) })
+  await until(() => { appendFileSync(notes, "\n"); return !existsSync(folder) }, { say: () => serve.text })
+})
+
+test("a link in place of the work folder gets no private instructions and doesn't block the next card", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a"), b: open("b") })
+  const oak = host("oak", { agent: reportBrief, retrySeconds: 60 })
+  const home = workHome(oak.env)
+  mkdirSync(home, { recursive: true })
+  symlinkSync(dir, path.join(home, cardName("home/garden/a")))
+  const serve = oak.start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  await until(() => serve.text.includes("ended home/garden/b: exit 0"), { ms: 60_000, say: () => serve.text })
+  assert.match(serve.text, /refused home\/garden\/a: couldn't save its private instructions: .*symlink/su)
+  assert.ok(!readdirSync(dir).some((name) => name.startsWith(".start-") || name.startsWith(".brief-")))
+})
+
+test("a failed launch-file cleanup is reported and the next card still runs", { skip }, async (t) => {
+  const { dir, bin, host, publish } = world()
+  publish({ a: open("a"), b: open("b") })
+  const fail = path.join(dir, "fail.cjs")
+  writeFileSync(fail, `
+    const fs = require("node:fs"), remove = fs.rmSync
+    fs.rmSync = (file, ...args) => {
+      if (String(file).includes(".start-")) throw new Error("file busy")
+      return remove(file, ...args)
+    }
+    require("node:module").syncBuiltinESMExports()
+  `)
+  const first = path.join(dir, "first")
+  const openTerminal = ["node", "-e", `
+    const fs = require("node:fs")
+    if (!fs.existsSync(process.argv[1])) {
+      fs.writeFileSync(process.argv[1], "refused")
+      process.exit(1)
+    }
+    require("child_process").spawn("sh", ["-c", process.argv[2]], { stdio: "ignore" }).unref()
+  `, first, "{command}"]
+  writeFileSync(path.join(bin, "lsof"), "#!/bin/sh\necho n/\n", { mode: 0o755 })
+  const agent = [process.execPath, "-e", `${readBrief} fs.writeFileSync(process.argv[2], brief)`, "{id}", first]
+  const oak = host("oak", { agent, open: openTerminal, watch: [first], githubSeconds: 0.1, retrySeconds: 90 })
+  const serve = oak.start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${fail}"` })
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  await until(() => serve.text.includes("ended home/garden/b: exit 0") || serve.child.exitCode !== null, { ms: 90_000, say: () => serve.text })
+  assert.match(serve.text, /couldn't remove .*file busy/u)
+  assert.match(read(first), /Your one piece of work is home\/garden\/b\./u)
+  const folder = path.join(workHome(oak.env), cardName("home/garden/a"))
+  assert.ok(readdirSync(folder).some((name) => name.startsWith(".start-")))
+  publish({ a: card("a", { status: "done" }) })
+  await until(() => { appendFileSync(first, "\n"); return !existsSync(folder) }, { say: () => serve.text })
+})
 
 test("serve opens one worker per ready card while there's room, and again when one dies or a card is published", { skip }, async (t) => {
   const { dir, host, publish } = world()
@@ -55,6 +132,22 @@ test("serve opens one worker per ready card while there's room, and again when o
   for (const file of [oak.config, script]) utimesSync(file, new Date(), new Date())
   assert.equal(await next.ended, 0)
   assert.equal(count(next.text, "ended itself"), 1)
+})
+
+test("serve notices a released card claim without an issue search or a change to the card", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  github({ claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { claims: "refs/ouro-claims/", watch: [watched], open: ["true"] }).start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  await until(() => asked(), { say })
+  assert.doesNotMatch(serve.text, /opened/u)
+  github({})
+  appendFileSync(watched, "x")
+  await until(() => serve.text.includes("opened home/garden/shed:"), { say })
 })
 
 test("serve leaves an optional failure alone across polls and after the worker for a required failure ends", { skip }, async (t) => {
@@ -292,6 +385,10 @@ test("work whose agent was killed goes first in its group on every machine, and 
   assert.deepEqual([first(oak), first(elm)], ["home/garden/b", "home/garden/b"])
   assert.match(oak.work("run", "home/garden/b", "--", "/no/such/agent").stderr, /couldn't be started/u)
   assert.equal(first(elm), "home/garden/b", "half-done work keeps its place when the next agent can't be started")
+  const blocked = host("ash", { agent: reportBrief })
+  symlinkSync(path.join(dir, "seed", "garden"), path.join(blocked.home, "state"))
+  assert.match(blocked.work("run", "home/garden/b").stderr, /inside a Git checkout/u)
+  assert.equal(first(elm), "home/garden/b", "a failed private write also preserves half-done work")
   assert.equal(oak.work("run", "home/garden/b", "--", "node", "-e", "0").status, 0)
   await run("home/garden/c", (worker) => worker.kill("SIGKILL"))
   assert.equal(first(oak), "home/garden/c")
