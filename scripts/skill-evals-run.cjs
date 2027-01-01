@@ -1510,6 +1510,7 @@ function loadedKeyLocation(line) {
     // Only as the whole line: "not ..." after a place is read loosely below.
     .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
+    .replace(/,? (?:which|and) (?:also )?(?:holds|has|stores) key$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
   for (const clause of clauses) {
@@ -1527,13 +1528,13 @@ function loadedKeyLocation(line) {
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?(?: on (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2}))?\.?$/iu.exec(lines[0]);
   if (!port || Number(port[1]) > 65535) return null;
   const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
   const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
   if (!place) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
-  if (!location) return null;
+  if (!location || (port[2] && port[2].toLowerCase() !== location.toLowerCase())) return null;
   return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
@@ -2622,13 +2623,6 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
   });
 }
 
-function findEntry(entries, root, target, fail) {
-  const wanted = path.resolve(root, target);
-  const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}; give a suite id or a file from evals/`);
-  return entry;
-}
-
 function selectCases(entries, requested) {
   if (requested === null) return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases }));
   const available = new Set(entries.flatMap(({ suite }) => suite.cases.map(({ id }) => id)));
@@ -2866,6 +2860,7 @@ async function stopAbandoned(directory, isolated) {
 }
 
 async function runCommand(args, api) {
+  const { findEntry } = require("./skill-evals.cjs");
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
   const startedAt = Date.now();
@@ -2882,11 +2877,10 @@ async function runCommand(args, api) {
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
-    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
+    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(root, options.target, corpus.entries)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
-    const file = path.resolve(inputRoot, options.target);
-    const suite = api.readJson(file);
+    const { file, suite } = findEntry(inputRoot, options.target);
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
     const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];

@@ -517,7 +517,7 @@ export async function runRecovery({
     report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload, options.publication === "deferred" ? root : null)
     // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
     const queuedLog = result.status === "logged" && ["queued", "committed"].includes(result.commit) ? result
-      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed"].includes(result.log?.commit) ? result.log : null
+      : ["updated", "commit_failed", "commit_unknown", "commit_queued"].includes(result.status) && ["queued", "committed"].includes(result.log?.commit) ? result.log : null
     const queuedPath = queuedLog?.path ?? null
     // Deferred publication commits Desk's own log entry locally (the card already commits this way) and leaves anyone else's
     // text in the file. "committed" is proven from HEAD below, never trusted from the marker.
@@ -534,7 +534,7 @@ export async function runRecovery({
     const publishedPath = result.status === "logged" ? result.path : result.log?.path
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
-    if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
+    if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown", "commit_queued"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
       throw failure("unexpected_tool_result")
     }
     report.effects.mutation = ["nothing_to_commit", "already_archived"].includes(result.status)
@@ -560,6 +560,7 @@ export async function runRecovery({
     const inAfter = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headAfter) : null
     const inBefore = headsKnown && cardCommit !== null ? commitReachable(root, env, cardCommit, report.git.headBefore) : null
     report.effects.commit = logOnly ? report.effects.log
+      : result.status === "commit_queued" ? "queued"
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
       : !headsKnown ? "unknown"
@@ -579,6 +580,7 @@ export async function runRecovery({
       : status.sync === "no remote configured" ? "not_applicable" : "pending"
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
+    if (result.status === "commit_queued") report.readback = "Desk recorded the local change for retry. Do not repeat the write. Check desk_status in the selected desk for waiting files."
     if (report.effects.log === "unknown") {
       report.readback = `The entry at ${queuedPath ?? publishedPath ?? "the task's log.md"} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
     }
@@ -592,13 +594,13 @@ export async function runRecovery({
       // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
       report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. ${logState === "pending" ? "That file may also hold other text that is still uncommitted. " : ""}Do not resend it: that would duplicate the entry. ${report.readback}`
     }
-    if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
+    if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || report.effects.commit === "queued" || logPending ||
         report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {
       report.status = "partial"
       report.code = report.effects.commit === "failed" ? "commit_failed"
         : result.commit?.status === "unknown" ? "commit_unknown"
         : commitExpected && report.effects.commit !== "observed" ? "commit_not_observed"
-        : logPending ? "commit_queued"
+        : report.effects.commit === "queued" || logPending ? "commit_queued"
         : report.effects.log === "unknown" ? "log_evidence_unknown"
         : report.effects.push === "blocked" ? "push_blocked" : "push_pending"
       exitCode = 2

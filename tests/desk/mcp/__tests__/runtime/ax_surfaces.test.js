@@ -25,6 +25,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/crew/workspace.js#fix-what-the-parentheses-name": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#check-what-the-team-s": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#github-merged-the-pull-request": "a result whose `state` and `reason` are its stable status; the message is its guidance",
+  "plugins/desk/mcp/src/crew/workspace.js#then-to-add-the-roster": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-same-command-again": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#create-the-github-repository-empty": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#pass-a-valid-identity-is": "a result whose `state` and `reason` are its stable status; the message is its guidance",

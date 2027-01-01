@@ -982,9 +982,11 @@ for (const branch of ["mine", "other"]) {
     const waiting_saves = savesStillWaiting({ root, env: process.env, now: later() })
     assert.deepEqual(waiting_saves.map(save => save.path), [LOG])
     const note = conflicts => compactStatus({ status: "ok", state: "ready", root: { path: root }, waiting_saves, ...conflicts }).notes.join()
-    assert.match(note({}), /desk_save/u)
+    const waiting = /has not been able to commit them yet/u
+    assert.match(note({}), waiting)
+    assert.doesNotMatch(note({ desk_log_conflicts: [stuck] }), waiting, "the conflict already explains why the log is waiting")
     assert.doesNotMatch(note({ desk_log_conflicts: [stuck] }), /desk_save/u, "a save can't free it")
-    assert.match(note({ desk_log_conflicts: [{ ...stuck, status: "unknown" }] }), /desk_save/u)
+    assert.match(note({ desk_log_conflicts: [{ ...stuck, status: "unknown" }] }), waiting)
     assert.equal(commitPendingLogs({ root }), "committed")
     assert.deepEqual(await notices(root), [])
   })

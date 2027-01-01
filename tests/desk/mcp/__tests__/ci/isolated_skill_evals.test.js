@@ -81,6 +81,7 @@ function runArguments(t, { main, candidate }, suites, plugins) {
     const args = [file, "--isolated"]
     if (suites === "candidate") args.push("--input-root", candidate)
     args.push("--plugins-root", plugins === "candidate" ? candidate : main)
+    if (plugins === "main" && suites === "candidate") args.push("--allow-stale-sources")
     return args
   }
 
@@ -132,6 +133,25 @@ function stepResult(main, { stub, env = {}, timeout = 10000 }) {
 }
 
 const skipOffShell = { skip: process.platform === "win32" ? "the shipped shell runs on macOS/Linux" : false }
+
+test("main's skills with a change's suites always allow changed sources, and no other pairing does by itself", skipOffShell, t => {
+  const main = folder(t, "main-side-")
+  const allowed = (env) => {
+    const stub = `node() { case "$*" in (*--allow-stale-sources*) echo "stale allowed";; esac; : > "$keep/.judged-pass"; }`
+    const { status, stdout } = stepResult(main, { stub, env: { VERIFY_RECEIPTS: "false", ...env } })
+    assert.equal(status, 0, stdout)
+    return stdout.includes("stale allowed")
+  }
+  assert.equal(allowed({ PLUGINS_FROM: "main", SUITES_FROM: "candidate" }), true)
+  assert.equal(allowed({ PLUGINS_FROM: "candidate", SUITES_FROM: "candidate" }), false)
+  assert.equal(allowed({ PLUGINS_FROM: "candidate", SUITES_FROM: "main" }), false)
+  assert.equal(allowed({ PLUGINS_FROM: "main", SUITES_FROM: "main" }), false)
+  // With one try per case the preview refuses changed sources, so it has to make the same exception.
+  const stub = `node() { echo "comparison: 1 case; review changed sources before running"; }`
+  for (const [PLUGINS_FROM, status] of [["main", 0], ["candidate", 1]]) {
+    assert.equal(previewResult(main, { stub, ONE_ATTEMPT: "true", SUITES_FROM: "candidate", PLUGINS_FROM }).status, status)
+  }
+})
 
 test("verify_receipts reds the job when a receipt fails to verify", skipOffShell, () => {
   const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-bad-"))
@@ -402,7 +422,7 @@ for (const suites of choices) for (const plugins of choices) {
     const options = parseOptions(args, { fail: assert.fail, validateReasoningEffort() {} })
     cwd.mock.restore()
     assert.equal(options.isolated, true)
-    assert.equal(options.allowStaleSources, false)
+    assert.equal(options.allowStaleSources, plugins === "main" && suites === "candidate")
     // The title distinguishes candidate runs from main; receipt eligibility distinguishes mixed trees.
     assert.equal(options.noReceipt, suites !== plugins)
     assert.equal(options.inputRoot ?? main, trees[suites])
@@ -479,9 +499,11 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     for (const base of [main, path.join(main, "wording-under-test")]) mkdirSync(path.join(base, "evals"), { recursive: true })
     mkdirSync(path.join(main, "scripts"))
     symlinkSync(path.join(root, "scripts/eval-machines.cjs"), path.join(main, "scripts/eval-machines.cjs")) // a link, so coverage counts the real file
-    writeFileSync(path.join(main, "evals/plain.json"), "{}")
-    writeFileSync(path.join(main, "evals/mac.json"), '{"machine":"macos"}')
-    writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"machine":"macos"}')
+    writeFileSync(path.join(main, "evals/plain.json"), '{"id":"plain"}')
+    writeFileSync(path.join(main, "evals/mac.json"), '{"id":"mac","machine":"macos"}')
+    writeFileSync(path.join(main, "mac"), "not a suite")
+    writeFileSync(path.join(main, "wording-under-test/evals/plain.json"), '{"id":"plain","machine":"macos"}')
+    writeFileSync(path.join(main, "wording-under-test/evals/other.json"), '{"id":"group/task.json","machine":"macos"}')
     const machines = (MACHINE, SUITES, SUITES_FROM = "main", more = {}) => {
       const output = path.join(main, "output")
       writeFileSync(output, "")
@@ -490,6 +512,7 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     }
     assert.deepEqual(machines("suite", "evals/plain.json mac --changed"), [{ os: "ubuntu-latest", suites: "evals/plain.json --changed" }, { os: "macos-latest", suites: "mac" }])
     assert.deepEqual(machines("suite", "evals/plain.json", "candidate"), [{ os: "macos-latest", suites: "evals/plain.json" }], "the suite under test decides, not main's copy")
+    assert.deepEqual(machines("suite", "group/task.json evals/other.json", "candidate"), [{ os: "macos-latest", suites: "group/task.json evals/other.json" }])
     assert.deepEqual(machines("macos", "plain\nmac"), [{ os: "macos-latest", suites: "plain mac" }])
     assert.deepEqual(machines("linux", "plain mac"), [{ os: "ubuntu-latest", suites: "plain mac" }], "the runner itself then refuses the suite that needs a Mac")
     // One job can't stop another, so a run that has to stop at the first missing verdict takes one machine only.
@@ -498,7 +521,7 @@ test("each suite runs once, on the machine chosen for the run or the one it says
     assert.match(machines("suite", "plain mac", "main", stops), /These suites need two machines/u)
     const pair = { SECOND_REF: "other" }
     mkdirSync(path.join(main, "second-wording-under-test/evals"), { recursive: true })
-    writeFileSync(path.join(main, "second-wording-under-test/evals/plain.json"), "{}")
+    writeFileSync(path.join(main, "second-wording-under-test/evals/plain.json"), '{"id":"plain"}')
     assert.match(machines("suite", "plain", "candidate", pair), /ref and second_ref put these suites on different machines/u)
     assert.deepEqual(machines("macos", "plain mac", "candidate", pair), [{ os: "macos-latest", suites: "plain mac" }])
     assert.match(machines("windows", "plain"), /choose macos, linux or suite, not windows/u)

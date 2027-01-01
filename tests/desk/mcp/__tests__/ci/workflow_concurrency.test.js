@@ -347,14 +347,19 @@ test("main-tests.yml skips its first attempt whole, then runs both suites on one
   assert.equal(concurrency, undefined, "a group over the whole run would let a merge replace a run whose suites had started")
   assert.equal(jobs.base.if, "github.run_attempt > 1", "one job that runs in the first attempt would make it green, and green reads as tested")
   assert.ok(jobs.base.steps.every((step) => step["continue-on-error"] === true), "a fault in finding the base neither skips the suites nor reddens a passing run")
-  const callers = Object.entries(jobs).filter(([id]) => id !== "base").map(([, job]) => job)
+  const suite = read("desk-mcp-tests.yml").jobs
+  assert.deepEqual(Object.keys(jobs), ["base", "linux"])
+  assert.equal(jobs.linux.if, "${{ !cancelled() && github.run_attempt > 1 }}")
+  assert.equal(jobs.linux.with.base, "${{ needs.base.outputs.base }}")
+  assert.equal(suite["main-windows"].if, "github.event_name == 'push' && github.ref == 'refs/heads/main'")
+  assert.equal(suite["main-windows"].needs, undefined, "main starts Windows beside Linux, not after it")
+  assert.equal(suite["main-windows"].with.base, "${{ inputs.base }}")
+  const callers = [jobs.linux, suite["main-windows"]]
   assert.deepEqual(callers.map((job) => job.uses).sort(), ["./.github/workflows/desk-mcp-tests.yml", "./.github/workflows/desk-windows-suite.yml"])
   const groups = new Set()
   for (const caller of callers) {
-    assert.equal(caller.if, "${{ !cancelled() && github.run_attempt > 1 }}")
     const called = read(path.basename(caller.uses))
     assert.ok("base" in called.on.workflow_call.inputs)
-    assert.equal(caller.with.base, "${{ needs.base.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
     // The called file sees the caller's github.workflow and run id, so only its own text can tell the two groups apart.
     groups.add(called.concurrency.group)
     // GitHub refuses to start a workflow whose called jobs ask for more than the caller grants.
@@ -365,6 +370,32 @@ test("main-tests.yml skips its first attempt whole, then runs both suites on one
     }
   }
   assert.equal(groups.size, 2, "two suites of one run in one group would wait for or replace each other")
+})
+
+test("the last Linux or Windows result wakes release without the Mac, which still gates main health", () => {
+  const jobs = read("desk-mcp-tests.yml").jobs
+  const verdict = jobs["release-checks"]
+  assert.deepEqual([...verdict.needs].sort(), [
+    ...jobs["ci-gate"].needs.filter(id => id !== "macos-checks"), "main-windows", "windows-suite-result",
+  ].sort())
+  assert.equal(verdict.if, "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}")
+  assert.equal(verdict.name, "Release checks")
+  assert.equal(jobs["main-windows"].name, "Main Windows")
+  assert.ok(jobs["ci-gate"].needs.includes("macos-checks"))
+  assert.equal(jobs["report-main-health"].needs, "ci-gate")
+  const wake = jobs["start-release"]
+  assert.deepEqual(Object.keys(jobs).filter(id => jobs[id].permissions?.actions === "write"), ["start-release"])
+  assert.equal(wake.needs, "release-checks")
+  assert.equal(wake.if, "${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-checks.result == 'success' }}")
+  assert.deepEqual(wake.permissions, { actions: "write" })
+  assert.equal(wake.steps.length, 1)
+  assert.equal(wake.steps[0].run, 'gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage=auto')
+  if (process.platform === "win32" || spawnSync("jq", ["--version"]).status !== 0) return
+  for (const result of ["success", "cancelled", "skipped", "failure", "unknown"]) {
+    const needs = Object.fromEntries(verdict.needs.map(id => [id, { result: id === "main-windows" ? result : "success" }]))
+    const checked = spawnSync("bash", ["-ec", verdict.steps[0].run], { env: { ...process.env, RESULTS: JSON.stringify(needs) } })
+    assert.equal(checked.status, result === "success" ? 0 : 1)
+  }
 })
 
 test("the release workflow is never cancelled by a later run", () => {

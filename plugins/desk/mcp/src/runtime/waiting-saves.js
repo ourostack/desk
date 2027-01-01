@@ -41,9 +41,10 @@ export function hasWaitingSaves({ root, env = process.env }) {
  * does not, or a log that starts with it. A file that was committed, saved again, moved or unstaged since is not in it. `unsafe` are the logs among them
  * that gained text since and can't be committed as they are now. Null when Git cannot say.
  */
-function stillWaiting(record, spawnGit) {
+function stillWaiting(record, spawnGit, deskRoot) {
   // The folder goes when its card is archived.
-  let folder = record.root
+  // A status change also captures ../track.md. --relative from the task folder would silently omit it.
+  let folder = record.paths.some(file => file.startsWith("../")) ? deskRoot : record.root
   while (!existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder)
   const under = path.relative(folder, record.root).split(path.sep).join("/")
   const paths = record.paths.map((file) => path.posix.join(under, file))
@@ -107,7 +108,7 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
   const { finishCommit } = await import("../util/finish-commit.js")
   const tried = (record) => {
     // Before a repository's first commit there is no HEAD to compare with, and nothing that could have been deleted.
-    const waiting = stillWaiting(record, spawnGit) ?? (record.before === "" ? record : null)
+    const waiting = stillWaiting(record, spawnGit, root) ?? (record.before === "" ? record : null)
     if (waiting === null) return true
     const { unsafe = [] } = waiting
     const all = waiting.paths.filter(isLog)
@@ -115,7 +116,7 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
       const paths = waiting.paths.filter((file) => !logs.includes(file))
       const expected = waiting.expected.filter((line) => !logs.includes(line.slice(line.indexOf("\t") + 1)))
       const left = withoutHalfMoves(record, { root: waiting.root, paths, expected }, spawnGit)
-      const finish = (commit) => finishCommit({ ...record, ...left, commit, recorded: true, asOnDisk: true, spawnGit, env })
+      const finish = (commit) => finishCommit({ ...record, ...left, whole: record, commit, recorded: true, asOnDisk: true, spawnGit, env })
       const answer = left.paths.length === 0 ? { state: "committed" } : finish(true)
       if (["committed", "finished"].includes(answer.state)) {
         if (left.paths.length === waiting.paths.length) settle(record, env)
@@ -154,7 +155,7 @@ export function savesStillWaiting({ root, env, spawnGit = spawnSync, now = Date.
   }
   try {
     const found = recordsFor(root, env)
-      .flatMap((record) => (stillWaiting(record, quick) ?? record).paths.map((file) => ({ file: path.join(record.root, file), at: Date.parse(record.created) })))
+      .flatMap((record) => (stillWaiting(record, quick, root) ?? record).paths.map((file) => ({ file: path.join(record.root, file), at: Date.parse(record.created) })))
     const checkout = checkoutOf(root)
     const due = checkout === null ? [] : readLogRecords(checkout).filter((record) => now - record.at > LOG_DUE_MS)
     const logs = due.length === 0 ? [] : waitingLogs(root, quick, { entriesOnly: true })

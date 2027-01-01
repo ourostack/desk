@@ -1,0 +1,1 @@
+The [issue drain skill](skills/draining-issues/SKILL.md) now tells a drain to continue an existing pull request or a retrievable branch as soon as a claim lapses and the work is free. It no longer asks the former owner for an answer that may never come.

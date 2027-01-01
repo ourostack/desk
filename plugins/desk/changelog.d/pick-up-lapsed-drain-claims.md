@@ -1,1 +1,0 @@
-When an issue drain finds a lapsed claim, it continues eligible work from the existing pull request or saved branch without waiting for the former owner. Its own claim with an open pull request comes back in the next wake after more than two hours without a renewal or push. Live claims, standing waits, human holds and protected work stay in place.

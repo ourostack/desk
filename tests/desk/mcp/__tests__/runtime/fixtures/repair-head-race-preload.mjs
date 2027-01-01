@@ -1,7 +1,9 @@
 import childProcess from "node:child_process"
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import path from "node:path"
+
+import { renameWithRetry } from "../../../../../../plugins/desk/mcp/src/util/rename-retry.js"
 
 const execFile = childProcess.execFile
 const root = process.cwd()
@@ -26,7 +28,8 @@ childProcess.execFile = function (file, args, options, callback) {
       const head = path.join(args[1], ".git", "HEAD")
       const lock = `${head}.lock`
       writeFileSync(lock, readFileSync(head), { flag: "wx" })
-      renameSync(lock, head)
+      // Windows refuses the rename while another process has HEAD open.
+      renameWithRetry(lock, head)
       replaced = true
       process.stderr.write("repair-head-race: replaced HEAD\n")
     }

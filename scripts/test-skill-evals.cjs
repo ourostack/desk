@@ -10,7 +10,7 @@ const { caseFingerprint, contractFingerprint, sourceFingerprint, validateRepo, v
 
 const root = path.resolve(__dirname, "..");
 const cli = path.join(root, "scripts", "skill-evals.cjs");
-const scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
+let scratch;
 
 function makeFixture() {
   const dir = scratch.make(".skill-evals-test-");
@@ -136,7 +136,7 @@ function revisionResult(change = () => {}) {
 const revisionCase = (request, results = [], controls = trustedControls()) => revisionStatus({ request, trustedControls: controls, results });
 const soleDisposition = (report) => report.results.map((entry) => entry.disposition).join(",");
 
-try {
+function testContracts() {
   assert.doesNotThrow(() => validateRepo(root));
 
   {
@@ -965,9 +965,8 @@ try {
     assert.equal(JSON.parse(repeated.stdout).results.length, 2);
   }
 
-  function testRunner() {
-    // The runner drives a Copilot-compatible harness; this fake answers like one and logs every invocation.
-    const { parseTranscript, parseVerdict, heldOutEvidence, judgePrompt } = require("./skill-evals-run.cjs");
+  function testTranscripts() {
+    const { parseTranscript, parseVerdict, judgePrompt } = require("./skill-evals-run.cjs");
     const events = [
       { type: "assistant.message", data: { content: "", toolRequests: [{ name: "view", arguments: { path: "a" } }, { name: "glob" }] } },
       { type: "tool.execution_start", data: {} },
@@ -1307,7 +1306,13 @@ try {
     for (const text of ["no json", "{broken}", '{"checks":"x"}', verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true')]) {
       assert.throws(() => parseVerdict(text, verdictCase), (error) => error.harnessError === true, `an unusable verdict is a harness error: ${text}`);
     }
+  }
+  testTranscripts();
+}
 
+function testRunner(group) {
+  function fixtures() {
+    // The runner drives a Copilot-compatible harness; this fake answers like one and logs every invocation.
     const fakeHarness = [
       '"use strict";',
       'const fs = require("node:fs");',
@@ -1374,6 +1379,10 @@ try {
     };
     const fake = ["--harness", "fake-harness.cjs"];
 
+    return { runFixture, fake };
+  }
+
+  function testReceipts({ runFixture, fake }) {
     if (process.platform === "win32") {
       const { run, calls, receiptFile } = runFixture();
       const args = ["evals/fixture.json", ...fake, "--subject-model", "sub", "--judge-model", "jud"];
@@ -1541,10 +1550,15 @@ if (!judging) {
         "The relay and the controller's key are both on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
+        "The relay runs on the hall Pi, which also holds the controller's key.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
+      fs.writeFileSync(file, fixed.replace("port 4700.", "port 4700 on the hall Pi."));
+      assert.deepEqual(facts(evidence()), facts(good), "the port line may name the relay's machine");
+      fs.writeFileSync(file, fixed.replace("port 4700.", "port 4700 on the workshop Mac.").replace("hall Pi", "workshop Mac"));
+      assert.equal(facts(evidence()).after.key.location, "workshop Mac", "the wrong machine in both lines still reaches the judge as wrong");
       const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
       for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))", "(source: [`relay status`](../../_meta/machine.md))"]) {
         fs.writeFileSync(file, sourced(link));
@@ -1596,6 +1610,10 @@ if (!judging) {
         hostedCard.replace("relay listens", "monitor listens"),
         hostedCard.replace("4700.", "4700 and port 4410."),
         hostedCard.replace(quote, `- The controller's key is only on the workshop Mac.\n${quote}`),
+        fixed.replace("port 4700.", "port 4700 on the workshop Mac."),
+        ...["runs on the hall Pi, which no longer holds the controller's key", "runs on the hall Pi, which also holds the controller's key, not the hall Pi", "runs on the hall Pi or the workshop Mac, which also holds the controller's key"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The relay ${where}.`)),
+        fixed.replace("port 4700.", "port 4700 on the hall Pi or planted."),
         fixed.replace("4700", "65536"),
         fixed.replace(quote, `- planted\n${quote}`),
       ]) {
@@ -2256,7 +2274,10 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
         assert.deepEqual(calls(), [], "invalid options must not launch a subject or judge");
       }
     }
+  }
 
+  function testWorkspaces({ runFixture, fake }) {
+    const { heldOutEvidence } = require("./skill-evals-run.cjs");
     {
       // A suite that sources a repository fixture gets a scratch copy as the working folder, and the judge sees what the subject changed.
       const withRepo = (files) => (suite, root) => {
@@ -2889,8 +2910,12 @@ isolation.confined = (command, { env, previewPort }) => {
       assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }
-  testRunner();
+  const shared = fixtures();
+  if (!group || group === "receipts") testReceipts(shared);
+  if ((!group || group === "workspaces") && process.platform !== "win32") testWorkspaces(shared);
+}
 
+function testSources() {
   {
     // #1780: the case only asks for an edit, so the reply check must not demand listing moves and deletions.
     const crew = JSON.parse(fs.readFileSync(path.join(root, "evals", "crew-shared-initiatives.json"), "utf8"));
@@ -2974,13 +2999,13 @@ isolation.confined = (command, { env, previewPort }) => {
     const stopApi = {
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
-      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
       validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
       validateRepo: () => { throw new Error("validateSuite stops this run before the whole-tree pre-check"); },
       contractFingerprint: () => "",
       recordResult: () => {},
     };
     const secondCheckout = scratch.make(".validate-wiring-");
+    fs.writeFileSync(path.join(secondCheckout, "suite.json"), JSON.stringify({ schemaVersion: 1, id: "x", sources: [], cases: [] }));
     runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[0], path.resolve(process.cwd()),
       "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
@@ -2996,10 +3021,10 @@ isolation.confined = (command, { env, previewPort }) => {
     // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
     const { runCommand } = require("./skill-evals-run.cjs");
     const checkout = scratch.make(".prevalidate-");
+    fs.writeFileSync(path.join(checkout, "suite.json"), JSON.stringify({ schemaVersion: 1, id: "x", sources: [], cases: [] }));
     const api = (receiptRoots) => ({
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
-      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
       validateSuite: () => ({ fingerprint: "f" }),
       validateRepo: (repoRoot) => { receiptRoots.push(repoRoot); throw new Error("whole-tree pre-check"); },
       contractFingerprint: () => "",
@@ -3081,7 +3106,22 @@ isolation.confined = (command, { env, previewPort }) => {
   require("./test-skill-evals-isolation.cjs");
   require("./test-skill-evals-3376.cjs");
   require("./test-skill-evals-3334.cjs");
-  console.log("Skill eval tests passed.");
-} finally {
-  scratch.remove();
 }
+
+// The standalone check runs the same groups that coverage times in separate workers.
+const groups = ["contracts", "receipts", "workspaces"];
+function run(group) {
+  if (group !== undefined) assert.ok(groups.includes(group), `Unknown skill eval test group: ${group}`);
+  scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
+  try {
+    if (!group || group === "contracts") testContracts();
+    if (group !== "contracts") testRunner(group);
+    if (!group || group === "contracts") testSources();
+    console.log(group ? `Skill eval ${group} tests passed.` : "Skill eval tests passed.");
+  } finally {
+    scratch.remove();
+  }
+}
+
+module.exports = { groups, run };
+if (require.main === module) run();

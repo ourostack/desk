@@ -1,1 +1,0 @@
-`drains launch` now starts one worker on a free, open card even if its check already passes, including in a multi-role mission. The worker checks what landed against the latest ask. An independent observer can verify finished work without a new commit. If a card was reopened without a reason and nothing changed, Desk asks what is missing instead of closing it again.

@@ -1,0 +1,1 @@
+[`work`](docs/work.md) now gives every second agent for asked-for work to something whose pull request has stopped, the one left longest first. Before, such work got a turn only when a newer ask had come, so one older ask that was split into dozens of issues could still pass it.

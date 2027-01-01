@@ -105,10 +105,10 @@ export async function discover(deskRoot, { signal, strict = false, person } = {}
 }
 
 /** The folders of a Crew workspace a member's reads cover: their own desk and what everyone shares. */
-const memberRoots = (person) => [`desks/${person}`, "_meta", "_shared"]
+export const memberRoots = (person) => [`desks/${person}`, "_meta", "_shared"]
 
 // Whether a member's read may enter or keep a path; null when no member scopes it.
-function memberReads(person) {
+export function memberReads(person) {
   if (!person) return null
   const roots = memberRoots(person)
   return (rel) => rel === "desks" || roots.some((root) => rel === root || rel.startsWith(`${root}/`))
@@ -245,7 +245,7 @@ function inScope(rel, rules) {
   return inWalk(rel.split("/"), rel, rules) && isIndexable(rel)
 }
 
-function inWalk(parts, rel, rules) {
+export function inWalk(parts, rel, rules) {
   for (let i = 1; i < parts.length; i++) {
     if (SKIP_DIRS.has(parts[i - 1]) || shouldSkipDirectory(parts.slice(0, i).join("/"), rules)) return false
   }
@@ -412,11 +412,11 @@ const isTrackCard = (segments) => segments.length === 2 && segments[1] === "trac
 // `<track>/<folder>/…/<file>`: below a track's own folder, outside the desk's reserved `_` and `.` folders.
 const inTrack = (segments) => segments.length >= 3 && !/^[_.]/u.test(segments[0])
 
-async function describeDoc({ path: rel, absPath, mtimeMs, size }, signal, strict, includeRaw) {
+async function describeDoc({ path: rel, absPath, mtimeMs, size, content }, signal, strict, includeRaw) {
   throwIfAborted(signal)
   let raw
   try {
-    raw = await fs.readFile(absPath, "utf8")
+    raw = content ?? await fs.readFile(absPath, "utf8")
   } catch (err) {
     if (strict) throw err
     // File vanished or unreadable mid-walk; skip silently.

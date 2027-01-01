@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { renameSync, writeFileSync } from "node:fs"
+import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
-import { card, read, until, world } from "./_work_helpers.js"
+import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
 const ID = "home/garden/shed"
@@ -17,19 +17,33 @@ const ticking = (file) => ["node", "-e", `setInterval(() => require("fs").append
 const apart = (file) => ["node", "-e", `const { pid } = require("child_process").spawn(process.execPath, ${JSON.stringify(ticking(file).slice(1))}, { detached: true, stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(`${file}.pid`)}, String(pid)); setInterval(() => {}, 1000)`]
 const gone = (file) => { try { process.kill(Number(read(file)), 0); return false } catch { return true } }
 
-test("the agent gets its brief in the work's own folder, and the seat is free again when it ends", { skip }, () => {
+test("the agent reads the whole private brief before acting, and the seat is free again when it ends", () => {
   const { dir, host, publish, refs } = world()
   publish({ shed: OPEN })
   const notes = path.join(dir, "notes.md")
-  writeFileSync(notes, "Speak softly, 'please' {worker}.\n")
-  const oak = host("oak", { brief: notes, agent: ["node", "-e", "console.log(process.cwd()); console.log(process.argv[1], process.argv[2]); process.exit(3)", "{brief}", "{other}"] })
+  const extra = "Speak softly, 'please' {worker}.\n" + "Long instructions.\n".repeat(1600) + "lastwordjxq\n"
+  writeFileSync(notes, extra)
+  const record = path.join(dir, "record.json")
+  const agent = [process.execPath, "-e", `
+    ${readBrief}
+    fs.writeFileSync(process.argv[2], JSON.stringify({ argv: process.argv, cwd: process.cwd(), file, brief }))
+    process.exitCode = 3
+  `, "{brief}", record, "{other}", "{worker}", "{id}"]
+  const oak = host("oak", { brief: notes, agent })
   const run = oak.work("run", ID)
-  assert.equal(run.status, 1)
-  assert.match(run.stdout, new RegExp(`card-${HASH}\\n`, "u"))
-  assert.equal(run.stdout.split(ID).length, 2, "the brief names the work once")
-  assert.match(run.stdout, /Speak softly, 'please' oak-card-/u)
-  assert.match(run.stdout, /\{other\}/u)
+  assert.equal(run.status, 1, run.stderr)
   assert.match(run.stdout, /exit code 3/u)
+  const { argv, cwd, file, brief } = JSON.parse(read(record))
+  assert.ok(!argv.some((arg) => /lastwordjxq|Speak softly|garden|shed|step build|Your one piece/u.test(arg)), "the command line includes the brief or card words")
+  assert.ok(file, "the prompt calls for a full read before any other action")
+  assert.equal(argv[3], "{other}")
+  assert.match(argv[4], /^oak-card-/u)
+  assert.equal(path.basename(cwd), `card-${HASH}`)
+  const saved = path.resolve(cwd, file)
+  assert.equal(realpathSync(path.dirname(saved)), realpathSync(cwd))
+  if (process.platform !== "win32") assert.equal(statSync(saved).mode & 0o777, 0o600)
+  const template = readFileSync(new URL("../../../../../plugins/desk/mcp/src/runtime/work-brief.md", import.meta.url), "utf8")
+  assert.equal(brief, `${template}\n${extra}`.replaceAll("{id}", ID).replaceAll("{card}", `card-${HASH}`).replaceAll("{worker}", argv[4]).replaceAll("{reason}", "step build is pending"))
   assert.equal(refs(), "")
   const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
   assert.equal(own.status, 0, own.stderr)
@@ -82,7 +96,7 @@ test("a card finished while its worker was taking the seat gets no agent", { ski
   const done = git("rev-parse", "main")
   git("update-ref", "refs/heads/main", before)
   const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
-  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" push "*) '${real}' -C '${desk}' update-ref refs/heads/main ${done};; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" push "*) '${real}' --git-dir='${desk}' update-ref refs/heads/main ${done};; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
   const run = host("oak").work("run", ID, "--", "node", "-e", "console.log('ran')")
   assert.equal(run.status, 1)
   assert.match(run.stderr, /published card is done/u)
@@ -173,7 +187,7 @@ test("the agent is ended when the card is done or asks for something else, not f
 })
 
 test("an issue or pull request is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {
-  const { host, publish, refs } = world()
+  const { host, publish, refs } = world({ refs: { "o/r#1": issue("o/r#1") } })
   publish({ shed: OPEN })
   const claims = (holder) => ({
     claim: ["node", "-e", `console.error("held by ${holder}."); process.exit(1)`],
@@ -192,6 +206,254 @@ test("an issue or pull request is claimed first: a predecessor's claim is taken 
   const box = host("box", { ...claims(mine), desks: [] }).work("run", "o/r#1", "--", "node", "-e", "0")
   assert.equal(host("box", { desks: [] }).work("run", "o/r#1", "--", "node", "-e", "0").status, 0)
   assert.equal(box.status, 1, "without a seat nobody can tell that the holder is gone")
+})
+
+test("a claim taken while looking for predecessor pushes prevents launch even without a handoff", { skip }, () => {
+  const { dir, bin, host, publish, refs } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  const later = path.join(dir, "later.json")
+  writeFileSync(later, JSON.stringify({ refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }))
+  const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case " $* " in *" ls-remote origin refs/pushes/${hashOf(ID)}/* "*) mv '${later}' '${dir}/github.json' ;; esac
+exec '${git}' "$@"
+`, { mode: 0o755 })
+  const run = host("oak", { claims: "refs/ouro-claims/", agent: ["echo", "started"] }).work("run", ID)
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
+test("a claim taken while preparing the private file still prevents launch", { skip }, () => {
+  const { dir, host, publish, refs } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
+  const take = path.join(dir, "take.cjs")
+  writeFileSync(take, `
+    const fs = require("node:fs"), open = fs.openSync
+    fs.openSync = (file, ...args) => {
+      const fd = open(file, ...args)
+      if (String(file).includes(".brief-")) fs.writeFileSync(${JSON.stringify(path.join(dir, "github.json"))},
+        JSON.stringify({ refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }))
+      return fd
+    }
+    require("node:module").syncBuiltinESMExports()
+  `)
+  oak.env.NODE_OPTIONS = `${oak.env.NODE_OPTIONS ?? ""} --require "${take}"`
+  const run = oak.work("run", ID)
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
+test("a claimed card leaves predecessor pushes alone, and a claim during handoff prevents launch", { skip }, () => {
+  const { dir, desk, git, host, publish, refs, github } = world()
+  publish({ shed: card("shed", { next: "Finish https://github.com/o/r/pull/1." }) })
+  const push = `refs/pushes/${hashOf(ID)}/earlier/topic`
+  const note = git("commit-tree", "HEAD^{tree}", "-m", JSON.stringify({ repo: desk, branch: "topic", fresh: true }))
+  git("update-ref", push, note)
+  const claimed = { refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["echo", "started"] })
+  github(claimed)
+  assert.match(oak.work("run", ID).stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(git("for-each-ref", "refs/heads/topic"), "")
+  assert.equal(git("rev-parse", push), note)
+  assert.equal(refs(), "")
+  github({})
+  const later = path.join(dir, "later.json")
+  writeFileSync(later, JSON.stringify(claimed))
+  writeFileSync(path.join(desk, "hooks", "post-receive"), `#!/bin/sh\nif grep -q ' refs/heads/topic$'; then mv '${later}' '${dir}/github.json'; fi\n`, { mode: 0o755 })
+  const run = oak.work("run", ID)
+  assert.equal(git("log", "-1", "--format=%s", "topic"), "Hand this branch to its next worker")
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
+test("a wait renewed on another machine while claiming an issue starts no agent and gives back the claim and seat", { skip }, () => {
+  const id = "o/r#1"
+  const wait = (runs) => `Waits for ${runs.map((run) => `https://github.com/o/r/actions/runs/${run}`).join(" and ")}.\nLook again by: 2099-01-05`
+  const waiting = (...comments) => issue(id, { labels: ["waiting"], comments })
+  const earlier = waiting(wait([10]))
+  const { dir, bin, host, publish, refs, asked } = world({ issues: [earlier], refs: { [id]: earlier }, runs: { 10: "completed" } })
+  publish({ shed: card("shed", { status: "done" }) })
+  const claim = path.join(dir, "claim")
+  const renewed = path.join(dir, "renewed.json")
+  writeFileSync(renewed, JSON.stringify({ pulls: [], refs: { [id]: waiting(wait([10]), wait([11, 12])) }, runs: { 11: "queued", 12: "in_progress" } }))
+  renameSync(path.join(bin, "gh"), path.join(bin, "api"))
+  writeFileSync(path.join(bin, "gh"), `#!/bin/sh
+if [ "$1" = api ]; then exec '${bin}/api' "$@"; fi
+[ "$1" = ouro-pr ] && [ "$3" = 'o/r#1' ] && [ "$4" = --as ] && [ -n "$5" ] || exit 2
+case "$2" in
+  claim) echo "$5" > '${claim}' && mv '${renewed}' '${dir}/github.json' ;;
+  release) [ "$(cat '${claim}')" = "$5" ] && echo released > '${claim}' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 })
+  const oak = host("oak", { issues: "org:o", claim: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"], agent: ["node", "-e", "console.log('started')"] })
+  const [selected] = oak.ready().ready
+  assert.equal(selected.reason, "what it waited for has come")
+  const run = oak.work("run", selected.id, "--reason", selected.reason)
+  assert.doesNotMatch(run.stdout, /started/u)
+  assert.equal(run.status, 1, run.stderr)
+  assert.match(run.stderr, /nothing to do now: it waits for o\/r\/actions\/runs\/11 .* and o\/r\/actions\/runs\/12/u)
+  assert.match(asked(), /runs\/11\n.*runs\/12/u)
+  assert.equal(read(claim), "released\n")
+  assert.equal(refs(), "")
+})
+
+test("run checks the issue and its targets even without a desk, and passes on the current reason and earlier tries", { skip }, () => {
+  const id = "o/r#1"
+  const { host, github } = world()
+  const box = host("box", { desks: [], issues: "org:o", agent: ["node", "-e", `${readBrief} console.log('started', brief)`, "{brief}"] })
+  const run = () => box.work("run", id, "--reason", "its date has come. The last 2 tries got no further")
+  const held = (state, why) => {
+    github(state)
+    const result = run()
+    assert.equal(result.status, 1, result.stderr)
+    assert.doesNotMatch(result.stdout, /started/u)
+    assert.match(result.stderr, why)
+  }
+  held({ refs: { [id]: issue(id, { state: "CLOSED" }) } }, /nothing to do now: .*closed/u)
+  held({ refs: { [id]: issue(id, { labels: ["blocked"] }) } }, /it is labelled blocked/u)
+  held({ down: true }, /nothing to do now: GitHub couldn't be read/u)
+  const waiting = issue(id, { labels: ["waiting"], body: "Waits for #2 to close. Look again by: 2099-01-05" })
+  held({ refs: { [id]: waiting }, unsure: ["o/r#2"] }, /o\/r#2 .*GitHub couldn't be read/u)
+  const linked = issue(id, { pulls: [pull("o/r#3")] })
+  held({ refs: { [id]: linked, "o/r#3": pull("o/r#3", { autoMergeRequest: {} }) } }, /o\/r#3 fixes it and merges by itself/u)
+  github({ refs: { [id]: waiting, "o/r#2": issue("o/r#2", { state: "CLOSED" }) } })
+  assert.match(run().stdout, /opened:\*\* what it waited for has come\. The last 2 tries got no further\./u)
+  github({ refs: { [id]: linked, "o/r#3": pull("o/r#3", { mergeable: "CONFLICTING" }) } })
+  assert.match(run().stdout, /opened:\*\* o\/r#3 for it has a conflict\. The last 2 tries got no further\./u)
+  github({ refs: { [id]: issue(id) } })
+  assert.match(run().stdout, /opened:\*\* an open issue nobody has a card for\. The last 2 tries got no further\./u)
+  github({ refs: { [id]: pull(id) } })
+  assert.match(box.work("run", id, "--reason", "our pull request has a conflict").stdout, /opened:\*\* our pull request has a conflict\./u)
+})
+
+test("a required failure on the issue's branch beats a moving fix, and only current fixes supply the reason", { skip }, () => {
+  const id = "o/r#3"
+  const moving = pull("o/r#4", { autoMergeRequest: {} })
+  const failed = redPull("o/r#5", "ERROR", { headRefName: `card-${hashOf(id).slice(0, 12)}` })
+  const open = issue(id, { pulls: [moving] })
+  const { host, publish, github } = world()
+  publish({ shed: card("shed", { status: "done" }) })
+  const agent = reportBrief
+  const oak = host("oak", { issues: "org:o", agent })
+  const box = host("box", { desks: [], issues: "org:o", claim: ["true"], release: ["echo", "released"], agent })
+  github({ issues: [issue(id)] })
+  const earlier = oak.ready().ready[0]
+  github({ issues: [open], pulls: [moving, failed], refs: { [id]: open, "o/r#4": moving, "o/r#5": failed }, checks: { "o/r#5": [{ isRequired: true, state: "ERROR" }] } })
+  const selected = oak.ready().ready.find((item) => item.id === id)
+  const run = (on, { reason }) => on.work("run", id, "--reason", `${reason}. The last 2 tries got no further`)
+  for (const [on, choice] of [[oak, earlier], [oak, selected], [box, selected]]) {
+    const result = run(on, choice)
+    assert.match(result.stdout, /opened:\*\* o\/r#5 for it failed a check\. The last 2 tries got no further\./u)
+    assert.doesNotMatch(result.stderr, /released/u)
+  }
+  github({ refs: { [id]: open, "o/r#4": moving } })
+  assert.match(run(box, selected).stderr, /released\n.*merges by itself/u)
+  github({ refs: { [id]: open }, noPulls: true })
+  assert.match(run(box, selected).stderr, /released\n.*nothing to do now: GitHub couldn't be read/u)
+  github({ refs: { [id]: issue(id), "o/r#5": pull("o/r#5", { state: "CLOSED" }) } })
+  const plain = /opened:\*\* an open issue nobody has a card for\. The last 2 tries got no further\./u
+  assert.match(run(host("manual", { desks: [], agent }), selected).stdout, plain)
+  github({ pulls: [moving], refs: { [id]: issue(id), "o/r#4": moving } })
+  assert.match(run(oak, { reason: "o/r#4 for it has a conflict" }).stdout, plain)
+})
+
+test("a cloud draft linked or pushed since selection counts, unless our own worker pushed it", { skip }, () => {
+  const id = "o/r#3"
+  const { dir, host, github } = world({ issues: [issue(id)] })
+  const config = { desks: [], issues: "org:o", claim: ["true"], release: ["echo", "released"], agent: reportBrief }
+  const box = host("box", config)
+  const [selected] = box.ready().ready
+  const run = (on) => on.work("run", id, "--reason", selected.reason)
+  const draft = pull("o/r#5", { isDraft: true, headRefName: "copilot/fix-3", body: "> This is for https://github.com/o/r/issues/3" })
+  const refs = { [id]: issue(id) }
+  github({ refs, pulls: [{ ...draft, autoMergeRequest: {} }] })
+  assert.match(run(box).stderr, /released\n.*o\/r#5 fixes it and merges by itself/u)
+  github({ refs, pulls: [draft] })
+  assert.match(run(box).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  const committedDate = new Date().toISOString()
+  const pulls = [{ ...draft, commits: { nodes: [{ commit: { committedDate } }] } }]
+  github({ refs, pulls })
+  assert.match(run(box).stderr, /released\n.*somebody changed it less than two hours ago/u)
+  const oak = host("oak", { ...config, claims: "refs/ouro-claims/" })
+  github({ refs, pulls, noClaims: true })
+  assert.match(run(oak).stderr, /released\n.*GitHub couldn't be read/u)
+  github({ refs, pulls, claims: { [id]: { committedDate, message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` } } })
+  assert.match(run(oak).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+
+  // It may have claimed the issue in a comment.
+  github({ refs: { [id]: issue(id, { comments: [{ body: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->`, updatedAt: committedDate, viewerDidAuthor: true }] }) }, pulls })
+  assert.match(run(oak).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+
+  const claim = ["node", "-e", `const fs = require("fs"), file = process.argv[1], data = JSON.parse(fs.readFileSync(file))
+    data.claims = { "o/r#3": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: " + process.argv[2] + " -->", parents: { nodes: Object.values(data.claims ?? {}) } } }
+    fs.writeFileSync(file, JSON.stringify(data))`, path.join(dir, "github.json"), "{worker}"]
+  const manual = host("ash", { ...config, issues: undefined, claim, claims: "refs/ouro-claims/" })
+  const check = () => manual.work("run", id, "--reason", "o/r#5 for it failed a check")
+  github({ refs: { ...refs, "o/r#5": pulls[0] } })
+  assert.match(check().stderr, /released\n.*somebody changed it less than two hours ago/u)
+  const previous = (offset) => github({ refs: { ...refs, "o/r#5": pulls[0] }, claims: { [id]: { committedDate: new Date(Date.parse(committedDate) + offset).toISOString(), message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` } } })
+  previous(1000)
+  assert.match(check().stderr, /released\n.*somebody changed it less than two hours ago/u)
+  previous(-1000)
+  assert.match(check().stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  github({ refs: { ...refs, "o/r#5": { ...draft, autoMergeRequest: {} } } })
+  assert.match(check().stderr, /released\n.*merges by itself/u)
+  github({ refs: { ...refs, "o/r#5": draft } })
+  assert.match(check().stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  github({ refs, unsure: ["o/r#5"] })
+  assert.match(check().stderr, /released\n.*GitHub couldn't be read/u)
+})
+
+test("run reads past the first page of an issue's labels, comments and fixes, and waits when a page can't be read", { skip }, () => {
+  const id = "o/r#1"
+  const { host, github } = world()
+  const box = host("box", { desks: [], claim: ["true"], release: ["echo", "released"], agent: ["echo", "started"] })
+  const run = (extra, more = {}) => {
+    github({ refs: { [id]: issue(id, extra), "o/r#2": pull("o/r#2", { autoMergeRequest: {} }) }, ...more })
+    return box.work("run", id)
+  }
+  const labels = Array(100).fill("task")
+  const comments = Array(100).fill("Still checking.")
+  const pulls = Array(100).fill(pull("o/r#9"))
+  for (const [result, why] of [
+    [run({ labels: [...labels, "blocked"] }), /labelled blocked/u],
+    [run({ labels: ["waiting"], comments: ["Look again by: 2099-01-05", ...comments] }), /waits for 2099/u],
+    [run({ pulls: [...pulls, pull("o/r#2")] }), /o\/r#2 fixes it/u],
+    [run({ labels: [...labels, "bug"] }, { noMore: true }), /GitHub couldn't be read/u],
+  ]) {
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, why)
+    assert.match(result.stderr, /released/u)
+    assert.doesNotMatch(result.stdout, /started/u)
+  }
+  const ready = run({ labels: ["waiting"], comments: ["Look again by: 2099-01-05", ...comments, "Look again by: 2026-01-05"] })
+  assert.match(ready.stdout, /started/u)
+  assert.doesNotMatch(ready.stderr, /released/u)
+})
+
+test("when GitHub can't be read, a card and a claimed issue both wait, even if giving back the claim fails", { skip }, () => {
+  const { host, publish, refs } = world({ down: true })
+  publish({ shed: card("shed", { next: "Waits for o/r#1 to close" }) })
+  const claim = ["sh", "-c", 'echo "claimed $1"', "claim", "{worker}"]
+  const agent = ["node", "-e", "console.log('started')"]
+  const check = (id, release) => {
+    const run = host("oak", { claim, release, agent }).work("run", id)
+    assert.equal(run.status, 1, run.stderr)
+    assert.match(run.stderr, /nothing to do now: .*GitHub couldn't be read/u)
+    assert.doesNotMatch(run.stdout, /started/u)
+    assert.equal(refs(), "")
+    return run.stderr
+  }
+  assert.doesNotMatch(check(ID), /claimed/u)
+  assert.match(check("o/r#1", ["echo", "released", "{worker}", "{issue}"]), /claimed (oak-card-\S+)\nreleased \1 o\/r#1/u)
+  assert.match(check("o/r#1", ["false"]), /claim couldn't be released: the release command failed.*retry .* as oak-card-/u)
+  assert.match(check("o/r#1", ["/no/such/release"]), /claim couldn't be released: .*ENOENT.*retry .* as oak-card-/u)
+  assert.match(check("o/r#1"), /no release command is configured.*release oak-card-/u)
 })
 
 test("an agent on a card or an issue is told to stop when everything is stopped", { skip }, async () => {
@@ -225,9 +487,9 @@ test("work nobody can start is refused with what's wrong", { skip }, () => {
 })
 
 test("no agent starts when somebody took the seat during a slow claim", { skip }, () => {
-  const { host, publish, desk } = world()
+  const { host, publish, desk } = world({ refs: { "o/r#1": issue("o/r#1") } })
   publish({ shed: OPEN })
-  const take = `sleep 1; cd '${desk}'; new=$(git -c user.name=T -c user.email=t@example.invalid commit-tree 'main^{tree}' -m '{"session":"other","host":"elm"}'); git for-each-ref --format='%(refname)' refs/seats/ | while read -r ref; do git update-ref $ref $new; done`
+  const take = `sleep 1; export GIT_DIR='${desk}'; new=$(git -c user.name=T -c user.email=t@example.invalid commit-tree 'main^{tree}' -m '{"session":"other","host":"elm"}'); git for-each-ref --format='%(refname)' refs/seats/ | while read -r ref; do git update-ref $ref $new; done`
   assert.equal(host("elm", { claim: ["sh", "-c", "sleep 1"] }).work("run", "o/r#1").status, 0)
   const run = host("oak", { claim: ["sh", "-c", take], agent: ["node", "-e", "console.log('ran')"] }).work("run", "o/r#1")
   assert.equal(run.status, 1)
@@ -236,7 +498,7 @@ test("no agent starts when somebody took the seat during a slow claim", { skip }
 })
 
 test("no agent starts when everything was stopped during a slow claim", { skip }, () => {
-  const { dir, host, publish, desk, refs } = world()
+  const { dir, host, publish, desk, refs } = world({ refs: { "o/r#1": issue("o/r#1") } })
   publish({ shed: OPEN })
   const stop = `git clone -q '${desk}' '${dir}/other' && cd '${dir}/other' && mkdir _meta && echo 'Robin: stop' > _meta/work-stopped.md && git add -A && git -c user.name=T -c user.email=t@example.invalid commit -qm stop && git push -q`
   const run = host("oak", { claim: ["sh", "-c", stop], agent: ["node", "-e", "console.log('ran')"] }).work("run", "o/r#1")
@@ -289,9 +551,9 @@ test("a worker stays until what its agent saved last is published, and otherwise
 })
 
 test("the brief says why the agent was opened, and that the one before went silent", { skip }, async () => {
-  const { dir, host, publish } = world()
+  const { dir, host, publish } = world({ refs: { "o/r#1": issue("o/r#1") } })
   publish({ shed: card("shed", { next: "Water it. Look again by: 2026-12-02" }) })
-  const oak = host("oak", { agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { agent: reportBrief })
   assert.match(oak.work("run", ID).stdout, /opened:\*\* the next step waited, and its date has come\.\n/u)
   assert.match(oak.work("run", ID, "--reason", "the next step can be done. The last 3 tries got no further").stdout, /opened:\*\* the next step waited, and its date has come\. The last 3 tries got no further\.\n/u, "what the card says now counts")
   assert.match(oak.work("run", "o/r#1", "--reason", "it costs $& now").stdout, /opened:\*\* it costs \$& now\.\n/u)
