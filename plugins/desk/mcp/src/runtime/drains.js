@@ -66,6 +66,8 @@ const DRAFTS_MS = 20_000
 /** How long a drain without a name waits for the list of claims kept in git, which it can do without. */
 const LIST_ANSWER_MS = 5_000
 const READ_PAUSE = { kind: "deferred", message: "Wait for the next poll to finish this check. There was too little time for another read.", code: "drains_issues_deferred" }
+/** What the edit histories leave of a poll's time, so the issues they settle can still be judged in it. */
+const JUDGING_MS = 10_000
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
 const QUOTA_RESERVE = 25
@@ -723,6 +725,10 @@ async function attribute(api, drain, state, needs, now, supplement, canRead, def
   const scans = state.scans ?? (state.scans = {})
   const wanted = new Set(needs.map(({ issue }) => String(issue.number)))
   for (const item of deferred) wanted.add(String(item.number))
+  // The issues an earlier poll left are read after this listing, and may not be in it.
+  for (const number of state.leftovers ?? []) wanted.add(String(number))
+  // Released work is read again later in the poll, whether or not it's listed.
+  for (const key of Object.keys(scans)) if (state.seen[key] && releasedWork(state.seen[key])) wanted.add(key)
   if (!supplement) for (const key of Object.keys(scans)) if (!wanted.has(key)) delete scans[key]
   const pending = new Set()
   // A fresh edit on an issue just settled must join behind waiting scans, even if every poll has only one page to spend.
@@ -733,9 +739,10 @@ async function attribute(api, drain, state, needs, now, supplement, canRead, def
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
+  let pages = 0
   while (pending.size > 0 && !halted) {
     for (const item of [...pending].sort((a, b) => a.scan.served - b.scan.served || a.issue.number - b.issue.number)) {
-      if (!canRead()) {
+      if (!canRead(1, pages ? JUDGING_MS : 0)) {
         halted = READ_PAUSE
         break
       }
@@ -744,6 +751,7 @@ async function attribute(api, drain, state, needs, now, supplement, canRead, def
         halted = { message: `Wait for the quota to reset: GitHub's GraphQL limit leaves ${quota.remaining}/${quota.limit} calls until ${new Date(quota.reset * 1000).toISOString()}`, code: "drains_rate_limited" }
         break
       }
+      pages++
       item.scan.served = state.scanTurn = (state.scanTurn ?? 0) + 1
       try {
         const verdict = await advance(api, drain.repo, item.issue, item.scan)
@@ -934,7 +942,8 @@ async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
     return { full: true, issues: second.issues }
   }
   // Older records have no wait inventory. One full listing also finds waits older than the delta cursor.
-  const backfill = (!drain.pickupJournal && !state.releaseInventory) || Object.values(state.seen).some(needsWaitInventory)
+  const leftovers = new Set(state.leftovers)
+  const backfill = (!drain.pickupJournal && !state.releaseInventory) || Object.entries(state.seen).some(([key, marker]) => needsWaitInventory(marker) && !leftovers.has(Number(key)))
   const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS && !backfill && !state.refresh
   if (!delta && state.seeded && !drain.pickupJournal && (drain.claimAs || !state.claimOwner)) {
     return listInventory(api, drain, state, now, progress, canRead)
@@ -974,8 +983,8 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   }
   Object.assign(progress, { refresh, completed: {}, recorded: [] })
   const deferred = []
-  const recordPage = async (issues, releaseCheck = false) => {
-    await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, releaseCheck, progress })
+  const recordPage = async issues => {
+    await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, page: true, progress })
     for (const { number, updated_at, state } of issues) earlier.set(String(number), { number, updated_at, state })
   }
   for (;;) {
@@ -986,36 +995,12 @@ async function listInventory(api, drain, state, now, progress, canRead) {
     const issues = body.filter(issue => !issue.pull_request)
     if (!next) {
       const present = new Set(issues.map(issue => String(issue.number)))
-      if (refresh.page > 1) {
-        const missing = [...new Set([...Object.keys(state.seen), ...Object.keys(refresh.done)])].filter(key =>
-          !present.has(key) && !earlier.has(key) && !(state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false))
-        const start = Math.max(0, missing.indexOf(refresh.missing))
-        const defer = key => {
-          if (state.seen[key]) earlier.set(key, { number: Number(key), updated_at: state.seen[key].updatedAt })
-          deferred.push({ number: Number(key), message: READ_PAUSE.message, code: READ_PAUSE.code })
-        }
-        for (const key of missing.slice(0, start)) defer(key)
-        delete refresh.missing
-        for (const [index, key] of missing.entries()) {
-          if (index < start) continue
-          if (!canRead(4)) {
-            refresh.missing = key
-            state.refresh = refresh
-            for (const key of missing.slice(index)) defer(key)
-            break
-          }
-          await recordPage([await currentIssue(api, drain, state, key, now)], true)
-        }
-        if (refresh.missing === undefined) {
-          const unread = missing.find(key => !state.seen[key] && refresh.done[key] === false)
-          if (unread) {
-            refresh.missing = unread
-            state.refresh = refresh
-          }
-        }
-      }
+      // Issues on no page read since this listing began may have moved ahead of it, so each is read by itself before it counts as closed.
+      const missing = refresh.page === 1 ? [] : [...new Set([...Object.keys(state.seen), ...Object.keys(refresh.done), ...(state.leftovers ?? []).map(String)])].filter(key =>
+        !present.has(key) && !earlier.has(key) && !(state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false))
+      for (const key of missing) if (state.seen[key]) earlier.set(key, { number: Number(key), updated_at: state.seen[key].updatedAt })
       const prior = [...earlier.values()].filter(issue => !present.has(String(issue.number)))
-      return { full: true, issues: [...issues, ...prior], prior: new Set(prior), deferred, inventoryComplete: refresh.missing === undefined }
+      return { full: true, issues: [...issues, ...prior], prior: new Set(prior), deferred, missing: missing.map(Number) }
     }
     await recordPage(issues)
     refresh.page++
@@ -1030,6 +1015,11 @@ function checkReserve(api, now) {
 async function currentIssue(api, drain, state, key, now) {
   checkReserve(api, now)
   const { body } = await api.get(`/repos/${drain.repo}/issues/${key}`, { observe: true })
+  // GitHub answers for an issue moved to another repository with the one it became there.
+  if (isText(body?.repository_url) && Number.isSafeInteger(body.number) && body.number !== Number(key) &&
+      !body.repository_url.toLowerCase().endsWith(`/${drain.repo.toLowerCase()}`)) {
+    throw Object.assign(new Error(`Look for #${key} in the repository it was moved to: it is no longer in ${drain.repo}.`), { code: "drains_issues_deferred", status: 410 })
+  }
   if (body?.number !== Number(key) || body.pull_request || !["open", "closed"].includes(body.state) || !validTime(body.updated_at) ||
       beforeTime(body.updated_at, state.seen[key]?.updatedAt) || (drain.claimAs && !completeClaimIssue(body)) ||
       ((state.seen[key]?.released || state.seen[key]?.peer) && !Array.isArray(body.assignees))) {
@@ -1095,10 +1085,91 @@ async function refreshReviews(api, drain, state, listed, progress, recorded, def
   if (!state.reviewChecks.length) delete state.reviewChecks
 }
 
+/**
+ * Reads the issues an earlier poll left, each by number, so nobody has to list the whole repository or replay its changes to find them.
+ * An issue not reached, or not answered, stays left. It goes before the claims and releases every poll reads again.
+ */
+async function readLeftovers(api, drain, state, listed, recorded, deferred, now, canRead, progress) {
+  const left = new Set(deferred.map(item => item.number))
+  const rows = new Map(listed.issues.map((issue, index) => [issue.number, index]))
+  const unread = ((listed.full ? listed.missing : state.leftovers) ?? []).filter(number => {
+    const row = listed.issues[rows.get(number)]
+    return !left.has(number) && (!row || listed.prior?.has(row))
+  })
+  for (let at = 0; at < unread.length; at += NEWS_BATCH) {
+    if (!canRead()) {
+      for (const number of unread.slice(at)) deferred.push({ number, message: READ_PAUSE.message, code: READ_PAUSE.code })
+      return
+    }
+    const issues = []
+    await Promise.all(unread.slice(at, at + NEWS_BATCH).map(async number => {
+      try {
+        issues.push(await currentIssue(api, drain, state, number, now))
+      } catch (error) {
+        if (error.code === "drains_gh_token_refused") throw error
+        // An issue that was deleted or moved away has nothing left to read.
+        if ([404, 410].includes(error.status)) issues.push({ number, state: "closed", updated_at: state.seen[number]?.updatedAt ?? isoSeconds(now) })
+        else deferred.push({ number, message: error.message, code: error.code })
+      }
+    }))
+    if (!issues.length) continue
+    issues.sort((a, b) => a.number - b.number)
+    const result = await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, releaseCheck: true, progress })
+    // Judging a batch takes many reads, so its time can't count as the pace of one.
+    canRead.begin()
+    if (result.recorded !== recorded) recorded.push(...result.recorded)
+    for (const issue of issues) {
+      const index = rows.get(issue.number) ?? listed.issues.length
+      listed.issues[index] = issue
+      rows.set(issue.number, index)
+    }
+    listed.untouched = false
+  }
+}
+
+/** Takes out of a delta the issues its two minutes of overlap list again exactly as they were read, so they can't hold up what nobody has read. */
+function takeReread(drain, state, listed) {
+  if (listed.full) return []
+  const left = new Set([...(state.leftovers ?? []), ...state.pending.map(event => event.number)])
+  const reread = listed.issues.filter(issue => {
+    const before = seenIssue(state.seen[issue.number])
+    return !issue.pull_request && issue.state !== "closed" && !left.has(issue.number) && before && before.goneAt === undefined && !before.released && before.updatedAt === issue.updated_at &&
+      before.digest === digestOf(issue, drain.ignoredBodyTrailers ?? []) && (before.lookAgain?.count ?? 0) === (issue.comments ?? 0)
+  })
+  const again = new Set(reread)
+  listed.issues = listed.issues.filter(issue => !again.has(issue))
+  return reread
+}
+
+/** An edit in the second of the last one shows in neither the time nor the comment count, so the overlap is read again last, while there's time. What isn't was read before, and the hourly listing reads it once more. */
+async function readAgain(api, drain, state, listed, reread, recorded, deferred, now, canRead) {
+  const read = new Set([...listed.issues, ...deferred].map(item => item.number))
+  const again = reread.filter(issue => !read.has(issue.number))
+  let found = false
+  for (let at = 0; at < again.length && canRead(); at += NEWS_BATCH) {
+    const issues = again.slice(at, at + NEWS_BATCH)
+    const result = await recordChanges(api, drain, state, { issues }, { now, canRead, supplement: true })
+    canRead.begin()
+    recorded.push(...result.recorded)
+    const unread = new Set(result.deferred.filter(item => item.message === READ_PAUSE.message).map(item => item.number))
+    deferred.push(...result.deferred.filter(item => !unread.has(item.number)))
+    listed.issues.push(...issues.filter(issue => !unread.has(issue.number)))
+    found ||= result.recorded.length > 0 || issues.some(issue => claimDue(state.seen[issue.number]) || dueReviews(drain, state, String(issue.number), now).length > 0)
+  }
+  return found
+}
+
+/** What the next poll reads by number: first what this one had no time for, then what GitHub didn't answer. Released work is read again on every poll that reads only changes. */
+function leftoversOf(state, deferred) {
+  const unreached = deferred.filter(item => item.message === READ_PAUSE.message)
+  const numbers = new Set([...unreached, ...deferred].map(item => item.number))
+  return [...numbers].filter(number => !(state.seen[number] && releasedWork(state.seen[number])))
+}
+
 // Deadlines and claim retries can fall outside the delta. Re-read those issues without moving
 // the repository cursor; a failure holds only that issue.
-async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups }) {
-  const present = new Set(listed.issues.map(issue => issue.number))
+async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups, canRead, left = [] }) {
+  const present = new Set([...listed.issues, ...left].map(issue => issue.number))
   // The claim supplement must not undo the review batch limit.
   if (extra) for (const number of state.reviewChecks ?? []) present.add(number)
   const deferred = []
@@ -1106,6 +1177,10 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
     const number = Number(key)
     if (present.has(number) || (!extra?.has(number) && !((pickups || drain.claimAs) && dueReviews(drain, state, key, now, pickups).length))) continue
     listed.untouched = false
+    if (canRead && !canRead()) {
+      deferred.push({ number, message: READ_PAUSE.message, code: READ_PAUSE.code })
+      continue
+    }
     try {
       const hold = quotaHold(api.quota?.(), null, now)
       if (hold) throw Object.assign(new Error(hold), { code: "drains_rate_limited" })
@@ -1136,7 +1211,7 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
     for (const [key, marker] of entries) if (carriable(marker) && marker.goneAt === undefined && !claimAtRest(marker, now)) extra.add(Number(key))
   }
   const offset = listed.issues.length
-  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra }))
+  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra, canRead, left: deferred }))
   if (listed.issues.length > offset) {
     const supplement = { issues: listed.issues.slice(offset), full: false, deferred }
     const result = await recordChanges(api, drain, state, supplement, { now, supplement: true, canRead })
@@ -1326,15 +1401,20 @@ function tokenHold({ useGhToken }, { tokenPause }, env, now) {
 }
 
 // Budget a whole history page or pickup check at the slowest pace seen this turn. Leave time to save the result, including a journal swap.
+// `judging` keeps its own pace, so one slow history page doesn't stop the much quicker reads that judge an issue.
 function readBudget(remaining) {
-  let start
-  let longest = 0
-  return (reads = 1) => {
-    const left = remaining()
-    if (start !== undefined) longest = Math.max(longest, start - left)
-    start = left
-    return left > reads * longest + CHECKPOINT_MS
+  const pace = () => {
+    let start
+    let longest = 0
+    const canRead = (reads = 1, room = 0) => {
+      const left = remaining()
+      if (start !== undefined) longest = Math.max(longest, start - left)
+      start = left
+      return left > reads * longest + CHECKPOINT_MS + room
+    }
+    return Object.assign(canRead, { begin: () => { start = remaining() } })
   }
+  return Object.assign(pace(), { judging: pace() })
 }
 
 // Whatever becomes of the drafts, the poll goes on to save and deliver its issues.
@@ -1392,20 +1472,26 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     const canRead = readBudget(remaining)
     const listed = await listIssues(api, drain, state, now, saveSeed, progress, canRead)
     if (pickups && !listed.full) listed.deferred = await includeWakeIssues(api, drain, state, listed, now, { pickups })
+    const reread = pickups ? [] : takeReread(drain, state, listed)
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead, progress })
     found = recorded
+    if (!pickups) await readLeftovers(api, drain, state, listed, recorded, deferred, now, canRead, progress)
     if (!pickups && (state.refresh || state.reviewChecks)) {
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
-    if (!deferred.length || (listed.inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code))) delete state.refresh
+    // The listing is done. What it left is kept by number.
+    delete state.refresh
     if (!pickups && !listed.full) await refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (!pickups && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead,
       [...releases.keys()].some(number => releasedWork(state.seen[number]) && !releaseRests(state.seen[number], now) && !deferred.some(item => item.number === number)))
-    if (!pickups && listed.full && !deferred.length) state.releaseInventory = true
+    const again = await readAgain(api, drain, state, listed, reread, recorded, deferred, now, canRead)
+    // Every wake carries the drain's own claims. If the overlap brought the first reason for one, they still need their check.
+    if (again && drain.claimAs) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead)
+    if (!pickups && listed.full) state.releaseInventory = true
     if (upgrade) for (const [key, marker] of Object.entries(state.seen)) if (marker.released) releases.set(Number(key), marker.released)
-    if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
+    if (!pickups) state.waitLogin = api.login
     recoverReviewOffers(state, pickups, now)
     const activity = []
     const lapses = drain.claimAs && !pickups ? await checkPeerClaims(api, drain, state, before, deferred, activity, now, canRead) : undefined
@@ -1426,8 +1512,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
       if (deferred.length > 0) {
-        if (pickups || (drain.claimAs && deferred.some(item => !state.seen[item.number]?.released)) ||
-            deferred.some(item => state.seen[item.number]?.lookAgain?.times)) delete state.syncedAt
+        if (pickups) delete state.syncedAt
         const refusal = drain.useGhToken && deferred.find(item => item.code === "drains_gh_token_refused")
         const examples = refusal && !deferred.slice(0, 3).includes(refusal) ? [...deferred.slice(0, 2), refusal] : deferred.slice(0, 3)
         const shown = examples.map((item) => `#${item.number} (${item.message})`).join(", ")
@@ -1447,6 +1532,10 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (left) {
       state.lastError = left.message
       state.lastErrorCode = left.code
+    }
+    if (!pickups) {
+      state.leftovers = leftoversOf(state, deferred)
+      if (!state.leftovers.length) delete state.leftovers
     }
     progress.unread = [...deferred, ...activity].map(item => item.number)
   } catch (error) {
@@ -1502,7 +1591,8 @@ function keepInventory(state, progress, now, desk) {
 function failedPoll(drain, state, error) {
   const needsRead = event => hasReview(event) || event.carryOn || pickupOffer(event) || (drain.claimAs && event.why === "new issue")
   if (!drain.pickupJournal && state.pending.some(needsRead)) {
-    delete state.syncedAt
+    // Each needs a fresh read before it's offered. Releases get one on every poll; the rest are read by number.
+    state.leftovers = [...new Set([...(state.leftovers ?? []), ...state.pending.filter(event => needsRead(event) && !event.released).map(event => event.number)])]
     state.pending = state.pending.map(event => needsRead(event) ? { ...event, waitForRead: true } : event)
   }
   noteError(state, error)
@@ -1826,7 +1916,7 @@ function holdNewClaims({ had, claims, read, state }) {
   return held
 }
 
-async function recordChanges(api, drain, state, { full, issues, prior, deferred = [], inventoryComplete }, { now, pickups, supplement, releaseCheck, canRead, progress }) {
+async function recordChanges(api, drain, state, { full, issues, prior, deferred = [] }, { now, pickups, supplement, releaseCheck, page, canRead, progress }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
@@ -1836,6 +1926,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   if (seed?.deferred.length) return seed
   const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state, now)
   const { refs, unlisted } = listing
+  // What an earlier poll left may have been left before the polling account changed, so its comments are read whole.
+  const left = new Set(state.leftovers)
   const seen = full ? {} : { ...state.seen }
   const recorded = progress?.recorded ?? []
   const recording = recorded.length
@@ -1867,7 +1959,6 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     }
     if (prior?.has(issue)) {
       if (before) seen[key] = before
-      if (refresh.done[key] === false && (!held || issue.updated_at < held)) held = issue.updated_at
       if (issue.updated_at > cursor) cursor = issue.updated_at
       continue
     }
@@ -1877,6 +1968,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (refresh) progress.completed[key] = seen[key]
       }
       if (refresh) delete refresh.done[key]
+      delete state.scans?.[key]
       continue
     }
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
@@ -1946,8 +2038,25 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   let nextRead = 0
   let kept = new Map()
   let keptThrough = 0
+  let paused = false
+  const leave = ({ issue, key, before, baseline, heldBack }, error) => {
+    // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
+    if (before) seen[key] = before
+    else if (heldBack) seen[key] = heldBack
+    else if (!baseline) delete seen[key]
+    deferred.push({ number: issue.number, message: error.message, code: error.code })
+    if (!held || issue.updated_at < held) held = issue.updated_at
+  }
+  const canJudge = pickups || page || (refresh && !supplement) || !state.seeded ? null : canRead.judging
+  canJudge?.begin()
   for (const [index, item] of todo.entries()) {
     const { issue, key, before } = item
+    // A page of a listing saves each issue it finishes, and the first listing has to read them all. Any other read stops while there's still time to save.
+    paused ||= Boolean(canJudge) && !canJudge()
+    if (paused) {
+      leave(item, READ_PAUSE)
+      continue
+    }
     if (!pickups && index === keptThrough) {
       const batch = todo.slice(index, index + NEWS_BATCH)
       keptThrough += batch.length
@@ -1980,7 +2089,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
         // comment by reading the whole set. Otherwise the normal updated-comments window is sufficient.
         const previousCount = before?.lookAgain?.count ?? 0
-        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || item.baseline || !previousCount || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
+        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || left.has(issue.number) || item.baseline || !previousCount || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
         const since = whole && issue.comments > 0 ? ALL_COMMENTS_SINCE : before?.updatedAt
         let replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
         // The update window includes the cutoff itself and edits of old comments. Only
@@ -2133,12 +2242,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)
     } catch (error) {
-      // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
-      if (before) seen[key] = before
-      else if (item.heldBack) seen[key] = item.heldBack
-      else if (!item.baseline) delete seen[key]
-      deferred.push({ number: issue.number, message: error.message, code: error.code })
-      if (!held || issue.updated_at < held) held = issue.updated_at
+      leave(item, error)
     }
   }
   for (const [key, entry] of Object.entries(state.seen)) {
@@ -2149,8 +2253,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   state.seen = seen
   state.seeded = true
   state.openCount = Object.values(seen).filter((entry) => !seenIssue(entry).goneAt).length
-  if (held && (!cursor || held < cursor)) cursor = held
-  if (!supplement && (!(state.refresh && deferred.length) || (inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code)))) {
+  // A shared pickup finds what it left through the next delta. Any other drain keeps those issues by number.
+  if (pickups && held && (!cursor || held < cursor)) cursor = held
+  if (!supplement) {
     // A change can move into a page we already read. The next delta must overlap the start of the listing.
     if (state.refresh && cursor > isoSeconds(refresh.started)) cursor = isoSeconds(refresh.started)
     state.cursor = cursor || isoSeconds(now)
