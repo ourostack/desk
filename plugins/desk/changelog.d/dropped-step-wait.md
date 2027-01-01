@@ -1,0 +1,1 @@
+`task_update` now warns when a step saved as `in progress` loses a wait that hasn't ended. The reply shows the old wait and how to put it back before Desk opens another worker. The new evidence stays saved.

@@ -34,7 +34,7 @@ function lookAgain(text) {
  * All of them have to be over, or the time `by` has to come: `Waits for #12. Look again by: 2027-01-05` ends with whichever is first.
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
  */
-export function readWait(text, repo) {
+export function readWait(text, repo, { includeText = false } = {}) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
   const words = plain(text ?? "")
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
@@ -51,14 +51,16 @@ export function readWait(text, repo) {
   }
   let from = lastSentence(words)
   let waits = waitsFor(words.slice(from))
+  let waitText = words.slice(from)
   const again = lookAgain(words)
   if (again && again.start >= from) {
     const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
     const first = waitsFor(before.slice(lastSentence(before)))
     if (first) from = lastSentence(before)
+    waitText = words.slice(first ? from : again.start, again.end)
     waits = first?.map((wait) => (wait.ref ? { ...wait, by: again.at } : { at: Math.min(wait.at, again.at) })) ?? [{ at: again.at }]
   }
-  return { waits, names: refsOf(waits ? words.slice(0, from) : words, own) }
+  return { waits, names: refsOf(waits ? words.slice(0, from) : words, own), ...(includeText && waits && { text: waitText }) }
 }
 
 /** The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Pass comments as separate bodies. Null without a time. */

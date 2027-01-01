@@ -4,10 +4,13 @@
 import { linksIn } from "../desk/card-links.js"
 import { readStepLinks } from "../desk/step-delivery.js"
 import { readSteps, SETTLED } from "../desk/steps.js"
+import { readWait } from "../desk/waits.js"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { commandRunner } from "../runtime/boot.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
+import { gitHubWaitAhead } from "../runtime/work-ready.js"
 import { ghChildEnv } from "./delivery-gate.js"
+import { redactCredentialLikeText } from "../util/redact.js"
 
 const TIMEOUT_MS = 2000
 // On a busy machine `gh` can take half a minute. A run's lookup goes on this long after the reply, for the next one to use.
@@ -105,6 +108,45 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
     if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...(job ? { kind: "job" } : {}), ...answer })
   }
   return shown.length === 0 ? {} : { step_runs: shown }
+}
+
+/** Compare the rows actually replaced and saved, including edits made with `correct` or `replace_section`. */
+export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh }) {
+  const prior = new Map(before.map((row) => [row.id, row]))
+  const lost = []
+  const now = Date.now()
+  for (const row of after) {
+    const old = prior.get(row.id)
+    if (row.state !== "in progress" || !old || old.evidence === row.evidence || readWait(row.evidence, row.repo ?? repo).waits) continue
+    const { waits, text } = readWait(old.evidence, old.repo ?? oldRepo, { includeText: true })
+    const pending = waits?.filter(({ at, by }) => (at ?? by ?? Infinity) > now)
+    if (pending?.length) lost.push({ id: row.id, text, pending })
+  }
+  if (!lost.length) return []
+  const key = ({ ref, tag }) => `${ref} ${tag ?? ""}`
+  const links = lost.flatMap(({ pending }) => pending.some(({ at }) => at !== undefined) ? [] : pending.map((wait) => ({ url: key(wait), wait })))
+  const run = githubReader(gh, env)
+  const answers = await readStepLinks(links, async ({ wait }, remaining) => {
+    if (!gh && looksLikeNodeTestRunner(env)) return null
+    const until = Date.now() + remaining
+    try {
+      return await gitHubWaitAhead(wait, async (args) => {
+        const timeoutMs = until - Date.now()
+        if (timeoutMs <= 0) throw new Error("The wait check ran out of time")
+        const response = await run(["api", ...args, "--hostname", "github.com"], { timeoutMs })
+        if (response.code !== 0 && args[0] !== "graphql") throw new Error(response.stderr)
+        return JSON.parse(response.stdout)
+      })
+    } catch {
+      return null
+    }
+  }, TIMEOUT_MS)
+  return lost.flatMap(({ id, text, pending }) => {
+    const states = pending.map((wait) => wait.at !== undefined || answers.get(key(wait)))
+    if (states.every((state) => state === false)) return []
+    const unsure = states.includes(true) ? "" : " Desk couldn't check whether that wait ended on GitHub."
+    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(text))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to put the wait last in step.evidence. Desk reads "Waits for owner/repo#12 to merge", "to close" or "to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34", "Waits for YYYY-MM-DD" (join waits with "and") or "Look again by: YYYY-MM-DDThh:mmZ".`]
+  })
 }
 
 export async function settledLinks(input) {

@@ -69,6 +69,61 @@ test("two updates to different rows both stay, and a stale expect is refused wit
   assert.equal(await fs.readFile(file, "utf8"), before)
 })
 
+test("an evidence update saves the new words and tells the writer which live wait it lost", async () => {
+  const wait = "Look again by: 2099-01-05T10:30Z"
+  const { root, file } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: `Started the job. ${wait}` }] })
+  const evidence = "The build job has it"
+  const answer = await update(root, { id: "build", evidence })
+  assert.equal(answer.status, "updated")
+  assert.equal((await rows(file))[0].evidence, evidence)
+  const note = (answer.steps_notes ?? []).join("\n")
+  assert.ok(note.includes(wait), note)
+  assert.doesNotMatch(note, /Started the job/u)
+  assert.match(note, /build.*worker/iu)
+  assert.match(note, /task_update.*evidence/u)
+  assert.match(note, /Waits for .*to merge.*to close.*to be released in/u)
+  assert.match(note, /actions\/runs\/\d+/u)
+  assert.match(note, /Look again by: YYYY-MM-DDThh:mmZ/iu)
+  assert.equal((await update(root, { id: "build", evidence: "Still building" })).steps_notes, undefined)
+})
+
+test("a readable replacement, an expired wait or a step leaving progress needs no warning", async () => {
+  const { root } = await newCard(undefined, { repos: [{ name: "o/widgets" }] })
+  const save = (evidence, state = "in progress") => update(root, { id: "build", state, evidence })
+  for (const evidence of [
+    "Waits for 2099-01-05", "Waits for #7 to merge", "Waits for https://github.com/o/widgets/actions/runs/34",
+    "Look again by: 2001-01-01T10:00Z", "Building", "Waits for o/widgets#7. Look again by: 2001-01-01T10:00Z", "Building",
+  ]) assert.equal((await save(evidence)).steps_notes, undefined, evidence)
+  await save("Waits for 2099-01-05")
+  assert.equal((await save("Stopped", "pending")).steps_notes, undefined)
+})
+
+test("replacing the Steps section checks the old GitHub waits, even when the rows move", async () => {
+  const run = "https://github.com/o/widgets/actions/runs/34"
+  const table = (entries) => `${HEAD}\n${entries.map(([id, evidence]) => `| ${id} | — | o/widgets | in progress | ${evidence} |`).join("\n")}`
+  const before = [["release", "Waits for #7 to be released in v2-*"], ["merged", "Waits for #7 to merge"], ["shipped", "Waits for #7 to be released in v1-*"], ["run", `Waits for ${run}`]]
+  const { root } = await newCard(`## Steps\n\n${table(before)}\n`, { repos: [{ name: "o/widgets" }] })
+  const markdown = table(before.toReversed().map(([id]) => [id, "The job has it"]))
+  const gh = async (args) => {
+    const pull = { __typename: "PullRequest", state: "MERGED", mergeCommit: { oid: "abc" } }
+    const data = { a0: { issueOrPullRequest: pull, releases: { nodes: [{ tagName: "v1-1", isDraft: false }] } } }
+    const body = args[1] === "graphql" ? { data } : args[1].includes("/compare/") ? { status: "ahead" } : { status: "completed", conclusion: "success" }
+    return { code: 0, stdout: JSON.stringify(body) }
+  }
+  const answer = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", replace_section: { heading: "Steps", markdown } }, gh })
+  assert.equal(answer.steps_notes?.length, 1)
+  assert.match(answer.steps_notes[0], /release.*Waits for #7 to be released in v2-\*/u)
+})
+
+test("an unreadable GitHub wait is named as unchecked and never blocks the save", async () => {
+  const { root, file } = await newCard(undefined, { repos: [{ name: "o/widgets" }], steps: [{ id: "build", state: "in progress", evidence: "Waits for #7 to close" }] })
+  const step = { id: "build", evidence: "The job has it" }
+  const gh = async () => ({ code: 1, stderr: "offline", stdout: "" })
+  const answer = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", step }, gh })
+  assert.equal((await rows(file))[0].evidence, step.evidence)
+  assert.match(answer.steps_notes[0], /Waits for #7 to close.*couldn't check/u)
+})
+
 test("a step needs only a name, and a repo outside the card is taken with a note", async () => {
   const { root, file } = await newCard()
   await assert.rejects(update(root, { id: "", depends_on: [], repo: "—" }), /row 1 needs a short kebab-case name/u)

@@ -160,13 +160,13 @@ async function searched(query, q, env, problems) {
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
-export async function readRefs(refs, env, issueFields = "number title state url") {
+export async function readRefs(refs, env, issueFields = "number title state url", ask = gh) {
   const known = new Map()
   for (let at = 0; at < refs.length; at += 40) {
     const some = refs.slice(at, at + 40).map((ref) => ({ ref, parts: /^(.+)\/(.+)#(\d+)$/u.exec(ref) }))
     const fields = `issueOrPullRequest(number:$){__typename ... on Issue{${issueFields}} ...pull} releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft}}`
     const asked = some.map(({ parts: [, owner, name, number] }, index) => `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields.replace("$", number)}}`)
-    const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
+    const { data, errors = [] } = await ask(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
     const unsure = new Set(errors.filter(({ type }) => type !== "NOT_FOUND").map(({ path: where }) => where?.[0]))
     some.forEach(({ ref }, index) => {
       const found = data?.[`a${index}`]
@@ -215,8 +215,8 @@ function failedRollup(pull) {
 }
 
 /** Follow cancellations in workflow order. A later push mustn't hide an earlier replacement's result. */
-async function readRun(ref, env) {
-  const run = await gh([`repos/${ref}`], env).catch((error) => { if (error.message.includes("HTTP 404")) return null; throw error })
+async function readRun(ref, ask) {
+  const run = await ask([`repos/${ref}`]).catch((error) => { if (error.message.includes("HTTP 404")) return null; throw error })
   if (!run) return null
   if (run.status !== "completed") return { state: "OPEN" }
   if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return { state: "CLOSED" }
@@ -225,7 +225,7 @@ async function readRun(ref, env) {
   let next
   let until
   for (;;) {
-    const pages = await gh([`repos/${repo}/actions/workflows/${run.workflow_id}/runs?${query}`, "--paginate", "--slurp"], env)
+    const pages = await ask([`repos/${repo}/actions/workflows/${run.workflow_id}/runs?${query}`, "--paginate", "--slurp"])
     const runs = pages.flatMap((page) => page.workflow_runs)
     const later = runs.filter((other) => other.workflow_id === run.workflow_id && other.event === run.event && other.head_branch === run.head_branch &&
       other.head_repository?.id === run.head_repository.id && other.run_number > run.run_number).sort((a, b) => a.run_number - b.run_number)
@@ -271,7 +271,7 @@ async function readInto(refs, names, env, attempt) {
     pull.requiredFailure = null
     await attempt(async () => { pull.requiredFailure = await requiredFailure(rollup.id, pull.number, env) })
   }
-  for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, env)))
+  for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, (args) => gh(args, env))))
 }
 
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
@@ -335,14 +335,28 @@ async function ahead(wait, { refs, now, env, branch, needsWork, own }) {
     return stopped === undefined ? `${ref} (${UNREAD})` : stopped ? null : ref
   }
   if (!tag || found.state !== "MERGED") return null
-  const glob = new RegExp(`^${tag.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&")).join(".*")}$`, "u")
-  const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
   try {
-    const { status } = release ? await gh([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`], env) : {}
-    return ["ahead", "identical"].includes(status) ? null : `the release of ${ref} in ${tag}`
+    return await released(wait, found, (args) => gh(args, env)) ? null : `the release of ${ref} in ${tag}`
   } catch {
     return `the release of ${ref} (${UNREAD})`
   }
+}
+
+async function released({ ref, tag }, found, ask) {
+  const glob = new RegExp(`^${tag.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&")).join(".*")}$`, "u")
+  const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
+  if (!release) return false
+  const { status } = await ask([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`])
+  return ["ahead", "identical"].includes(status)
+}
+
+/** Whether the GitHub event a card was waiting for is still ahead, or null if GitHub couldn't say. A save has no worker branch. */
+export async function gitHubWaitAhead(wait, ask) {
+  const { ref } = wait
+  const found = ref.includes("#") ? (await readRefs([ref], undefined, "state", ask)).get(ref) : await readRun(ref, ask)
+  if (found === undefined) return null
+  if (found?.state === "MERGED" && wait.tag) return !(await released(wait, found, ask))
+  return found?.state === "OPEN"
 }
 
 /** What of `waits` isn't over yet, in words. */
