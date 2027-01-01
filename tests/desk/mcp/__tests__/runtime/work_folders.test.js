@@ -21,6 +21,7 @@ function machine({ env, dir }) {
   git(dir, "init", "-q", "--bare", "-b", "main", project)
   const first = path.join(dir, "first")
   git(dir, "clone", "-q", project, first)
+  // Each needs a text of its own: the same one on the same commit in the same second is the same commit.
   const commit = (at, text = "x") => { writeFileSync(path.join(at, "file"), text); git(at, "add", "-A"); git(at, "commit", "-q", "-m", text) }
   commit(first)
   git(first, "push", "-q", "origin", "HEAD:main")
@@ -88,7 +89,7 @@ test("the folder of finished work goes, and stays while something is only there 
   writeFileSync(path.join(rebasing, "file"), "not committed")
   git(rebasing, "-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "--autostash", "HEAD~1")
   const tagged = make(at("tagged"))
-  commit(tagged, "only here")
+  commit(tagged, "only in a tag")
   git(tagged, "tag", "kept")
   git(tagged, "reset", "-q", "--hard", "HEAD~1")
   // The remote's main has moved on since, as it mostly has.
