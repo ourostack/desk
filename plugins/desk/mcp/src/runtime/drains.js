@@ -339,15 +339,29 @@ const CARRY_ACTION = [
   "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
   "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
   "If a running worker says your brief omits pushing or opening a pull request, check the recorded authority. If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits. Seek approval only for a step it doesn't cover, and name that step.",
-  "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check.",
+  "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check. An app's pull request tool that couldn't sign in hasn't refused.",
   "If the claim says it belongs in another pull request, take it there.",
   "Publish only a clean copy without private history.",
   "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
   "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
   "If the work waits for something you follow up yourself, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back with other news, at most once a day.",
   "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
-  "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. Give its exact words and ask whoever can change it.",
+  "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal. Give its exact words and ask whoever can change it.",
   "If you give the work up, hand it on the same way.",
+].join(" ")
+
+// A cloud worker's app tool could not sign in, and its drain's own took only its session's branch. Both read that as a refusal and
+// released reviewed fixes to "an authorized publisher", who was nobody.
+export const openPull = repo => [
+  "If a change for one of these issues is pushed, and someone who didn't write it has read the whole of it, up to its newest commit, with nothing left to fix, opening its pull request is your step, whoever wrote it.",
+  "First read the issue and every comment on it, and open nothing if you can't. Then do it in this turn if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it. If the issue isn't yours, claim it first, and leave it if somebody else has it. If its claim says it belongs in another pull request, take it there.",
+  `Use the repository's own publishing command if its docs name one, from a checkout of the branch if it needs one. Otherwise \`gh pr create --repo ${repo} --head <its branch> --title "<title>" --body-file <file>\` opens it from what is pushed, with no checkout or session on that branch.`,
+  "An app's pull request tool that couldn't sign in, or takes only its own session's branch, has refused nothing, even if its error says \"permission denied\": use the command line with the account you already work as, and don't wait for a request that names it.",
+  "If a person, a rule, the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands. Give its exact words.",
+  '"An authorized publisher" with no name is nobody: that is no wait, and never release a reviewed change to one.',
+  'This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review. An issue that waits only for such a publisher, or for that tool, is yours to open now.',
+  "Opening a pull request isn't merging it: keep auto-merge off while anything holds the merge.",
+  "Put these rules in the brief of each worker you start, and have it send you the title and body if it can't open its own.",
 ].join(" ")
 
 const READY_PICKUP = "ready for pickup"
@@ -410,14 +424,14 @@ export function wakeMessage(repo, events, claimAs) {
   // "Keep the source private" here made a drain tell a worker not to push a reviewed fix, though only a merge was waiting.
   const checkStopped = "A due time or hold notice is a reminder to check, not permission. If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized. Otherwise keep the hold and reschedule any due reminder in place. Waiting only for your own review has no source: do it now. Your own go-ahead isn't a hold either, once someone who didn't write the newest commit has reviewed it and every required check has passed on it. Before any push, read the issue, all its comments and the pull request. If any of them holds publication, or you can't read them all, push nothing and keep the source private. Otherwise, unless a person's stop, a written rule or a named risk covers it, a worker may push independently reviewed work to its draft's branch, without force and with auto-merge off. That ends no hold. Trace a stop on pushing to its source. Take it back, everywhere you wrote it, only if your own records show you set it just to await your review or go-ahead; a worker repeating it adds nothing. Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too. The same words from anyone else, or from a source you can't trace, still count. The account name proves nothing: agents and people share it. If it passes on a person's words, a rule or a risk, or you can't tell, keep it. If a worker's run has ended, have whoever started it check for a pushed branch and save unpushed work from its machine, and keep that checkout. Send another worker only once the run is confirmed over and its claim is released or has lapsed. Remake the fix only if it can't be recovered, and have it reviewed."
   const heldNews = stopped.length ? [
-    `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that one only waits for an agent who has stopped" : ""}.`,
+    `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that one only waits for an agent who has stopped" : ""}.${stopped.some(event => !event.localOnly) ? " Opening a reviewed change's pull request, as said above, isn't starting its issue." : ""}`,
     stopped.some(event => event.localOnly) && `Publication is held on ${stopped.filter(event => event.localOnly).map(event => `#${event.number}`).join(", ")}: do not publish, and keep the source private.`,
     stopped.some(hasReview) && checkStopped,
     handOnReview.length > 0 && `For ${handOnReview.map(event => `#${event.number}`).join(", ")}: ${REVIEW_HAND_ON}`,
     stopped.some(event => event.lookAgain) && REVIEW_ACTION,
   ].filter(Boolean).join(" ") : ""
   const scope = (limited || waits || heldNews) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
-  return [wakePrefix(repo), scope, first, news, release, handoff, (restricted.length > 0 || events.some(event => hasReview(event) || event.lapsed || event.carryOn)) && HOLD_SOURCE, limited, waits, heldNews, status].filter(Boolean).join(" ")
+  return [wakePrefix(repo), scope, first, news, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, (restricted.length > 0 || events.some(event => hasReview(event) || event.lapsed || event.carryOn)) && HOLD_SOURCE, limited, waits, heldNews, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
