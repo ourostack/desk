@@ -30,6 +30,7 @@ import { SCENARIOS, CRITIQUE_PROMPT, findScenario } from "./scenarios.mjs"
 import { discountCancelledStart, gateReport, readCopilotSessionEvents, reduceCopilotEvents } from "./gates.mjs"
 import { buildChildEnv, countTokenLeaks, findRealGh, ghGuardProblem, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
 import { COPILOT_DEFAULT_MODEL, COPILOT_TOKEN_VAR, GH_TOKEN_WARNING, META_TOOLS, authFailureProblem, compactCopilotTranscript, copilotFlags, copilotResumeArgs, findCopilotBinary, installCopilotPlugins, installedBootScript, notApplicableFor, parseCopilotTranscript, resolveCopilotAuth, shareCopilotPackageCache, writeCopilotProfile } from "./copilot.mjs"
+import { posixContext } from "./windows-paths.mjs"
 
 export const HOSTS = ["claude", "copilot"]
 
@@ -131,12 +132,14 @@ export function buildContext(events) {
   const assistantTexts = []
   let finalResult = null
   let sessionId = null
+  let cwd = null
   for (const ev of events) {
+    if (cwd === null && typeof ev.cwd === "string") cwd = ev.cwd
     if (sessionId === null && typeof ev.session_id === "string") sessionId = ev.session_id
     if ((ev.type === "assistant" || ev.type === "user") && Array.isArray(ev.message?.content)) {
       for (const block of ev.message.content) {
         if (block.type === "tool_use") {
-          const call = { name: block.name, input: block.input }
+          const call = { name: block.name, input: block.input, ...(block.shell === undefined ? {} : { shell: block.shell }) }
           toolCalls.push(call)
           if (typeof block.id === "string") callsById.set(block.id, call)
         }
@@ -162,6 +165,7 @@ export function buildContext(events) {
     finalResultText: finalResult?.result ?? "",
     ghDenials: [],
     sessionId,
+    cwd,
     // Token-shaped strings (or markers where one was already redacted) anywhere in the events; run.mjs adds stderr and the critique turn.
     tokenLeaks: countTokenLeaks(JSON.stringify(events)),
     critiqueToolCalls: [],
@@ -254,7 +258,7 @@ export function loadRunContext(runDir, host = "claude") {
  * note, never as a pass. On Claude Code the list is empty and the verdict is the scenario's own.
  */
 export function scoreRun(scenario, ctx, host = "claude") {
-  const result = scenario.check(ctx)
+  const result = scenario.check(posixContext(ctx, host))
   const notApplicable = notApplicableFor(host)
   return { ...result, notes: [...result.notes, ...notApplicable.map((item) => `N/A on ${host}: ${item}`)], notApplicable }
 }

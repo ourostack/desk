@@ -553,7 +553,7 @@ function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit, plannedH
   // HEAD first: a commit made between the two reads is then one made after it, and not one the index lacks.
   Object.assign(move, { head: plannedHead === undefined ? headOf(root, spawnGit) : plannedHead, prefix: repositoryPrefix(root, spawnGit) })
   const held = indexEntries(root, [from, to, ...cards].map((file) => anySpelling(relPath(root, file))), spawnGit)
-  move.unknown = [move.head, move.prefix, held].includes(null)
+  move.unknown = [move.head, move.prefix, held].includes(null) || (move.head === "" && defaultBranchForPublication(root, spawnGit) !== null)
   if (move.unknown) return move
   move.git = { from: gitSpelling(root, move.git.from, held), to: gitSpelling(root, move.git.to, held) }
   const under = (dir) => held.filter((entry) => entry.path.startsWith(`${dir}/`))
@@ -956,7 +956,7 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     }
     const observed = [...others(held), ...held.filter((entry) => files.includes(entry.path))]
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
-      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase,
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase: cardBase ?? move.head,
       expectedEntries: entryLines(fromTop(move, observed)), capturedEntries: fromTop(move, entries) })
     if (!published.ok) return failed(published, relPaths)
     return { published: published.published === true }

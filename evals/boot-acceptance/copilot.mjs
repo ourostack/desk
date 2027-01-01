@@ -327,7 +327,7 @@ export function copilotToStreamEvents(copilotEvents) {
     const mapped = calls.map((call, index) => ({ id: index === 0 ? request.toolCallId : `${request.toolCallId}#${index}`, call }))
     ids.set(request.toolCallId, mapped.map((m) => m.id))
     for (const { id, call } of mapped) names.set(id, call.name)
-    return mapped.map(({ id, call }) => ({ type: "tool_use", id, name: call.name, input: call.input }))
+    return mapped.map(({ id, call }) => ({ type: "tool_use", id, name: call.name, input: call.input, ...(request.toolName === "powershell" && !request.mcpServerName ? { shell: "powershell" } : {}) }))
   }
   for (const event of copilotEvents) {
     const data = event.data ?? {}
