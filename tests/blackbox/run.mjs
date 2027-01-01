@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runHook } from "./lib/hooks.mjs"
-import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
+import { assertCleanDesk, browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { childPids, treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { repeatWaitMs } from "./lib/repeat-wait.mjs"
@@ -302,8 +302,7 @@ async function hostSession(options, host, repeat, shared) {
   await endHooks(ctx, world)
   await check(ctx, "git.sync_end_pushes_or_records", "git", async () => {
     const local = git(world.desk, ["rev-parse", "HEAD"], env)
-    const status = git(world.desk, ["status", "--porcelain"], env)
-    assert(status === "", `the desk was left with uncommitted changes:\n${status}`)
+    assertCleanDesk(world.desk, env)
     const remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env)
     shared.unpushed[host] = remoteHead !== local
   })
@@ -846,6 +845,13 @@ async function timedOutTaskUpdate(ctx, world, session) {
     assert(fs.existsSync(guard) && fs.readFileSync(guard, "utf8").includes("desk-card-commit-guard"), "Desk's card guard is not the pre-commit hook, so the slow hook would not run beside it")
     const slow = path.join(hooksDir, "pre-commit.desk-chained")
     const headBefore = git(desk, ["rev-parse", "HEAD"], env)
+    const events = []
+    const start = Date.now()
+    const watch = fs.watch(desk, { recursive: true }, (event, name) => {
+      if (name && !/^(?:\.git|\.state)[\\/]/u.test(name) && events.length < 40) events.push([Date.now() - start, event, name])
+    })
+    watch.unref()
+    const before = git(desk, ["status", "--porcelain"], env)
     fs.writeFileSync(slow, "#!/bin/sh\nsleep 11\n", { mode: 0o755 })
     let timed
     try {
@@ -886,7 +892,13 @@ async function timedOutTaskUpdate(ctx, world, session) {
 
     const head = git(desk, ["rev-parse", "HEAD"], env)
     assert(JSON.stringify(git(desk, ["show", "--name-only", "--format=", "HEAD"], env).split("\n").filter(Boolean)) === JSON.stringify([card]), `the commit changed more than ${card}`)
-    assert(git(desk, ["status", "--porcelain"], env) === "", "the desk was left with uncommitted changes")
+    try {
+      assertCleanDesk(desk, env)
+    } finally {
+      await sleep(100)
+      watch.close()
+      console.log("slow update observations", JSON.stringify({ before, events, after: git(desk, ["status", "--porcelain"], env) }))
+    }
     assert(fs.readFileSync(path.join(desk, card), "utf8").includes(note), "the committed card lacks the progress note")
     await waitFor(async () => {
       let remoteHead = ""
