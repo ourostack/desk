@@ -342,7 +342,10 @@ async function runDispatch(relay, state, ctx) {
 
 // ── merge-when-green ──
 
+/** Changes with anything about a pull request but whether it merges. `updated_at` moves for a comment added, edited or deleted too. */
+const seenOf = (pull) => (isText(pull.updated_at) && isText(pull.head?.sha) ? digest(JSON.stringify([pull.updated_at, pull.head.sha, pull.base?.ref, Boolean(pull.draft), pull.title, pull.labels.map((label) => label.name).sort()])) : undefined)
 const pullSummary = (body) => ({
+  seen: seenOf(body),
   state: body.state,
   draft: Boolean(body.draft),
   commits: body.commits,
@@ -411,8 +414,9 @@ function stillHeld(marks) {
   return holds.length > 0
 }
 
+const COMMENTS_MOVED = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
 async function ouroPrHold(ctx, state, relay, number, pr) {
-  const incomplete = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
+  const incomplete = COMMENTS_MOVED
   if (!Number.isSafeInteger(pr.comments) || pr.comments < 0) return incomplete
   const marks = []
   let seen = 0
@@ -1500,13 +1504,9 @@ async function processPull(relay, state, ctx, number, pr) {
   await writeStatus(ctx, relay, number, prs[number], mergedText(relay, pr, response.body.sha, deleted, judged, warnings, front?.on), { final: true })
 }
 
-/**
- * What the open pull request list says of each labelled one: enough to tell a fix for a red base before any of them is read, and
- * `seen`, which changes with anything about it but its mergeability (`updated_at` moves for a comment added, edited or deleted too).
- */
+/** What the open pull request list says of each labelled one: enough to tell a fix for a red base, or one that changed, before any of them is read. */
 const labelledSummary = (relay) => (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label))
-  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null,
-    ...(isText(pull.updated_at) && isText(pull.head?.sha) ? { seen: digest(JSON.stringify([pull.updated_at, pull.head.sha, pull.base?.ref, Boolean(pull.draft), pull.title, pull.labels.map((label) => label.name)])) } : {}) }))
+  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null, seen: seenOf(pull) }))
 
 /** Returns the labelled numbers, oldest first, and keeps the open list's summary of each in `ctx.labelled` for `redBaseFixes`. */
 async function labelledPulls(relay, state, ctx) {
@@ -1902,29 +1902,29 @@ async function runTogether(relay, state, ctx, labelled) {
   const pulls = new Map()
   /**
    * One pull request, for planning only. GitHub's answer about it carries its repository's last push, so a push to any branch makes
-   * every conditional read of it a full one. The open list, read already, says whether it changed. It can't say whether it merges,
-   * so a moved base, or an answer that can change by itself (`blocked`, `unknown`), is read again. Landing always reads again.
+   * every conditional read of it a full one. The open list, read already, says whether it changed since the last answer. It can't
+   * say whether it merges, so a moved base, `blocked` and `unknown` are read again. Landing always reads again.
    */
-  const readPull = async (number, record, route) => {
+  const readPull = async (number, record, route, again) => {
     const { seen, base } = ctx.labelled.find((pull) => pull.number === number) ?? {}
     // Read before the pull request, so that a base that moves in between is seen as moved next time.
     const tip = seen && (await tipOf(base).catch(() => undefined))?.sha
     const kept = usableEntry(state.cache[route], epochOf(readerOf(ctx)))?.value
     const settled = kept && ((kept.mergeable === true && MERGEABLE.has(kept.mergeableState)) || (kept.mergeable === false && kept.mergeableState === "dirty"))
     const last = record.pullRead
-    if (settled && tip && last?.seen === seen && last.tip === tip && ctx.now - last.at < SAME_READ_MS) {
+    if (!again && settled && tip && kept.seen === seen && last?.tip === tip && ctx.now - last.at < SAME_READ_MS) {
       ctx.touched.add(route)
       return kept
     }
     delete record.pullRead
     const pr = await cached(ctx, state, route, pullSummary)
-    if (tip) record.pullRead = { at: ctx.now, seen, tip }
+    if (tip) record.pullRead = { at: ctx.now, tip }
     return pr
   }
 
   /** The full look at one pull request: everything that can hold it, whatever the line does. */
-  const look = async (number, record, route) => {
-    const pr = await readPull(number, record, route)
+  const look = async (number, record, route, again = false) => {
+    const pr = await readPull(number, record, route, again)
     if (pr.state !== "open") return delete state.prs[number]
     if (pr.headSha !== record.headSha) delete record.ready
     heads.set(number, pr.headSha)
@@ -1932,6 +1932,8 @@ async function runTogether(relay, state, ctx, labelled) {
     if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
     record.headSha = pr.headSha
     const { waiting, comparison, failures, rollsBack, unpassed, paused } = await qualifyPull(relay, state, ctx, number, pr, record)
+    // A comment that came after this answer must not cost it its place and everyone behind it their tests.
+    if (!again && record.ready && waiting.includes(COMMENTS_MOVED)) return look(number, record, route, true)
     delete record.ready
     const late = comparison !== undefined && behind(comparison)
     // A refused merge is tried again in place for a while: leaving the line would restart the tests of everyone behind it.

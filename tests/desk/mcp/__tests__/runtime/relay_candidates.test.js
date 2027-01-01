@@ -1364,6 +1364,50 @@ test("together: a push to another branch doesn't make the relay read every waiti
   await costs("a push", () => world.repush(1, { a: "newer" }))
 })
 
+test("together: an answer that is behind the open list isn't kept", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" }, { green: false })
+  const poll = await machine(world)
+  await busy(world, poll, 5)
+  let stale
+  onRead(world, (api, route, options) => (stale && route.endsWith("/pulls/1") ? { body: stale, etag: "stale", next: false } : api.get(route, options)))
+  stale = (await (await world.connect()).get(`/repos/${REPO}/pulls/1`)).body
+  world.repush(1, { a: "newer" })
+  await busy(world, poll, 2)
+  stale = undefined
+  await busy(world, poll, 2)
+  assert.equal(poll.state().prs[1].headSha, world.pulls.get(1).head)
+})
+
+test("together: a comment that arrives during a look doesn't cost a pull request its place", async () => {
+  // One that is ready is looked at every three minutes, so one of these falls on a look.
+  for (const minute of [6, 7, 8]) {
+    const world = fakeGithub()
+    for (let number = 1; number <= 5; number++) world.open(number, { [`f${number}`]: "new" })
+    world.push({ base: "1" })
+    const poll = await machine(world)
+    await run(world, poll, minute)
+    const before = world.runs.length
+    let said = false
+    onRead(world, async (api, route, options) => {
+      const answer = await api.get(route, options)
+      if (!said && route.includes("/pulls?state=open")) {
+        said = true
+        world.pulls.get(1).notes.push({ id: 1, body: "Hello", user: { login: "someone" }, author_association: "MEMBER" })
+      }
+      return answer
+    })
+    for (let i = 0; i < 4; i++) {
+      await run(world, poll, 0)
+      assert.ok(poll.state().prs[1].ready, `it keeps its place, minute ${minute + i}`)
+    }
+    assert.equal(world.runs.length, before, "nobody's tests start again")
+    await run(world, poll, 60)
+    assert.deepEqual(landed(world), [1, 2, 3, 4, 5])
+    assert.deepEqual(world.untested, [])
+  }
+})
+
 test("together: a moved base is a reason to read one again", async () => {
   for (const moves of [false, true]) {
     const world = fakeGithub()
