@@ -3,7 +3,7 @@ name: desk MCP tests on Windows
 # Runs the whole Desk unit suite (plugins/desk/mcp `npm test`) on a Windows runner as a standard user: a new local user outside
 # the Administrators group, which is what a managed Windows machine gives a person. The main desk MCP tests workflow covers Linux only.
 # desk-mcp-tests.yml calls it for a pull request once the Ubuntu tests passed and it is not a draft, and reports it as the required check "Windows suite"
-# (.github/rulesets/main-requires-ci.json). main-tests.yml calls it for the newest merge on main (docs/ci.md). A pull request that changes only
+# (.github/rulesets/main-requires-ci.json). On main the caller starts it alongside Linux (docs/ci.md). A pull request that changes only
 # the docs no test reads (the same list Quick checks in desk-mcp-tests.yml lets a pull request skip) starts no shard and passes.
 # The tests read plugins/, scripts/, evals/ and the workflows, so no short list of paths is a safe stand-in for "can change a Windows result".
 # Because the pull request ran the suite, the Desk release does not wait for main's run unless main moved while the pull request's checks ran
@@ -15,7 +15,7 @@ name: desk MCP tests on Windows
 run-name: "${{ inputs.only != '' && format('Partial: only {0}', inputs.only) || github.event.head_commit.message || github.workflow }}"
 
 on:
-  # desk-mcp-tests.yml calls this for a pull request, and main-tests.yml for a push to main, with `base` the last commit it tested before this one.
+  # desk-mcp-tests.yml calls this for a pull request or a push to main, with `base` the last commit it tested before this one.
   workflow_call:
     inputs:
       base:
@@ -27,11 +27,20 @@ on:
         type: boolean
         required: false
         default: false
-    outputs:
-      code:
-        value: ${{ jobs.scope.outputs.code }}
+      # A caller that already knows the change can affect a test passes the shard count and list, and the name of its artifact with the copy of the code.
+      # The scope job is then skipped, so the shards don't wait for a runner that only counts them (#4585).
       shards:
-        value: ${{ jobs.scope.outputs.shards }}
+        type: string
+        required: false
+        default: ""
+      shard-list:
+        type: string
+        required: false
+        default: ""
+      checkout-copy:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       only:
@@ -62,6 +71,7 @@ jobs:
   # Says whether the change can affect a test result: false only when every changed file is a doc no test reads (a push to main or a dispatch has no base, so it is true).
   scope:
     name: Windows suite scope
+    if: inputs.shards == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -123,11 +133,14 @@ jobs:
           overwrite: true
 
   windows-suite:
-    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }})
+    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }})
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: ${{ !cancelled() && (inputs.shards != '' || needs.scope.result == 'success' && needs.scope.outputs.code == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      actions: read # To look for the caller's copy of the code.
+      contents: read
     # The elevated mode is a diagnostic that fails by policy (see the comment at the top), so it never turns the run red; the standard mode does.
     continue-on-error: ${{ matrix.mode == 'elevated' }}
     strategy:
@@ -135,7 +148,7 @@ jobs:
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
         # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from .github/scripts/suite-durations.json.
-        shard: ${{ fromJSON(needs.scope.outputs.shard-list) }}
+        shard: ${{ fromJSON(inputs.shard-list || needs.scope.outputs.shard-list) }}
     steps:
       - name: Check out repository
         id: checkout
@@ -148,7 +161,21 @@ jobs:
           fetch-depth: 0
           # The standard user can read the checkout's .git/config, so it must not hold the job token.
           persist-credentials: false
-      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job kept, which comes from artifact storage.
+      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job or the caller kept, which comes from artifact storage.
+      # Nothing makes the shards wait for a caller's copy, so it can come late (#4222). The scope job's copy is there before any shard starts.
+      - name: Wait for the caller's copy after a stalled checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && inputs.checkout-copy != '' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COPY: ${{ inputs.checkout-copy }}
+        run: |
+          until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$COPY" --jq .total_count)" -gt 0 ] 2> /dev/null; do
+            echo "The copy isn't there yet."
+            sleep 15
+          done
       - name: Download the kept copy after a stalled checkout
         id: download-copy
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
@@ -156,7 +183,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
-          name: windows-suite-checkout-copy
+          name: ${{ inputs.checkout-copy || 'windows-suite-checkout-copy' }}
           path: ${{ runner.temp }}/checkout-copy
       - name: Clean a partial copy before retry
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
@@ -167,7 +194,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
-          name: windows-suite-checkout-copy
+          name: ${{ inputs.checkout-copy || 'windows-suite-checkout-copy' }}
           path: ${{ runner.temp }}/checkout-copy
       - name: Check out the kept copy
         if: ${{ success() && steps.checkout.outcome == 'failure' }}
@@ -217,7 +244,7 @@ jobs:
       - name: Run the suite (elevated)
         if: matrix.mode == 'elevated'
         shell: pwsh
-        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }} --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
+        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }} --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
         env:
           GIT_TERMINAL_PROMPT: "0"
           ONLY_FILES: ${{ inputs.only }}
@@ -227,7 +254,7 @@ jobs:
         if: matrix.mode == 'standard'
         shell: pwsh
         run: |
-          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
+          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
           ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command $command
         env:
           ONLY_FILES: ${{ inputs.only }}
@@ -237,7 +264,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }}" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }}" | Add-Content $env:GITHUB_STEP_SUMMARY
           if (Test-Path results-summary.md) { Get-Content results-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY } else { "No result was written." | Add-Content $env:GITHUB_STEP_SUMMARY }
 
       - name: Keep the per-file results

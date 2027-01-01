@@ -584,6 +584,33 @@ function validateCurrentRfcPointers(errors, {
   }
 }
 
+// ouroboros.bot prints these two statuses from this README every hour (ourostack/ouroboros-website,
+// scripts/refresh-status.mjs, whose patterns these repeat). Words it can't read leave the site on the old status.
+const SITE_STATUSES = Object.freeze([
+  Object.freeze({
+    of: "Codex",
+    states: Object.freeze(["alpha", "beta", "experimental", "under construction", "out"]),
+    words: "with Codex <state> via stdio MCP",
+    read: (readme) => readme.match(/\bwith Codex ([a-z ]+) via stdio MCP\b/u)?.[1],
+  }),
+  Object.freeze({
+    of: "Hosted Desk",
+    // The site reads one word here, so not "under construction".
+    states: Object.freeze(["alpha", "beta", "experimental", "out"]),
+    words: "The hosted connector for Claude is in <state>\" on the \"**Status:**\" line, or \"is out",
+    read: (readme) => readme.match(/^\*\*Status:\*\* (.+)$/mu)?.[1]
+      .match(/The hosted connector for Claude(?: \(\[[^\]\n]+\]\([^\n)]+\)\))? is (?:in )?([a-z]+)\b/u)?.[1],
+  }),
+]);
+
+function validateSiteStatuses(errors, { readFile = (file) => readRepoFile(file) } = {}) {
+  const readme = readFile("README.md");
+  for (const { of, states, words, read } of SITE_STATUSES) {
+    if (states.includes(read(readme))) continue;
+    errors.push(`README.md: ouroboros.bot reads how ready ${of} is from the words "${words}", and can't find them. Put them back with one of these states: ${states.join(", ")}. To word it another way, first change scripts/refresh-status.mjs in ourostack/ouroboros-website to read the new words, then the pattern here.`);
+  }
+}
+
 function validateWorkflowWiring(errors, {
   requirements = WORKFLOW_REQUIREMENTS,
   readFile = (file) => readRepoFile(file),
@@ -802,6 +829,7 @@ function validateAll({
     errors.push(`current RFC validation failed: ${error.message}`);
   }
   validateCurrentRfcPointers(errors, { readFile, repoRoot });
+  validateSiteStatuses(errors, { readFile });
   validateWorkflowWiring(errors, { requirements: workflowRequirements, readFile });
   validateHealthyPathLanguage(errors, { docs, readFile, repoRoot });
   validateMcpReadmeToolSurface(errors, { readFile });
@@ -870,6 +898,7 @@ module.exports = {
   validateMcpReadmeToolSurface,
   validateMcpToolRegistrySurface,
   validatePrivacyNotes,
+  validateSiteStatuses,
   validateTopicCoverage,
   validateValidatorFixtures,
   validateWorkflowWiring,

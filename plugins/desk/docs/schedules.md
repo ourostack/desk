@@ -162,6 +162,15 @@ Add a [Shepherd wake runner](https://github.com/ourostack/shepherd#wakes) to `ru
 
 `shepherd wakes` shows the runner's status. Use `schedule status` for the full list.
 
+## Running the same schedules on several hosts
+
+Give every runner the same claims folder with `--claims <folder>` on `schedule poll`. Each wake's `done` command carries the flag, so the acknowledgement records into the same folder. Leave the flag out on a single host: without it nothing below applies.
+
+- **One runner per due run.** The first runner to offer a due run claims it in `schedule-claims.json` in that folder. The others stand down, and `schedule status` says `claimed by another runner since <time>`. A runner that stops polling gives the claim up after two check intervals or an hour, whichever is longer, and another runner then checks the schedule afresh.
+- **The claim records the delivery first.** An acknowledgement writes the delivery into the claim before the runner's own state. If the runner's own record of the receipt is lost, its next poll takes the delivery from the claim and sends nothing again. The other runners count their next run from the same delivery.
+- **No stale reports.** A runner retrying an unconfirmed gated offer runs the `when` check again once the offer is one check interval old, instead of resending the old `Why now:` text. A new report gets a new wake id.
+- **A blocked destination reaches every runner.** If the destination is archived or deleted and no owner can be told, every runner's `errors` and `schedule status` name the schedule, the session and the fix.
+
 ## When a session has no Desk tools
 
 A Copilot runtime can come up without Desk's plugin in two ways: the app starts it on its own with no plugins, or Agency skips `desk@release` because GitHub rate-limited its version lookup (HTTP 403), which a reboot that resumes many sessions at once can cause; Agency then keeps the other plugins from their cached copies but not Desk. Sessions it serves then have no `desk-*` tools, hooks or boot text, and nothing inside such a session can say so. `node <state>/ouroboros-skills/desk/drains/run.mjs runtimes status` lists those runtimes by pid and says how to recover: resume each affected session through Agency after the GitHub quota resets (`gh api rate_limit`), which starts its runtime with Desk's plugin, or start a new session. Waiting does not bring the tools back, and the Copilot app never needs restarting for this.

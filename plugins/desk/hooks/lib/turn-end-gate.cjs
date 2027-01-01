@@ -358,9 +358,10 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
     return;
   }
   if (!call.target) return;
-  if (call.kind === "task_create" && call.focus && value?.status === "created") {
+  // A card whose name was taken gets another one, and not the focus. One that was already there can be further along than the call says.
+  if (call.kind === "task_create" && call.focus && value?.focused === true) {
     if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
-    s.target = call.target; s.status = call.status ?? "drafting";
+    s.target = call.target; s.status = value.work_context?.status ?? call.status ?? "drafting";
     if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
     return;
   }

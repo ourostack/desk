@@ -216,6 +216,7 @@ test("the context frames the boot as Desk's own and cuts a long one at a line, l
   assert.doesNotMatch(head.text, /line of the boo\n\n\[The/u, "cut at a line end")
   assert.match(pendingBootLine({ seconds: 3.14 }), /^Desk's boot is still running \(it started 3\.1 s ago\)\. Call desk_status for its result/u)
   assert.doesNotMatch(pendingBootLine(), /started/u)
+  for (const line of [pendingBootLine(), WINDOWS_BOOT_LINE]) assert.match(line, /desk's state.*If you can't find desk_status, it's probably still starting/u)
   assert.doesNotMatch(pendingBootLine(), /node |session-boot/u, "no script to run")
 })
 

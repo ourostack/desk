@@ -100,8 +100,9 @@ for (const pinned of [true, false]) test(`a file monitor cannot block replay pat
   assert.deepEqual(await sync(), { result: "blocked", reason: pinned ? "deadline" : "replay_failed", unpushed: 2 })
   // Only pinned objects are safe to try again: twice in each replay, and again after the worker's one delay (#4489).
   assert.equal(timeouts, pinned ? 4 : 1)
-  assert.equal(readSyncStatus({ root: desk }).error, `Run git diff-tree --root -r <oid> to check the paths for live readers. git diff-tree failed (ETIMEDOUT, signal SIGTERM${pinned ? ", retried once" : ""})`)
-  assert.equal(reports.length, pinned ? 0 : 1)
+  const detail = `to check the paths for live readers. git diff-tree failed (ETIMEDOUT, signal SIGTERM${pinned ? ", retried once" : ""})`
+  assert.equal(readSyncStatus({ root: desk }).error, `Run git diff-tree --root -r ${archive} ${detail}`)
+  assert.deepEqual(reports, pinned ? [] : [`replay_failed: Run git diff-tree --root -r <oid> ${detail}`])
   assert.equal(bare(origin, ["rev-parse", "main"]), tip)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
 

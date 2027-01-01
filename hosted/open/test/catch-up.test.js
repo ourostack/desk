@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
+import { indexed, retry } from "./alarms.js";
 import { startService } from "./service.js";
 
 let service;
-before(async () => { service = await startService(); });
+before(async () => { service = await startService({ entry: "test/alarm-worker.js" }); });
 beforeEach(() => service.renew());
 after(() => service?.close());
 
@@ -29,6 +30,7 @@ async function desk(id, words) {
   await service.rows(`INSERT INTO links (code, account, name) VALUES ('${createHash("sha256").update(key).digest("hex")}', '${id}', 'sam')`);
   const call = async (name, args) => (await (await fetch(`${service.url}/mcp/${key}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) })).json()).result.content[0].text;
   return {
+    id,
     at: repository.at,
     looks: () => service.github.state.looks.filter((name) => name === `ours/${id}`).length,
     search: (words) => call("desk_search", { words }),
@@ -59,17 +61,26 @@ test("thousands of changes made while nobody asks are in the first answer, and a
   assert.equal(unused.looks(), looks, "a desk nobody uses doesn't look");
   assert.equal(await counted(), before + 1, "each look is in what the month costs");
   // The alarm puts the rest in search.
-  await pause(90_000);
+  await indexed(service, used.id, 90_000);
 
-  // Out of reach, so that only what it took in by itself can answer.
+  // Drop both one-minute caches. A failed refresh must answer from the job's index alone.
+  await restart();
+  const { answer } = service.github;
+  let tried = false;
+  service.github.answer = (...args) => {
+    tried = true;
+    return answer(...args);
+  };
   service.github.state.down = true;
   const alone = await timed(used.search("narwhal"));
   service.github.state.down = false;
+  service.github.answer = answer;
+  assert.ok(tried, "the first search tried to refresh while GitHub was out of reach");
   const asked = await timed(unused.search("narwhal"));
   t.diagnostic(`4,001 commits behind: the first search took ${alone.ms} ms on a desk in use, and ${asked.ms} ms on one that only looks when asked`);
   assert.match(alone.text, /# Newest/);
   assert.doesNotMatch(alone.text, /still reading/);
-
+  assert.ok(unused.looks() > looks, "the unused desk looks when asked");
 
   // The alarm of a desk this big looks too while it puts notes in search, so only the job's own looks count.
   const again = await counted();
@@ -139,18 +150,21 @@ test("a search waits for the look before a save, not for the save to reach GitHu
   assert.equal(looks(), before + 2);
 });
 
-test("a search while a save that waited is on its way finds what changed on GitHub since", { timeout: 300_000 }, async () => {
-  const { at, search, save } = await desk("waited", "sandpiper");
+test("a search while a save that waited is on its way finds what changed on GitHub since", { timeout: 300_000 }, async (t) => {
+  const { id, at, search, save } = await desk("waited", "sandpiper");
   assert.match(await search("sandpiper"), /sandpiper/);
   service.github.state.down = true;
   assert.match(await save({ note: "list.md", add: "- milk" }), /safely saved yet/);
   await restart();
   push(at, [["desks/sam/there.md", "# There\n\nturnstone\n"]]);
   service.github.state.slow = { "git-receive-pack": 10_000 };
-  const before = service.github.state.pushes;
+  const pushing = Promise.withResolvers();
+  service.github.state.pushed = () => pushing.resolve(true);
+  t.after(() => { delete service.github.state.pushed; });
   service.github.state.down = false;
-  while (service.github.state.pushes === before) await pause(100);
-  const found = await timed(search("turnstone"));
+  const sent = retry(service, id);
+  assert.ok(await Promise.race([pushing.promise, sent]), "the retry starts a push");
+  const [found] = await Promise.all([timed(search("turnstone")), sent]);
   assert.match(found.text, /# There/);
   assert.ok(found.ms < 8_000, `it took ${found.ms} ms`);
 });
@@ -174,7 +188,7 @@ test("what changed on GitHub during a slow look is found a minute after that loo
 });
 
 test("a change on GitHub and a save that waits here both stay, with nobody asking", { timeout: 200_000 }, async () => {
-  const { at, search, save } = await desk("both", "kingfisher");
+  const { id, at, search, save } = await desk("both", "kingfisher");
   assert.match(await search("kingfisher"), /kingfisher/);
   service.github.state.down = true;
   assert.match(await save({ note: "list.md", add: "- milk" }), /safely saved yet/);
@@ -185,6 +199,6 @@ test("a change on GitHub and a save that waits here both stay, with nobody askin
   service.github.state.down = true;
   assert.match(await search("bread"), /- bread\n- milk/);
   service.github.state.down = false;
-  await pause(75_000);
+  await retry(service, id);
   assert.match(git(at, ["show", "main:desks/sam/list.md"]), /- tea\n- bread\n- milk/);
 });

@@ -1,11 +1,14 @@
 // A desk's repository by itself, against real Git and what `git log` says, with each download counted.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { deflateSync, inflateSync } from "node:zlib";
+import { sha1 } from "../src/pack.js";
 import { openRepo } from "../src/repo.js";
 
 let clock = 1_798_000_000;
@@ -29,14 +32,28 @@ async function answer(url, { body, headers } = {}) {
   const line = `# service=git-${service}\n`;
   return new Response(first ? Buffer.concat([Buffer.from(`${(line.length + 4).toString(16).padStart(4, "0")}${line}0000`), sent]) : sent);
 }
-/** Cloudflare's SQL, on Node's. */
-function sql() {
+/** Cloudflare's storage, on Node's SQLite. */
+function storage() {
   const db = new DatabaseSync(":memory:");
-  return { exec(query, ...values) {
+  const sql = { exec(query, ...values) {
     const one = db.prepare(query);
     const rows = /^\s*SELECT/.test(query) ? one.all(...values).map((row) => Object.fromEntries(Object.entries(row).map(([name, value]) => [name, value instanceof Uint8Array ? value.slice().buffer : value]))) : (one.run(...values), []);
     return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() };
   } };
+  return {
+    sql, async sync() {},
+    transactionSync(work) {
+      db.exec("BEGIN");
+      try {
+        const result = work();
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
 }
 
 /** An empty repository on GitHub, and a desk that is in it, held in part or whole. */
@@ -47,11 +64,11 @@ function begin(t, part) {
   run(hub, "x", "", "init", "-q", "--bare", "-b", "main");
   const git = (...command) => run(hub, "x", "", ...command);
   const remote = { url: `http://hub${hub}`, authorization: "", part: part ? "1" : null };
-  const store = sql();
+  const store = storage();
   const repo = openRepo(store, async () => (part ? remote : null));
   let sent = null;
   return {
-    git, remote, repo, store,
+    git, remote, repo, store: store.sql, storage: store,
     /** One commit on `parents` with `files`, path to text, or with the folders of the commit `like`. */
     commit(who, parents, files = {}, like = parents[0]) {
       const index = { ...process.env, GIT_INDEX_FILE: join(hub, "next") };
@@ -280,6 +297,172 @@ test("a folder that is damaged where it is kept isn't taken for what it was", as
   await assert.rejects(desk.repo.files(first), /is damaged/);
 });
 
+for (const count of [20, 45]) test(`old versions of a small folder of ${count} notes share space even beside a loose object cut off mid-write`, async (t) => {
+  const storageHere = storage();
+  const store = storageHere.sql;
+  const repo = openRepo(storageHere);
+  const objects = new Map();
+  const put = (oid, data) => store.exec("INSERT INTO files VALUES (?, 0, ?, ?)", `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`, `/git/objects/${oid.slice(0, 2)}`, data);
+  const entries = Array.from({ length: count }, (_, n) => Buffer.concat([Buffer.from(`100644 file-${100 + n}.md\0`), Buffer.from(sha1(String(n)), "hex")]));
+  for (let version = 0; version < 100; version += 1) {
+    const body = Buffer.concat(entries);
+    const tree = Buffer.concat([Buffer.from(`tree ${body.length}\0`), body]);
+    const oid = sha1(tree);
+    objects.set(oid, tree);
+    put(oid, deflateSync(tree));
+    entries[10].set(Buffer.from(sha1(`change ${version}`), "hex"), entries[10].length - 20);
+  }
+  const cut = deflateSync(Buffer.concat(entries)).subarray(0, -1);
+  put("0".repeat(40), cut);
+  const errors = t.mock.method(console, "error", () => {});
+  const size = () => store.exec("SELECT (SELECT sum(length(data)) FROM files) + (SELECT coalesce(sum(length(data)), 0) FROM pieces) AS bytes").one().bytes;
+  const before = size();
+  await repo.compact();
+  assert.equal(errors.mock.calls[0].arguments[0].code, "Z_BUF_ERROR");
+  assert.ok(size() < before / 2);
+  for (const [path, read] of openRepo(storageHere).folder("main")) {
+    if (!path.startsWith("objects/")) continue;
+    const oid = path.slice(8).replace("/", "");
+    if (oid === "0".repeat(40)) assert.deepEqual(Buffer.from(read()), cut);
+    else assert.deepEqual(inflateSync(read()), objects.get(oid));
+    objects.delete(oid);
+  }
+  assert.equal(objects.size, 0);
+});
+
+for (const part of [true, false]) test(`an imported folder held ${part ? "in part" : "whole"} keeps its other files through saves, undo and replacement`, async (t) => {
+  const desk = begin(t, part);
+  const paths = Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`month/${n}.md`, `${n}\n`]));
+  const first = desk.commit("Ann", [], paths, null);
+  desk.push(first);
+  const take = async () => (await desk.repo.restore(desk.remote)).take();
+  await take();
+  const reopened = openRepo(desk.storage, async ({ folders } = {}) => (part || folders ? desk.remote : null));
+  const path = "month/139.md";
+  const changed = await reopened.commit([{ path, content: null }], "Forget");
+  // A lost piece can break both the remote folder and an edit GitHub hasn't seen.
+  const { id } = desk.store.exec(`SELECT part.value AS id FROM files, json_each(files.data) AS list
+    JOIN pieces AS run ON run.id = list.value JOIN json_each(run.data) AS part
+    WHERE typeof(files.data) = 'text' GROUP BY part.value HAVING count(*) = 2 LIMIT 1`).one();
+  desk.store.exec("DELETE FROM pieces WHERE id = ?", id);
+  await reopened.push(desk.remote, { from: first });
+  assert.equal(desk.git("show", `main^:${path}`), "139");
+  assert.equal(desk.git("ls-tree", "-r", "--name-only", "main").split("\n").length, 199);
+  const undo = await reopened.commit([{ path, content: paths[path] }], "Put it back");
+  await reopened.push(desk.remote, { from: changed });
+  assert.equal(desk.git("rev-parse", `${undo}^{tree}`), desk.git("rev-parse", `${first}^{tree}`));
+  assert.equal(desk.git("fsck", "--full", "--no-dangling", "--no-progress"), "");
+  desk.push(desk.commit("Ann", [], { "new.md": "New\n" }, null));
+  const replacement = await reopened.restore(desk.remote);
+  assert.equal((await reopened.files(undo)).size, 200, "a stopped download leaves every piece in place");
+  replacement.take();
+  assert.deepEqual([...(await reopened.files(replacement.head)).keys()], ["new.md"]);
+  assert.equal(desk.store.exec("SELECT count(*) AS n FROM pieces").one().n, 0, "no old content remains after a rewrite");
+});
+
+test("a failed listing replacement leaves no pieces behind and Git can retry it", async (t) => {
+  const { repo, store } = begin(t, false);
+  const first = await repo.commit(Array.from({ length: 40 }, (_, n) => ({ path: `${n}.md`, content: `${n}` })), "First");
+  const count = () => store.exec("SELECT count(*) AS n FROM pieces").one().n;
+  const before = count();
+  const exec = store.exec;
+  let failures = Infinity;
+  store.exec = (query, ...values) => {
+    if (query.startsWith("INSERT OR REPLACE INTO files") && failures-- > 0) throw new Error("Listing write failed");
+    return exec(query, ...values);
+  };
+  const save = () => repo.commit([{ path: "more.md", content: "More" }], "Second");
+  await assert.rejects(save(), /Listing write failed/);
+  assert.equal(await repo.head(), first);
+  assert.equal(count(), before);
+  failures = 1;
+  assert.equal((await repo.files(await save())).size, 41);
+  assert.ok(failures <= 0);
+});
+
+test("fifty saves from the same revision don't walk a growing history fifty times", async (t) => {
+  const desk = begin(t, false);
+  const { repo, store } = desk;
+  const first = await repo.commit([{ path: "first.md", content: "Start\n" }], "First");
+  const exec = store.exec;
+  let reads = 0;
+  store.exec = (query, ...values) => {
+    if (query.startsWith("SELECT data") && typeof values[0] === "string" && values[0].startsWith("/git/objects/")) reads += 1;
+    return exec(query, ...values);
+  };
+  let head;
+  for (let n = 0; n < 50; n += 1) {
+    assert.ok(await repo.has(first));
+    head = await repo.commit([{ path: `notes/${n}.md`, content: `Text ${n}\n` }], "Save");
+  }
+  t.diagnostic(`${reads} object reads for 50 saves`);
+  assert.ok(reads > 0 && reads < 50 * 6);
+  assert.equal(await repo.has(head, first), false);
+  assert.equal(await repo.has(first), true);
+  const other = desk.commit("Sam", [], { "unrelated.md": "Other\n" });
+  desk.push(other);
+  (await repo.restore(desk.remote)).take();
+  assert.equal(await repo.has(first), false);
+  assert.equal(await repo.has(other), true);
+});
+
+test("Git accepts the names, sort order, authors and empty tree left by edits", async (t) => {
+  const { repo, git, remote } = begin(t, false);
+  const paths = ["trip/z.md", "trip.md", "trip0.md", "\u{10000}.md", "\ue000.md", "caf\u00e9.md"];
+  const first = await repo.commit(paths.map((path) => ({ path, content: path })), "First", { name: "Jo", at: 1_798_000_000_000 });
+  for (const name of ["..", ".git", ".GIT ", "git~1", "a\\b", ".g\u200cit"]) {
+    await assert.rejects(repo.commit([{ path: `${name}/x.md`, content: "Not a note" }], "Unsafe"));
+    assert.equal(await repo.head(), first);
+  }
+  await repo.commit(paths.map((path) => ({ path, content: null })), "Last");
+  await repo.push(remote);
+  assert.equal(git("fsck", "--strict"), "");
+  assert.equal(git("log", "-1", "--format=%an %at %cn %ct %s", first), "Jo 1798000000 Desk 1798000000 First");
+  for (const path of paths) assert.equal(git("show", `${first}:${path}`), path);
+  assert.equal(git("ls-tree", "main"), "");
+});
+
+for (const failure of ["branch", "second part"]) test(`a failed write of the ${failure} keeps earlier saves and can be tried again`, async (t) => {
+  const { repo, store, git, remote } = begin(t, false);
+  const first = await repo.commit([{ path: "one.md", content: "One\n" }], "First");
+  const content = randomBytes(50_000).toString("hex");
+  const save = () => repo.commit([{ path: "two.md", content }], "Second");
+  const exec = store.exec;
+  let failures = Infinity;
+  store.exec = (query, ...values) => {
+    const [path, part] = values;
+    if (query.startsWith("INSERT INTO files") && (failure === "branch" ? path === "/git/refs/heads/main" : part === 1) && failures-- > 0) throw new Error("Write failed");
+    return exec(query, ...values);
+  };
+  await assert.rejects(save(), /Write failed/);
+  assert.equal(await repo.head(), first);
+  assert.equal(await repo.push(remote), first);
+  assert.equal(git("show", "main:one.md"), "One");
+  failures = 1;
+  const second = await save();
+  assert.ok(failures <= 0, "Git retried a transient failure");
+  assert.equal(await repo.push(remote, { from: first }), second);
+  assert.equal(git("show", "main:two.md"), content);
+  assert.equal(git("rev-list", "--count", "main"), "2");
+  assert.equal(git("fsck", "--strict"), "");
+});
+
+test("a failed download replacing a one-part object leaves the previous history readable", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Sam", [], { "one.md": "One\n" });
+  desk.push(first);
+  await desk.look();
+  const exec = desk.store.exec;
+  desk.store.exec = (query, ...values) => {
+    if (query.startsWith("INSERT INTO files") && values[0] === `/git/objects/${first.slice(0, 2)}/${first.slice(2)}`) throw new Error("Write failed");
+    return exec(query, ...values);
+  };
+  await assert.rejects(desk.repo.restore(desk.remote), /Write failed/);
+  desk.repo.rest();
+  assert.equal(await desk.repo.has(first), true);
+  assert.equal(await desk.repo.find(first, "one.md"), desk.git("rev-parse", "main:one.md"));
+});
+
 test("a folder's names come as Git has them, and one that isn't safe on a computer is refused", async (t) => {
   const desk = begin(t, false);
   const first = desk.commit("Old", [], { "a b/caf\u00e9 \u2615.md": "# X\n", ":x.md": "# Y\n", ".github/z.md": "# Z\n" }, null);
@@ -300,8 +483,11 @@ test("everything a download brought is stored before the desk goes on", async (t
   const desk = begin(t);
   desk.push(desk.commit("Ann", [], Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`${n}.md`, `# Note ${n}\n`])), null));
   let [written, stored] = [0, 0];
-  const store = sql();
-  const repo = openRepo({ exec(query, ...values) { if (/^\s*INSERT/.test(query)) written += 1; return store.exec(query, ...values); } }, async () => null, async () => { stored = written; });
+  const store = storage();
+  const exec = store.sql.exec;
+  store.sql.exec = (query, ...values) => { if (/^\s*INSERT/.test(query)) written += 1; return exec(query, ...values); };
+  store.sync = async () => { stored = written; };
+  const repo = openRepo(store);
   await repo.restore(desk.remote);
   assert.ok(written >= 32);
   assert.equal(stored, written);

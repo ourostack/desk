@@ -672,7 +672,7 @@ if (agent === "desk:worker") {
   assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"] }).reason, "missing_expected_file:missing.csv")
   assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"], changedFiles: ["deleted.csv"], requireExpectedFiles: false }).ok, true)
 
-  // 3. True baseline calibration even when expected output file is initially missing: vacuous verify.command exiting 0 MUST be rejected!
+  // 3. A vacuous check does not stop a worker from creating the missing output.
   const vacuousMission = {
     ...accentedMission,
     verify: {
@@ -682,10 +682,10 @@ if (agent === "desk:worker") {
     },
   }
   const vacRes = await runLaunch({ mission: vacuousMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }) })
-  assert.equal(vacRes.ok, false)
-  assert.equal(vacRes.action, "held_unauditable_effect")
-  assert.equal(vacRes.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
-  assert.equal(vacRes.workerSpawned, false)
+  assert.equal(vacRes.ok, true, JSON.stringify(vacRes))
+  assert.equal(vacRes.workerSpawned, true)
+  assert.equal(vacRes.observerSpawned, true)
+  assert.ok(vacRes.target.expectedFileHashes[accentedPath])
 
   // 4. Existing --workspace child repos validated against the same boundaries as --desk/--repo (symlinks, non-bare, non-local remote, extra files, protected defaults even when env overrides set).
   const badWsRoot = scratch("launch-bad-ws-children-")
