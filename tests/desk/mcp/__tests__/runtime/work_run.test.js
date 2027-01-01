@@ -160,12 +160,13 @@ test("the agent is ended when the card is done or asks for something else, not f
   assert.match(seen.text, /card is done/u)
   assert.match(oak.work("run", ID).stderr, /published card is done/u)
   // One that saved that itself and is still writing its last words. Desk asks it to archive the card too.
-  for (const place of ["shed", "garden/_archive/shed/task.md"]) {
+  for (const [id, last] of [[ID, "garden/shed"], ["home/desks/robin/garden/shed", "desks/robin/garden/_archive/shed"]]) {
+    const first = id.replace("home/", "")
     writeFileSync(file, "")
-    publish({ shed: OPEN })
-    seen = oak.start("run", ID, "--", "node", "-e", `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500)); ${ticking(file)[2]}`)
+    publish({ [`${first}/task.md`]: OPEN })
+    seen = oak.start("run", id, "--", "node", "-e", `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500)); ${ticking(file)[2]}`)
     await until(() => read(file), { say: () => seen.text })
-    publish({ shed: null, [place]: card("shed", { status: "done" }) })
+    publish({ [`${first}/task.md`]: null, [`${last}/task.md`]: card("shed", { status: "done" }) })
     assert.equal(await seen.ended, 0, seen.text)
     assert.doesNotMatch(seen.text, /Stopped/u)
   }

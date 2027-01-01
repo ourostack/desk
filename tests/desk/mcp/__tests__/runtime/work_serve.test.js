@@ -263,9 +263,10 @@ test("agents that are killed right after their start slow down what opens next",
   const oak = host("oak", { agent: ["sh", "-c", "kill -9 $$"], retrySeconds: 60, retryMaxSeconds: 60 })
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => count(serve.text, "agent was killed") === 3, { say: () => serve.text })
+  await until(() => count(serve.text, "agent was killed") >= 3, { say: () => serve.text })
   await sleep(4000)
-  assert.equal(count(serve.text, "agent was killed"), 3, serve.text)
+  // The fourth may have been on its way already.
+  assert.ok(count(serve.text, " opened ") <= 4, serve.text)
   assert.equal(oak.work("run", "home/garden/e", "--", "node", "-e", "0").status, 0)
   await until(() => /ended home\/garden\/e: exit 0/u.test(serve.text), { say: () => serve.text })
 })

@@ -103,7 +103,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const readCard = () => {
       const text = desk.read(file)
       // A finished card may be archived already.
-      const { data, content } = parseCard(text ?? desk.read(file.replace("/", "/_archive/")) ?? "")
+      const { data, content } = parseCard(text ?? desk.read(file.replace(/[^/]+\/task\.md$/u, "_archive/$&")) ?? "")
       return { works: text !== null && WORKED.includes(data.status), status: data.status ?? "not on the desk", asks: asksOf(askedFor(content)) }
     }
     if (desk) {
