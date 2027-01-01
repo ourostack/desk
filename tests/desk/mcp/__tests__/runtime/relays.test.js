@@ -1423,8 +1423,8 @@ test("strict: base reads stop at the first page that settles the base", async ()
 })
 
 test("strict: past the page cap, the gate's red run and a same-named workflow's green keep the search going in each workflow's own runs", async () => {
-  for (const reason of ["gate run", "same name"]) {
-    const w = await brokenLine({ mainGate: reason === "gate run" })
+  for (const reason of ["gate run", "gate not required", "same name"]) {
+    const w = await brokenLine({ mainGate: reason.startsWith("gate"), requiredWorkflows: reason === "gate not required" ? ["lint"] : ["ci"] })
     const cron = Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 300 + i, name: "deploy", path: "deploy.yml", workflow_id: 2, event: "schedule" }))
     const twin = { ...w.push(14, HEAD_B, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" }
     w.world.more = route => route.includes("actions/runs?branch=") || (reason === "gate run" && route.includes("/workflows/1/runs?") && route.endsWith("page=1"))
@@ -1435,16 +1435,21 @@ test("strict: past the page cap, the gate's red run and a same-named workflow's 
     assert.deepEqual(w.turn(), ["17/update-branch"], reason)
     const reads = prefix => w.world.reads.filter(read => read.route.includes(prefix)).length
     assert.equal(reads("/workflows/1/runs?"), reason === "gate run" ? 2 : 1, reason)
-    assert.equal(reads("/actions/workflows?per_page"), reason === "gate run" ? 1 : 0, reason)
+    assert.equal(reads("/actions/workflows?per_page"), reason === "same name" ? 0 : 1, reason)
   }
 })
 
 test("strict: a failure the file check can't judge keeps the base red, and a gone file is read once", async () => {
   for (const reason of ["gate only", "not a file", "gone", "unreadable"]) {
     const w = await brokenLine({ mainGate: reason === "gate only", requiredWorkflows: reason === "gate only" ? ["lint"] : ["ci"] })
-    if (reason === "not a file") for (const run of w.history) run.path = "dynamic/ci"
-    const contents = /\/contents\/\.github\/workflows\/ci\.yml\?ref=/u
-    if (reason === "gone") w.world.on("GET", contents, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    // A gate with no required name, or a workflow that isn't a file (CodeQL, say), stays red even when a contents read finds nothing and a same-named workflow is green.
+    if (reason === "not a file") {
+      for (const run of w.history) run.path = "dynamic/ci"
+      const twin = { ...w.push(14, HEAD_B, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" }
+      w.world.on("GET", /\/actions\/runs\?branch=main&/u, () => ({ workflow_runs: [twin, ...w.history] }))
+    }
+    const contents = /\/contents\/(?:\.github\/workflows\/ci\.yml|dynamic\/ci)\?ref=/u
+    if (reason !== "unreadable") w.world.on("GET", contents, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
     if (reason === "unreadable") w.world.on("GET", contents, () => { throw Object.assign(new Error("Bad Gateway"), { status: 502 }) })
     const { errors } = await w.poll()
     assert.equal(errors.length, reason === "unreadable" ? 1 : 0, reason)
