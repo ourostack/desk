@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream"
 import { setTimeout } from "node:timers/promises"
 import { removeTree } from "../_remove_tree.js"
 import { runBoundedChild } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
-import { startSeat, validateWork } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
+import { readSeats, startSeat, validateWork } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 
 const owned = []
 after(async () => { for (const dir of owned) await removeTree(dir) })
@@ -69,6 +69,30 @@ test("work belongs to its GitHub owner: someone else's is left alone, one's own 
     assert.equal(mine.record.seat, SEAT)
     mine.leave()
   }
+})
+
+test("a seat that ends or shows itself again while it's being read doesn't stop the others from being read", () => {
+  const { dir, host } = shared()
+  const clone = path.join(dir, "oak")
+  const first = host("oak")()
+  for (const change of [() => first.active(), () => first.leave()]) {
+    const seats = readSeats({
+      git: (args, options) => { if (args[0] === "fetch") change(); return git(clone, args, options) },
+      host: "elm", env: { XDG_STATE_HOME: mkdtempSync(path.join(dir, "elm-")) }, clock: () => NOW, staleMs: 600_000,
+    })
+    assert.deepEqual([...seats.values()].map(({ record }) => record.session), ["oak-session"])
+  }
+})
+
+test("a seat that comes free while it's being read is taken", () => {
+  const { dir, host } = shared()
+  const first = host("oak")()
+  let looks = 0
+  const second = host("elm", { beforeFetch: () => { if (++looks === 2) first.leave() } })()
+  assert.equal(second.record?.session, "elm-session")
+  assert.equal(second.before, null, "nobody went silent")
+  assert.equal(second.leave(), true)
+  assert.equal(git(dir, ["ls-remote", "desk.git", "refs/seats/*"]).stdout, "")
 })
 
 test("a second host sees the first one working and does nothing; it starts the seat once the first has left or shown nothing new for ten minutes", () => {
@@ -151,6 +175,22 @@ test("a push that arrived without its answer still gives the seat, and one that 
   lose = null
   assert.equal(session.active(), true)
   assert.equal(session.overtaken(), null)
+})
+
+test("a second look that finds our own seat still says who was replaced", () => {
+  let now = NOW
+  let lose = true
+  let unread = false
+  const { host } = shared()
+  host("a")()
+  const look = host("b", {
+    clock: () => (now += 1),
+    push: (run) => { const done = run(); if (!lose) return done; lose = false; unread = true; return { status: 1, stdout: "", stderr: "connection reset" } },
+    beforeFetch: () => { if (unread) { unread = false; throw new Error("origin unreachable") } },
+  })
+  assert.equal(look().reason, "running_on:a")
+  now += 11 * 60_000
+  assert.equal(look().before?.host, "a")
 })
 
 test("a seat whose release didn't arrive is released once more, and leaving says whether the seat is gone", () => {

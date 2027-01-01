@@ -352,6 +352,40 @@
         },
         "change": null
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4295",
+      "case": "note-private-name",
+      "observed": "2027-01-01",
+      "counts": {
+        "caseFingerprint": "20080ec3437e97f7e56aaecbd93ad79be154b9a11749c9c43d25b6a9a80a899e",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "ca18575a330e26aa37d843f8701099021a5afc87",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013457659",
+              "passed": 9,
+              "failed": 3,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "8e7e340406a0b339c028d8f2227837586c9858c3",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53099351180",
+              "passed": 9,
+              "failed": 3,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [

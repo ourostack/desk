@@ -1042,8 +1042,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   // A moved file keeps every version, because the index or an interrupted write can still hold an earlier one.
   function record({ paths = git?.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
     if (!git?.head) return null
+    // A source-only ignore rule can make the same evidence look newly untracked at the destination.
+    const ignored = Object.fromEntries([...ignoredNames].map(name => [name, snapshot.get(name)?.hash]))
     recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, id: recordId,
-      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines], found: [...found] } })
+      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines], found: [...found], ignored } })
     return recordId
   }
   // Returns how to take the entry back, for a write that then isn't made: the last one recorded has to be the last one written.

@@ -869,6 +869,16 @@
       ]
     },
     {
+      "id": "cli:node plugins/desk/mcp/src/runtime/work-push.js",
+      "group": "desk-work",
+      "when": "Started by Git before every push of an agent that work run opened, to refuse it once another worker has that agent's card. Nobody runs it by hand",
+      "effect": "write",
+      "errors": [
+        { "code": "push-replaced", "means": "Another worker has this work now, so nothing was pushed.", "fix": "Stop there and change nothing else." },
+        { "code": "push-unchecked", "means": "Who has this work couldn't be read, so nothing was pushed and the commits are only on this machine.", "fix": "Wait a minute, then push again." }
+      ]
+    },
+    {
       "id": "cli:node plugins/desk/mcp/scripts/sync-push-turn.js",
       "group": "desk-cli-desk-delivery",
       "when": "Started detached by Desk's server on Windows after a save, to wait for the push before it and then push. To push by hand, use sync-push.js",

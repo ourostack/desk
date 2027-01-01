@@ -497,6 +497,17 @@ test("findPullRequests finds every distinct GitHub pull request URL inside some 
   assert.deepEqual(findPullRequests("waits on infra"), [])
 })
 
+test("findPullRequests ignores citations, not other links to the same PR", () => {
+  const url = "https://github.com/o/r/pull/12"
+  const citation = `${url}#issuecomment-345`
+  assert.deepEqual(findPullRequests(`${citation} [review](${url}#pullrequestreview-45) ${url}/files?w=1#discussion_r67`), [])
+  assert.deepEqual(findPullRequests(`${url}/files,${citation}`), [{ repo: "o/r", number: 12, url }])
+  assert.deepEqual(findPullRequests(`![proof](edit.png) [${url}](${citation} "comment")`), [])
+  for (const link of [url, `${url}/files#diff-123`, `${url}/commits`]) {
+    assert.deepEqual(findPullRequests(`[${url}](${citation}) ${link} ${citation}`), [{ repo: "o/r", number: 12, url }])
+  }
+})
+
 test("a card another session changes during the delivery check keeps both changes when the PR closes it", async () => {
   const root = await deskWithTask("raced")
   const file = path.join(root, "t", "raced", "task.md")

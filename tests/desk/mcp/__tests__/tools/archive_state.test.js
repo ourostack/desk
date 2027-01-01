@@ -8,6 +8,8 @@ import { archiveFixture, commitOutside, git, interrupted, retry, assertPendingUn
 import { argvsOf, assertRoute } from "./_route_around.js"
 import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { realGit } from "./_real_git.js"
+import { openTask, update } from "./_archive_retry_helpers.js"
+import { beforeLanding } from "../_index_commit_seam.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 async function unstagedMove(commitLog) {
@@ -493,6 +495,47 @@ test("recovery does not adopt a card-body edit that arrives after its initial ad
   assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
   assert.equal(git(f.root,"ls-files","-s"),f.index)
   assert.match(await fs.readFile(card,"utf8"),/FOREIGN_AFTER_ADMISSION/u)
+})
+
+test("#4506: a log saved before dispatch leaves ignored evidence protected through the hand finish",async () => {
+  const f = await openTask({log:true})
+  await fs.writeFile(path.join(f.root,".git/info/exclude"),"*.local\n")
+  await fs.writeFile(path.join(f.source,"proof.local"),"original")
+  await update(f,{log:"last entry"})
+  let winner
+  const pending = await retry(f,{input:{track:"t",slug:"mode-proof",evidence:"Completed and checked"},spawnGit(command,args,options) {
+    if (!winner && args[2] === "update-index" && args.includes("--refresh")) {
+      git(f.root,"commit","-qm","matching log","--",`${destination}/log.md`)
+      winner = git(f.root,"rev-parse","HEAD")
+    }
+    if (winner && beforeLanding(args)) return {status:1,stdout:"",stderr:"hook refused"}
+    return realGit(command,args,options)
+  }})
+  assert.ok(winner)
+  assert.equal(pending.status,"archive_pending")
+  const [check,finish] = pending.route_around.steps
+  assert.ok(check.argv.includes(winner))
+  const run = step => spawnSync(step.argv[0],step.argv.slice(1),{encoding:"utf8"})
+  const index = git(f.root,"ls-files","-s"), proof = path.join(f.destination,"proof.local")
+  assert.equal(run(check).status,3)
+  await fs.appendFile(proof," peer")
+  for (const step of [finish,check]) {
+    const result = run(step)
+    assert.equal(result.status,4,result.stdout || result.stderr)
+    assert.match(result.stdout,/proof\.local/u)
+    assert.equal(git(f.root,"rev-parse","HEAD"),winner)
+    assert.equal(git(f.root,"ls-files","-s"),index)
+    assert.equal(await fs.readFile(proof,"utf8"),"original peer")
+  }
+  await fs.rename(proof,path.join(f.root,"peer.local"))
+  assert.equal(run(finish).status,4)
+  await fs.writeFile(proof,"original")
+  assert.equal(run(finish).status,0)
+  assert.equal(git(f.root,"rev-parse","HEAD^"),winner)
+  assert.equal(git(f.root,"ls-tree","HEAD","--",`${destination}/proof.local`),"")
+  assert.equal(await fs.readFile(proof,"utf8"),"original")
+  assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: done$/mu)
+  assert.equal(git(f.root,"show",`HEAD:${destination}/log.md`).split("last entry").length,2)
 })
 
 // The worker commits the moved log while task_archive commits, and Desk's own recheck can't answer (a busy Mac's Git timing out).

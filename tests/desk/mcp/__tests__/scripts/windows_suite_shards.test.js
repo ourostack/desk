@@ -88,7 +88,7 @@ test("sync delivery groups run once on separate Windows shards and each fits the
   const durations = loadDurations()
   const files = suiteFiles(testsRoot)
   const plan = assignShards(files, shardsNeeded(files, durations), durations)
-  const groups = ["publication", "recovery", "replay", "workers"]
+  const groups = ["publication", "recovery", "replay", "workers_part1", "workers_part2"]
   const owners = new Set()
   for (const group of groups) {
     const file = `runtime/sync_deliver_${group}.test.js`
@@ -107,13 +107,17 @@ test("round-robin test groups leave no missing or repeated part in the suite (#4
     const cases = path.resolve(testsRoot, helper)
     if (/^export function tests\(test\)/mu.test(readFileSync(cases, "utf8"))) groups.set(cases, [])
   }
-  for (const file of suiteFiles(testsRoot).filter(name => /_part\d+\.test\.js$/u.test(name))) {
+  for (const file of suiteFiles(testsRoot)) {
+    const label = file.match(/_part(\d+)(?:of(\d+))?\.test\.js$/u)
+    if (!label) continue
     const source = readFileSync(path.join(testsRoot, file), "utf8")
     if (!source.includes("/_part.js")) continue
     const helper = source.match(/import\s*\{\s*tests\s*\}\s*from\s*["']([^"']+)["']/u)
     const registrations = [...source.matchAll(/tests\(\s*part\(\s*(\d+),\s*(\d+)\s*\)\s*\)/gu)]
     assert.ok(helper, `missing test group in ${file}`)
     assert.equal(registrations.length, 1, `expected one part in ${file}`)
+    assert.equal(registrations[0][1], label[1], `wrong part number in ${file}`)
+    if (label[2]) assert.equal(registrations[0][2], label[2], `wrong part count in ${file}`)
     const cases = path.resolve(testsRoot, path.dirname(file), helper[1])
     assert.ok(groups.has(cases), `unknown test group in ${file}`)
     groups.get(cases).push(registrations[0].slice(1).map(Number))

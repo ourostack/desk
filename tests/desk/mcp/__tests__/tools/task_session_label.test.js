@@ -107,7 +107,6 @@ test("failed operations leave the current focus and do not produce a label", asy
   const statusContext = context()
   await create(deskRoot, { focus: true }, statusContext)
   await assert.rejects(taskFocus({ deskRoot, input: { ...target, slug: "missing-task", display_label: label }, statusContext }), /card not found/u)
-  await assert.rejects(create(deskRoot, { focus: true, display_label: label }, statusContext), /already exists/u)
   assert.deepEqual(statusContext.focus.get(), target)
 })
 

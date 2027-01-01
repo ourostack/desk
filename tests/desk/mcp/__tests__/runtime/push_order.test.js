@@ -95,6 +95,57 @@ for (const [what, cut] of [["empty", ":"], ["cut short", 'sed "/sync-push.js/,\\
   })
 }
 
+// Replay Linux ps snapshots at the two exec boundaries, without depending on how long either command is missing.
+// The last row of a whole snapshot belongs to the looking shell's own group. Print the PIDs it would wait for instead of starting Git.
+async function decision(...snapshots) {
+  const bin = await mkTempRoot("desk-push-order-exec-")
+  const [command, args] = pushInTurn({ root: "/desk", env: process.env, branch: "main", debounceMs: 0, script: "/mcp/scripts/sync-push.js" })
+  const rows = snapshots.map((lines, i) => `${i + 1}) ${lines.map((line) => `echo "$me ${line}"`).join("; ") || ":"};;`)
+  writeFileSync(path.join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+  writeFileSync(path.join(bin, "ps"), `#!/bin/sh
+me=$(id -u)
+echo look >> "$0.looks"
+case $(wc -l < "$0.looks" | tr -d ' ') in
+${rows.join("\n")}
+esac
+`, { mode: 0o755 })
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` }
+  args[5] = 'echo "wait $2"'
+  const ran = spawnSync(command, ["-c", 'export LOOKER=$$; exec "$@"', "test", command, ...args], { encoding: "utf8", env, timeout: 15_000 })
+  assert.equal(ran.status, 0, ran.stderr)
+  assert.equal(readFileSync(path.join(bin, "ps.looks"), "utf8").trim().split("\n").length, snapshots.length)
+  return ran.stdout.trim()
+}
+
+const tail = "/mcp/scripts/sync-push.js --root /desk --branch main --debounce-ms 0"
+const whole = `$((LOOKER+1)) $LOOKER S /bin/sh -c : desk-push-look; ... ${tail}`
+const pushing = `41 41 Ss node ${tail}`
+const waiting = `42 42 Ss /bin/sh -c PATH=... ${tail}`
+
+test("a complete list with just [sh] during exec doesn't give two workers the same turn", posix, async () => {
+  const changing = [pushing, "42 42 Rs [sh]", whole]
+  assert.equal(await decision(changing, [pushing, waiting, whole]), "", "leave the save to the waiter")
+  assert.equal(await decision(changing, [`42 42 Ss node ${tail}`, whole]), "wait 0 42", "the waiter is already pushing")
+  const stalled = `1 1 Ts /bin/sh -c : desk-push-look; ... ${tail}`
+  assert.equal(await decision(...Array(30).fill([stalled, pushing, whole]), [stalled, ...changing], [stalled, pushing, waiting, whole]), "")
+  assert.equal(await decision([stalled, pushing, whole], ...Array(6).fill([])), "wait 0 41")
+  const stopped = `41 41 Ts /bin/sh -c PATH=... ${tail}`
+  assert.equal(await decision([stalled, stopped, whole], ...Array(6).fill([pushing])), "wait 0 41", "the suspended worker resumed")
+})
+
+test("a worker looks again while the shell becomes Node, even under another executable name", posix, async () => {
+  for (const name of ["node", "desk-node", "node-22"]) {
+    assert.equal(await decision([`41 41 Rs [${name}]`, whole], [`41 41 Ss ${name} ${tail}`, whole]), "wait 0 41")
+  }
+})
+
+test("a cutoff doesn't erase a known push, but a complete list can show that it ended", posix, async () => {
+  assert.equal(await decision(...Array(5).fill([pushing, "42 42 Rs [node]", whole]), []), "wait 0 41")
+  assert.equal(await decision([pushing], ["41 41 Zs [node] <defunct>", whole]), "wait 0")
+  assert.equal(await decision([pushing, `43 43 Ss node ${tail}`], ...Array(5).fill(["41 41 Zs [node] <defunct>"])), "wait 0 43")
+  assert.equal(await decision(...Array(6).fill([])), "wait 0")
+})
+
 test("a save isn't left to a waiting worker that is suspended", posix, async () => {
   const { root, start, lines } = await standIn("desk-push-order-stop-", 5000)
   const pushing = start()
@@ -270,6 +321,7 @@ test("30 saves from separate processes all reach a remote that keeps moving, wit
   }
   t.diagnostic(`at most ${most.pushes} pushing and ${most.waits} waiting; the remote moved ${moves} times; ${killed === null ? "none" : "one"} was killed`)
   assert.equal(landed().size, 30)
+  assert.deepEqual(subjectsOnOrigin(origin).filter((subject) => subject.startsWith("save ")).sort(), Array.from({ length: 30 }, (_, i) => `save ${i}`).sort())
   assert.notEqual(killed, null, "one was killed while it pushed")
   assert.ok(none(workers(desk)), "no worker is left")
   assert.ok(most.pushes <= 3, `${most.pushes} workers pushed at once`)
