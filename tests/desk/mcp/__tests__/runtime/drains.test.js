@@ -3984,8 +3984,17 @@ test("an unaffordable, failed or wrong-account peer check cannot issue an offer"
   w.events = async () => { throw Object.assign(new Error("token refused"), { code: "drains_gh_token_refused" }) }
   assert.deepEqual(await w.at(32), [])
   assert.equal(w.state().lastErrorCode, "drains_gh_token_refused")
+  w.events = async () => { throw new Error("GitHub did not return assignment history.") }
+  assert.deepEqual(await w.at(33), [])
+  assert.equal(w.state().lastErrorCode, "drains_claim_unverified")
+  assert.match(w.state().lastError, /Check #7 before taking it\. GitHub did not return assignment history\./u)
+  w.events = async () => { throw new DOMException("Request timed out", "TimeoutError") }
+  assert.deepEqual(await w.at(34), [])
+  assert.equal(w.state().lastErrorCode, "drains_claim_unverified")
+  assert.match(w.state().lastError, /Check #7 before taking it\. Request timed out/u)
   w.events = async () => []
-  assert.deepEqual(await w.at(33), [[7, "claim lapsed"]])
+  assert.deepEqual(await w.at(35), [[7, "claim lapsed"]])
+  assert.deepEqual(await w.at(36), [])
 })
 
 test("a lapsed peer claim respects holds, pauses, standing waits, other assignees and the drain's own work", async () => {

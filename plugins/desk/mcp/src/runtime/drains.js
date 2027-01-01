@@ -1191,7 +1191,7 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
   for (const [key, marker] of Object.entries(state.seen)) {
     if (!marker.peer || marker === before[key] || marker.goneAt !== undefined || !peerDue(marker, now) || left.has(Number(key))) continue
     if (marker.claimUnread || marker.peer.unverified || state.claimRefs.unlisted) {
-      deferred.push({ number: Number(key), code: "drains_claims_unread", message: "The current claim could not be verified." })
+      deferred.push({ number: Number(key), code: "drains_claims_unread", message: "Wait for the next poll: GitHub did not return the current claims in git." })
       continue
     }
     candidates.push({ number: Number(key), updatedAt: marker.updatedAt, claim: marker.peer, pulls: marker.peer.pulls, peer: true })
@@ -1250,7 +1250,7 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
       const issue = await currentIssue(api, drain, state, number, now)
       const comments = issue.comments ? await api.comments(drain.repo, number, ALL_COMMENTS_SINCE) : []
       if (peerRevision(issue, comments) !== peer.revision) {
-        deferred.push({ number, code: "drains_claim_unverified", message: "The issue changed during the check." })
+        deferred.push({ number, code: "drains_claim_unverified", message: "Wait for the next poll: the issue changed while Desk checked the claim." })
         continue
       }
       lapses.set(number, peer.id)
@@ -1266,7 +1266,7 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
     for (const number of lapses.keys()) {
       if (latest.unlisted || claimsMoved(latest, number, state.seen[number])) {
         lapses.delete(number)
-        deferred.push({ number, code: "drains_claims_unread", message: "The claim changed or could not be verified." })
+        deferred.push({ number, code: "drains_claims_unread", message: "Wait for the next poll: GitHub no longer confirms the same claim in git." })
       }
     }
   }
@@ -1436,7 +1436,10 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
         if (specific) left.code = specific
       }
     } else if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = { cycle: "unchanged" }
-    if (activity.length && !left) left = { message: `Wait for the next poll to check #${activity[0].number}: ${activity[0].message}`, code: activity[0].code }
+    if (activity.length && !left) {
+      left = { message: `Check #${activity[0].number} before taking it. ${activity[0].message}`, code: "drains_claim_unverified" }
+      if (isText(activity[0].code)) left.code = activity[0].code
+    }
     if (unread && (!left || unread.code === "drains_gh_token_refused")) left = { message: unread.message, code: unread.code }
     if (!state.refresh && (!pickups || state.seeded)) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
