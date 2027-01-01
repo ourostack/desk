@@ -36,7 +36,7 @@ function landed(step) {
   return !step.done && now === step.before ? false : null
 }
 
-const ADDED = ["log", "note", "body_append"]
+const ADDED = ["note", "body_append", "log"]
 /** Which of the call's added texts are in the card at `file` and its log now. Each is `true`, `false`, or left out when the call has none. */
 function textsThere(input, file, entry) {
   const text = file && existsSync(file) ? plain(readFileSync(file, "utf8")) : ""
@@ -60,7 +60,9 @@ function addedAndThere(input, step, steps) {
 /** Where the save's last write left the card. */
 function cardFile(steps) {
   const { part, to, card, file } = steps.at(-1)
-  return part === "move" ? path.join(to, card) : path.join(path.dirname(file), "task.md")
+  if (part === "move") return path.join(to, card)
+  // An archived kept card comes back before it is written, so its own update names it best.
+  return path.join(path.dirname(part === "kept_card" && card ? card.file : file), "task.md")
 }
 
 const taskAt = (dir) => {

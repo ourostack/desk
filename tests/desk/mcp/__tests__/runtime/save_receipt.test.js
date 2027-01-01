@@ -661,7 +661,10 @@ test("when two servers take the same save at once, only one writes", async () =>
 
   const finishing = receipt(SLOW)
   await finishing.find({ deskRoot: root, person: null })
-  rmSync(path.join(stateDir, records()[0]))
+  // Another server finished it meanwhile, and its caller has read the answer, so the record is gone.
+  const other = receipt(SLOW)
+  await left(other, root)
+  rmSync(path.join(stateDir, records().find((name) => name.startsWith("save-"))))
   assert.throws(() => finishing.begin({ part: "card" }), { code: "task_update_saving_elsewhere" })
 })
 

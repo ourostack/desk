@@ -176,7 +176,7 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
   const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
-  const begin = () => saveReceipt?.begin({ part: "kept_card" })
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file })
   // What the kept card's own update says of itself goes in that one line, so a resend can commit it when this server dies first.
   const nested = saveReceipt && {
     begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, after: one.after } : { file: one.file }]))),

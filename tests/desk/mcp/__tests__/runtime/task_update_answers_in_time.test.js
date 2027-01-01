@@ -240,6 +240,8 @@ test("however many resends are answered late, a log, a note and an appended text
     assert.equal((await call(session, "task_update", words)).status, "not_saved")
     behind.open()
     await earlier
+    // The place the resend left passes before the next write queues.
+    await new Promise((resolve) => setTimeout(resolve, 100))
   }
   const again = await call(session, "task_update", words)
   assert.equal(again.status, "already_saved", JSON.stringify(again))
@@ -427,8 +429,9 @@ test("when the server of an older release is gone, the answer says Desk can't te
     assert.equal((await call(session, "task_update", { log: "old words" })).status, "saving")
     killed(desk)
     const again = await call(makeSession(t, desk, next === "older" ? { runtime: olderRelease(desk) } : {}), "task_update", { log: "old words" })
-    assert.equal(again.status, "unknown", JSON.stringify(again))
-    assert.equal(again.isError, true)
+    // This release looks for the text itself, so it can say what is there.
+    if (next === "this") assert.deepEqual([again.status, again.saved], ["unfinished", { log: true }], JSON.stringify(again))
+    else assert.deepEqual([again.status, again.isError], ["unknown", true], JSON.stringify(again))
     assert.match(again.summary, /send only what is missing/u)
     assert.equal(entries(desk, "old words"), 1)
   }
@@ -591,7 +594,7 @@ test("a fold whose answer came late carries the folded card's work once", async 
   const held = holdTheAnswer(t)
   const answer = await call(session, "task_update", FOLD)
   assert.equal(answer.status, "saving", JSON.stringify(answer))
-  assert.deepEqual(answer.saved, { kept_card: true, move: true })
+  assert.deepEqual(answer.saved, { kept_card: true, log: true, move: true })
   held.open()
   const again = await call(session, "task_update", FOLD)
   assert.equal(again.status, "already_saved", JSON.stringify(again))
