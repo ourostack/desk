@@ -1,0 +1,1 @@
+**An issue's run or pull request wait works on either side of `Look again by:`.** Desk can resume when its prerequisites finish early, or at the deadline if they do not. A wait in an older comment is never paired with a later comment's deadline.
