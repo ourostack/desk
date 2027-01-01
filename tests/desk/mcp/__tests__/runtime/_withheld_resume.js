@@ -63,6 +63,9 @@ async function interrupted(config, stop) {
         throw stopped
       }
       if (!sending && args.includes("push") && !args.includes("--dry-run")) {
+        // The first candidate still includes the forbidden draft. Interleave at the
+        // actual release, not a refusal the older worker can now abandon.
+        if (config.twoHeld && git(desk, ["ls-tree", args.at(-1).split(":")[0], "--", second])) return w.gitSpawn(cmd, args, opts)
         sending = true
         if (config.sameCandidateRace) {
           const won = new Error("stop the winning old worker")
@@ -209,6 +212,39 @@ export async function publishWithoutSaveAttribution() {
   assert.equal(w.onOrigin(html), "one\n")
   assert.equal(w.onOrigin(second), "independent draft\n")
   assert.deepEqual(w.read().quarantine.withheld_commits, [], "a path-only checkpoint cannot invent save attribution")
+}
+
+export async function replacedRefusal() {
+  const w = await world({ crew: false, prPolicy: false })
+  await w.save({ [html]: "two\n" }, "also withheld")
+  assert.equal((await w.run()).unpushed, 2)
+  await w.save({ [html]: null }, "remove the refused page")
+  const id = await w.save({ [second]: "FORBIDDEN_CONTENT_MARKER\n" }, "a different refusal")
+  const stopped = new Error("stop before the recount")
+  await assert.rejects(w.run((cmd, args, opts) => {
+    if (w.read().quarantine.base_head === id) throw stopped
+    return w.gitSpawn(cmd, args, opts)
+  }), stopped)
+  assert.deepEqual(w.read().paths, [second])
+  assert.equal(w.read().unpushed, null)
+  assert.deepEqual(w.read().quarantine.paths.map(entry => entry.path), [second])
+  assert.deepEqual(w.read().quarantine.withheld_commits, [id])
+  assert.equal(w.read().quarantine.base_head, id)
+  assert.equal((await w.run()).unpushed, 1)
+}
+
+export async function independentDeletion() {
+  const w = await mkCrewFixture({ crew: false, prPolicy: false, pinned: true })
+  const pinned = "_meta/pinned-allowlist.txt"
+  const run = () => runPushWorker({ root: w.desk, env, clock: instantClock, debounceMs: 0, retryDelaysMs: [], fileProblem() {} })
+  await commitFiles(w.desk, { [pinned]: null, [note]: "beside a deletion\n" }, "delete the pinned file")
+  assert.equal((await run()).reason, "admission_blocked")
+  await external(w, { [pinned]: null })
+  const tip = bare(w.origin, ["rev-parse", "main"])
+  await commitFiles(w.desk, { [pinned]: "pinned-v1\n" }, "undo the local deletion")
+  assert.equal((await run()).result, "ok")
+  assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+  assert.equal(bare(w.origin, ["ls-tree", "main", "--", pinned]), "")
 }
 
 export function testResuming(mode, config) {

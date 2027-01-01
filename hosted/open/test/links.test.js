@@ -152,6 +152,11 @@ test("a shared note says who saved it last and when, from here or from a checkou
 });
 
 test("work in the Desk plugin's tracks is listed by what changed last, and stays a card the plugin can read", async () => {
+  const card = await search(keys.sam, { note: "garden/fence/task.md" });
+  const move = await save(keys.sam, { note: card.note, version: card.version, archive: true, status: "done" });
+  assert.ok(move.isError);
+  assert.match(move.text, /whole desk/);
+  assert.equal((await search(keys.sam, { note: card.note })).version, card.version);
   const open = async () => (await search(keys.sam, { status: "open" })).text.match(/^- garden\/.+$/gm);
   assert.deepEqual(await open(), ["- garden/gate/task.md: Paint the gate (waiting) Next: Wait for dry weather.", "- garden/fence/task.md: Mend the fence (open) Next: Buy posts."]);
   await save(keys.sam, { note: "garden/fence/task.md", find: "Buy posts.", text: "Dig the holes." });

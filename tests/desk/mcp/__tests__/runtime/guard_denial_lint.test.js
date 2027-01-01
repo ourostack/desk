@@ -317,6 +317,8 @@ test("every file under plugins/desk that emits a denial is accounted for in this
   // and its count here; a count that moves fails, so a message cannot be added or removed unnoticed.
   const expected = {
     "hooks/lib/git-guard.cjs": 4,
+    // One refusal: the call a replaced drain is held on once.
+    "hooks/lib/lane-model.cjs": 2,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
     // It only ever allows, so its reason isn't a denial. Claude writes it to its debug log.
     "hooks/claude-tool-list.cjs": 1,
