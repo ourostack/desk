@@ -9,14 +9,15 @@ desk_copy_prefix() {
   # Explicit -t overrides the host's TMOUT. The other side of the outer pipeline limits the whole copy.
   desk_chars=0
   while [ "$desk_chars" -lt 1024 ]; do
-    IFS= read -r -d '' -n 1 -t "$desk_read" desk_char || { echo >&5; return; }
+    read -r -d '' -n 1 -t "$desk_read" desk_char || { echo >&5; return; }
     printf '%s' "$desk_char" || return
     desk_chars=$((desk_chars + 1))
   done
 }
 
 desk_copy_input() {
-  if [ -n "$BASH_VERSION" ] && [ -d /dev/fd ]; then
+  # If the shell has fixed IFS, read could drop spaces in paths. Leave the whole copy to cat then.
+  if [ -n "$BASH_VERSION" ] && [ -d /dev/fd ] && local IFS= && [ -z "$IFS" ]; then
     # Start cat in parallel so a late fragment doesn't have to wait for it to start. Its first file is an empty pipe
     # that closes when Bash has finished the prefix. Both write to the same file offset. At EOF Bash signals the
     # waiting shell directly on fd 5, so a small event never waits for cat.

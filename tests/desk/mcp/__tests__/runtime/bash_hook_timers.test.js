@@ -56,7 +56,7 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
     chmodSync(path.join(bin, "node"), 0o755)
     const { hooks } = JSON.parse(readFileSync(path.join(plugin, "hooks/hooks.json"), "utf8"))
     for (const event of ["SessionStart", "Stop"]) {
-      const input = JSON.stringify({ hook_event_name: event, session_id: "short-event", cwd: `/${"é".repeat(350)}` })
+      const input = JSON.stringify({ hook_event_name: event, session_id: "short-event", cwd: `/My Project/${"é".repeat(350)}` })
       const hook = hooks[event][0].hooks[0]
       const result = spawnSync(shell, ["-c", `readonly TMOUT=600; readonly LC_ALL=C; ${hook.command}`], { cwd: home, env: { ...env, EVENT: event }, input, encoding: "utf8", timeout: hook.timeout * 1000 })
       assert.equal(result.status, 0, result.stderr)
@@ -73,13 +73,14 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
   test(`${shell}: input saving preserves small and large events without a sleep timer`, { skip }, async (t) => {
     const { home, env, assertExternal } = fixture(t)
     const command = 'readonly TMOUT=600; desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=bytes; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
-    for (const input of ["", '{"a":"back\\\\slash"}', '{\n  "a": "line"\n}\n\n', `{"text":"${"é".repeat(16384)}"}\n`, JSON.stringify({ last_assistant_message: "x".repeat(512 * 1024) })]) {
-      const result = spawnSync(shell, ["-c", command], { cwd: home, env, input, encoding: "utf8", timeout: 5000 })
+    const fixed = '{"cwd":"/work/My Project"}'
+    for (const input of ["", '{"a":"back\\\\slash"}', '{\n  "a": "line"\n}\n\n', fixed, `{"text":"${"é".repeat(16384)}"}\n`, JSON.stringify({ last_assistant_message: "x".repeat(512 * 1024) })]) {
+      const result = spawnSync(shell, ["-c", input === fixed ? `readonly IFS; ${command}` : command], { cwd: home, env, input, encoding: "utf8", timeout: 5000 })
       assert.equal(result.status, 0, result.stderr)
       assert.equal(result.stdout.length, input.length, "entire event survives the input deadline")
       assert.equal(result.stdout, input)
     }
-    await assertExternal(5)
+    await assertExternal(6)
   })
 
   test(`${shell}: input left open retains the partial event at its built-in deadline`, { skip }, t => capture(t))
