@@ -9,6 +9,15 @@ import { assertRoute } from "./_route_around.js"
 
 const dead = 2147483647
 
+function yieldLock(t) {
+  const old = process.env.DESK_GIT_YIELD
+  process.env.DESK_GIT_YIELD = "1"
+  t.after(() => {
+    if (old === undefined) delete process.env.DESK_GIT_YIELD
+    else process.env.DESK_GIT_YIELD = old
+  })
+}
+
 // As in a repair, read-tree writes the checkout and a private index, then the branch
 // moves while the shared index still holds the old tree and the caller's staging.
 async function repair(root, file, text, pid = dead) {
@@ -39,8 +48,7 @@ for (const tidy of [false, true]) for (const sparse of [false, true]) {
     const root = await checkout()
     const { target, lock, prepared, index } = await repair(root, file, "theirs\n", process.pid)
     const before = await Promise.all([lock, prepared, index].map(name => fs.readFile(name)))
-    t.after(() => { delete process.env.DESK_GIT_YIELD })
-    process.env.DESK_GIT_YIELD = "1"
+    yieldLock(t)
     const answer = await save(root, input)
     assert.equal(git(root, ["rev-parse", "HEAD"]), target, JSON.stringify(answer))
     assert.deepEqual(await Promise.all([lock, prepared, index].map(name => fs.readFile(name))), before)
@@ -62,8 +70,7 @@ for (const tidy of [false, true]) for (const sparse of [false, true]) {
     const { target, lock, prepared } = await repair(root, file, "theirs\n")
     const writing = `${prepared}.lock`
     await fs.writeFile(writing, "")
-    t.after(() => { delete process.env.DESK_GIT_YIELD })
-    process.env.DESK_GIT_YIELD = "1"
+    yieldLock(t)
     const answer = await save(root, input)
     assert.equal(git(root, ["rev-parse", "HEAD"]), target, JSON.stringify(answer))
     assert.ok([lock, prepared, writing].every(existsSync))
@@ -71,6 +78,9 @@ for (const tidy of [false, true]) for (const sparse of [false, true]) {
     const retry = answer.commit.route_around.steps.find(step => step.tool === "desk_save")
     assert.deepEqual(retry.arguments, { ...input, message: "ours" })
     await fs.utimes(writing, 1, 1)
+    const look = answer.commit.route_around.steps[0]
+    assert.match(look.step, /old versions or deletions/u)
+    assert.ok(look.argv.map(argv => git(root, argv.slice(3))).some(output => output.includes(file)))
     const saved = await save(root, retry.arguments)
     assert.equal(saved.status, "committed", JSON.stringify(saved))
     assert.ok(![lock, prepared, writing].some(existsSync))
@@ -124,7 +134,7 @@ test("a save cannot trust the staged deletion if Git cannot locate the lock", as
   assert.equal(git(root, ["diff", "--cached", "--name-only"]), "notes/a.md")
 })
 
-test("a repair that interrupts git add gets the same timed retry, without repeating the write", async t => {
+for (const tidy of [true, false]) test(`a repair that interrupts git add gets the same timed retry, without repeating the write (tidy: ${tidy})`, async t => {
   const root = await makeDesk()
   const index = path.join(root, ".git", "index")
   const target = git(root, ["rev-parse", "HEAD"])
@@ -136,25 +146,103 @@ test("a repair that interrupts git add gets the same timed retry, without repeat
     }
     return realSpawn(cmd, args, options)
   }
-  t.after(() => { delete process.env.DESK_GIT_YIELD })
-  process.env.DESK_GIT_YIELD = "1"
-  const answer = await withSpawn(spawn, () => save(root, { files: [{ path: "notes/a.md", content: "ours\n" }] }))
+  yieldLock(t)
+  if (tidy) write(root, { "notes/a.md": "ours\n" })
+  const input = tidy ? { paths: ["notes/a.md"], tidy } : { files: [{ path: "notes/a.md", content: "ours\n" }] }
+  const answer = await withSpawn(spawn, () => save(root, input))
   assert.match(answer.next, /After \S+Z, call desk_save again/u)
   const retry = answer.commit.route_around.steps.find(step => step.tool === "desk_save")
-  assert.deepEqual(retry.arguments, { paths: ["notes/a.md"], message: "ours" })
+  assert.deepEqual(retry.arguments, { paths: ["notes/a.md"], message: "ours", ...(tidy ? { tidy } : {}) })
   await fs.utimes(writing, 1, 1)
   assert.equal((await save(root, retry.arguments)).status, "committed")
   assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
 })
 
+for (const tidy of [true, false]) test(`a live repair that starts during the commit keeps its lock and HEAD (tidy: ${tidy})`, async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  git(root, ["rm", "-q", "notes/a.md"])
+  const lock = path.join(root, ".git/index.lock")
+  let target
+  const spawn = (cmd, args, opts) => {
+    const result = realSpawn(cmd, args, opts)
+    if (args.includes("commit-tree") && !target) {
+      target = commitElsewhere(root, "notes/k.png", "incoming\n")
+      writeFileSync(lock, `Desk process ${process.pid} is repairing this checkout to ${target}. Its prepared index is index.desk-${process.pid}.\n`)
+    }
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md"], tidy }))
+  assert.ok(target)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), target)
+  assert.ok(existsSync(lock))
+  assert.ok(!answer.commit.meanwhile)
+})
+
+test("a folder retry's checks reveal another user's untracked draft even when Git normally hides it", async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  git(root, ["config", "status.showUntrackedFiles", "no"])
+  const { lock, index, prepared } = await repair(root, "notes/b.md", "incoming\n", process.pid)
+  write(root, { "notes/a.md": "ours\n" })
+  const answer = await save(root, { paths: ["notes"] })
+  await fs.rename(prepared, index)
+  await fs.unlink(lock)
+  write(root, { "notes/draft.md": "unrelated\n" })
+  const [look, retry] = answer.commit.route_around.steps
+  assert.match(look.argv.map(argv => git(root, argv.slice(3))).join("\n"), /\?\? notes\/draft.md/u)
+  assert.match(retry.step, /exact files/u)
+  assert.equal((await save(root, { ...retry.arguments, paths: ["notes/a.md"] })).status, "committed")
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "notes/draft.md"]), "")
+})
+
+test("a tidy after an unowned lock is still a tidy", async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  const lock = path.join(root, ".git/index.lock")
+  write(root, { "notes/a.md": "ours\n" })
+  await fs.writeFile(lock, "")
+  const answer = await save(root, { paths: ["notes/a.md"], tidy: true })
+  await fs.unlink(lock)
+  const retry = answer.commit.route_around.steps.find(step => step.tool === "desk_save")
+  assert.equal(retry.arguments.tidy, true)
+  assert.equal((await save(root, retry.arguments)).status, "committed")
+  assert.match(git(root, ["log", "-1", "--format=%B"]), /Desk-Tidy: true/u)
+})
+
+test("a Crew retry keeps the shared file in files and cannot replace a later edit", async t => {
+  yieldLock(t)
+  const root = await deskHolding({ "_shared/note.md": "initial\n", "notes/b.md": "base\n" })
+  const { lock, index, prepared } = await repair(root, "notes/b.md", "incoming\n", process.pid)
+  const call = input => desk_save({ deskRoot: root, input, person: "pat", schedulePush() {} })
+  const personal = await call({ files: [{ path: "desks/pat/private.md", content: "own\n" }], message: "personal" })
+  const personalStep = personal.commit.route_around.steps.find(step => step.tool === "desk_save")
+  assert.deepEqual(personalStep.arguments, { paths: ["desks/pat/private.md"], message: "personal" })
+  const answer = await call({ files: [{ path: "_shared/new.md", content: "ours\n" }], message: "ours" })
+  const retry = answer.commit.route_around.steps.find(step => step.tool === "desk_save")
+  await fs.rename(prepared, index)
+  await fs.unlink(lock)
+  write(root, { "_shared/new.md": "later\n" })
+  await assert.rejects(call(retry.arguments), /expected_hash/u)
+  assert.equal(await fs.readFile(path.join(root, "_shared/new.md"), "utf8"), "later\n")
+  write(root, { "_shared/new.md": "ours\n" })
+  assert.equal((await call(retry.arguments)).status, "committed")
+  assert.equal(git(root, ["show", "HEAD:_shared/new.md"]), "ours")
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "desks/pat/private.md"]), "")
+})
+
 // Another Git can change the index even after the initial lock check.
-async function changeIndex(root, input) {
+async function changeIndex(root, input, afterAdd = false, replace = false) {
   let changed = false
   const spawn = (cmd, args, options) => {
     const result = realSpawn(cmd, args, options)
-    if (!changed && args.includes("--name-status") && args.includes("--cached")) {
+    if (!changed && (afterAdd ? args[2] === "add" : args.includes("--name-status") && args.includes("--cached"))) {
       changed = true
-      git(root, ["restore", "--staged", "notes/a.md"])
+      if (replace) {
+        const blob = git(root, ["hash-object", "-w", "--stdin"], { input: "someone else's staging\n" })
+        git(root, ["update-index", "--cacheinfo", `100644,${blob},notes/a.md`])
+      } else git(root, ["restore", "--staged", "notes/a.md"])
     }
     return result
   }
@@ -163,10 +251,22 @@ async function changeIndex(root, input) {
   return answer
 }
 
-test("a save refused after staging gives a consistent retry for only the caller's edit", async () => {
+test("a competing staged version right after add is never mistaken for the caller's edit", async () => {
+  const root = await makeDesk()
+  const { target } = await repair(root, "notes/a.md", "two\n")
+  write(root, { "notes/a.md": "base\n" })
+  const answer = await changeIndex(root, { paths: ["notes/a.md"] }, true, true)
+  assert.equal(answer.status, "commit_failed")
+  assert.equal(answer.commit.route_around.held, true)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), target)
+  assert.equal(git(root, ["show", ":notes/a.md"]), "someone else's staging")
+  assert.equal(await fs.readFile(path.join(root, "notes/a.md"), "utf8"), "base\n")
+})
+
+for (const afterAdd of [true, false]) test(`a refused save gives a consistent retry for only the caller's edit (unstaged immediately after add: ${afterAdd})`, async () => {
   const root = await makeDesk()
   write(root, { "notes/a.md": "ours\n", "notes/b.md": "unrelated\n" })
-  const answer = await changeIndex(root, { paths: ["notes/a.md"] })
+  const answer = await changeIndex(root, { paths: ["notes/a.md"] }, afterAdd)
   assert.equal(answer.status, "commit_failed")
   assert.match(answer.commit.reason, /save again/u)
   assert.match(answer.next, /save again/u)

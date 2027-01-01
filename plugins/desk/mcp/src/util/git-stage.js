@@ -739,7 +739,7 @@ function branchOf(root, spawnGit) {
  * is then older than what HEAD holds, and committing it would undo that commit. `theirs` names those files and `now` that HEAD. With `acceptSame`, a file that commit left exactly as captured here doesn't count. `asGitCommit` is `commitCaptured`'s.
  * `comparisonFailed` means Git couldn't say what changed. Never throws on a Git failure.
  */
-export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head, asGitCommit = false, acceptSame = false } = {}) {
+export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head, asGitCommit = false, acceptSame = false, checkIndex = false } = {}) {
   const deadline = { at: Date.now() + budgetMs }
   const step = budgeted(spawnGit, deadline)
   const refusal = commitBranchRefusal(root, step, stateBranch)
@@ -764,7 +764,13 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   const operation = operationAnswer(step, root, { asGitCommit })
   if (operation) return failed(operation.reason, false)
-  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit, since: base })
+  // A repair can start after a save's first read, even while its hooks run. Check
+  // again at each compare-and-swap, including after qualifying on a newer HEAD.
+  const checkWorktree = () => {
+    const blocked = saveIndexRefusal(root, step)
+    return blocked && { state: "held", blocked }
+  }
+  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit, since: base, checkWorktree: checkIndex ? checkWorktree : undefined })
   // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
   const qualify = (now) => {
     const theirs = changedBetween(root, relPaths, base, now, acceptSame ? expected : null, step, { held: expected })
@@ -792,6 +798,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     recordToolCommit(root, process.env, answer.commit)
     return { ok: true, stderr: "", commit: answer.commit }
   }
+  if (answer.blocked) return { ok: false, readback: "absent", stderr: answer.blocked.reason, blocked: answer.blocked }
   return failed(answer.reason, answer.commit !== undefined)
 }
 
@@ -919,7 +926,7 @@ function commitSaved(root, { files, staged, base }, message, spawnGit, stateBran
   if (spawnGit !== spawnSync) return null
   // Outside this one case Desk used to run `git commit` here, so what that allows stays allowed: a hook that stages a file, a revert being finished, an older Git.
   const plain = fitsCommandLine(files) && files.every((file) => plainRelative(file) && held.has(file)) && capturedPaths(root, files.map(literalPath), spawnGit, entries) !== null
-  const answer = commitIndexPaths(root, files, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, asGitCommit: !plain, acceptSame: true })
+  const answer = commitIndexPaths(root, files, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, asGitCommit: !plain, acceptSame: true, checkIndex: true })
   return answer.overtaken ? beaten(answer) : answer
 }
 

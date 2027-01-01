@@ -64,6 +64,23 @@ const snapshot = async (root) => ({
   card: await fs.readFile(path.join(root, cardPath), "utf8"),
 })
 
+for (const mixed of [true, false]) test(`a locked save's path-only retry keeps the declaration for each subject (mixed: ${mixed})`, async t => {
+  const root = await fixture(t)
+  const lock = path.join(root, ".git", "index.lock")
+  await fs.writeFile(lock, `Desk process ${process.pid} is repairing this checkout to ${git(root, ["rev-parse", "HEAD"])}. Its prepared index is index.desk-${process.pid}.\n`)
+  await fs.writeFile(path.join(root, "by-hand.md"), "notes\n")
+  const refused = await save(root, {
+    paths: ["by-hand.md"], files: [{ path: "new.md", content: "context\n" }],
+    content_home: mixed ? { purpose: "mixed", sections: [{ subject: "paths/0", ...context() }, { subject: "files/0/content", ...context("metadata") }] } : context(),
+  })
+  const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save")
+  await fs.unlink(lock)
+  const saved = await save(root, retry.arguments)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(git(root, ["show", "HEAD:new.md"]), "context")
+  assert.equal(git(root, ["show", "HEAD:by-hand.md"]), "notes")
+})
+
 test("task_update requires a purpose before changing an opted-in published card", async (t) => {
   const root = await fixture(t)
   const before = await snapshot(root)
