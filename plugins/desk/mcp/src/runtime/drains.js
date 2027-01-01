@@ -876,10 +876,18 @@ async function commentNews(api, repo, issue, rules, comments, tail) {
 async function changedByOthers(api, repo, issue, before, rules, edited, replies, unread) {
   if (edited) return edited
   const since = before.updatedAt
-  // Older markers kept one cutoff for all replies ahead of the issue.
-  const readThrough = beforeTime(since, before.readThrough) ? before.readThrough : since
-  // A claim commit has no part in the issue's own time, so `isNew` says whether it came since.
-  const comments = replies.filter((comment) => comment.isNew ?? (comment.updated_at > readThrough && before.readAhead?.[comment.id] !== comment.updated_at))
+  const comments = replies.filter(comment => {
+    // A claim commit has no part in the issue's own time.
+    if (comment.isNew !== undefined) return comment.isNew
+    const at = comment.updated_at
+    if (before.readAhead) return at >= since && before.readAhead[comment.id] !== at
+    // Older drains kept only a cutoff (named) or none (unnamed). The wake still identifies the reply.
+    if (at > since && withinIssueTime(at, since) && at === comment.created_at) {
+      const sent = rules.history.findLast(event => event.number === issue.number && event.updatedAt === since && event.why.startsWith("comment "))
+      if (sent) return sent.why !== saidBy(comment)
+    }
+    return at > (before.readThrough ?? since)
+  })
   const tail = {}
   const said = await commentNews(api, repo, issue, rules, comments, tail)
   if (said) return said
@@ -1944,7 +1952,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
-  const rules = { pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const rules = { pickups, account: api.login, claimAs: drain.claimAs, history: state.history ?? [], labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
   const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state, now)
@@ -2013,6 +2021,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     const baseline = !state.seeded || (before?.updatedAt === issue.updated_at && !(moved && (drain.claimAs || before.unjudged)))
     // Timestamps and counts cannot distinguish an in-place comment edit in the same second.
     // Recheck listed comments even on a refresh. A 304 still skips this path entirely.
+    if (issue.comments === 0) seen[key].readAhead = {}
     if (baseline && !issue.comments && !refs[key] && !before?.quietHandoff) {
       seen[key].lookAgain = issueWaits(issue, [], api.login, before?.lookAgain)
       complete(key)
@@ -2131,16 +2140,22 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           replies = await view.comments(drain.repo, issue.number, ALL_COMMENTS_SINCE)
           whole = true
         }
-        const unreadClaim = claims && replies.some(reply => typeof reply.body !== "string" || (reply.user !== null && !isText(reply.user?.login)) ||
-          !validTime(reply.updated_at) || (validTime(issue.updated_at) && !withinIssueTime(reply.updated_at, issue)))
-        if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
+        const unreadClaim = claims && replies.some(reply => typeof reply.body !== "string" || (reply.user !== null && !isText(reply.user?.login)) || !validTime(reply.updated_at))
+        // An uncounted news window can include later writes alongside current news. A claim or counted listing needs the whole set.
+        const inWindow = replies.filter(reply => !validTime(reply.updated_at) || withinIssueTime(reply.updated_at, issue.updated_at))
+        const incompleteWindow = inWindow.length !== replies.length && (claims || issue.comments !== undefined || !inWindow.length)
+        if (unreadClaim || incompleteWindow || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
-        // A different comment can arrive in the same second. Remember only the revisions we read.
-        for (const reply of replies) {
-          if (beforeTime(issue.updated_at, reply.updated_at) && withinIssueTime(reply.updated_at, issue)) {
-            (seen[key].readAhead ??= {})[reply.id] = reply.updated_at
+        replies = inWindow
+        // A new comment can share the previous issue time. Keep the IDs at that boundary until it passes them.
+        if (issue.comments > 0) {
+          const readAhead = {}
+          if (!whole) for (const [id, at] of Object.entries(before.readAhead ?? {})) {
+            if (at >= issue.updated_at) readAhead[id] = at
           }
+          for (const reply of replies) if (reply.updated_at >= issue.updated_at) readAhead[reply.id] = reply.updated_at
+          seen[key].readAhead = readAhead
         }
         const comments = replies
         let unread = false
@@ -2160,6 +2175,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           if (before && state.seeded && !unread && (before.unjudged || judged.replies.some(reply => reply.isNew))) item.baseline = false
         }
         const progressNotes = drainProgress(self, replies)
+        // An unchanged listing can include a new reply. Rechecking a claim or wait alone is still a baseline.
+        if (item.baseline && state.seeded && comments.some(reply => before.readAhead?.[reply.id] !== reply.updated_at &&
+          (reply.updated_at > issue.updated_at || (before.lookAgain && growth > 0 && reply.created_at === issue.updated_at && !progressNotes.has(reply))))) item.baseline = false
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
           ? trustedIssueNotes(self, replies) : undefined
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain, waitSources)
