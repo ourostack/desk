@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1662 — 2027-01-01
+
+- **`work`: a replaced agent's pushes are refused on machines without a desk too.** For an issue or pull request, `work` can ask who has its claim before every push: add `"holder": ["gh", "ouro-pr", "status", "{issue}"]` to the config on every machine that takes the same issues. A refused push says whether another worker has the work, nobody has it or it couldn't be seen, and `pushes.log` keeps that. See [`docs/work.md`](docs/work.md#when-a-replaced-agent-wakes-up).
+
+- **`work`: an agent that was replaced while its machine slept can't push any more.** Before the next agent opens, `work run` puts an empty commit on every branch the one before was pushing to, so Git refuses a push that was on its way, and it refuses every later one. This needs Git 2.54 or newer on each machine that runs `work`; with an older one it starts no agent and says so. See [`docs/work.md`](docs/work.md#when-a-replaced-agent-wakes-up).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1661 — 2027-01-01
 
 When a card somebody asked for waits for a pull request that stopped, an issue that pull request fixes now takes the card's place in `work`. Before, it kept its usual place, often behind hundreds of others.
