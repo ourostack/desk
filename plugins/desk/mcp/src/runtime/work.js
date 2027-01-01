@@ -4,7 +4,7 @@
 import { fork, spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -14,6 +14,8 @@ import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-com
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
 import { askedFor } from "../desk/card-text.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
+import { assertOutsideGitWorkspace, ensureOwnerOnlyDirectory, protectLeafFile, realpathExistingPrefix } from "../factory/os-protect.js"
+import { protectWindowsPaths } from "../factory/windows-acl.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
@@ -82,8 +84,65 @@ function guard() {
 
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
 
+const naming = { label: "work", subject: "worker brief" }
+const noteWork = (env, id, more) => writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), id, ...more })
+
+async function workFolder(env, id, protect = true) {
+  const home = workHome(env)
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  const folder = path.join(home, cardName(id))
+  if (protect) {
+    const { real } = await realpathExistingPrefix(folder)
+    await assertOutsideGitWorkspace(real, naming)
+    const created = await ensureOwnerOnlyDirectory(folder, process.platform, naming)
+    /* istanbul ignore next -- Windows only, and coverage is measured on Linux */
+    if (process.platform === "win32") await protectWindowsPaths([{ path: folder, kind: "directory", created }], { label: naming.label })
+  } else mkdirSync(folder, { recursive: true, mode: 0o700 })
+  // Even a terminal that never opened can leave a file for the finished-folder sweep.
+  noteWork(env, id)
+  return folder
+}
+
+// A previous worker may still be reading its file. Protect a new, empty one before writing any words.
+async function privateFile(folder, name, contents) {
+  const file = path.join(folder, name)
+  const fd = openSync(file, "wx", 0o600)
+  try {
+    await protectLeafFile(file, process.platform, naming)
+    /* istanbul ignore next -- Windows only, and coverage is measured on Linux */
+    if (process.platform === "win32") await protectWindowsPaths([{ path: file, kind: "file", created: true }], { label: naming.label })
+    writeFileSync(fd, await contents())
+  } finally {
+    closeSync(fd)
+  }
+  return file
+}
+
+async function agentCommand({ config, folder, id, worker, checkReason }) {
+  const card = cardName(id)
+  const wantsBrief = config.agent.some((arg) => arg.includes("{brief}"))
+  if (!wantsBrief && (ISSUE.test(id) || !config.agent.some((arg) => arg.includes("{id}")))) {
+    await checkReason()
+    return fill(config.agent, { worker, id })
+  }
+  const parts = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8")]
+  if (config.brief) parts.push(readFileSync(config.brief, "utf8"))
+  const file = await privateFile(folder, `.brief-${randomBytes(12).toString("hex")}.md`, async () => {
+    const because = await checkReason()
+    return parts.join("\n").replaceAll("{id}", id).replaceAll("{card}", card).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
+  })
+  const brief = `Read this whole file before any other action, then follow its instructions: ${path.basename(file)}`
+  return fill(config.agent, { brief, worker, id: wantsBrief ? card : brief })
+}
+
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
 async function runWork({ id, config, command, reason, env, out, err, signals = process }) {
+  // `serve` passes a one-use name through the terminal, not the card's title, path or next step.
+  const launch = /^(card-[0-9a-f]{12})\.([0-9a-f]{24})$/u.exec(id)
+  if (launch) {
+    const file = path.join(workHome(env), launch[1], `.start-${launch[2]}.json`)
+    ;({ id, reason } = JSON.parse(readFileSync(file, "utf8")))
+  }
   const issue = ISSUE.test(id)
   const place = !issue && config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
@@ -103,6 +162,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   // While an agent works, no Git command may take so long that the agent isn't still by the time somebody else could start.
   const limit = () => (still ? MINUTE : Math.min(MINUTE, Math.max(250, shown + 0.8 * stale - Date.now())))
   try {
+    const folder = await workFolder(env, id, !command?.length)
     const desks = config.desks.map((one) => openDesk(one, env, limit))
     const desk = desks[issue ? 0 : config.desks.indexOf(place)]
     const file = place && `${id.slice(place.name.length + 1)}/task.md`
@@ -125,16 +185,12 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       if (halted) throw refused(id, halted, "wait until _meta/work-stopped.md is gone from the desk")
     }
     mayStart()
-    const folder = path.join(workHome(env), cardName(id))
-    mkdirSync(folder, { recursive: true })
-    const note = (more) => writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), id, ...more })
-    note()
     // Another machine may have no desk, so what guards an issue is its claim, and it's noted in its own repository. This comes before the claim, which would stay if it failed.
     const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
     const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
     const agentEnv = pushes ? watchPushes(pushes) : env
     const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
-    if (release && !seat) idle = () => { try { note({ worker }) } catch { /* the claim then has to lapse first */ } }
+    if (release && !seat) idle = () => { try { noteWork(env, id, { worker }) } catch { /* the claim then has to lapse first */ } }
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
@@ -168,23 +224,30 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     // Leave the branch and its note alone when the card already belongs to somebody else.
     if (notes?.length && !issue && !command?.length) await checkWork()
     const handed = pushes && overtakePushes({ ...pushes, check: here }, notes) > 0
-    // Even looking for the previous worker's pushes can take long enough for somebody to claim a step.
-    if (!command?.length) await checkWork()
-    if (handed || !command?.length) here()
-    because ??= "somebody started you by hand"
-    if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
-    const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
-    const [program, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
-    const started = Date.now()
-    const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env: agentEnv, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
-    if (child.pid === undefined) {
-      const [error] = await once(child, "error")
+    // Somebody can claim a step while we check predecessor pushes or protect the new file.
+    const checkReason = async () => {
+      await checkWork()
+      because ??= "somebody started you by hand"
+      if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
+      return because
+    }
+    let child, started
+    try {
+      const [program, ...args] = command?.length > 0 ? command : await agentCommand({ config, folder, id, worker, checkReason })
+      if (handed || !command?.length) here()
+      started = Date.now()
+      child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env: agentEnv, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
+      if (child.pid === undefined) {
+        const [error] = await once(child, "error")
+        throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started, because the program ${program} didn't run: ${error.message}`, fix: "see that it is on this machine and may run" })
+      }
+    } catch (error) {
       // Nobody worked here, so what the worker before left half done keeps its place.
-      if (seat?.record.cuts) {
+      if (!end.idle && seat?.record.cuts) {
         seat.record.cuts -= 1
         end.cut = true
       }
-      throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started, because the program ${program} didn't run: ${error.message}`, fix: "see that it is on this machine and may run" })
+      throw error
     }
     child.on("error", noop)
     const ended = idle
@@ -433,9 +496,14 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     nextLook = Math.min(nextLook, Date.now() + seconds("debounce"))
     plan()
   }
+  const closeLaunch = (id) => {
+    if (opening?.id !== id) return
+    try { rmSync(opening.file, { force: true }) } catch (error) { log(`couldn't remove ${opening.file}: ${error.message}`) }
+    opening = null
+  }
   const ended = (id, end) => {
     connected.delete(id)
-    if (opening?.id === id) opening = null
+    closeLaunch(id)
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
     if (!end?.taken) {
@@ -501,13 +569,21 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const [command, ...args] = config.room
     return spawnSync(command, args, { env, stdio: "ignore", timeout: MINUTE, windowsHide: true }).status === 0
   }
-  const open = ({ id, title, reason }) => {
-    const command = [process.execPath, script, "work", "run", id, "--reason", reason, "--config", file]
-    const mine = { id, at: Date.now() }
+  const open = async ({ id, reason }) => {
+    const card = cardName(id)
+    const token = randomBytes(12).toString("hex")
+    let launch
+    try {
+      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason }))
+    } catch (error) {
+      return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
+    }
+    const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
+    const mine = { id, file: launch, at: Date.now() }
     opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
-      const [opener, ...args] = fill(config.open, { title, id, command: quoted(command) })
+      const [opener, ...args] = fill(config.open, { title: card, id: card, command: quoted(command) })
       const done = spawnSync(opener, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
       if (done.status !== 0) ended(id, { failed: true, refused: `its terminal didn't open: ${saidBy(done)}` })
       return
@@ -540,7 +616,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           fits = free() && room()
         }
         if (!fits) openAt = Date.now() + seconds("roomRetry")
-        else open(queue.shift())
+        else await open(queue.shift())
       }
     } catch (error) {
       log(`couldn't look: ${error.message}`)
@@ -565,7 +641,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
         connected.add(id)
         if (!started) continue
-        if (opening?.id === id) opening = null
+        closeLaunch(id)
         openAt = Math.max(openAt, Date.now() + seconds("settle"))
         plan()
       }

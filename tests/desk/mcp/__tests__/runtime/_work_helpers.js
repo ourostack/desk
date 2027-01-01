@@ -12,6 +12,13 @@ import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready
 import { removeTree } from "../_remove_tree.js"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
+// A worker that follows the instruction it gets and reports what it read.
+export const readBrief = `
+const fs = require("node:fs")
+const file = process.argv[1].match(/^read .*whole .*before .*: (.+)$/iu)[1]
+const brief = fs.readFileSync(file, "utf8")
+`
+export const reportBrief = ["node", "-e", `${readBrief} console.log(brief)`, "{brief}"]
 const owned = []
 const children = []
 after(async () => {
