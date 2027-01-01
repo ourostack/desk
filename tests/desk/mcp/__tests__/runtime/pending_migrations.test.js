@@ -495,30 +495,25 @@ test("the recovery command names a runner that is on disk and defines the migrat
 
 async function sessionRunnerFixture() {
   const home = realpathSync(await mkTempRoot("desk-lasting-migration-"))
-  const env = { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, "Desk's cache"), AGENCY_ENGINE: "copilot" }
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, "Desk's cache"), AGENCY_ENGINE: "copilot", DESK_ACTIVATION_CONFIG: "", DESK_IDENTITY: "nobody" }
+  for (const key of ["DESK", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA", "DESK_PERSON"]) delete env[key]
   const session = path.join(home, ".local", "agency", "plugins", "sessions", "agency-plugin-fixture.p123", "root-3", "desk")
   const install = (root) => {
     mkdirSync(path.join(root, "mcp", "scripts"), { recursive: true })
     mkdirSync(path.join(root, "migrations"), { recursive: true })
-    writeFileSync(path.join(root, "package.json"), '{"type":"module"}')
+    fs.copyFileSync(path.join(mcpRoot, "package.json"), path.join(root, "mcp", "package.json"))
+    fs.symlinkSync(path.join(mcpRoot, "src"), path.join(root, "mcp", "src"), "junction")
+    for (const file of ["migrations.js", "tidy-status.js"]) fs.copyFileSync(path.join(mcpRoot, "scripts", file), path.join(root, "mcp", "scripts", file))
     writeFileSync(path.join(root, "migrations", "02-tidy-desk.md"), migrationText({ id: "02-tidy-desk", detect: "exit 1" }))
-    writeFileSync(path.join(root, "mcp", "scripts", "migrations.js"), `
-import { fileURLToPath } from "node:url";
-import { runMigrationCli } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/runtime/pending-migrations.js", import.meta.url).href)};
-process.exitCode = await runMigrationCli({
-  argv: process.argv.slice(2), env: process.env, io: process,
-  pluginRoot: fileURLToPath(new URL("../../", import.meta.url)), cwd: process.cwd(),
-});
-`)
     return root
   }
   install(session)
   const copies = path.join(env.XDG_CACHE_HOME, "ouroboros-skills", "desk", "release-copies")
-  const execute = (line, person) => {
+  const execute = (line, person, desk = home) => {
     const command = /run `([^`]+)`/u.exec(line)[1]
-      .replace("<root.path>", shellQuote(home))
+      .replace("<root.path>", shellQuote(desk))
       .replace(" --tools-person <write_scope.person; leave out when none>", person ? ` --tools-person ${person}` : "")
-    return spawnSync(resolveBash(), ["-c", command], { cwd: home, env, encoding: "utf8", timeout: 30_000 })
+    return spawnSync(resolveBash(), ["-s"], { input: command, cwd: home, env, encoding: "utf8", timeout: 30_000 })
   }
   return { home, env, session, install, copies, execute }
 }
@@ -534,11 +529,17 @@ test("a migration command still runs after its session plugin folder disappears"
   assert.equal(result.stdout.trim(), "Migration 02-tidy-desk is not needed; nothing to do.")
   assert.ok(line.includes(migrationCommand(lasting, "02-tidy-desk", { tools: true })))
 
-  removeTreeSync(lasting)
+  const prune = path.join(copies, "prune.cjs")
+  writeFileSync(prune, `if (require("node:worker_threads").isMainThread) require("node:fs").renameSync(${JSON.stringify(lasting)}, ${JSON.stringify(`${lasting}-pruned`)})`)
+  const options = env.NODE_OPTIONS ?? ""
+  env.NODE_OPTIONS = `${options} --require=${JSON.stringify(prune)}`.trim()
   const pruned = execute(line)
-  assert.notEqual(pruned.status, 0)
+  assert.equal(existsSync(lasting), false)
+  assert.equal(pruned.status, 1)
   assert.doesNotMatch(pruned.stderr, /MODULE_NOT_FOUND/u)
-  assert.match(pruned.stderr, /02-tidy-desk remains pending: .*next session/iu)
+  assert.match(pruned.stderr, /Retry at the next session start\. 02-tidy-desk remains pending: .*migration_copy_unavailable/u)
+  env.NODE_OPTIONS = options
+  assert.match(execute(line).stderr, /next session start\. 02-tidy-desk remains pending/u)
 })
 
 test("booting from a release copy preserves a real failure but explains a lost runner", async () => {
@@ -552,12 +553,85 @@ test("booting from a release copy preserves a real failure but explains a lost r
   const stopped = execute(line, "tester")
   assert.equal(stopped.status, 1)
   assert.match(stopped.stdout, /Stopped for tester\nMigration 02-tidy-desk cannot run yet/u)
-  assert.equal(stopped.stderr, "")
-  removeTreeSync(path.join(root, "mcp"))
+  assert.doesNotMatch(stopped.stderr, /migration_copy_unavailable/u)
+  removeTreeSync(path.join(root, "mcp", "scripts", "migrations.js"))
   const gone = execute(line)
   assert.equal(gone.status, 1)
-  assert.match(gone.stderr, /02-tidy-desk remains pending: .*next session/iu)
+  assert.match(gone.stderr, /next session start\. 02-tidy-desk remains pending/u)
+  assert.doesNotMatch(gone.stderr, /MODULE_NOT_FOUND/u)
   assert.doesNotMatch(migrationLine([{ id, state: "restart" }], root, "linux", env), /node /u)
+})
+
+test("a cached migration cannot change revisions between detection, rendering and execution", async () => {
+  const { env, copies, install, execute } = await sessionRunnerFixture()
+  const original = install(path.join(copies, "3.2.731"))
+  const other = install(path.join(copies, "3.2.730"))
+  writeFileSync(path.join(other, ".complete.json"), "{}")
+  const pending = await pendingMigrations({ pluginRoot: original, env, cwd: original, budgetMs: 0 })
+  removeTreeSync(original)
+  const file = path.join(other, "migrations", "02-tidy-desk.md")
+  const text = readFileSync(file, "utf8")
+  writeFileSync(file, text.replace(/\n/gu, "\r\n"))
+  const line = migrationLine(pending, original, "linux", env)
+  assert.equal(execute(line).status, 0)
+  writeFileSync(file, migrationText({ id: "02-tidy-desk", migrate: "echo wrong" }))
+  assert.doesNotMatch(migrationLine(pending, original, "linux", env), /node /u)
+  const changed = execute(line)
+  assert.equal(changed.status, 1)
+  assert.match(changed.stderr, /remains pending/u)
+  assert.equal(changed.stdout, "")
+})
+
+test("a cached tidy keeps the session's work overlay and still refuses a different desk", async () => {
+  const { home, env, session, install, copies, execute } = await sessionRunnerFixture()
+  const work = path.join(home, "ms-desk")
+  const personal = path.join(home, "desk")
+  fs.renameSync((await tidyDesk({ messy: true })).desk, work)
+  fs.renameSync((await tidyDesk({ messy: true })).desk, personal)
+  for (const desk of [work, personal]) mkdirSync(path.join(desk, "_archive"))
+  const overlay = path.join(session, "..", "ms-desk")
+  mkdirSync(overlay)
+  writeFileSync(path.join(overlay, "plugin.json"), '{"name":"ms-desk"}')
+  const cached = install(path.join(copies, "3.2.731"))
+  writeFileSync(path.join(cached, ".complete.json"), "{}")
+  for (const root of [session, cached]) fs.copyFileSync(path.join(deskPluginRoot, "migrations", "02-tidy-desk.md"), path.join(root, "migrations", "02-tidy-desk.md"))
+  const line = await startupMigrationLine({ pluginRoot: session, env, cwd: home, budgetMs: 0 })
+  removeTreeSync(path.resolve(session, "../.."))
+  const result = execute(line, null, work)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /track_missing_scope: billing-disputes/u)
+  assert.match(execute(line, null, personal).stdout, /different desks/u)
+  removeTreeSync(path.join(cached, "mcp", "scripts", "tidy-status.js"))
+  const missing = execute(line, null, work)
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /remains pending/u)
+  assert.doesNotMatch(missing.stdout, /not needed/u)
+})
+
+test("the hook uses its own Agency engine unless Agency explicitly selects one", async () => {
+  const { home, env, session, install } = await sessionRunnerFixture()
+  const cache = path.join(home, ".local", "agency", "plugins", "cache")
+  const move = migrationText({ id: "01-move", restart: true })
+  writeFileSync(path.join(session, "migrations", "01-move.md"), move)
+  const entries = {}
+  for (const engine of ["claude", "copilot"]) {
+    const root = install(path.join(cache, "entries", engine))
+    writeFileSync(path.join(root, "migrations", "01-move.md"), move)
+    entries[`${engine}:github:ourostack/desk:plugins/desk@release`] = { dir_name: engine }
+  }
+  writeFileSync(path.join(cache, "cache_index.json"), JSON.stringify({ entries }))
+  delete env.AGENCY_ENGINE
+  env.CLAUDE_PROJECT_DIR = home
+  env.DESK = home
+  const line = () => startupMigrationLine({ host: "claude", pluginRoot: session, env, cwd: home, budgetMs: 0 })
+  assert.match(await line(), /entries[\\/]claude'/u)
+  const hook = await bootMigrationLine({ host: "claude", pluginRoot: session, env, budgetMs: 10_000 })
+  assert.match(hook, /entries[\\/]claude' run 01-move/u)
+  assert.doesNotMatch(hook, /--tools-root/u)
+  env.AGENCY_ENGINE = "copilot"
+  assert.match(await line(), /entries[\\/]copilot'/u)
+  env.AGENCY_ENGINE = "unsupported"
+  assert.doesNotMatch(await line(), /node /u)
 })
 
 test("a lasting Agency install has both the runner and this migration", async () => {
@@ -578,7 +652,7 @@ test("a lasting Agency install has both the runner and this migration", async ()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /Migration 02-tidy-desk is not needed; nothing to do/u)
   removeTreeSync(path.join(lasting, "migrations"))
-  assert.match(execute(line).stderr, /02-tidy-desk remains pending: .*next session/iu)
+  assert.match(execute(line).stderr, /next session start\. 02-tidy-desk remains pending/u)
 })
 
 test("a session migration is not replaced by a different version of the same migration", async () => {

@@ -36,6 +36,7 @@
 // whatever Node the host puts first on PATH.
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { execFile as execFileChild, spawn as spawnChild, spawnSync } from "node:child_process"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -43,6 +44,7 @@ import { diffStagedPaths, formatDeskProblem, formatIndexDriftProblem, snapshotSt
 import { isWslRelay, resolveBash } from "../util/bash.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { folderProblem } from "../util/folder-problem.js"
+import { OVERLAY_HOME_FALLBACK, resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
 import { windowsTaskkill } from "./spawn-git-async.js"
 import { axCli } from "./ax-cli.js"
 import { agencyCache, isAgencySession } from "./desk-channel.js"
@@ -110,13 +112,13 @@ export function readMigrations(pluginRoot) {
   const migrations = []
   for (const name of names) {
     const file = path.join(dir, name)
-    let migration
     try {
-      migration = parseMigration(readFileSync(file, "utf8"), name.slice(0, -3))
+      const text = readFileSync(file, "utf8")
+      const migration = parseMigration(text, name.slice(0, -3))
+      if (migration !== null) migrations.push({ ...migration, file, revision: migrationRevision(text) })
     } catch {
-      migration = null
+      // An unreadable file cannot supply migration blocks.
     }
-    if (migration !== null) migrations.push({ ...migration, file })
   }
   return migrations
 }
@@ -265,19 +267,27 @@ function cachedRunner(root) {
   return /[\\/](?:release-copies|plugins[\\/]cache[\\/]entries)[\\/][^\\/]+$/u.test(path.resolve(root))
 }
 
+function migrationRevision(text) {
+  return createHash("sha256").update(text.replace(/\r\n/gu, "\n")).digest("base64")
+}
+
+function installedRevision(root, id) {
+  try { return migrationRevision(readFileSync(path.join(root, "migrations", `${id}.md`), "utf8")) } catch { return null }
+}
+
 /**
  * Prefer the installed plugin, then a complete release copy, then Agency's cached Desk install. Never defer to a session
  * folder. Its replacement must have both the runner and the same migration, not just a file with the same name.
  */
-export function runnableRoot(pluginRoot, id, env) {
-  let sessionMigration = null
-  if (isAgencySession({ env: {}, pluginRoot })) {
-    try { sessionMigration = readFileSync(path.join(pluginRoot, "migrations", `${id}.md`), "utf8").replace(/\r\n/gu, "\n") } catch { return null }
-  }
+export function runnableRoot(pluginRoot, id, env, { host = "copilot", revision } = {}) {
+  const temporary = isAgencySession({ env: {}, pluginRoot }) || cachedRunner(pluginRoot)
+  const expected = revision ?? (temporary ? installedRevision(pluginRoot, id) : null)
+  if (temporary && expected === null) return null
   const runs = (root) => {
-    if (isAgencySession({ env: {}, pluginRoot: root }) || statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() !== true || statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() !== true) return false
-    if (sessionMigration === null) return true
-    try { return readFileSync(path.join(root, "migrations", `${id}.md`), "utf8").replace(/\r\n/gu, "\n") === sessionMigration } catch { return false }
+    if (isAgencySession({ env: {}, pluginRoot: root })) return false
+    if (!statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile()) return false
+    if (expected !== null) return installedRevision(root, id) === expected
+    return statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
   }
   if (runs(pluginRoot)) return pluginRoot
   const home = env.HOME || os.homedir()
@@ -291,7 +301,7 @@ export function runnableRoot(pluginRoot, id, env) {
     const dir = path.join(copies, name)
     if (statSyncOrNull(path.join(dir, ".complete.json"))?.isFile() === true && runs(dir)) return dir
   }
-  const cache = agencyCache({ env, agentHost: env.AGENCY_ENGINE || "copilot", pluginRoot, homeDir: home })
+  const cache = agencyCache({ env, agentHost: host, pluginRoot, homeDir: home })
   if (cache !== null) {
     const entries = agencyCacheEntries(home, cache.cacheDir)
       .filter(({ spec }) => spec === `${cache.engine}:github:ourostack/desk:plugins/desk@release` || spec === `${cache.engine}:github:ourostack/desk:plugins/desk@main`)
@@ -306,14 +316,25 @@ function statSyncOrNull(file) {
 }
 
 /** The command that runs one migration, for the agent to copy. `desk_status` supplies the bracketed values. */
-export function migrationCommand(pluginRoot, id, { tools = false } = {}) {
+export function migrationCommand(pluginRoot, id, { tools = false, revision, overlayDesk } = {}) {
   const flags = tools ? " --tools-root <root.path> --tools-person <write_scope.person; leave out when none>" : ""
   const args = `run ${id}${flags}`
   if (!cachedRunner(pluginRoot)) return `node ${shellQuote(path.join(pluginRoot, "mcp", "scripts", "migrations.js"))} ${args}`
 
-  // Check in the agent's shell, not just when boot prints the line. Keep the caller's cwd and the runner's exit status.
-  const retry = `${id} remains pending: the cached runner or migration is gone. Desk will check again at the next session start.`
-  return `(desk=${shellQuote(path.resolve(pluginRoot))}; if [ -f "$desk/mcp/scripts/migrations.js" ] && [ -f "$desk/migrations/${id}.md" ]; then node "$desk/mcp/scripts/migrations.js" ${args}; else echo ${shellQuote(retry)} >&2; false; fi)`
+  // The loader must not itself live in the cache. Check after Node starts and catch pruning during module loading.
+  const expected = revision ?? installedRevision(pluginRoot, id)
+  const helper = { "02-tidy-desk": "tidy-status.js", "03-desk-release-channel": "agency-desk-channel.js" }[id]
+  const loader = [
+    'const p=process.argv[1],fs=require("fs");',
+    `const pending=()=>{const code="migration_copy_unavailable";console.error("Retry at the next session start. ${id} remains pending: the cached copy is missing, incomplete or changed.",code);process.exitCode=1};`,
+    'const failed=e=>{if(!["ENOENT","ENOTDIR","EISDIR","EACCES","ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND"].includes(e.code))throw e;pending()};',
+    `try{const text=fs.readFileSync(p+"/migrations/${id}.md","utf8").replace(/\\r\\n/g,"\\n");`,
+    `if(require("crypto").createHash("sha256").update(text).digest("base64")!=="${expected}"`,
+    helper ? `||!fs.statSync(p+"/mcp/scripts/${helper}").isFile()` : "",
+    ')pending();else import(require("url").pathToFileURL(p+"/mcp/scripts/migrations.js")).catch(failed)}catch(e){failed(e)}',
+  ].join("")
+  const binding = overlayDesk ? `DESK=${shellQuote(overlayDesk)} ` : ""
+  return `${binding}node -e ${shellQuote(loader)} ${shellQuote(path.resolve(pluginRoot))} ${args}`
 }
 
 /**
@@ -430,6 +451,24 @@ export async function pendingMigrations({
     }
     pending.push({ id, state: "ran", report: oneLine(migrate.stdout).slice(0, OUTPUT_MAX_CHARS), announce: oneLine(blocks.Announce) })
   }
+  const session = isAgencySession({ env: {}, pluginRoot })
+  if (session || cachedRunner(pluginRoot)) {
+    for (const entry of pending) {
+      entry.revision = migrations.find(({ id }) => id === entry.id).revision
+      if (!session || entry.id !== "02-tidy-desk") continue
+      // A copy outside the session cannot see its sibling work overlay. Only carry that fallback, never a tools argument.
+      const hostProjectRoot = env.CLAUDE_PROJECT_DIR || undefined
+      try {
+        const resolved = resolveDeskRootWithSource({
+          env, cwd, homeDir: env.HOME, deskPluginRoot: pluginRoot, activationConfigPath: resolveActivationConfigPath({ env }),
+          hostProjectRoot, projectRootHint: hostProjectRoot === undefined ? cwd : undefined,
+        })
+        if (resolved.source === OVERLAY_HOME_FALLBACK) entry.overlayDesk = resolved.root
+      } catch {
+        // No binding to carry over. The tidy still checks the tools' root and person independently.
+      }
+    }
+  }
   return pending
 }
 
@@ -452,15 +491,19 @@ export function bashHint(platform, long = false) {
  * The one `Desk migrations:` startup line for `pending`, addressed to the
  * agent, or "" when nothing is pending.
  */
-export function migrationLine(pending, pluginRoot, platform = process.platform, runnerEnv = process.env) {
+export function migrationLine(pending, pluginRoot, platform = process.platform, runnerEnv = process.env, host) {
   const parts = pending.map((entry) => {
     const needsCommand = !["held", "ran", "bash_unavailable"].includes(entry.state)
-    const root = needsCommand ? runnableRoot(pluginRoot, entry.id, runnerEnv) : null
+    const root = needsCommand ? runnableRoot(pluginRoot, entry.id, runnerEnv, { host, revision: entry.revision }) : null
     if (needsCommand && root === null && (isAgencySession({ env: {}, pluginRoot }) || cachedRunner(pluginRoot))) {
       const folder = entry.state === "folder_unusable" || entry.changeFolder ? `${entry.id} could not run because ${entry.reason}. Before other work, change to a folder you can open. ` : ""
       return `${folder}${entry.id} remains pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again.`
     }
-    const run = (options) => `run \`${migrationCommand(root ?? pluginRoot, entry.id, options)}\`${platform === "win32" && cachedRunner(root ?? pluginRoot) ? " in Git Bash" : ""}`
+    const run = (options) => {
+      const selected = root ?? pluginRoot
+      const command = migrationCommand(selected, entry.id, { ...options, revision: entry.revision, overlayDesk: entry.overlayDesk })
+      return `run \`${command}\`${platform === "win32" && cachedRunner(selected) ? " in Git Bash" : ""}`
+    }
     switch (entry.state) {
       case "agent_work":
         return `${entry.id} is pending. Do it now, before other work and without asking: call desk_status, then ${run({ tools: true })} and do what it prints.`
@@ -512,7 +555,7 @@ export async function startupMigrationLine({
     // The startup hooks pass `quietWhenUnchecked`: the boot script runs every Detect again and names any it cannot
     // check, so a slow machine's hook does not spend its words on "could not be checked in time".
     const pending = quietWhenUnchecked ? found.filter((entry) => entry.state !== "unchecked") : found
-    return [migrationLine(pending, pluginRoot, platform, env), ...drifts].filter((part) => part !== "").join("\n")
+    return [migrationLine(pending, pluginRoot, platform, env, host), ...drifts].filter((part) => part !== "").join("\n")
   } catch (error) {
     const reason = oneLine(error?.message ?? String(error))
     let file = "not filed: filer_unavailable"
