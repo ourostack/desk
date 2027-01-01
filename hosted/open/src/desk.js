@@ -150,7 +150,7 @@ export class Desk extends DurableObject {
     });
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
-    this.repo = openRepo(this.sql, async ({ folders } = {}) => (this.#fact("part") || this.#parting || (folders && this.#fact("github")) ? this.#remote() : null), () => this.ctx.storage.sync());
+    this.repo = openRepo(this.ctx.storage, async ({ folders } = {}) => (this.#fact("part") || this.#parting || (folders && this.#fact("github")) ? this.#remote() : null));
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
@@ -482,8 +482,9 @@ export class Desk extends DurableObject {
       // The repository had a newer one, which stays until they have seen it.
       if (forget && !kept.made && this.#note(kept.path)) return { state: "stale", note: this.#shown(root)(this.#note(kept.path)) };
       // Of what they wrote, and not of what someone after them made of it.
-      const blob = content && kept.made && (await this.repo.find(kept.made, kept.path).catch(() => null));
-      return { state: sent && kept.sent ? "saved" : "waiting", name: nameOf(kept.path, root), version: blob?.slice(0, 12) ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
+      const replayed = content && kept.made && (kept.made !== head || kept.path !== path);
+      const keptBlob = replayed ? await this.repo.find(kept.made, kept.path).catch(() => null) : null;
+      return { state: sent && kept.sent ? "saved" : "waiting", name: nameOf(kept.path, root), version: keptBlob?.slice(0, 12) ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
     };
   }
 

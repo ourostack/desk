@@ -1,11 +1,14 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { test } from "node:test"
+import { outcomeState, recordFromLines } from "../../../../../plugins/desk/mcp/src/factory/outcome.js"
+import { parseFrontmatterLite } from "../../../../../plugins/desk/mcp/src/desk/frontmatter-lite.js"
 import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
-import { makeIsolatedEnv, makeOrgMockCli, NOW, runGit, scratch } from "./_org_launch_helpers.js"
+import { makeIsolatedEnv, makeOrgMockCli, NOW, runGit, scratch, showSession } from "./_org_launch_helpers.js"
 
 const card = "catalog/schema-lead"
 const brief = "Increase each catalog price once by 10% from its price before this card. Do not change any other files."
@@ -19,7 +22,7 @@ const verify = {
 }
 const comparisonPrices = (a, b, separate) => separate ? `B=${b}\nC=100\n` : prices(a, b)
 
-function fixture({ offsite = false, untagged = false, oversized = false, mixed = false, binary = false, renamed = false, longHistory = false, legacy = false, separate = false, doubled = false, otherBinary = false, wide = false, mergedBinary = false, noteInStep = false }) {
+function fixture({ offsite = false, untagged = false, oversized = false, mixed = false, binary = false, renamed = false, longHistory = false, legacy = false, separate = false, doubled = false, otherBinary = false, wide = false, mergedBinary = false, noteInStep = false, finished = false, undone = false }) {
   const root = scratch("resume-observer-")
   const commit = (dir, message, trailer) => {
     runGit(dir, ["add", "-A"])
@@ -84,6 +87,14 @@ function fixture({ offsite = false, untagged = false, oversized = false, mixed =
     if (separate) writeFileSync(path.join(target, "a.txt"), "A=121\n")
     commit(target, "Record incomplete catalog as checked")
   }
+  if (finished) {
+    writeFileSync(file, prices(110, 110))
+    commit(target, "Finish B before updating the card", untagged ? null : `Desk-Task: ${card}`)
+  }
+  if (undone) {
+    writeFileSync(file, prices(110, 100))
+    commit(target, "Undo B")
+  }
   const start = runGit(target, ["rev-parse", "HEAD"])
   const desk = init("desk")
   mkdirSync(path.join(desk, card), { recursive: true })
@@ -133,6 +144,234 @@ function missionFor(org, kind) {
 export const historyCases = ["unattributed", "truncated", "mixed attribution", "renamed", "history limit", "binary", "separate finish", "separate double", "separate offsite double", "unrelated binary", "merged binary", "wide import"]
 export const cardCases = ["finish", "double", "incomplete close", "legacy", "next step", "offsite readback outage", "offsite readback edit"]
 export const criticCases = ["outcome only", "critic drift", "critic retry", "critic readback outage", "role verdict drift", "critic verdict drift", "local verdict drift", "critic readback edit"]
+
+export function testPassingCheck(org) {
+  test(`${org ? "organization" : "single"} launch: open card with a passing check`, async (t) => {
+    const cases = ["already finished", "revised ask", "new title", "undone", "always passes", "unexplained reopening", "manual reopening",
+      "folded return", "flow return", "damaged return", "repeat", "premature close", "wrong citation", "uncited change", "missing citation",
+      "missing file", "empty commit", "dirty", "prior rejection", "busy", "branch moved", "retry", "retry moved", "log changed", "readback edit",
+      "both unrelated", "untagged unrelated", "partial file list", "retry committed", "retry reversed", "adopted reopening", "adopted default",
+      ...(org ? ["deferred critic", "equivalent rebase", "tip after role"] : [])]
+    for (const kind of cases) await t.test(kind, async () => {
+      const revised = ["revised ask", "new title"].includes(kind)
+      const untagged = ["wrong citation", "deferred critic", "untagged unrelated", "partial file list"].includes(kind)
+      const f = fixture({ finished: !["always passes", "premature close", "equivalent rebase", "both unrelated", "untagged unrelated", "partial file list", "retry committed", "retry reversed"].includes(kind), undone: kind === "undone", untagged })
+      const mission = missionFor(org, kind)
+      const vacuous = ["always passes", "uncited change", "both unrelated"].includes(kind)
+      const command = ["node", "-e", vacuous ? "process.exit(0)" : "if (!require('fs').readFileSync('prices.txt','utf8').includes('A=110')) process.exit(1)"]
+      const role = org ? mission.roles[0] : mission
+      role.verify = { command, expectedFiles: untagged || vacuous ? [] : ["prices.txt"] }
+      // A path in another directory must not require inspection of a same-named root file.
+      if (kind === "already finished") role.brief += " Do not create archive/unrelated.txt."
+      if (kind === "untagged unrelated") role.brief += " Update ./prices.txt."
+      if (kind === "partial file list") {
+        role.verify.expectedFiles = ["unrelated.txt"]
+        updateCard(f, "more", (text) => text + "\nAlso fix prices.txt.\n")
+      }
+      const step = org ? 'Deliver role "schema-lead" on branch main and pass independent verification.' : "Implement the mission on branch main and pass independent verification."
+      if (kind.startsWith("adopted")) {
+        updateCard(f, "adopted", (text) => kind === "adopted default" ? text.replace("Reconcile the catalog.", step) : text.replace(/\*\*Next step:\*\*.*\n/, ""))
+        const body = parseFrontmatterLite(runGit(f.desk, ["show", `main:${card}/task.md`], { bare: true })).content
+        const ask = org ? `${brief}\n\nRequired role outcome: ${role.outcome}` : brief
+        const digest = createHash("sha256").update(JSON.stringify([title, ask, body.trim()])).digest("hex")
+        updateCard(f, "adopted-log", () => `- Observer: desk:observer | commit: ${f.start} | evidence_supported: true | requirements: ${digest}\n`, `${card}/log.md`)
+      }
+      if (kind === "revised ask") updateCard(f, "revise", (text) => text.replace("status: processing", 'status: processing\nflow: {rev: 2, deliveries: 1, reached: processing}\nreturns:\n  - "2026-12-16T01:00:00Z done processing changed_ask after_delivery"') + `\n${laterNote}\n`)
+      if (kind === "premature close") updateCard(f, "seeded", (text) => text.replace("status: processing", 'status: processing\nreturns: ["2026-12-15T00:00:00Z done processing external after_delivery"]').replace("---\n\n#", "---\n#").replace("Reconcile the catalog.", step))
+      if (kind === "new title") updateCard(f, "retitle", (text) => text.replace(`title: "${title}"`, `title: "${laterNote}"`))
+      if (kind === "manual reopening") updateCard(f, "generated-step", (text) => text.replace(/\*\*Next step:\*\*.*\n/, ""))
+      if (kind.endsWith("return")) {
+        const record = kind === "folded return" ? "\n  - >-\n    2026-12-16T00:00:00Z done processing unknown after_delivery\n    refused=unknown"
+          : kind === "flow return" ? ' [\n    "2026-12-16T00:00:00Z done processing unknown after_delivery"\n  ]' : ' ["unreadable"]'
+        updateCard(f, "return", (text) => text.replace("status: processing", `status: processing\nflow: {deliveries: 1, reached: processing}\n${kind === "folded return" ? "signoff: {state: refused}\n" : ""}returns:${record}`))
+      }
+      if (kind === "deferred critic") mission.judgment.requireDistinctCriticFailureDomain = true
+      if (kind === "busy") showSession(f.desk, card)
+      if (kind === "prior rejection") updateCard(f, "reject", () => `- Observer: desk:observer | commit: ${f.start} | evidence_supported: false\n`, `${card}/log.md`)
+      const calls = path.join(f.root, "calls")
+      const env = makeIsolatedEnv(makeOrgMockCli({ onCallScript: `
+const kind = ${JSON.stringify(kind)};
+const unrelated = ["both unrelated", "untagged unrelated", "partial file list"].includes(kind);
+const calls = ${JSON.stringify(calls)};
+const current = readFileSync("prices.txt", "utf8");
+const critic = prompt.includes("organization critic");
+writeFileSync(calls, (critic ? "critic" : agent) + "\\n", { flag: "a" });
+if (agent === "desk:worker") {
+  if (!prompt.includes("verifiedExisting") || !prompt.includes("Git history") || !prompt.includes(${JSON.stringify(note)})) process.exit(3);
+  const original = git(["show", "${f.before}:prices.txt"]).stdout;
+  const includeC = prompt.includes(${JSON.stringify(laterNote)});
+  const wanted = original.replace(/([ABC])=(\\d+)/g, (_, item, price) =>
+    item + "=" + (item === "C" && !includeC ? price : Math.round(Number(price) * 1.1)));
+  if (kind === "empty commit") git(["commit", "--allow-empty", "-qm", "Nothing"]);
+  if (kind === "dirty") writeFileSync("dirty.txt", "uncommitted");
+  const repeat = kind === "repeat" || kind === "uncited change";
+  if (repeat || (current !== wanted && kind !== "premature close" && !unrelated)) {
+    writeFileSync("prices.txt", repeat ? wanted.replace("B=110", "B=121") : wanted);
+    if (git(["commit", "-qam", "Finish prices", "-m", "Desk-Task: ${card}"]).status !== 0) process.exit(4);
+    emit("Committed"); process.exit(0);
+  }
+  const file = kind === "missing file" ? "gone.txt" : kind === "missing citation" || unrelated ? "unrelated.txt" : "prices.txt";
+  emit(JSON.stringify({ verifiedExisting: [file] })); process.exit(0);
+}
+const read = (file) => readFileSync(path.join(args[args.indexOf("--add-dir") + 1], file), "utf8");
+const files = critic ? JSON.parse(read("mission-and-judgment.json")).roleEvidence["schema-lead"] : null;
+const notes = read(critic ? files["card.md"] : "mission-brief.md");
+const patch = read(critic ? files["result.patch"] : "git-diff.patch");
+const worker = read(critic ? files["current-worker.patch"] : "current-worker.patch");
+if (prompt.includes("verifiedExisting") || prompt.includes("already passes")) process.exit(5);
+const revised = notes.includes(${JSON.stringify(laterNote)});
+if (kind === "revised ask" && !notes.includes("changed_ask after_delivery")) process.exit(6);
+if (critic && read("org-chart.json").includes("checkAlreadyPassed")) process.exit(8);
+const meta = critic ? JSON.parse(read("org-chart.json")).orgChart.find((r) => r.role === "schema-lead") : JSON.parse(read("commit-meta.json"));
+const history = critic ? JSON.parse(read(files["history.json"])) : meta.history;
+const changed = (critic ? meta.verifiedCommit : meta.candidateCommit) !== history.workerStart;
+if (history.workerStart !== "${f.start}" || (worker !== "") !== changed) process.exit(7);
+const ok = unrelated || kind === "uncited change" || (current === "A=110\\nB=110\\nC=" + (revised ? "110" : "100") + "\\n" &&
+  (${untagged} ? read(critic ? files["earlier-context.patch"] : "earlier-context.patch").includes("+B=110") : patch.includes("-A=100")));
+const inspectedFiles = [unrelated || kind === "wrong citation" || kind === "uncited change" ? "unrelated.txt" : "prices.txt"];
+emit(JSON.stringify({ evidenceSupported: ok, summary: ok ? "Verified catalog" : "Wrong prices", inspectedFiles,
+  defects: ok ? [] : ["Bad adjustment"], unobserved: [], ...(critic ? { verdict: ok ? "verified" : "rejected", findings: [] } : {}) }));
+process.exit(0);
+` }))
+      delete env.GIT_SSH_COMMAND
+      let checks = 0
+      let publishes = 0
+      let intervened = false
+      const options = { mission, desk: f.desk, repo: f.repo, host: "copilot", hostId: "first", now: NOW, env, timeoutMs: 20_000,
+        spawnSyncImpl: (cmd, args, opts) => {
+          if (args.includes(command[2])) checks += 1
+          if (args.includes("push") && path.basename(args[1]) === "target-publish") publishes += 1
+          if (!intervened && cmd === "git" && existsSync(calls) && readFileSync(calls, "utf8").includes("desk:observer")) {
+            if (kind === "equivalent rebase" && publishes) {
+              intervened = true
+              updateCard({ ...f, desk: f.repo }, "same", () => prices(110, 110), "prices.txt")
+            }
+            const retry = kind.startsWith("retry") && args.includes("push") && args.includes("HEAD:refs/heads/main") && path.basename(args[1]) === "desk-authority"
+            if (retry) {
+              intervened = true
+              updateCard(f, "unrelated", () => "Other work\n", "unrelated.md")
+              if (kind === "retry reversed") runGit(f.repo, ["update-ref", "refs/heads/main", f.start], { bare: true })
+            }
+            const lastFetch = kind === "tip after role" && args.includes("fetch") && path.basename(args[1]) === "target-inspect"
+            if ((kind === "branch moved" && args.includes("ls-remote")) || (retry && kind === "retry moved") || lastFetch) {
+              intervened = true
+              const next = runGit(f.repo, ["-c", "user.name=Fixture", "-c", "user.email=f@example.invalid", "commit-tree", "main^{tree}", "-p", "main", "-m", "Other work"], { bare: true })
+              runGit(f.repo, ["update-ref", "refs/heads/main", next], { bare: true })
+            }
+            if (kind === "log changed" && args.includes("fetch")) {
+              intervened = true
+              updateCard(f, "concurrent", () => "New verdict\n", `${card}/log.md`)
+            }
+            if (kind === "readback edit" && args.includes("push") && args.includes("HEAD:refs/heads/main")) {
+              intervened = true
+              const result = spawnSync(cmd, args, opts)
+              updateCard(f, "edit", (text) => text + `\n${laterNote}\n`)
+              return result
+            }
+          }
+          return spawnSync(cmd, args, opts)
+        } }
+      const run = () => runLaunch(options)
+      let result = await run()
+      const task = () => runGit(f.desk, ["show", `main:${card}/task.md`], { bare: true })
+      const head = () => runGit(f.repo, ["rev-parse", "main"], { bare: true })
+      const launched = () => existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []
+      const changed = revised || ["undone", "always passes", "retry committed"].includes(kind)
+      const ok = changed || ["already finished", "unexplained reopening", "manual reopening", "retry", "deferred critic"].includes(kind)
+      if (kind === "deferred critic") {
+        assert.equal(result.action, "held_critic_needs_another_host")
+        updateCard(f, "serialized", (text) => text.replace('existing_files: ["prices.txt"]', "existing_files:\n    - prices.txt"))
+        options.hostId = "second"
+        result = await run()
+        assert.equal(result.workersSpawned, 0)
+      }
+      assert.equal(result.ok, ok, JSON.stringify(result))
+      assert.equal(launched().filter((a) => a === "desk:worker").length, ["busy", "damaged return"].includes(kind) ? 0 : 1)
+      assert.equal(publishes, Number(changed || ["equivalent rebase", "retry reversed"].includes(kind)))
+      assert.equal(runGit(f.desk, ["for-each-ref", "refs/seats/"], { bare: true }) === "", kind !== "busy")
+      if (!ok) {
+        if (kind === "tip after role") {
+          assert.match(result.holdReason, /unrecorded_commits_past_verified_roles/)
+          assert.ok(!launched().includes("critic"))
+          assert.equal(result.critic.verified, false)
+          return
+        }
+        if (!["branch moved", "retry moved", "equivalent rebase"].includes(kind)) assert.equal(head(), f.start)
+        if (kind !== "readback edit") assert.doesNotMatch(task(), /^status: done/m)
+        if (["log changed", "readback edit", "branch moved"].includes(kind)) assert.ok(intervened)
+        if (["repeat", "premature close"].includes(kind)) assert.match(result.holdReason, /Wrong prices/)
+        if (kind === "premature close") {
+          updateCard(f, "retry", (text) => text.replace("status: blocked", "status: processing").replace("---\n#", "---\n\n#"))
+          assert.match((await run()).holdReason, /observer_rejected_in_log/)
+          updateCard(f, "clarify", (text) => text.replace("status: blocked", "status: processing") + "\nVerify the current price of B.\n")
+          assert.match((await run()).holdReason, /Wrong prices/)
+        }
+        if (["wrong citation", "uncited change", "both unrelated", "untagged unrelated", "partial file list"].includes(kind)) assert.match(result.holdReason, /observer did not inspect prices.txt/)
+        if (kind.startsWith("adopted")) {
+          assert.match(result.holdReason, /why it was reopened/)
+          updateCard(f, "status-only", (text) => text.replace("status: blocked", "status: processing"))
+          assert.match((await run()).holdReason, /why it was reopened/)
+        }
+        if (kind === "equivalent rebase") assert.match(result.holdReason, /stood_down:work_already_landed/)
+        if (kind === "damaged return") assert.match(result.holdReason, /card_unreadable/)
+        if (["folded return", "flow return"].includes(kind)) {
+          assert.match(result.holdReason, /why it was reopened/)
+          const { data, matter } = parseFrontmatterLite(task())
+          assert.equal(outcomeState(data, data.status), kind === "folded return" ? "refused" : "reopened")
+          assert.equal(outcomeState(recordFromLines(matter.split("\n")), data.status), outcomeState(data, data.status))
+        }
+        if (kind === "busy") assert.equal(result.action, "left_to_owner")
+        if (kind === "empty commit") assert.match(result.holdReason, /worker_made_empty_commit/)
+        if (kind === "dirty") assert.match(result.holdReason, /worker_left_uncommitted_changes/)
+        if (kind === "prior rejection") assert.match(result.holdReason, /observer_rejected_in_log/)
+        if (["branch moved", "retry moved", "retry reversed"].includes(kind)) assert.match(result.holdReason, /target_repo_changed/)
+        if (kind === "log changed") assert.match(result.holdReason, /modified_concurrently/)
+        if (kind === "readback edit") assert.match(result.holdReason, /card_or_verdict_modified_concurrently/)
+        if (["missing citation", "missing file"].includes(kind)) assert.match(result.holdReason, /worker_did_not_identify_deliverables/)
+        return
+      }
+      assert.deepEqual(launched(), ["desk:worker", "desk:observer", ...(org ? ["critic"] : [])])
+      assert.ok(checks >= 2)
+      assert.equal(head() !== f.start, changed)
+      assert.equal(runGit(f.repo, ["show", "main:prices.txt"], { bare: true }), `A=110\nB=110\nC=${revised ? 110 : 100}`)
+      assert.match(task(), /^status: done/m)
+      assert.ok(task().includes(head()))
+      if (kind === "revised ask") {
+        const record = recordFromLines(parseFrontmatterLite(task()).matter.split("\n"))
+        assert.equal(outcomeState(record, "done"), "delivered_unsigned")
+        assert.equal(record.flow.deliveries, 2)
+        assert.equal(record.flow.rev, 3)
+      }
+      if (kind === "new title") assert.match(task(), /title: "Change to the ask: C must now also increase/)
+      if (kind.startsWith("retry")) assert.ok(intervened)
+      if (kind !== "deferred critic") {
+        assert.match(result.status.join(" "), /check already passed/)
+        if (!changed) assert.match(result.status.join(" "), /without a new commit/)
+      }
+      if (!org) assert.equal(result.target.published, changed)
+      const cold = await run()
+      assert.equal(cold.action, "resumed_verified", JSON.stringify(cold))
+      assert.equal(launched().length, org ? 3 : 2)
+      if (kind.endsWith("reopening")) {
+        const manual = kind === "manual reopening"
+        updateCard(f, "reopen", (text) => text.replace("status: done", manual ? "status: processing" : 'status: processing\nreturns:\n  - "2026-12-17T00:00:00Z done processing unknown after_delivery"').replace(/evidence:\n(?:  .*\n)+/, ""))
+        const reopened = await run()
+        assert.match(reopened.holdReason, /why it was reopened/)
+        if (!manual) assert.match(task(), /unknown after_delivery/)
+        assert.match(task(), /^status: blocked/m)
+        assert.equal(head(), f.start)
+        await run()
+        assert.equal(launched().filter((a) => a === "desk:worker").length, 2)
+        updateCard(f, "status-only", (text) => text.replace("status: blocked", "status: processing"))
+        assert.match((await run()).holdReason, /why it was reopened/)
+        updateCard(f, "explain", (text) => text.replace("status: blocked", "status: processing").replace("unknown after_delivery", "external after_delivery") + "\nThe old copy was cached. Check the original request again.\n")
+        const explained = await run()
+        assert.ok(explained.ok, JSON.stringify(explained))
+        if (!manual) assert.match(task(), /external after_delivery/)
+      }
+    })
+  })
+}
 
 export function testResumeEvidence(org, group, cases) {
   test(`${org ? "organization" : "single"} launch: ${group}`, { timeout: 420_000 }, async (t) => {

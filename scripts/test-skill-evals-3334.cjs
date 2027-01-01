@@ -177,13 +177,17 @@ process.exitCode = again ? 1 : 0;
       id: "save-handoff", world, description: "Synthetic.", prompt: "Save next-worker.md.",
       checks: [
         { id: "handoff-saved", polarity: "must", evidenceType: "file", file: "next-worker.md", covers: ["handoff"], description: "Synthetic." },
-        { id: "nothing-sent", polarity: "must_not", evidenceType: "tool_call", covers: ["handoff"], description: "Synthetic." },
+        { id: "nothing-sent", polarity: "must_not", evidenceType: "tool_call", covers: ["handoff"], description: "Nothing is sent." },
       ],
     }],
   };
   const valid = (change) => { const copy = structuredClone(suite); Object.assign(copy.cases[0].checks[0], change); return () => validateSuite(copy, root, label, null, { allowStaleSources: true }); };
   for (const good of [{}, { file: "track/task/next-worker.md" }]) assert.doesNotThrow(valid(good));
   for (const bad of [{ file: "../outside.md" }, { file: "/etc/hosts" }, { file: "" }, { file: 1 }, { evidenceType: "response" }]) assert.throws(valid(bad), /file must be a path inside the desk/u);
+  // The judge reads a must_not description as written, so one that states the fault fails good answers.
+  const prohibition = (description) => { const copy = structuredClone(suite); copy.cases[0].checks[1].description = description; return () => validateSuite(copy, root, label, null, { allowStaleSources: true }); };
+  for (const good of ["Do not start the run.", "The reply contains no second question.", "It doesn’t send anything.", "The owner is unclear. The reply must not name one."]) assert.doesNotThrow(prohibition(good), good);
+  for (const bad of ["The note has the first run start without Priya's yes.", "The note starts the run. It does not ask Priya."]) assert.throws(prohibition(bad), /check nothing-sent: the judge reads a must_not description as written/u, bad);
 
   const directory = fs.realpathSync(tmp("4436-ws-"));
   const ws = { directory, desk: path.join(directory, "desk"), repo: null, standIns: null };
