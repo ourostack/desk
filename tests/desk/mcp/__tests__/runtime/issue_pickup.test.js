@@ -1533,6 +1533,7 @@ function issueEndpoint() {
     const { pathname, searchParams } = new URL(url)
     if (pathname === "/graphql") {
       const { query, variables } = JSON.parse(init.body)
+      if (query.includes("refs/ouro-claims/7")) return Response.json({ data: { repository: { i7: null } } })
       assert.equal(variables.number, 7)
       const fields = query.split("userContentEdits")[0]
       for (const key of ["id", "title", "body", "state", "updatedAt"]) assert.match(fields, new RegExp(`\\b${key}\\b`, "u"))
@@ -1930,6 +1931,21 @@ test("a reply written after the claim on a new issue still reaches its owner, an
   w.api.keptClaims = async () => new Map()
   assert.equal((await w.poll(5, check)).errors[0].code, "drains_pickup_unverified")
   assert.deepEqual((await w.poll(124, check)).resumed, offer)
+})
+
+test("a check that spends the last of GitHub's quota waits before it asks who has the issue", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  const get = w.api.get
+  let reads = 0
+  w.api.get = async route => {
+    if (++reads === 2) w.api.quota = () => ({ limit: 5000, remaining: 0, reset: Date.parse(at(60)) / 1000, at: at(2) })
+    return get(route)
+  }
+  w.api.keptClaims = () => assert.fail("no quota for this read")
+  const held = await w.poll(3, check)
+  assert.equal(held.errors[0].code, "drains_rate_limited")
+  assert.equal(reads, 2)
 })
 
 test("whether a claim covers the news is judged by when the news happened, not by the issue's own time", async () => {
