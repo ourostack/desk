@@ -433,7 +433,7 @@ function waitPage(comments, next) {
     // again, past or not, and an end needs its marker. A claim that waits holds the issue, not the merge.
     const { lines, plain } = outsideCode(body)
     if (/^waiting on/iu.test(line) || (/^waiting for(?![a-z])/iu.test(line) && lines.some((one) => LOOK_AGAIN.test(one)) && !(plain && lines.some((one) => CLAIM.test(one))))) marks.push({ hold: String(id) })
-    else if (/^no longer waiting( on| for(?![a-z])|:|$)/iu.test(line)) {
+    else if (/^no longer waiting( (?:on|for)(?![a-z])|:|$)/iu.test(line)) {
       // A marker in code or in a sentence is an example, and would end somebody else's hold.
       const ends = holdEnded(id, body)
       if (ends === undefined) marks.push({ doubt: true })

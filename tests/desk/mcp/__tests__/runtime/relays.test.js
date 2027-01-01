@@ -524,6 +524,7 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
     [["Waiting on #12", "No longer waiting on #12", "No longer waiting: #12 merged. <!-- ouro-hold-ended: 1 -->", "Waiting on #13", "No longer waiting on #12, confirmed"], false],
     [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n```\n<testsuite/>\n```\n\n<!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
     [["Waiting on #12", "No longer waiting on #13, unlike:\r```\n<!-- ouro-hold-ended: 1 -->\n```\nx\n```"], false],
+    [["Waiting on #12", "No longer waiting only on CI"], false],
     ...["- ", "> ", "    ", "See "].map(lead => [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", `No longer waiting: #12 merged\n\n${lead}<!-- ouro-hold-ended: 1 -->`], false]),
     [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n   <!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
     [[`Waiting for #12${time}\n\n  <!-- ouro-claim: x -->`], true],
