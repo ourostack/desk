@@ -551,6 +551,21 @@ test("a fold whose older card isn't committed stops with the new card live; `all
   assert.ok(await exists(path.join(here, "house/quiet-boiler/task.md")))
 })
 
+test("the same call after a save that failed says the card isn't committed, and the call it gives commits it", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  await card(here, "garden/fence", { title: "The fence is painted" })
+  commitAll(here)
+  await task_create({ deskRoot: here, input: NEW, env, spawnGit: noCommit, schedulePush() {} })
+  const twice = await call(here, "task_create", NEW, env)
+  await call(here, "desk_save", JSON.parse(/desk_save (\{.*\})\.$/u.exec(twice.not_saved)[1]), env)
+  assert.equal((await call(here, "task_create", NEW, env)).not_saved, undefined)
+  assert.match((await task_create({ deskRoot: here, input: { ...NEW, slug: "other" }, env, spawnGit: noCommit, schedulePush() {} })).path, /other/u)
+  const there = await desk()
+  const both = await registered([["home", there], ["house", here]])
+  assert.match((await call(there, "task_create", { ...NEW, slug: "other", desk: here }, both)).not_saved, /\}, from a session on that desk\.$/u)
+})
+
 test("code that asks for the focus under a taken name is told which card to focus", async () => {
   const here = await desk()
   await card(here, "house/quiet-boiler", { title: "Boiler papers" })

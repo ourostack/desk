@@ -289,6 +289,10 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
     assert.equal((await ledger(ctx))[0].card, "desk-plugin/keep-moving")
   }))
+  test(`${host}: a create sent again takes the status of the card that was there`, () => scratch(async ctx => {
+    const steps = [["task_create", { ...OTHER, title: "Other", focus: true }, { status: "already_there", path: "desk-plugin/other-card/task.md", focused: true, work_context: { status: "processing" } }]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
+  }))
   test(`${host}: an interrupted turn is never corrected`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Stopped.", edit(lines) {
       if (host === "copilot") lines.splice(2, 0, { type: "abort", timestamp: START, data: {} })

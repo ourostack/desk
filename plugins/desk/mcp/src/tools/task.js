@@ -37,6 +37,7 @@ import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { validateName } from "../desk/naming.js"
+import { uncommittedPaths } from "../desk/tidy.js"
 import { takeName } from "./taken-names.js"
 import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory/outbox.js"
 import { jobId } from "../factory/binding.js"
@@ -1015,12 +1016,14 @@ export async function task_create(args) {
   let nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
   // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
   const show = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
-  const there = await readMarkdown(await cardFile(slug)).catch(() => null)
+  const named = await cardFile(slug)
+  const there = await readMarkdown(named).catch(() => null)
   if (there && !TERMINAL_STATES.includes(there.data.status) && there.data.title === title && there.content.trim() === body.trim()) {
     return withNext({
       status: "already_there",
-      path: relPath(deskRoot, await cardFile(slug)),
+      path: relPath(deskRoot, named),
       already_there: "An open card has this very name, title and body, as when a call is sent twice, so no second one was made and nothing on it changed. Anything else this call gave that the card lacks, such as a `requester`, goes there with task_update. If this is a different job, say in the `title` or `body` what is different.",
+      ...(uncommittedPaths(path.dirname(named), path.basename(named), { spawnGit }).length > 0 && { not_saved: `The card's file isn't committed, as when the first call's save failed. Save it: desk_save ${JSON.stringify({ paths: [relPath(deskRoot, named)], message: `task_create: ${track}/${slug}` })}${statusContext.desk === undefined ? "" : ", from a session on that desk"}.` }),
       work_context: { status: there.data.status, planning_complete: there.data.planning_complete === true },
       ...(values.focus === true && takeFocus({ track, slug }, true, statusContext)),
     })
