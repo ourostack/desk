@@ -1,5 +1,24 @@
 # desk plugin — changelog
 
+## 3.2.1663 — 2027-01-01
+
+An issue drain is now told not to hold finished work for its own yes. When a released issue still had a wait, the drain's wake called it "release on hold" and said to keep the source private, whatever the wait was for. A drain read that as needing somebody's permission: it kept a green, reviewed draft waiting for hours, and told a worker not to push a reviewed fix. The wake now says "released, not on offer". It lists what makes a hold real: a named fault or risk, a check that hasn't passed, a written rule, a person's words, a named test or another agent's run, or a change that merges first. It also says to do its own review now. Reviewed work may go to its draft's branch once the issue, its comments and the pull request show nothing holding publication. Where Desk knows publication is held, the wake names those issues.
+
+`work` now treats a GitHub cloud agent's draft and the issue it was started on as one job. They used to be two: an agent sent to the issue wasn't told of the draft and could build it again, while the draft waited further back in the line. GitHub doesn't link them, so `work` reads the line `> This is for <issue links>` that such a draft quotes from its prompt. The issue waits for two hours after the draft's last push, because the cloud agent may still be at work.
+
+- **A card whose steps are all settled can wait.** Its next step is then what's left, as on a card without steps: with `Look again by: 2027-01-05T10:00Z` or `Waits for owner/repo#12 to merge` in it, `work` leaves the card until then, and `desk_ready` leaves it out until its date. An issue that next step names belongs to the card. Before, such a card was ready at once. See [`docs/work.md`](docs/work.md).
+- **`work`: an issue or pull request that was refused waits until GitHub has been read again.** With a long `githubSeconds`, one that had been closed was opened and refused several times from the old list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1662 — 2027-01-01
+
+- **`work`: a replaced agent's pushes are refused on machines without a desk too.** For an issue or pull request, `work` can ask who has its claim before every push: add `"holder": ["gh", "ouro-pr", "status", "{issue}"]` to the config on every machine that takes the same issues. A refused push says whether another worker has the work, nobody has it or it couldn't be seen, and `pushes.log` keeps that. See [`docs/work.md`](docs/work.md#when-a-replaced-agent-wakes-up).
+
+- **`work`: an agent that was replaced while its machine slept can't push any more.** Before the next agent opens, `work run` puts an empty commit on every branch the one before was pushing to, so Git refuses a push that was on its way, and it refuses every later one. This needs Git 2.54 or newer on each machine that runs `work`; with an older one it starts no agent and says so. See [`docs/work.md`](docs/work.md#when-a-replaced-agent-wakes-up).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1661 — 2027-01-01
 
 When a card somebody asked for waits for a pull request that stopped, an issue that pull request fixes now takes the card's place in `work`. Before, it kept its usual place, often behind hundreds of others.
