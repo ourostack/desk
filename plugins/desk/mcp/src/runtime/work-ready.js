@@ -436,16 +436,26 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const own = [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(id))]
       const labels = labelsOf(issue)
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
-      const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || claimed(issue) || (issue.assignees.totalCount > 0 && busy(issue)) || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
+      const somebody = free(issue) && (claimed(issue) || (issue.assignees.totalCount > 0 && busy(issue)))
+      const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       const place = orWanted(placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3), [id])
-      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), 3), changed: changed(pull), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(pull) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : "it merges by itself" }) }
     }),
   ]
+  // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
+  const given = new Set()
+  for (const item of items.toReversed()) {
+    if (!item.standsFor) continue
+    const awaited = item.fixedBy.map((ref) => ref.toLowerCase()).filter((ref) => places.has(ref) && !given.has(ref))
+    for (const ref of awaited) given.add(ref)
+    const [{ group, place }] = [item, ...awaited.map((ref) => places.get(ref))].sort(nearest)
+    Object.assign(item, { group, place })
+  }
   const prints = new Map(items.map(({ id, print }) => [id, hashOf(print)]))
   judge(prints, (github.at > 0 || !config.issues) && problems.length === 0)
   const ready = []
