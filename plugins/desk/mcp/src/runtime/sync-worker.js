@@ -72,7 +72,7 @@ import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater,
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, sameTreeEntry, showHookRefusal, treeEntryOf, undeliveredCommits, upstreamOf } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, confirmedMergedReceipts, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf, withoutPublished } from "./deliver.js"
 import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
@@ -776,34 +776,6 @@ const checkpointMoved = ({ quarantine }, seen) => (quarantine === null || typeof
 const checkpointOf = ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count }) =>
   ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count })
 
-// `kept` is the checkpoint that stays when two workers both published, and `other` the one it replaces, or null when that worker found
-// nothing withheld. The branch, where the later of the two pushes left it, says which of its files are published by now.
-function withoutPublished(git, kept, other, tracking) {
-  const isBefore = (older, newer) => git(["merge-base", "--is-ancestor", older, newer]).status === 0
-  const { quarantine } = kept
-  const tip = [other?.remote_tip, tracking].filter(Boolean).reduce((newest, next) => isBefore(newest, next) ? next : newest, quarantine.remote_tip)
-  const published = new Set()
-  const paths = quarantine.paths.flatMap((item) => {
-    const remote = treeEntryOf(git, tip, item.path)
-    const saved = treeEntryOf(git, quarantine.base_head, item.path)
-    if (remote.ok && saved.ok && sameTreeEntry(remote.entry, saved.entry)) {
-      published.add(item.path)
-      return []
-    }
-    // When the other worker published an older save of this file, what is left is the difference from that one.
-    const sent = other && treeEntryOf(git, other.base_head, item.path)
-    return [remote.ok && sent?.ok && sameTreeEntry(remote.entry, sent.entry) ? { ...item, onto_entry: remote.entry } : item]
-  })
-  const left = kept.paths.filter((file) => !published.has(file))
-  return {
-    ...kept,
-    quarantine: paths.length > 0 ? { ...quarantine, paths } : null,
-    paths: left,
-    blocking: kept.blocking.filter((entry) => !published.has(entry.path)),
-    ...(left.length > 0 ? {} : { partial_delivery: false, blocked: false, reason: null, error: null, error_detail: null }),
-  }
-}
-
 const blockedCount = (unpushed, queue) => ({ unpushed, blocked_count_source: queue?.counted, blocked_count_target: queue?.countedTarget })
 
 export function caughtUpStatus(current, checkout, observed) {
@@ -1198,18 +1170,14 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         preserved: false,
       }
     }
+    const resumeSince = superseded ? delivery.startedAt : undefined
     superseded = false
     if (pending.commits.length === 0) {
       // Both proofs must use the same branch pair as the pending read, even during a checkout switch.
-      const confirmedMerged = new Set(
-        (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
-          .filter((item) =>
-            item !== null && typeof item === "object" &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.candidate, pending.upstream ?? "@{u}"]).status === 0 &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.base_head, pending.head]).status === 0,
-          )
-          .map((item) => item.candidate),
-      )
+      const confirmedMerged = new Set(confirmedMergedReceipts({
+        topGit: runner(spawnGit, root), root, env, head: pending.head, target: pending.upstream ?? "@{u}",
+        pending: statusBefore?.pending_isolations ?? [],
+      }))
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
       const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream, patient: true })
@@ -1258,18 +1226,24 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const oldCopies = new Map()
     // A worker that publishes around a withheld file sends the other saves as one commit, so Git goes on listing them. Its new checkpoint
     // says they are published. A delivery from the old one would replay them all again. A record that can't be read says nothing.
-    const overtaken = () => {
+    const overtaken = (onto) => {
       const now = readSyncStatus({ root, env })
-      return now !== null && checkpointMoved({ quarantine: now.quarantine ?? null }, quarantine)
+      if (now !== null && checkpointMoved({ quarantine: now.quarantine ?? null }, quarantine)) return true
+      // A peer can die after its push updates the tracking ref, before writing its status.
+      if (!onto || !Array.isArray(now?.pending_isolations) || !now.pending_isolations.length) return false
+      const target = readUpstreamRefs(root)?.target
+      return target && target !== onto && now.pending_isolations.some(entry => entry?.asked_at &&
+        run(spawnGit, root, ["merge-base", "--is-ancestor", entry.candidate, target]).status === 0)
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, resumeSince, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
     const askedAt = outcome.asked_at ?? outcome.hook_refusal?.asked_at
     // Recording an overtaken worker's own failure would put the old checkpoint back over the new one. An unreadable list is recorded
     // without touching a newer checkpoint, and nothing may be sent until it can be read. A pull request must still be recorded.
     const ownReceipt = outcome.state === "failed" && Boolean(outcome.publication || outcome.promoted)
-    if (outcome.state === "superseded" || (outcome.state === "failed" && outcome.reason !== "pending_unreadable" && !ownReceipt && overtaken())) {
+    // These early exits bypass the atomic checkpoint comparison below.
+    if (outcome.state === "superseded" || (["publication_unverified", "no_upstream"].includes(outcome.reason) && overtaken())) {
       goAgain()
       continue
     }
@@ -1322,11 +1296,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     const hasExplicitQuarantine = Object.hasOwn(outcome, "quarantine")
     const clearedQuarantine = outcome.state === "delivered" || (hasExplicitQuarantine && outcome.quarantine === null)
-    const quarantinePatch = outcome.state === "partial"
+    const quarantinePatch = outcome.state === "partial" || outcome.checkpointOnly
       ? {
         quarantine: outcome.quarantine,
         partial_delivery: true,
-        paths: partialPaths,
+        paths: outcome.checkpointOnly ? outcome.paths : partialPaths,
         blocking: outcome.blocking,
         last_delivered_count: deliveredCount,
         last_delivered_paths_count: deliveredPathsCount,
@@ -1345,20 +1319,26 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const recordedPublication = outcome.publication ? { ...outcome.publication, source_head: outcome.crew?.head ?? headBeforeDeliver } : null
     const breachReceipt = recordedPublication?.slo_exceeded === true ? recordedPublication : settledPublication
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
-    const deliveryPatch = (current) => ({
-      delivered: followed ? [] : deliveredWith(current, deliveredNow),
-      // An early push failure says nothing about whether the checkout caught up.
-      checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
-      publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
-      ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
-      ...sloBreachPatch(current, breachReceipt),
-      ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
-      ...quarantinePatch,
-      withheld_at: askedAt,
-      ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
-        ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
-        : {}),
-    })
+    const deliveryPatch = (current, preserveCheckpoint = false) => {
+      const accounted = followed || (!preserveCheckpoint &&
+        (outcome.promoted?.cleared === true || outcome.checkpointOnly || ["partial", "delivered"].includes(outcome.state)) &&
+        readUpstreamRefs(root)?.head === headBeforeDeliver)
+      return {
+        delivered: followed ? [] : deliveredWith(current, deliveredNow),
+        // An early push failure says nothing about whether the checkout caught up.
+        checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
+        publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
+        ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
+        ...sloBreachPatch(current, breachReceipt),
+        ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
+        // An older send can complete after the newer worker recorded what is still withheld.
+        ...(preserveCheckpoint ? {} : { ...quarantinePatch, withheld_at: askedAt }),
+        ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
+          ? { pending_isolations: current.pending_isolations.filter((item) =>
+            !retireSet.has(item?.candidate) || (!accounted && item?.released_paths?.length > 0)) }
+          : {}),
+      }
+    }
     const unreadable = outcome.reason === "pending_unreadable"
     let observedDelivery
     // The checkpoint this worker last saw or wrote.
@@ -1372,19 +1352,33 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
       const after = updateSyncStatus(root, env, current => {
         const moved = checkpointMoved(current, quarantine)
-        crossed = moved && outcome.state === "partial"
+        // A peer can publish the whole first batch and clear it before our first
+        // checkpoint. In that case both snapshots say null, but the tip advanced.
+        const refs = outcome.state === "partial" && readUpstreamRefs(root)
+        const tracking = refs?.target
+        crossed = outcome.state === "partial" && (moved ||
+          (current.quarantine === null && current.blocked === false && tracking !== outcome.quarantine.remote_tip))
         // A checkpoint from a newer save also says that save was sent, so it stays.
-        behind = moved && (outcome.state === "failed" || (crossed && current.quarantine !== null && sentBefore(outcome.quarantine, current.quarantine)))
-        if (behind && !crossed && !ownReceipt) return {}
-        changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
+        behind = moved && (outcome.state === "failed" || (current.quarantine !== null &&
+          (crossed ? sentBefore(outcome.quarantine, current.quarantine) : hasExplicitQuarantine && !followed)))
+        if (behind && outcome.state === "failed" && !ownReceipt) return {}
+        // Recording this attempt may have appended a receipt to a previously blocked Crew record.
+        const beforeAttempt = status => outcome.state === "partial" && Array.isArray(status?.pending_isolations)
+          ? { ...status, pending_isolations: status.pending_isolations.filter(item => item?.candidate !== outcome.quarantine.remote_tip) }
+          : status
+        changed = outcome.crew && (changedBlock(beforeAttempt(current), beforeAttempt(observed)) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
         if (changed) return {}
-        const patch = { ...deliveryPatch(current), ...(behind ? checkpointOf(current) : {}) }
+        const patch = deliveryPatch(current, behind)
         // A worker killed before the next round leaves this record behind, so it may not name a file either of them has published.
-        return crossed
-          ? { ...patch, ...withoutPublished(runner(spawnGit, root), checkpointOf(patch), behind ? outcome.quarantine : current.quarantine, delivery.target?.tracking) }
-          : patch
+        if (!crossed) return patch
+        const { deliveredCommits, ...reconciled } = withoutPublished({
+          root, git: runner(spawnGit, root), kept: checkpointOf(behind ? current : patch),
+          other: behind ? outcome.quarantine : current.quarantine, tracking, delivered: patch.delivered,
+          caughtUp: current.quarantine === null && current.blocked === false && refs && refs.head === tracking,
+        })
+        return { ...patch, ...reconciled, delivered: deliveredWith(patch, deliveredCommits), ...blockedCount(null), withheld_at: undefined }
       })
-      if (behind && !crossed && !ownReceipt) {
+      if (behind && outcome.state === "failed" && !ownReceipt) {
         goAgain()
         continue
       }
@@ -1398,8 +1392,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
         continue
       }
+      if (behind && !ownReceipt) continue
       if (!behind) checkpointSeen = JSON.parse(JSON.stringify(after?.quarantine ?? null))
-      if (outcome.crew && after && (outcome.state !== "delivered" || outcome.skipped.length)) observedDelivery = JSON.parse(JSON.stringify(after))
+      if ((outcome.crew || hasExplicitQuarantine) && after && (outcome.state !== "delivered" || outcome.skipped.length)) {
+        observedDelivery = JSON.parse(JSON.stringify(after))
+      }
     }
     if (outcome.state === "partial") {
       // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.
@@ -1492,7 +1489,9 @@ function recordBlocked({
     behind = checkpointSeen !== undefined && checkpointMoved(current, checkpointSeen)
     if (behind && !ownReceipt) return {}
     // A count on its own is another worker filling in what this one was still counting.
-    changed = (observedDelivery && !isDeepStrictEqual(withoutCount(current), withoutCount(observedDelivery))) ||
+    changed = (observedDelivery && (behind && ownReceipt
+      ? !isDeepStrictEqual(current.publication, observedDelivery.publication)
+      : !isDeepStrictEqual(withoutCount(current), withoutCount(observedDelivery)))) ||
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
     const failure = {

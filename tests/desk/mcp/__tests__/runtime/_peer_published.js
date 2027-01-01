@@ -1,4 +1,4 @@
-// The setup shared by sync_peer_published.test.js and sync_peer_published_withheld.test.js.
+// The setup shared by the sync_peer_published suites.
 //
 // The workers are real sync-push.js processes on throwaway repositories. A `git` in front of the real one records each command with the
 // worker that ran it, and holds the first worker inside one replay step while the peer runs. Its counts start only once the remote is
@@ -6,7 +6,7 @@
 
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -122,7 +122,7 @@ if [ -n "$DESK_ROLE" ]; then
     if [ -e '${dir}/no-commits' ]; then echo 'fatal: the machine is too busy' >&2; exit 128; fi ;;
   esac
   if [ "$DESK_ROLE" = peer ] && ${{
-    recorded: `grep -q '"base_head": *"${tip}"' '${syncStatusPath({ root: desk, env: process.env })}'`,
+    recorded: `grep -q '"quarantine":{"base_head":"${tip}"' '${syncStatusPath({ root: desk, env: process.env })}'`,
     published: `'${real}' --git-dir='${origin}' cat-file -e main:tasks/m${SAVES - 1}.md 2>/dev/null`,
   }[holdPeerOnce] ?? "false"}; then
     : > '${dir}/peer-held'
@@ -221,4 +221,44 @@ echo . >> '${dir}/peer-received'
 
 export const report = (t, w) => {
   for (const role of ["first", "peer", "next"]) t.diagnostic(`${role}: ${JSON.stringify(w.counts(role))}`)
+}
+
+export const PAGES = new Map([[WITHHELD, "<p>private</p>\n"], [ALSO_WITHHELD, "<p>also private</p>\n"]])
+export const statusOf = (root) => readSyncStatus({ root, env: process.env })
+
+export const landedOnce = (w, file, content) => {
+  assert.equal(bare(w.origin, ["show", `main:${file}`]), content)
+  assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", file]).trim().split("\n").length, 1, file)
+}
+
+// Every save is on the remote once, and the desk's record says what is withheld: `held`, or nothing when the guard allows it all.
+export const allPublishedBut = (w, held = [WITHHELD]) => {
+  for (const [i, subject] of subjects.entries()) landedOnce(w, `tasks/m${i}.md`, `${subject}\n`)
+  const { blocked, reason, paths, partial_delivery, quarantine } = statusOf(w.desk)
+  const recorded = { blocked, reason, paths, partial_delivery, held: quarantine?.paths.map((entry) => entry.path) }
+  for (const file of held.length ? held : [WITHHELD]) {
+    assert.equal(readFileSync(path.join(w.desk, file), "utf8"), PAGES.get(file))
+    if (held.length) assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", file]), "")
+    else landedOnce(w, file, PAGES.get(file))
+  }
+  assert.deepEqual(recorded, held.length
+    ? { blocked: true, reason: "admission_blocked", paths: held, partial_delivery: true, held }
+    : { blocked: false, reason: null, paths: [], partial_delivery: false, held: undefined })
+}
+
+// A running shell reads its script as it goes, so the new guard replaces the file instead of being written into it.
+export const repairGuard = (w) => {
+  const hook = path.join(w.desk, ".git", "hooks", "pre-push")
+  writeFileSync(`${hook}.new`, "#!/bin/sh\n", { mode: 0o755 })
+  renameSync(`${hook}.new`, hook)
+}
+
+export const nextReplaysNothing = (t, w) => {
+  const tip = bare(w.origin, ["rev-parse", "main"])
+  const next = w.run("next")
+  const { before, after } = w.counts("next")
+  t.diagnostic(`next: ${JSON.stringify({ before, after })}`)
+  assert.equal(next.status, statusOf(w.desk).blocked ? 1 : 0, next.stderr)
+  assert.equal(before.steps + after.steps, 0)
+  assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
 }

@@ -1,0 +1,73 @@
+# Ready work gets an agent by itself
+
+`work` opens a fresh agent for every card that can go on, every open issue no card has, and every one of your own pull requests that stopped moving, while the machine has room. When an agent ends or is killed, its work is ready again, and the next one finds what it saved. Two machines can run it on the same desk: Git lets one of them have each card.
+
+```sh
+node <desk>/plugins/desk/mcp/src/runtime/run.mjs work ready --config <file> [--json]
+node <desk>/plugins/desk/mcp/src/runtime/run.mjs work serve --config <file>
+node <desk>/plugins/desk/mcp/src/runtime/run.mjs work run <id> --config <file> [-- <command>]
+```
+
+- **`ready`** prints what an agent could start on now, in order, and what everything else waits for. It starts nothing.
+- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts.
+- **`run`** is one agent on one card, issue or pull request. With `--` and your own command it keeps other machines off that work while the command runs.
+
+An `<id>` is `<desk>/<track>/<slug>`, or `<owner>/<repo>#<number>`.
+
+## The config
+
+A JSON file on each machine:
+
+```json
+{
+  "host": "oak",
+  "desks": [{ "name": "home", "repo": "https://github.com/example/desk.git", "branch": "main", "local": "~/desk" }],
+  "issues": "org:example -repo:example/archive",
+  "watch": ["~/desk/.git/logs/HEAD"],
+  "room": ["sh", "/opt/room.sh"],
+  "agent": ["copilot", "--yolo", "--no-ask-user", "-p", "{brief}"],
+  "claim": ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"],
+  "takeOver": ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}", "--take-over", "{why}", "--from", "{holder}"]
+}
+```
+
+| Key | What it is |
+|---|---|
+| `host` | This machine's name. Each machine needs its own. |
+| `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
+| `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
+| `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
+| `room` | A command that exits with 0 while one more agent fits. Left out: always. |
+| `agent` | The agent. `{brief}` is one argument with [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
+| `brief` | A file with what else your agents should know. |
+| `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
+| `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. |
+
+These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing) and `savedSeconds` (180, how long to wait for an ended agent's last save to be published).
+
+## What is ready
+
+A card with status `processing` or `validating` is ready when one of its open steps, or its next step when it has no steps, can be done now. To make it wait, end the step's evidence or the next step with one of these:
+
+- `Waits for owner/repo#12 to merge`, `to close`, or `to be released in v2-*`
+- `Waits for https://github.com/owner/repo/actions/runs/34`, which ends with the run, however it ended
+- `Waits for 2027-01-05`
+- several of them joined by `and`, which ends when all of them are over
+- `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z`, which ends with whichever comes first
+- `Look again by: 2027-01-05T10:00Z`
+
+A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. A step called `tell-the-person` is for whoever talks to that person, so a card with nothing else left waits. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its text or comments. Without a date it waits until the label is gone. An assigned issue, or a pull request of yours that no card names, is left alone for two hours after the last push or comment that wasn't a bot's.
+
+Cards somebody asked for come first: those with an open item under `## Asked for`, or with `initiated_by: operator`. The newest ask leads, by the date on an open item or the last dated line above it, such as `- **28 December 2026, 7:38pm, Robin:** "..."` (in this machine's own time, unless it says `Z` or `UTC`), and otherwise by when the card was made. An issue or card that one of them waits for takes its place. Then come issues whose `Look again by:` has passed, because a look is quick, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first. Work whose agent was killed or told to stop goes first in its group, because it is half done, and work whose agent ended by itself goes last. Work whose agents were cut off twice in a row or more waits `retrySeconds` first, twice as long each time.
+
+An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready.
+
+Once an agent's machine has a card, it judges that card once more from what's published, and starts no agent when there's nothing to do any more. The agent is told why it was opened. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
+
+## Stop everything
+
+Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, and their words. Every machine that has the desk in its config then opens nothing, `ready` shows everything as waiting with those words, and running agents are told to stop, with a minute to push their branch. Take the file away and the work is ready again. Make one only when a person said stop. To stop one card, set that card's status.
+
+## When an agent is ended
+
+`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. A machine that slept longer than `staleSeconds` can wake its agent a moment before `run`, and a push it was about to make then still goes to the work's own branch, so keep a machine awake while it has agents. On Windows an agent can't be paused, and it outlives a killed `run`.

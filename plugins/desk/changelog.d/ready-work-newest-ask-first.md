@@ -1,0 +1,4 @@
+- **`work` and `desk_ready` put what you asked for most recently first.** A card you started counts as asked for, and a card or issue that one of those waits for takes its place in line. In `work`, a passed `Look again by:` on an issue comes before new issues.
+- **Agents that `work` opens know why they were opened**, such as a date that came or a pull request that was closed without merging, and when earlier tries got nowhere. None starts on a card another machine has just finished with.
+- **A card can wait for a workflow run:** `Waits for https://github.com/owner/repo/actions/runs/34`. A step called `tell-the-person` is left to whoever talks to you.
+- **A bot's comment no longer hides a stopped pull request for two hours.**

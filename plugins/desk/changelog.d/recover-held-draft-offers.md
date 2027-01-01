@@ -1,1 +1,0 @@
-Desk now offers a draft when its last hold ends even if the hold appeared only on a claim kept in git or its waiting label outlasted the hold. A passing mention in an issue list no longer keeps a draft waiting. If delivery is uncertain, `drains status` shows the runner how to [settle the offer](docs/issue-drains.md#review-a-wait) without sending it twice.
