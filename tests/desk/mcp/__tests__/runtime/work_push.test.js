@@ -1,12 +1,12 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { overtakePushes, watchPushes } from "../../../../../plugins/desk/mcp/src/runtime/work-push.js"
-import { openDesk } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { openDesk, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { card, read, until, world } from "./_work_helpers.js"
 
@@ -15,10 +15,10 @@ const ID = "home/garden/shed"
 const HAND = "Hand this branch to its next worker"
 
 /** A desk with one open card, and a repository `app` with the branches main, old and gone. */
-function shed() {
+function shed(name = "app.git") {
   const it = world()
   it.publish({ shed: card("shed", { steps: [["build", "pending", "—"]] }) })
-  const app = path.join(it.dir, "app.git")
+  const app = path.join(it.dir, name)
   const git = (...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8" }).trim()
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", app])
   const first = git("-c", "user.name=A", "-c", "user.email=a@localhost", "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", "first")
@@ -63,7 +63,7 @@ sleep 60
   writeFileSync(path.join(dir, "go"), "")
   await until(() => read(path.join(dir, "code-lease")), { say: () => first.text })
   for (const name of [...all, "again", "lease"]) assert.equal(read(path.join(dir, `code-${name}`)), "1\n", `${name}: ${read(path.join(dir, `said-${name}`))}`)
-  assert.match(read(path.join(dir, "said-again")), /another worker has home\/garden\/shed now/u)
+  assert.match(read(path.join(dir, "said-again")), /nobody has home\/garden\/shed now/u)
   for (const branch of ["old", "new", "new2"]) assert.deepEqual(tops(branch), [HAND, "first"])
   assert.deepEqual(branches(), ["main", "new", "new2", "old"])
   assert.deepEqual(notes(), [])
@@ -111,7 +111,7 @@ test("a takeover that can't reach a branch opens no agent and says which, and th
   const left = notes()
   writeFileSync(path.join(dir, "try"), "")
   await until(() => read(path.join(dir, "code")), { say: () => first.text })
-  assert.match(read(path.join(dir, "said")), /another worker has/u)
+  assert.match(read(path.join(dir, "said")), /nobody has/u)
   assert.deepEqual(notes(), left)
   assert.ok(left.some((note) => note.includes('"branch":"new"')))
   rmSync(closed)
@@ -159,7 +159,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const take = (worker) => startSeat({ seat: ID, session: worker, host: worker, deskBranch: "", pid: process.pid, git, env, staleMs: 60_000 })
   const seat = take("my oak")
   assert.ok(seat.record)
-  const agent = watchPushes({ seat: ID, worker: "my oak", desks, git, env })
+  const agent = watchPushes({ seat: ID, worker: "my oak", log: path.join(dir, "pushes.log"), desks, git, env })
   const clone = path.join(dir, "clone")
   const inClone = (...args) => spawnSync("git", ["-C", clone, "-c", "user.email=robin@localhost", ...args], { encoding: "utf8", env: agent })
   execFileSync("git", ["clone", "-q", app, clone])
@@ -203,7 +203,112 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   chmodSync(hook, 0o755)
   const between = inClone("push", "--force", "origin", "HEAD:refs/heads/new")
   assert.equal(between.status, 1)
-  assert.match(between.stderr, /another worker has home\/garden\/shed now/u)
+  assert.match(between.stderr, /nobody has home\/garden\/shed now/u)
   assert.equal(notes().length, 1, "noted before the second look")
   assert.deepEqual(tops("new"), [HAND, "more work", "first"])
+})
+
+// Nothing here is a stand-in for Git or needs a paused process, so it runs on Windows too, where a machine has no desk and this check is an agent's only guard.
+test("on every system, an issue's claim guards its pushes: kept while nobody took it, refused after a takeover, and each refusal says why in a log", async () => {
+  const ID = "robin/garden#7"
+  const { dir, app, host, tops, branches } = shed("robin/garden.git")
+  const slashes = (file) => file.replaceAll("\\", "/")
+  const at = (name) => path.join(dir, name)
+  const other = at("other.git")
+  execFileSync("git", ["init", "-q", "--bare", other])
+  const claim = (state) => writeFileSync(at("claim.json"), JSON.stringify({ ...JSON.parse(read(at("claim.json")) || "{}"), ...state }))
+  claim({})
+  writeFileSync(at("tool.mjs"), `
+import { readFileSync, writeFileSync } from "node:fs"
+const [what, , worker] = process.argv.slice(2), file = ${JSON.stringify(at("claim.json"))}, state = JSON.parse(readFileSync(file, "utf8"))
+if (state.down) { console.error("no network"); process.exit(1) }
+if (what === "claim") {
+  if (state.holder && !state.lapsed) { console.error("held by " + state.holder); process.exit(1) }
+  writeFileSync(file, JSON.stringify({ holder: worker }))
+} else if (state.pull) {
+  console.error("ouro-pr: the claim on #7 by " + state.holder + " since 2027-01-01T00:00:00Z lapsed (x).\\nouro-pr: could not read merge status.")
+  process.exit(1)
+} else console.log(state.holder ? (state.lapsed ? "lapsed " : "claimed ") + state.holder + " since 2027-01-01T00:00:00Z comment x" : "free released-by " + state.was + " at 2027-01-01T00:00:00Z\\nclaimed nobody since then")
+`)
+  // Does what the test writes in do-<name>, and several at a time.
+  writeFileSync(at("agent.mjs"), `
+import { spawn, execFileSync } from "node:child_process"
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+process.chdir(${JSON.stringify(dir)})
+execFileSync("git", ["clone", "-q", "robin/garden.git", "clone"])
+execFileSync("git", ["-C", "clone", "-c", "user.name=A", "-c", "user.email=a@localhost", "commit", "-q", "--allow-empty", "-m", "work"])
+writeFileSync("ready", "")
+while (!existsSync("end")) {
+  for (const name of readdirSync(".").filter((name) => name.startsWith("do-"))) {
+    const args = JSON.parse(readFileSync(name, "utf8"))
+    renameSync(name, "did-" + name)
+    let said = ""
+    const child = spawn("git", ["-C", "clone", "push", ...args])
+    child.stderr.on("data", (data) => { said += data })
+    child.on("close", (code) => { writeFileSync("part-" + name, JSON.stringify({ code, said })); renameSync("part-" + name, name.replace("do-", "done-")) })
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50))
+}
+`)
+  const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
+  const box = (name) => {
+    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status") })
+    Object.assign(it.env, { TEMP: it.home, TMP: it.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${slashes(app)}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
+    return it
+  }
+  const oak = box("oak")
+  const first = oak.start("run", ID, "--", process.execPath, at("agent.mjs"))
+  const say = () => first.text
+  await until(() => existsSync(at("ready")), { say })
+  const push = (name, ...args) => {
+    writeFileSync(at(`new-${name}`), JSON.stringify(args))
+    renameSync(at(`new-${name}`), at(`do-${name}`))
+    return until(() => existsSync(at(`done-${name}`)) && JSON.parse(read(at(`done-${name}`))), { ms: 60_000, say })
+  }
+  const notes = () => execFileSync("git", ["-C", app, "for-each-ref", "--format=%(subject)", "refs/pushes/"], { encoding: "utf8" }).split("\n").filter(Boolean)
+  const refusedFor = (result, why) => { assert.equal(result.code, 1, result.said); assert.match(result.said, why) }
+
+  claim({ down: true })
+  refusedFor(await push("down", "origin", "HEAD:refs/heads/new"), /GitHub couldn't be read/u)
+  assert.deepEqual(branches(), ["gone", "main", "old"])
+  claim({ down: false, lapsed: true })
+  const again = await push("lapsed", "origin", "HEAD:refs/heads/new")
+  assert.equal(again.code, 0, again.said)
+  assert.deepEqual(notes(), ['{"branch":"new","fresh":true}'], "no folder, machine or repository in a public place")
+  claim({ pull: true })
+  const pull = await push("pull", "origin", "HEAD:refs/heads/new")
+  assert.equal(pull.code, 0, `the claim was read, though how the pull request merges wasn't: ${pull.said}`)
+  claim({ pull: false })
+  assert.equal((await push("other", slashes(other), "HEAD:refs/heads/new")).code, 0)
+  assert.equal(notes().length, 1, "another repository may be private, so its name stays out")
+
+  // Two pushes stand still after Desk's check, until `go` is there.
+  const hook = at("clone/.git/hooks/pre-push")
+  mkdirSync(path.dirname(hook), { recursive: true })
+  writeFileSync(hook, `#!/bin/sh\necho x >> '${slashes(at("at"))}'\nwhile [ ! -e '${slashes(at("go"))}' ]; do sleep 0.1; done\n`)
+  chmodSync(hook, 0o755)
+  const frozen = [push("frozen", "--no-progress", "origin", "HEAD:refs/heads/old"), push("frozenfresh", "--force", "origin", "HEAD:refs/heads/new2")]
+  await until(() => read(at("at")).split("\n").length === 3, { ms: 60_000, say })
+  const next = box("elm").work("run", ID, "--", process.execPath, "-e", "console.log('ran')")
+  assert.equal(next.status, 0, next.stderr)
+  assert.match(next.stdout, /ran/u)
+  const handed = () => {
+    assert.deepEqual([tops("old"), tops("new"), tops("new2")], [[HAND, "first"], [HAND, "work", "first"], [HAND, "first"]])
+    assert.deepEqual(branches(), ["gone", "main", "new", "new2", "old"])
+    assert.deepEqual(notes(), [])
+  }
+  handed()
+  writeFileSync(at("go"), "")
+  for (const late of await Promise.all(frozen)) assert.notEqual(late.code, 0, late.said)
+  const taken = /another worker has robin\/garden#7 now \(elm-/u
+  refusedFor(await push("plain", "origin", "HEAD:refs/heads/old"), taken)
+  refusedFor(await push("forced", "--force", "origin", "HEAD:refs/heads/new"), taken)
+  refusedFor(await push("fresh", "origin", "HEAD:refs/heads/new3"), taken)
+  claim({ was: JSON.parse(read(at("claim.json"))).holder, holder: null })
+  refusedFor(await push("free", "--force", "origin", "HEAD:refs/heads/new"), /nobody has robin\/garden#7 now/u)
+  handed()
+  writeFileSync(at("end"), "")
+  await first.ended
+  const log = read(path.join(workHome(oak.env), "pushes.log")).trim().split("\n")
+  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
 })

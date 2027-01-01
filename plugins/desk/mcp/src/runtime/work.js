@@ -18,7 +18,7 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, overtakePushes, watchPushes } from "./work-push.js"
-import { asksOf, cardName, judgeAgain, lookAt, notRead, openDesk, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, cardName, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -121,13 +121,15 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     mayStart()
     const folder = path.join(workHome(env), cardName(id))
     mkdirSync(folder, { recursive: true })
+    // Another machine may have no desk, so what guards an issue is its claim, and it's noted in its own repository. This comes before the claim, which would stay if it failed.
+    const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
+    const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
+    const agentEnv = pushes ? watchPushes(pushes) : env
     if (issue && config.claim) claim({ id, config, worker, folder, env, seat, err })
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
     if (before && !before.works) throw nothing(`the published card is ${before.status}, so there is nothing to do now`)
-    const pushes = { seat: id, worker, desks: [place ?? config.desks[0], ...config.desks], git: desk?.git, env, say: (line) => err.write(`${line}\n`) }
-    const agentEnv = seat ? watchPushes(pushes) : env
     let because = reason
     if (place && !command?.length) {
       // Another worker may have finished or changed it since somebody looked.
@@ -141,17 +143,17 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
       if (seat.before && sameWork(seat.before, asked)) seat.record.cuts = (seat.before.cuts ?? 0) + 1
-      const here = () => {
-        shown = Date.now()
-        if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
-        mayStart()
-      }
+    }
+    const here = () => {
+      shown = Date.now()
+      if (seat && seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
+      mayStart()
+    }
+    here()
+    if (pushes && overtakePushes({ ...pushes, check: here }) > 0) {
+      silent = true
+      // That may have taken long.
       here()
-      if (overtakePushes({ ...pushes, check: here }) > 0) {
-        silent = true
-        // That may have taken long.
-        here()
-      }
     }
     because ??= "somebody started you by hand"
     if (silent) because += ". The worker before you went silent"
@@ -279,7 +281,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     const ms = over - started
-    if (seat && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
+    if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
   } catch (error) {

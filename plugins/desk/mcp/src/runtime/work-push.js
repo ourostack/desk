@@ -1,8 +1,10 @@
 // A worker that was replaced may wake up in the middle of a `git push`, or push again. So Git runs this file before every push of an agent:
 // it notes the branch on the desk, as `refs/pushes/<seat>/<worker>/<branch>`, and only then looks whether the seat is still this worker's.
+// An issue's note is in the issue's own repository, and its claim takes the seat's place, because not every machine has a desk.
 // Whoever takes the seat puts an empty commit on every noted branch before its own agent starts. A push that looked before that is refused
 // by Git, because it names what the branch was when it began, and one that looks later is refused here.
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -11,18 +13,20 @@ import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { normalizeRemote } from "../factory/binding.js"
 import { LOCATION_VARIABLES } from "../desk/unpushed-work.js"
 import { EMPTY_TREE, hashOf, readSeats } from "./seats.js"
-import { openDesk, runGit } from "./work-ready.js"
+import { openDesk, openRefs, runGit, saidBy } from "./work-ready.js"
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const HERE = "desk-work is here"
 const notesOf = (seat) => `refs/pushes/${hashOf(seat)}`
 const notesBy = (seat, worker) => `${notesOf(seat)}/${hashOf(worker).slice(0, 12)}`
+// How `gh ouro-pr status` says who has a claim, on an issue and on a pull request. What follows that line can be anybody's words.
+const CLAIM = /^(?:free |closed |(?:claimed|lapsed) (\S+) since|ouro-pr: (?:nobody has #|#\d+ is claimed by (\S+) since|the claim on #\d+ by (\S+) since))/mu
 const linesOf = (text) => text.split("\n").filter(Boolean).map((line) => line.split(/\s/u))
 
 /** The environment an agent of `worker` gets, so that Git runs this file before its pushes. A Git before 2.54 would leave it out without a word. */
-export function watchPushes({ seat, worker, desks, git, env }) {
+export function watchPushes({ seat, worker, home, holder, log, desks, git, env }) {
   const folders = isFolder(placeOf(git(["ls-remote", "--get-url", "origin"]).stdout.trim()))
-  const said = JSON.stringify({ seat, worker, folders, desks: desks.map(({ repo, branch }) => ({ repo, branch })) })
+  const said = JSON.stringify({ seat, worker, home, holder, log, folders, desks: desks.map(({ repo, branch }) => ({ repo, branch })) })
   // Git runs it with a shell, on Windows too.
   const command = [process.execPath, SCRIPT, said].map((arg) => `'${arg.replaceAll("'", String.raw`'\''`)}'`).join(" ")
   const count = Number(env.GIT_CONFIG_COUNT) || 0
@@ -40,14 +44,15 @@ export function forgetPushes({ seat, worker, git }) {
 }
 
 /** Puts an empty commit on each branch that workers before noted for `seat`, and takes each note away after that. `check` throws once the seat is somebody else's. Returns how many there were. */
-export function overtakePushes({ seat, desks: [{ repo: desk }], git, env, say, check }) {
+export function overtakePushes({ seat, home, desks, git, env, say, check }) {
+  const kept = home ?? desks[0].repo
   const notes = linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
   if (notes.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...notes.map(([, name]) => name)])
   for (const [sha, name] of notes) {
-    const note = JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout)
+    const note = { repo: home, ...JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout) }
     try { handOver(note, { env, say, check }) } catch (error) {
       if (error.shape?.code !== "work-desk-unreadable") throw error
-      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `no empty commit could be put on ${note.branch} in ${note.repo}, which holds back a push that the worker before had on its way: ${error.shape.problem}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${desk} :${name}` })
+      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `no empty commit could be put on ${note.branch} in ${note.repo}, which holds back a push that the worker before had on its way: ${error.shape.problem}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${kept} :${name}` })
     }
     git(["push", "-q", "--no-verify", `--force-with-lease=${name}:${sha}`, "origin", `:${name}`], { allowFailure: true })
   }
@@ -87,32 +92,43 @@ function placeOf(url) {
   try { return realpathSync.native(plain) } catch { return path.resolve(plain) }
 }
 
+/** The worker that has the claim `holder` asks for, also when it lapsed, or null. */
+function holderOf({ holder: [file, ...args], env }) {
+  const done = spawnSync(file, args, { env, encoding: "utf8", timeout: 60_000, windowsHide: true })
+  const says = `${done.stdout}\n${done.stderr}`.match(CLAIM)
+  // On a pull request it says the claim first, and can then still fail to read how it merges.
+  if (!says && done.status !== 0) throw new AxError({ code: "push-claim-unread", exit: 1, thing: "work", problem: `GitHub couldn't be read: ${saidBy(done)}`, fix: "try again in a minute" })
+  return says?.slice(1).find(Boolean) ?? null
+}
+
 /** Before one push to `url`: notes its branches and looks at the seat. Throws when it can't go on. */
-async function beforePush({ seat, worker, folders, desks }, url, lines, env) {
+async function beforePush({ seat, worker, home, holder, folders, desks }, url, lines, env) {
   const repo = placeOf(url)
   // A folder on this machine is nobody else's, such as a test's own repository, unless the desk is shared through one too.
   if (isFolder(repo) && !folders) return
   if (desks.some((desk) => normalizeRemote(placeOf(desk.repo)) === normalizeRemote(repo))) return
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const { git } = openDesk(desks[0], env)
+      const { git } = home ? openRefs(home, env) : openDesk(desks[0], env)
       const ref = `refs/seats/${hashOf(seat)}`
-      const mine = () => readSeats({ git, host: "", env, staleMs: 0, ref }).get(ref)?.record?.session === worker
       const look = () => {
-        if (!mine()) throw new AxError({ code: "push-replaced", exit: 1, thing: seat, problem: `another worker has ${seat} now, so Desk held this push back`, fix: "stop here and change nothing else" })
+        const who = holder ? holderOf({ holder, env }) : readSeats({ git, host: "", env, staleMs: 0, ref }).get(ref)?.record?.session
+        if (who !== worker) throw new AxError({ code: "push-replaced", exit: 1, thing: seat, problem: `${who ? `another worker has ${seat} now (${who})` : `nobody has ${seat} now`}, so Desk held this push back`, fix: "stop here and change nothing else" })
       }
       // Looking first keeps a replaced worker from leaving new notes. One that is there stays: an earlier push to that branch may still be on its way.
       look()
-      const notes = lines.map((line) => line.slice(-2)).filter(([ref]) => ref.startsWith("refs/heads/")).map(([ref, before]) => {
+      // The issue's repository can be public, so a branch elsewhere isn't named there. An address can name GitHub in several ways, but always ends the same.
+      const noted = !home || repo.replace(/(?:\.git)?\/?$/u, "").split(/[/\\:]/u).slice(-2).join("/").toLowerCase() === seat.split("#")[0].toLowerCase()
+      const notes = lines.map((line) => line.slice(-2)).filter(([ref]) => noted && ref.startsWith("refs/heads/")).map(([ref, before]) => {
         const branch = ref.slice("refs/heads/".length)
-        const commit = git(["commit-tree", EMPTY_TREE, "-m", JSON.stringify({ repo, branch, fresh: /^0+$/u.test(before) })]).stdout.trim()
+        const commit = git(["commit-tree", EMPTY_TREE, "-m", JSON.stringify({ ...(home ? {} : { repo }), branch, fresh: /^0+$/u.test(before) })]).stdout.trim()
         return [commit, `${notesBy(seat, worker)}/${hashOf(`${repo} ${branch}`).slice(0, 12)}`]
       })
       if (notes.length > 0) git(["push", "-q", "--no-verify", "--force", "origin", ...notes.map((note) => note.join(":"))])
       return look()
     } catch (error) {
       if (error.shape?.code === "push-replaced") throw error
-      if (attempt === 3) throw new AxError({ code: "push-unchecked", exit: 1, thing: seat, problem: `Desk held this push back, because it can't be seen whether ${seat} is still yours: ${error.message}`, fix: "wait a minute, then push again. Your commits are safe" })
+      if (attempt === 3) throw new AxError({ code: "push-unchecked", exit: 1, thing: seat, problem: `Desk held this push back, because it can't be seen whether ${seat} is still yours: ${error.shape?.problem ?? error.message}`, fix: "wait a minute, then push again. Your commits are safe" })
       await sleep(2000)
     }
   }
@@ -124,11 +140,15 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SCRIPT)) {
   else {
     // Git tells a hook where its repository is, which isn't where the desk's clone is.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOCATION_VARIABLES.includes(name)))
-    let lines = ""
-    for await (const chunk of process.stdin.setEncoding("utf8")) lines += chunk
-    try { await beforePush(JSON.parse(said), url, linesOf(lines), env) } catch (error) {
+    const told = JSON.parse(said)
+    let text = ""
+    for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk
+    const lines = linesOf(text)
+    try { await beforePush(told, url, lines, env) } catch (error) {
       console.error(error.message)
       process.exitCode = 1
+      // The agent's own words go with it, and a machine that was only offline must not look like one that was replaced.
+      appendFileSync(told.log, `${new Date().toISOString()} ${lines.map((line) => line.at(-2).replace("refs/heads/", "")).join(" ")}: ${error.message.replace(/\s+/gu, " ")}\n`)
     }
   }
 }
