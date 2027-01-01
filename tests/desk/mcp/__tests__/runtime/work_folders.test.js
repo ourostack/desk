@@ -132,6 +132,48 @@ test("the folder of finished work goes, and stays while something is only there 
   assert.doesNotMatch(serve.text, /garden\/(?:waits|paused|unknown|unreachable),|r#3,/u)
 })
 
+test("commits whose branch is gone are safe in a pull request that has them in its history", { skip: process.platform === "win32" && "the stand-in gh can't be started" }, async (t) => {
+  const { dir, host, publish, github } = world()
+  const done = card("x", { status: "done" })
+  publish({ moved: done, replaced: done, nowhere: done })
+  const oak = host("oak")
+  const { project, first, commit, make, has } = machine({ env: oak.env, dir })
+  const pullsOf = {}
+  /** A commit on a new branch of `at`, and the newest commit of pull request `number`, which this machine doesn't have. */
+  const work = (at, number, { kept = true } = {}) => {
+    git(at, "switch", "-q", "-c", `topic-${number}`, "origin/main")
+    commit(at, `work ${number}`)
+    const sha = git(at, "rev-parse", "HEAD")
+    pullsOf[`repos/o/project/commits/${sha}/pulls`] = [number]
+    git(first, "fetch", "-q", at, "HEAD")
+    git(first, "switch", "-q", "--detach", kept ? "FETCH_HEAD" : "main")
+    commit(first, `later ${number}`)
+    git(first, "push", "-q", "origin", `HEAD:refs/pull/${number}/head`)
+  }
+  const clone = (name) => {
+    const at = make(`home/garden/${name}`)
+    git(at, "config", `url.${project}.insteadOf`, "https://github.com/o/project.git")
+    git(at, "remote", "set-url", "origin", "https://github.com/o/project.git")
+    return at
+  }
+  const moved = clone("moved")
+  work(moved, 11)
+  work(moved, 12)
+  // Somebody pushed over its commit, so GitHub may drop it, whatever it still says.
+  work(clone("replaced"), 13, { kept: false })
+  commit(clone("nowhere"), "only here")
+  github({ pullsOf })
+
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => ["moved", "replaced", "nowhere"].every((name) => serve.text.includes(`the folder of home/garden/${name},`)), { say: () => serve.text, ms: 90_000 })
+  assert.match(serve.text, /removed the folder of home\/garden\/moved,/u)
+  for (const name of ["replaced", "nowhere"]) {
+    assert.match(serve.text, new RegExp(`kept the folder of home/garden/${name},.* on no remote: 1`, "u"))
+    assert.ok(has(`home/garden/${name}`))
+  }
+})
+
 test("a folder stays while nobody can tell who works in it, and what can't be removed yet goes later", { skip: process.platform === "win32" && "Windows asks neither lsof nor find" }, async (t) => {
   const { dir, bin, host, publish } = world()
   publish({ plan: card("plan", { status: "done" }) })
