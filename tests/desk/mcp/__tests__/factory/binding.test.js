@@ -246,6 +246,22 @@ test("a native git add and a Git Bash commit and write bind the same task", () =
   assert.deepEqual(ownActivity, [[60000, 120000]])
 })
 
+test("only a commit in the same Windows folder inherits staged task paths", () => {
+  for (const directory of ["/c/work/desk/", "/c/Work/desk", "/d/work/desk", "/c/work/desk-other"]) {
+    const same = directory === "/c/work/desk/" || directory === "/c/Work/desk"
+    const deskRoot = "C:\\work\\desk"
+    const { commits } = shellBinding({
+      platform: "win32", cwd: deskRoot,
+      command: `git add ${TRACK}/${SLUG}/task.md && git -C ${directory} commit -m x`,
+    })
+    assert.deepEqual(commits[0].paths, same ? [`${deskRoot}\\${TRACK}\\${SLUG}\\task.md`] : [], directory)
+    if (process.platform === "win32") {
+      const { jobs } = bind({ shellGitCommits: [{ ...commits[0], start: minute(1), end: minute(2) }] }, { deskRoot })
+      assert.deepEqual(jobs.map(({ basis }) => basis), same ? [["desk_commit"]] : [], directory)
+    }
+  }
+})
+
 test("a commit from the session's native refs alone binds the tasks it changed; one missing from the desk binds nothing", () => {
   const { jobs, calls } = bind(
     { nativeCommitShas: [SHA_A, SHA_B, "not-a-sha", SHA_A.toUpperCase(), 7, null, {}].map((entry) => (typeof entry === "string" ? { sha: entry, agent: 0 } : entry)) },

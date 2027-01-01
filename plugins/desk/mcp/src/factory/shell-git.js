@@ -77,7 +77,6 @@ const VALUE_LONG = {
 
 const DIALECTS = {
   posix: {
-    path: path.posix,
     escape: "\\",
     separators: new Set([";", "|", "&", "\n"]),
     cd: POSIX_CD,
@@ -88,7 +87,6 @@ const DIALECTS = {
     bareCdGoesHome: true,
   },
   powershell: {
-    path: path.win32,
     escape: "`",
     separators: new Set([";", "|", "&", "\n"]),
     cd: POWERSHELL_CD,
@@ -99,7 +97,6 @@ const DIALECTS = {
     bareCdGoesHome: false,
   },
 }
-const GIT_BASH = { ...DIALECTS.posix, path: path.win32 }
 
 // ---------------------------------------------------------------------------
 // Tokenizing: a list of simple commands, each a list of words. A word is
@@ -301,30 +298,32 @@ function underDeskMarker(base, relative) {
   return isDeskMarked(joined) ? joined : null
 }
 
-// shellBinding groups adds and commits by exact cwd, so use one drive spelling
-// even when the starting folder and the command use different ones.
-function gitBashDrive(text, dialect) {
-  if (dialect !== GIT_BASH || typeof text !== "string") return null
-  const native = text.replace(/^\/([A-Za-z])\//u, "$1:/")
+export function isGitBash(dialect, platform) {
+  return platform === "win32" && (dialect === "bash" || dialect === "posix")
+}
+
+function gitBashDrive(text, gitBash) {
+  if (!gitBash || typeof text !== "string") return null
+  const native = text.replace(/^\/([A-Za-z])(?:\/|$)/u, "$1:/")
   if (!/^[A-Za-z]:[/\\]/u.test(native)) return null
   return path.win32.normalize(native[0].toUpperCase() + native.slice(1))
 }
 
 /** Moves `current` (a directory, the desk marker form, or null) by one directory word. */
-function applyStep(current, word, { dialect, home }) {
+function applyStep(current, word, { dialect, home, paths, gitBash }) {
   const { text } = word
   const deskMatch = dialect.desk.exec(text)
   if (deskMatch) return underDeskMarker(DESK_MARKER, `.${text.slice(deskMatch[0].length)}`)
   const homeMatch = dialect.home.exec(text)
   if (homeMatch) {
     if (typeof home !== "string") return null
-    return dialect.path.join(home, text.slice(homeMatch[0].length))
+    return paths.join(home, text.slice(homeMatch[0].length))
   }
   if (word.dynamic) return null
-  if (dialect.path.isAbsolute(text)) return gitBashDrive(text, dialect) ?? dialect.path.normalize(text)
+  if (paths.isAbsolute(text)) return gitBashDrive(text, gitBash) ?? paths.normalize(text)
   if (typeof current !== "string") return null
   if (isDeskMarked(current)) return underDeskMarker(current, text)
-  return dialect.path.resolve(current, text)
+  return paths.resolve(current, text)
 }
 
 function commandName(text, dialect) {
@@ -444,10 +443,11 @@ export function shellEffects({ command, cwd, home, dialect = "bash", platform = 
   const effects = { commits: [], adds: [], writes: [] }
   // Most shell calls never touch any of these; they are not tokenized at all.
   if (typeof command !== "string" || !/commit|add|tee|>/u.test(command)) return effects
-  const syntax = DIALECTS[dialect] ?? DIALECTS.posix
-  const shell = platform === "win32" && syntax === DIALECTS.posix ? GIT_BASH : syntax
-  const options = { dialect: shell, home: gitBashDrive(home, shell) ?? home }
-  let current = typeof cwd === "string" ? gitBashDrive(cwd, shell) ?? cwd : null
+  const shell = DIALECTS[dialect] ?? DIALECTS.posix
+  const paths = platform === "win32" || shell === DIALECTS.powershell ? path.win32 : path.posix
+  const gitBash = isGitBash(dialect, platform)
+  const options = { dialect: shell, paths, gitBash, home: gitBashDrive(home, gitBash) ?? home }
+  let current = typeof cwd === "string" ? gitBashDrive(cwd, gitBash) ?? cwd : null
   // Once GIT_DIR or GIT_WORK_TREE is set for the rest of the command.
   let elsewhere = false
   const note = (target) => {
