@@ -497,9 +497,7 @@ for (const at of ["there", "as a new note"]) test(`a lost edit that is saved aga
 test("an interrupted refill resumes from its first batch without losing the rest of the original history", async (t) => {
   const { desk, repository, show, alarms } = await onGitHub(t, "sam/refill", (dir) => {
     add("a.md", "anteater\n")(dir);
-    // Small commits would all go in one push.
-    for (let i = 2; i <= 22; i++) add("other.txt", randomBytes(250_000).toString("base64"))(dir);
-    add("other.txt", "keep 23\n")(dir);
+    for (let i = 2; i <= 23; i++) add("other.txt", `keep ${i}\n`)(dir);
   });
   assert.match((await desk.search({ words: "anteater" })).text, /anteater/);
   const original = git(repository.at, "rev-parse", "main");

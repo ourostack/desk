@@ -35,8 +35,6 @@ const FAR = 2000;
 const WAIT = 5000;
 // The same for the folders that an undo brings back. A save can be waiting for these, and when they take longer the next try takes everything again.
 const UNDO = 15_000;
-// How much of a history of small commits goes in one push.
-const SMALL = 4_000_000;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -100,7 +98,6 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
   // What a download that was stopped left behind, before 2026-12-26.
   sql.exec("DELETE FROM files WHERE path > '/new/' AND path < '/new0'");
-  const weight = (oid) => sql.exec("SELECT coalesce(sum(length(data)), 0) AS bytes FROM files WHERE path = ?", objectPath(oid)).one().bytes;
   const missing = (error) => { if (error.code === "NotFoundError") return null; throw error; };
   const last = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
   const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
@@ -487,7 +484,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       room = KEPT;
     },
 
-    // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes in parts, because each push is built in memory: `batch` commits at a time, or more while they are small.
+    // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
     async push(remote, { from = null, batch = 20, refill } = {}) {
       const to = await last();
       const refused = (why) => Object.assign(new Error(why), { code: "GitPushError" });
@@ -501,25 +498,15 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       const waiting = [];
       for (let oid = to; oid && !sent.has(oid); oid = (await commitAt(oid)).parent[0]) waiting.unshift(oid);
       while (waiting.length) {
-        let next;
-        let bytes = 0;
+        const next = waiting.splice(0, batch).at(-1);
         const objects = new Set();
         const other = new Set();
-        const take = (oid) => {
-          if (objects.has(oid)) return;
-          objects.add(oid);
-          bytes += weight(oid);
-        };
-        for (let many = 0; waiting.length && (many < batch || (many < 10 * batch && bytes < SMALL)); many += 1) {
-          next = waiting.shift();
-          for await (const [oid, { tree, parent: [parent] }] of history(next, sent)) {
-            take(oid);
-            take(tree);
-            await walk(parent && (await commitAt(parent)).tree, tree, (path, _was, is) => {
-              if (is && is.type !== "commit") take(is.oid);
-              if (is?.type === "blob" && !path.endsWith(".md")) other.add(is.oid);
-            });
-          }
+        for await (const [oid, { tree, parent: [parent] }] of history(next, sent)) {
+          objects.add(oid).add(tree);
+          await walk(parent && (await commitAt(parent)).tree, tree, (path, _was, is) => {
+            if (is && is.type !== "commit") objects.add(is.oid);
+            if (is?.type === "blob" && !path.endsWith(".md")) other.add(is.oid);
+          });
         }
         // A desk held in part may move a file it never downloaded out of the way of a folder. A missing note, though, must fail packing so the desk can recover it.
         if (other.size && await away()) for (const oid of other) if (!(await git.readObject({ ...at, oid, format: "deflated" }).catch(missing))) objects.delete(oid);
