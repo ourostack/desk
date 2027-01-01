@@ -1,0 +1,99 @@
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
+import { cardName, noteFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { card, issue, pull, until, world } from "./_work_helpers.js"
+
+const count = (text, what) => text.split(what).length - 1
+const git = (cwd, ...args) => {
+  const run = spawnSync("git", ["-C", cwd, "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8", windowsHide: true })
+  assert.equal(run.status, 0, run.stderr)
+  return run.stdout.trim()
+}
+
+/** A project on a made-up remote, and folders of work on this machine, each with a clone of it. */
+function machine({ env, dir }) {
+  const project = path.join(dir, "project.git")
+  git(dir, "init", "-q", "--bare", "-b", "main", project)
+  const first = path.join(dir, "first")
+  git(dir, "clone", "-q", project, first)
+  const commit = (at, text = "x") => { writeFileSync(path.join(at, "file"), text); git(at, "add", "-A"); git(at, "commit", "-q", "-m", text) }
+  commit(first)
+  git(first, "push", "-q", "origin", "HEAD:main")
+  const folderOf = (id) => path.join(workHome(env), cardName(id))
+  const make = (id, { clone = true } = {}) => {
+    mkdirSync(folderOf(id), { recursive: true })
+    writeStates(noteFile(env, id), { id })
+    const at = path.join(folderOf(id), "code", "project")
+    if (clone) git(dir, "clone", "-q", "-b", "main", project, at)
+    return at
+  }
+  return { first, commit, folderOf, make, has: (id) => existsSync(folderOf(id)) }
+}
+
+test("the folder of finished work goes, and stays while something is only there or somebody works in it", async (t) => {
+  const { dir, host, publish } = world({ refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }), "o/r#2": pull("o/r#2", { state: "MERGED" }), "o/r#3": issue("o/r#3") }, unsure: ["o/r#4"] })
+  const done = card("x", { status: "done" })
+  const names = ["clean", "unpushed", "uncommitted", "stashed", "used", "elsewhere", "borrowed", "inner", "unreachable", "broken"]
+  publish({ ...Object.fromEntries(names.map((name) => [name, done])), ran: card("ran", { steps: [["build", "pending", "—"]] }), "garden/_archive/old/task.md": card("old", { status: "cancelled" }), "_archive/shed/_archive/older/task.md": done, waits: card("waits", { steps: [["build", "blocked", "a person"]] }), paused: card("paused", { status: "paused" }) })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const oak = host("oak", { watch: [watched], room: ["node", "-e", "process.exit(1)"] })
+  const { first, commit, folderOf, make, has } = machine({ env: oak.env, dir })
+  const at = (name) => `home/garden/${name}`
+
+  // Pushed for a pull request, whose branch is gone since it was merged.
+  const clean = make(at("clean"))
+  commit(clean, "merged")
+  git(clean, "push", "-q", "origin", "HEAD:refs/pull/1/head")
+  const unpushed = make(at("unpushed"))
+  git(unpushed, "switch", "-q", "-c", "topic")
+  commit(unpushed, "only here")
+  git(unpushed, "switch", "-q", "main")
+  writeFileSync(path.join(make(at("uncommitted")), "new"), "x")
+  const stashed = make(at("stashed"))
+  writeFileSync(path.join(stashed, "file"), "other")
+  git(stashed, "stash", "-q")
+  const agent = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: make(at("used")), stdio: "ignore" })
+  t.after(() => agent.kill("SIGKILL"))
+  git(make(at("elsewhere")), "worktree", "add", "-q", "--detach", path.join(dir, "tree"))
+  make(at("borrowed"), { clone: false })
+  git(first, "branch", "not-pushed")
+  git(first, "worktree", "add", "-q", "--detach", path.join(folderOf(at("borrowed")), "tree"))
+  // The only remote with its commits goes with the folder.
+  const inner = make(at("inner"), { clone: false })
+  git(dir, "init", "-q", "--bare", "-b", "main", path.join(folderOf(at("inner")), "copy.git"))
+  git(dir, "clone", "-q", path.join(folderOf(at("inner")), "copy.git"), inner)
+  commit(inner, "only here")
+  git(inner, "push", "-q", "origin", "HEAD:main")
+  git(make(at("unreachable")), "remote", "set-url", "origin", path.join(dir, "no-such.git"))
+  mkdirSync(path.join(make(at("broken"), { clone: false }), ".git"), { recursive: true })
+  for (const id of [at("old"), "home/shed/older", at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#1", "o/r#2", "o/r#3", "o/r#4"]) make(id, { clone: false })
+  mkdirSync(path.join(workHome(oak.env), "gone-card-000000000000", "half"), { recursive: true })
+  assert.equal(oak.work("run", at("ran"), "--", "node", "-e", "0").status, 0)
+  publish({ ran: done })
+
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const say = () => serve.text
+  const kept = [["unpushed", /commits that are on no remote: 1$/u], ["uncommitted", /uncommitted changes/u], ["stashed", /stashed changes/u], ["used", /a process still works in it|EPERM|EBUSY|EACCES/u], ["elsewhere", /a worktree at/u], ["inner", /commits that are on no remote/u], ["unreachable", /remote can't be read/u], ["broken", /can't be read by Git/u]]
+  // On Windows the stand-in gh can't be started, so nobody can tell what became of these.
+  const gone = [at("clean"), at("borrowed"), at("ran"), at("old"), "home/shed/older", ...(process.platform === "win32" ? [] : ["o/r#1", "o/r#2"])]
+  await until(() => gone.every((id) => serve.text.includes(`removed the folder of ${id},`)) && kept.every(([name]) => serve.text.includes(`kept the folder of ${at(name)},`)), { say })
+  for (const [name, why] of kept) assert.match(serve.text.split("\n").find((line) => line.includes(`${at(name)},`)), why)
+  await until(() => gone.every((id) => !has(id)) && !existsSync(path.join(workHome(oak.env), "gone-card-000000000000")), { say })
+  assert.ok(!existsSync(noteFile(oak.env, at("clean"))))
+
+  // What held them has gone, so the next pass takes them, and says nothing again of the others.
+  git(unpushed, "push", "-q", "origin", "topic")
+  agent.kill("SIGKILL")
+  await once(agent, "exit")
+  await until(() => { appendFileSync(watched, "x"); return !has(at("unpushed")) && !has(at("used")) }, { say })
+  for (const [name] of kept) assert.equal(count(serve.text, `kept the folder of ${at(name)},`), 1, serve.text)
+  for (const id of [at("uncommitted"), at("stashed"), at("elsewhere"), at("inner"), at("unreachable"), at("broken"), at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#3", "o/r#4"]) assert.ok(has(id), id)
+  assert.doesNotMatch(serve.text, /garden\/(?:waits|paused|unknown),|r#3,/u)
+})

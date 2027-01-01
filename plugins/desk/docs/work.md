@@ -92,6 +92,14 @@ A machine without desks asks `holder` instead who has the claim: as soon as it w
 
 Once `run` notices that the machine slept, within about a second, the agent is paused until the answer is there. On Windows it can't be, so there a replaced agent can still act for about a second until `run` notices, plus the time `holder` takes (about 10 seconds for `gh ouro-pr status`), plus the moment Windows takes to end it, and longer while GitHub can't be read. Its pushes are refused all that time. Without a connection it goes on, because it can do nothing on GitHub then. Once GitHub could be reached for `unsureSeconds` in all and `holder` still couldn't say whose the work is, for example because the hour's allowance is used up, the agent is ended. Its folder and commits stay, and the log says that nobody could tell.
 
+## Folders of finished work
+
+Each piece of work has a folder of its own, `card-…` in Desk's state folder under `work`, where its agents put their checkouts. After a look, `serve` removes the folders of finished work: the card is done or cancelled, or the issue or pull request is closed or merged, whoever finished it. Work that waits keeps its folder.
+
+A folder stays while a process works in it, and while a repository in it has something that is nowhere else: uncommitted or stashed changes, commits that are on none of its remotes, or a worktree outside the folder. `serve` says once why it kept one, and looks again about every ten minutes. It asks the remote itself. Files that are in no repository, or that Git ignores, go with the folder.
+
+Folders from before Desk noted which work they belong to stay until that work gets an agent again.
+
 ## When a replaced agent wakes up
 
 A machine that slept longer than `staleSeconds` can wake up with an agent whose work another machine has taken over. No `git push` of that agent changes a branch any more, also one it was in the middle of, and also with `--force`. Before each push of an agent, Git runs a check that notes the branch on the desk and looks whether the work is still that agent's. Before the next agent opens, `run` puts an empty commit on every noted branch, so Git refuses a push that was on its way. If it can't put one there, no agent opens, and the log says which branch it is and how to take its note away.

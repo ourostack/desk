@@ -24,9 +24,9 @@ const BUSY_MS = 2 * 3_600_000
 
 export const workHome = (env) => path.join(path.dirname(drainsHome({ env })), "work")
 export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
-/** Where a machine without desks notes the last worker on `id` that it saw end, its agent included. One that was killed leaves no note, because its agent may live on. */
-export const endedFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
-export const endedWorker = (env, id) => readStates(endedFile(env, id)).worker
+/** What this machine notes of `id`, whose folder's name doesn't say it. Without desks, also the last worker it saw end, its agent included. One that was killed isn't noted, because its agent may live on. */
+export const noteFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
+export const endedWorker = (env, id) => readStates(noteFile(env, id)).worker
 /** What a program that failed had to say. */
 export const saidBy = ({ stderr, error, status }) => [stderr, error?.message, `exit ${status}`].find(Boolean).trim()
 /** How long work waits after `fails` tries in a row that got no further. */
@@ -49,8 +49,8 @@ export function readConfig(file) {
 }
 
 /** Git, with `thing` named when it fails. */
-export function runGit(args, { env, thing, allowFailure = false, timeout }) {
-  const done = stoppable(spawnSync)("git", args, { encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout, maxBuffer: 1 << 28, windowsHide: true })
+export function runGit(args, { env, thing, allowFailure = false, timeout, input }) {
+  const done = stoppable(spawnSync)("git", args, { encoding: "utf8", input, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout, maxBuffer: 1 << 28, windowsHide: true })
   if (done.status !== 0 && !allowFailure) throw new AxError({ code: "work-desk-unreadable", exit: 2, thing: "work", problem: `${thing} can't be reached: ${saidBy(done)}`, fix: `see that git ls-remote ${thing} works on this machine` })
   return done
 }
@@ -160,7 +160,7 @@ async function searched(query, q, env, problems) {
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
-async function readRefs(refs, env, issueFields = "number title state url") {
+export async function readRefs(refs, env, issueFields = "number title state url") {
   const known = new Map()
   for (let at = 0; at < refs.length; at += 40) {
     const some = refs.slice(at, at + 40).map((ref) => ({ ref, parts: /^(.+)\/(.+)#(\d+)$/u.exec(ref) }))

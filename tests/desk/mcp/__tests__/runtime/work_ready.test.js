@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, endedFile, judgeAgain, lookAt, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -426,7 +426,7 @@ test("without a desk, a claim of this machine's own worker holds an issue until 
   github({ issues: [issue("o/r#1")], claims: { "o/r#1": claim(mine) } })
   const free = (worker, takeOver) => {
     const box = host("box", { issues: "org:o", desks: [], claims: "refs/ouro-claims/", takeOver })
-    if (worker) writeStates(endedFile(box.env, "o/r#1"), { worker })
+    if (worker) writeStates(noteFile(box.env, "o/r#1"), { worker })
     return box.ready().ready.length === 1
   }
   assert.equal(free(null, ["true"]), false)
