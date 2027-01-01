@@ -392,9 +392,9 @@ function outsideCode(body) {
   let open = null
   for (const line of all) {
     const fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[0]
-    if (/^[\s>*+\-\d.)]+(?:`{3}|~{3})/u.test(line) || (/^[\s>*+\-\d.)]*</u.test(line) && !/^ {0,3}<!-- [^<>]* -->[ \t]*$/u.test(line))) return { lines: all, plain: false }
+    if (/^[\s>*+\-\d.)]+(?:`{3}|~{3})/u.test(line) || (!open && /^[\s>*+\-\d.)]*</u.test(line) && !/^ {0,3}<!-- [^<>]* -->[ \t]*$/u.test(line))) return { lines: all, plain: false }
     if (open) {
-      if (fence?.startsWith(open) && line.replace(/[ \t]+$/u, "") === fence) open = null
+      if (fence?.startsWith(open) && /^[ \t]*$/u.test(line.slice(fence.length))) open = null
     } else if (fence) open = fence
     else lines.push(line)
   }
@@ -415,8 +415,8 @@ function holdEnded(id, body) {
   const { lines, plain } = outsideCode(body)
   const named = lines.map((line) => MARKER.exec(line)?.[1]).find(Boolean)
   if (named && plain) return named
-  // A marker in a list, a quote or a sentence names a hold too, so such an end isn't one that names none.
-  return lines.some((line) => line.includes("ouro-hold-ended:")) ? undefined : null
+  // A marker in code, a list, a quote or a sentence names a hold too, so such an end isn't one that names none.
+  return body.includes("ouro-hold-ended:") ? undefined : null
 }
 const CLAIM = /^ {0,3}<!-- ouro-claim: [\w.-]+ -->[ \t]*$/u
 const LOOK_AGAIN = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/u
@@ -436,7 +436,8 @@ function waitPage(comments, next) {
     else if (/^no longer waiting( on| for(?![a-z])|:|$)/iu.test(line)) {
       // A marker in code or in a sentence is an example, and would end somebody else's hold.
       const ends = holdEnded(id, body)
-      if (ends || (ends === null && !/^no longer waiting for/iu.test(line))) marks.push({ ends })
+      if (ends === undefined) marks.push({ doubt: true })
+      else if (ends || !/^no longer waiting for/iu.test(line)) marks.push({ ends })
     }
   }
   return { marks, bothWords: true, count: comments.length, more: next || comments.length === CHECKS_PAGE }
@@ -446,11 +447,11 @@ function waitPage(comments, next) {
 function stillHeld(marks) {
   let holds = []
   let named = false
-  for (const { hold, ends } of marks) {
+  for (const { hold, ends, doubt } of marks) {
     if (hold) holds.push(hold)
     else if (ends) holds = holds.filter((id) => id !== ends)
-    else if (holds.length === 1 && !named) holds = []
-    named ||= Boolean(ends)
+    else if (!doubt && holds.length === 1 && !named) holds = []
+    named ||= Boolean(ends || doubt)
   }
   return holds.length > 0
 }

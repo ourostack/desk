@@ -520,6 +520,9 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
     ]),
     // Nobody can tell what is code in these, so the hold stands.
     [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n- ```\n  ok\n\n<!-- ouro-hold-ended: 1 -->"], false],
+    [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
+    [["Waiting on #12", "No longer waiting on #12", "No longer waiting: #12 merged. <!-- ouro-hold-ended: 1 -->", "Waiting on #13", "No longer waiting on #12, confirmed"], false],
+    [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n```\n<testsuite/>\n```\n\n<!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
     ...["- ", "> ", "    ", "See "].map(lead => [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", `No longer waiting: #12 merged\n\n${lead}<!-- ouro-hold-ended: 1 -->`], false]),
     [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n   <!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
     [[`Waiting for #12${time}\n\n  <!-- ouro-claim: x -->`], true],
@@ -553,7 +556,7 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
 })
 
 test("merge-when-green: a long comment of list marks and fences is read promptly", async () => {
-  for (const line of ["- ".repeat(32_000), "> ".repeat(32_000), "~~~~x\n".repeat(10_000), "<!--\n".repeat(12_000)]) {
+  for (const line of ["- ".repeat(32_000), "> ".repeat(32_000), "~~~~x\n".repeat(10_000), "<!--\n".repeat(12_000), `\`\`\`\n\`\`\`${" ".repeat(64_000)}x`]) {
     const { world, poll } = await setup([MERGE])
     mergeWorld(world, { pr: { comments: 2 } })
     world.thread = [`Waiting for CI\n\n${line}`, `No longer waiting for CI\n\n${line}`].map((body, i) => ({ id: i + 1, ...waitComment(body) }))
