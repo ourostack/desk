@@ -916,7 +916,7 @@ async function beforeWriting(step) {
   try {
     return await step()
   } catch (error) {
-    if (error instanceof Failed) error.wroteNothing = true
+    error.wroteNothing = true
     throw error
   }
 }
