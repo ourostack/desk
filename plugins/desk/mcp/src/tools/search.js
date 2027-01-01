@@ -33,6 +33,7 @@ import {
 } from "../desk/freshness.js"
 
 const DEFAULT_LIMIT = 10
+const LONG_WAIT_MS = 10_000
 export const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
@@ -624,7 +625,8 @@ async function acrossDesks(context, desks, kind, input) {
   // The other desks are read on their own thread at the same time. Once this desk can answer, they may not hold it up.
   const stop = new AbortController()
   const reading = others.length ? searchFiles(others, { ...request, kind, now: opts?.now }, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, {
-    withinMs: current ? context.othersWithinMs ?? withinMs : undefined,
+    // Desks searched without this one get all the time they need, unless a long wait for Desk to start has used it up: sent again, the call has its full time.
+    withinMs: current || statusContext?.waitedMs > LONG_WAIT_MS ? context.othersWithinMs ?? withinMs : undefined,
   }) : null
   reading?.catch(() => {})
   if (current) {

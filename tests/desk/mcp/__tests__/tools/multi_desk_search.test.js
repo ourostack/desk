@@ -127,6 +127,8 @@ test("another desk that is slow to read does not hold up this desk's answer, whi
     assert.match(result.skipped_desks.find(({ desk }) => desk === "field").reason, /desks: \["field"\]/u)
     const alone = await tool({ ...fixture, input: { ...input, desks: ["field"] }, othersWithinMs: 0 })
     assert.deepEqual(sources(alone), ["field:road/plan/task.md"])
+    const waited = await tool({ ...fixture, input: { ...input, desks: ["field"] }, othersWithinMs: 0, statusContext: { waitedMs: 44_000 } })
+    assert.match(waited.note, /Not read in time: field;/u, "after a long wait for a start, an answer comes before the host gives up")
   }
   // A failure of this desk's own search ends the reading of the others.
   const failed = { lexical: async () => { throw new Error("broken") } }

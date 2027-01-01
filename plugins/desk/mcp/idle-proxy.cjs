@@ -149,8 +149,18 @@ function createIdleProxy(options) {
   }
 
   // A line is written to the server at one place: from here on its call, if it is one, is the server's to answer or the crash's to fail.
+  // The host's own limit runs while a call is held here, so the server is told how much of it is gone.
+  function lineOf(entry) {
+    var heldMs = entry.at === undefined ? 0 : options.now() - entry.at;
+    if (heldMs < 1000 || entry.message === null || entry.message.method !== "tools/call") return entry.line;
+    var message = parse(entry.line);
+    message.params = Object.assign({}, message.params);
+    message.params._meta = Object.assign({}, message.params._meta, { "desk/heldMs": heldMs });
+    return JSON.stringify(message);
+  }
+
   function forward(entry) {
-    writeToChild(entry.line);
+    writeToChild(lineOf(entry));
     var message = entry.message;
     if (message !== null && hasId(message) && message.method !== undefined) {
       track(clientCalls, message.id);
@@ -849,7 +859,7 @@ function createIdleProxy(options) {
       }
     }
     if (child === null || stopping || resuming) {
-      if (!answerKnownList(message)) queue.push({ line: line, message: message });
+      if (!answerKnownList(message)) queue.push({ line: line, message: message, at: options.now() });
       if (child === null) ensureChild();
       return;
     }

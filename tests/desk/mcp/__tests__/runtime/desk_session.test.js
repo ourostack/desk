@@ -2283,6 +2283,21 @@ test("a start that ends together with the wait for it serves the call", async (t
   }
 })
 
+test("time the proxy held a call comes off its wait for a start and off a recall's own time", async (t) => {
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  const loading = Promise.withResolvers()
+  const { session, runtime } = await makeSession(t, { loadRuntime: () => loading.promise })
+  const refused = session.callTool({ name: "desk_recall", heldMs: GATE_WAIT_MS })
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  assert.equal(payload(await refused).code, "admitting", "a second of waiting is left, where the whole wait would end after the host's limit")
+  loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+  await session.admission.refresh()
+  await session.callTool({ name: "desk_recall", heldMs: 12_000 })
+  const { waitedMs } = runtime.calls.at(-1)
+  assert.ok(waitedMs >= 12_000 && waitedMs < GATE_WAIT_MS, `${waitedMs}`)
+})
+
 test("a tool that throws answers a structured degraded result", async (t) => {
   const runtime = fakeRuntime()
   const { session, log } = await makeSession(t, { runtime })
@@ -2481,7 +2496,7 @@ for (const queued of ["none", "state branch", "no state branch"]) {
         return scripted(options)
       },
       runtime, watch: quietWatch,
-      timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === GATE_WAIT_MS ? 100 : ms), clearTimeout },
+      timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === 10_000 ? 100 : ms), clearTimeout },
     })
     assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
     const result = session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } })
@@ -2518,7 +2533,7 @@ test("a switch repair cannot return the old ready state when verification times 
       if (state.switches && options.args[1] === "--show-toplevel") await checking.promise
       return scripted(options)
     },
-    timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === GATE_WAIT_MS ? 20 : ms), clearTimeout },
+    timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === 10_000 ? 20 : ms), clearTimeout },
   })
   try {
     assert.equal((await session.admission.refresh()).state, "ready")

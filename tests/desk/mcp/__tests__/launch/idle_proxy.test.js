@@ -787,7 +787,9 @@ async function resumedAfter(h, first, message = PING) {
   return next
 }
 
-const delivered = (child, message) => child.written.filter((line) => JSON.stringify(line) === JSON.stringify(message)).length
+// A call that was held carries for how long, which is not the host's.
+const asSent = (line) => JSON.stringify(line, (key, value) => key === "_meta" ? undefined : value)
+const delivered = (child, message) => child.written.filter((line) => asSent(line) === JSON.stringify(message)).length
 
 test("the next child gets only the authenticated desk binding, even with no declared focus", async () => {
   const h = harness({ ipc: true })
@@ -1226,6 +1228,7 @@ test("a restore not answered at 10000 ms leaves the server starting: it gets the
   assert.equal(delivered(slow, CALL(9)), 0)
   await h.advance(1)
   assert.equal(delivered(slow, CALL(9)), 1)
+  assert.deepEqual(slow.written.find((line) => line.id === 9).params._meta, { "desk/heldMs": RESTORE }, "the server learns how much of the host's limit is gone")
   const [asked, note] = ipcOps(slow, "restore")
   assert.deepEqual([note.unknown, note.snapshot], ["restore_timeout", undefined])
   assert.match(h.stderr.join(""), /focus handoff restore_timeout/u)

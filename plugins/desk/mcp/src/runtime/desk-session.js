@@ -1195,7 +1195,7 @@ export function createDeskSession(deps) {
     }
   }
 
-  async function callTool({ name, input = {}, signal, requestId }) {
+  async function callTool({ name, input = {}, signal, requestId, heldMs = 0 }) {
     if (!TOOL_NAMES.includes(name)) {
       return { content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }], structuredContent: { code: "unknown_door" }, isError: true }
     }
@@ -1203,7 +1203,7 @@ export function createDeskSession(deps) {
     const hostedRefused = hostedRefusal(name, input, env)
     if (hostedRefused !== null) return { content: [{ type: "text", text: JSON.stringify(hostedRefused) }], isError: true }
     settle(name, input)
-    const arrived = Date.now()
+    const arrived = Date.now() - heldMs
     try {
       // Before anything is awaited, so a save sent together with it is covered.
       if (name === "desk_doctor" && typeof input?.hold_pushes === "boolean") return await holdPushes(input.hold_pushes)
@@ -1214,7 +1214,7 @@ export function createDeskSession(deps) {
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
       const requirement = toolRequirement(name)
-      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
+      let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : Math.max(GATE_WAIT_MS - heldMs, 1000)
       let startupDestination
       // Without a focus handoff the write can be the first message to start admission.
       // Start or join it before choosing the fresh check, so we don't queue a second full admission.
