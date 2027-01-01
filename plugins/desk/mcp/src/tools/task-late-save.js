@@ -6,12 +6,13 @@ import * as path from "node:path"
 import { fileHash } from "../runtime/save-receipt.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { nextStepText } from "../desk/card-text.js"
+import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { shownPauseReason } from "../desk/pause-reason.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { gitRepositoryState } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { personPrefix } from "../util/paths.js"
-import { keptStatus, TASK_MOVE_FIELDS, finishMove, shownRelPath, taskMoveRequested } from "./move.js"
+import { keptStatus, notWritten, stillToDo, TASK_MOVE_FIELDS, finishMove, shownRelPath, taskMoveRequested } from "./move.js"
 import { oneLine, sectionText } from "./task-body.js"
 import { findCard } from "./task-card-file.js"
 import { commitLogEntry } from "./task-log.js"
@@ -140,8 +141,8 @@ function valuesItReplaces(input, file) {
   const { data, content } = parseMarkdownText(readFileSync(file, "utf8"), file)
   const differs = (now, wanted) => now !== undefined && now !== null && JSON.stringify(now) !== JSON.stringify(wanted)
   const fields = Object.fromEntries(Object.entries(input.frontmatter ?? {}).filter(([name, value]) => name !== "status" && differs(data[name], value)).map(([name]) => [name, data[name]]))
-  // A fold's status and next step go to the card that stays, not to this one.
-  const folds = input.into_task !== undefined
+  // A fold's status and next step go to the card that stays, not to this one. A finished card, or one the call finishes, is merged and keeps them.
+  const folds = input.into_task !== undefined && ![data.status, input.status ?? input.frontmatter?.status].some((value) => TERMINAL_STATES.includes(value))
   const status = folds ? undefined : input.status ?? input.frontmatter?.status
   const nextStep = folds ? undefined : input.next_step
   const next = nextStepText(content)
@@ -161,8 +162,8 @@ function valuesItReplaces(input, file) {
   }
 }
 
-const withReplaced = (answer, replaced) => replaced === null ? answer
-  : { ...answer, replaced, replaced_note: "Send `replaced` back with task_update if it was newer: the card had these values, and this call, first sent earlier, has changed them." }
+const withReplaced = (answer, replaced, into) => replaced === null ? answer
+  : { ...answer, replaced, replaced_note: into !== undefined ? `Send what still counts of \`replaced\` to ${into} with task_update: the card merged into it had these values, and this call, first sent earlier, has changed them.` : "Send `replaced` back with task_update if it was newer: the card had these values, and this call, first sent earlier, has changed them." }
 
 /** Saves what `stillMissing` found. */
 async function saveMissing(args, { file, there, move, input, kept }, update) {
@@ -241,7 +242,7 @@ export async function withSaveReceipt(args, update) {
   const { saveReceipt: receipt } = args
   if (!receipt) return update(args)
   const answer = await answerWith(args, update)
-  return withReplaced(answer, receipt.replaced)
+  return withReplaced(answer, receipt.replaced, args.input.into_task)
 }
 
 async function answerWith(args, update) {
@@ -259,7 +260,7 @@ async function answerWith(args, update) {
   if (kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
   if (kept?.card && fileHash(kept.card.file) === kept.card.after) {
     const { commit, ...rest } = await finishCardSave({ ...args, file: kept.card.file, commit: { message: `task_update: ${Object.values(taskAt(path.dirname(kept.card.file))).join("/")}` } })
-    if (commit) return { ...rest, status: failedAs(commit), commit, path: shownRelPath(deskRoot, kept.card.file) }
+    if (commit) return stillToDo({ ...rest, status: failedAs(commit), commit, path: shownRelPath(deskRoot, kept.card.file) }, "The rest of this call has not run.", "it isn't finished yet")
   }
   const steps = prior.steps.map((step) => ({ ...step, landed: landed(step) }))
   for (const step of steps) if (step.landed === null && step.done && addedAndThere(input, step, steps)) step.landed = true
@@ -275,18 +276,19 @@ async function answerWith(args, update) {
     if (missing !== null) return saveMissing(args, missing, update)
     const answer = await unfinished(args, { ...prior, steps })
     receipt.assertCurrent()
-    return answer
+    return { ...answer, ...notWritten(input.into_task, kept?.not_written) }
   }
   receipt.resume(done)
   receipt.begin()
   return namingUncommitted(args, kept, () => run(receipt, args, async () => {
     const finished = await finishCommits(args, done)
-    if (finished.commit) return finished
+    if (finished.commit) return has(lastWrite(input)) ? finished : stillToDo(finished, "The rest of this call has not run.", "it isn't finished yet")
     const note = "Desk had already written part of this same call, so it finished the rest and wrote nothing twice."
     if (has(lastWrite(input))) return { ...finished, status: "updated", path: shownRelPath(deskRoot, cardFile(done)), ...(has("move") ? { to: shownRelPath(deskRoot, path.dirname(cardFile(done))) } : {}), already_saved_note: note }
     if (merges && has("card")) {
       const carried = kept?.done === true
       const merged = await update({ ...args, carried, input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) })
+      if (carried && kept.unsure) return { ...merged, ...notWritten(input.into_task, kept.not_written), already_saved_note: note }
       const keeper = carried && [kept.card?.file, kept.file].find((file) => file && existsSync(file))
       return { ...merged, ...(keeper ? keptStatus({ into: input.into_task, now: parseMarkdownText(readFileSync(keeper, "utf8"), keeper).data.status, status: input.status ?? input.frontmatter?.status }) : {}), already_saved_note: note }
     }

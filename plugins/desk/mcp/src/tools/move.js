@@ -139,10 +139,15 @@ export function keptStatus({ into, now, status }) {
 }
 
 // A commit that Desk makes later by itself gets its own advice (util/route-around.js), which must not hide that more is left of this call.
-const stillToDo = (answer, text) => ({
+export const stillToDo = (answer, text, why = "the card hasn't moved yet") => ({
   ...answer, next: `${answer.next} ${text}`,
-  ...(answer.commit.retry_queued && { still_to_do: "Once desk_status no longer lists the file, send exactly this call again: the card hasn't moved yet. That finishes the call and writes nothing twice." }),
+  ...(answer.commit.retry_queued && { still_to_do: `Once desk_status no longer lists the file, send exactly this call again: ${why}. That finishes the call and writes nothing twice.` }),
 })
+
+/** What a fold sent again left out of the card that stays, because Desk can't tell whether an earlier send wrote it, or nothing. */
+export function notWritten(into, names = []) {
+  return names.length === 0 ? {} : { not_written: names, not_written_note: `Read ${into}, and send it what is missing of \`not_written\` with task_update: an earlier send of this same call was cut off and somebody has edited that card since, so Desk can't tell whether these were written, and left them out.` }
+}
 
 /**
  * A live card folded into another takes its work along: its words and date go on the card that stays, and its steps if that one has none. That card says it was asked for again, and comes back if it was finished or archived.
@@ -186,17 +191,21 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
   // `sent` says it is known to have done so. `unsure` says that somebody has edited the card since, and nothing tells whether it did.
   const earlier = saveReceipt?.prior?.steps.findLast(({ part }) => part === "kept_card")
   const at = earlier?.card && fileHash(keeper.file)
+  // A card that came back from the archive can be edited before the fold writes it. Coming back changes the file itself, so this looks at what the fold would set.
+  const wouldSet = JSON.stringify([keeper.card.data.status, keeper.card.data.pause_reason, oldNext, readSteps(keeper.card.content).rows?.map(stepWords)])
+  const changed = earlier?.card ? at !== earlier.card.before : earlier?.back !== undefined && earlier.back !== wouldSet
   // Once unsure, it stays so: a later send writes only the older card's steps and log, which the card's hash then shows.
   const sent = earlier?.unsure !== true && (earlier?.sent === true || (earlier?.card !== undefined && at === earlier.card.after))
-  const unsure = !sent && (earlier?.unsure === true || (earlier?.card !== undefined && at !== earlier.card.before))
+  const unsure = !sent && (earlier?.unsure === true || changed)
   const now = keeper.card.data.status
-  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...(sent && { sent }), ...(unsure && { unsure }) })
   if (sent) Object.assign(left, keptStatus({ into: input.into_task, now, status }))
+  let names = []
   if (unsure) {
     const there = { status: status === now, next_step: nextStep === oldNext }
-    const names = ["status", "next_step", "step", "pause_reason", "return_reason"].filter((name) => (name === "status" ? status : rest[name]) !== undefined && !there[name])
-    if (names.length > 0) Object.assign(left, { not_written: names, not_written_note: `Read ${input.into_task}, and send it what is missing of \`not_written\` with task_update: an earlier send of this same call was cut off and somebody has edited that card since, so Desk can't tell whether these were written, and left them out.` })
+    names = ["status", "next_step", "step", "pause_reason", "return_reason"].filter((name) => (name === "status" ? status : rest[name]) !== undefined && !there[name])
+    Object.assign(left, notWritten(input.into_task, names))
   }
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...((keeper.archived || earlier?.back !== undefined) && { back: wouldSet }), ...(sent && { sent }), ...(unsure && { unsure, not_written: names }) })
   const always = {
     ...(rest.content_home !== undefined && { content_home: rest.content_home }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
@@ -330,7 +339,7 @@ export async function moveTaskWith(update, args) {
     }
   }
   const moved = await moveTask(move)
-  if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
+  if (moved.commit) return stillToDo(moved, "The accompanying update has not run.", "the rest of it hasn't been written yet")
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }

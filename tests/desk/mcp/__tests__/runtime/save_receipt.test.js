@@ -1604,3 +1604,102 @@ test("a pause is named as replaced only when the resend changes it or its reason
     assert.deepEqual(again.replaced, named ? { status: "paused", pause_reason: words("Stop until Monday.") } : undefined, `${JSON.stringify(sent)}: ${JSON.stringify(again)}`)
   }
 })
+
+const PAUSE = { status: "paused", pause_reason: { operator_words: "Stop until Monday." } }
+const KEEPER = { track: "work", slug: "keeper" }
+const timesOut = (cmd, args, opts) => args.includes("commit") || args.includes("commit-tree")
+  ? { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) }
+  : spawnSync(cmd, args, opts)
+
+test("a fold with its own note still names what it left out after its move was refused or cut off", async () => {
+  for (const how of ["refused", "cut off"]) {
+    const made = await desk({ slugs: ["slow", "keeper"] })
+    const { root, send } = made
+    const input = { ...FOLDED, note: WORDS.note }
+    await dieBeforeKeptCard(made, input)
+    await plainly(root, { ...KEEPER, note: "Somebody's note." })
+    if (how === "refused") {
+      const spawnGit = (cmd, args, opts) => args.includes("mv") ? { status: 128, stdout: "", stderr: "fatal: Unable to create index.lock: File exists" } : spawnSync(cmd, args, opts)
+      await assert.rejects(send(input, { spawnGit }))
+    } else await dieAt(made, input, "move")
+    const again = await send(input)
+    assert.match(String(again.to), /^work\/keeper\/_iterations\//u, JSON.stringify(again))
+    assert.deepEqual([again.not_written, again.kept_status], [["status", "next_step", "step"], undefined], `${how}: ${JSON.stringify(again)}`)
+  }
+})
+
+test("a fold that left something out names it also when it can't finish", async () => {
+  const made = await desk({ slugs: ["slow", "keeper"], onGit: false })
+  await dieBeforeKeptCard(made, FOLDED)
+  await plainly(made.root, { ...KEEPER, note: "Somebody's note." })
+  await dieAt(made, FOLDED, "move", { after: true })
+  const again = await made.send(FOLDED)
+  assert.deepEqual([again.status, again.not_written], ["unfinished", ["status", "next_step", "step"]], JSON.stringify(again))
+})
+
+test("a kept card that came back from the archive keeps a newer status, and takes the fold's when nobody touched it", async () => {
+  for (const how of ["timed out", "died"]) {
+    for (const newer of [null, { note: "Somebody's note." }, PAUSE, { status: "validating" }]) {
+      const made = await desk({ slugs: ["slow", "keeper"] })
+      const { root, receipt, send, crash, read } = made
+      await plainly(root, { ...KEEPER, status: "cancelled" })
+      await server.TOOL_IMPLS.task_archive({ deskRoot: root, input: KEEPER, schedulePush: () => "deferred" })
+      const input = { ...SLOW, into_task: "keeper", status: "processing", next_step: "The fold's step", log: WORDS.log }
+      if (how === "timed out") assert.match((await send(input, { spawnGit: timesOut })).still_to_do, /send exactly this call again/u)
+      else {
+        const dying = receipt(input)
+        await dying.find({ deskRoot: root, person: null })
+        dying.note = () => { throw new Error("the server died here") }
+        await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt: dying, schedulePush: () => "deferred" }))
+        crash()
+      }
+      commitAll(root)
+      if (newer) await plainly(root, { ...KEEPER, ...newer })
+      const again = await send(input)
+      assert.match(String(again.to), /^work\/keeper\/_iterations\//u, JSON.stringify(again))
+      assert.match(read("work", "keeper", "task.md"), new RegExp(`^status: ${newer?.status ?? "processing"}$`, "mu"), `${how}: ${JSON.stringify(again)}`)
+      assert.deepEqual(again.not_written, newer?.status ? ["status", "next_step"] : undefined, `${how}: ${JSON.stringify(again)}`)
+      if (newer === PAUSE) assert.match(read("work", "keeper", "task.md"), /Stop until Monday/u)
+      assert.equal(count(read("work", "keeper", "log.md"), WORDS.log), 1)
+    }
+  }
+})
+
+test("a merge sent again with the card's hash names the newer status and next step it replaces", async () => {
+  for (const finished of [false, true]) {
+    const made = await desk({ slugs: ["slow", "keeper"], onGit: false })
+    const { root, send } = made
+    if (finished) await plainly(root, { ...SLOW, status: "cancelled" })
+    const input = { ...SLOW, into_task: "keeper", status: "cancelled", next_step: "Mine", note: WORDS.note }
+    await dieAt(made, input, "move")
+    await plainly(root, { ...SLOW, ...PAUSE, next_step: "Somebody's newer step" })
+    const again = await send({ ...input, expected_hash: hashOf(path.join(root, "work", "slow", "task.md")) })
+    assert.deepEqual(again.replaced, { ...PAUSE, next_step: "Somebody's newer step" }, JSON.stringify(again))
+    assert.match(again.replaced_note, /^Send what still counts of `replaced` to keeper/u)
+  }
+})
+
+test("each Git timeout before a call is finished says what is left, and following it writes the note once", async () => {
+  for (const kind of ["fold", "fold with a note", "merge", "rename"]) {
+    const { root, send, read } = await desk({ slugs: ["slow", "keeper"] })
+    if (kind === "merge") finish(root, "work", "slow")
+    const input = { ...SLOW, ...(kind === "rename" ? { to_slug: "renamed" } : { into_task: "keeper" }), ...(kind === "fold" ? { log: WORDS.log } : { note: WORDS.note }) }
+    for (const time of [1, 2]) {
+      const answer = queuedAnswer(await send(input, { spawnGit: timesOut }))
+      assert.equal(answer.status, "commit_queued", `${kind} ${time}: ${JSON.stringify(answer)}`)
+      assert.match(String(answer.still_to_do), /send exactly this call again/u, `${kind} ${time}: ${JSON.stringify(answer)}`)
+      assert.doesNotMatch(answer.next, /Do not repeat/u)
+    }
+    const again = await send(input)
+    assert.ok(again.to, `${kind}: ${JSON.stringify(again)}`)
+    if (kind === "fold") assert.equal(count(read("work", "keeper", "log.md"), WORDS.log), 1)
+    else assert.equal(count(read(...again.to.split("/"), kind === "rename" ? "task.md" : "merged-task.md"), WORDS.note), 1)
+  }
+})
+
+test("a fold passes the content home it was given on to the card that stays", async () => {
+  const { root, send } = await desk({ slugs: ["slow", "keeper"], onGit: false })
+  // This desk has no published policy, so the kept card's own update refuses it, and nothing moves.
+  await assert.rejects(send({ ...SLOW, into_task: "keeper", content_home: "desk" }), /content_home_policy_unpublished/u)
+  assert.ok(existsSync(path.join(root, "work", "slow", "task.md")))
+})
