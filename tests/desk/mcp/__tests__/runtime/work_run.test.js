@@ -286,6 +286,49 @@ test("a required failure on the issue's branch beats a moving fix, and only curr
   assert.match(run(oak, { reason: "o/r#4 for it has a conflict" }).stdout, plain)
 })
 
+test("a cloud draft linked or pushed since selection counts, unless our own worker pushed it", { skip }, () => {
+  const id = "o/r#3"
+  const { dir, host, github } = world({ issues: [issue(id)] })
+  const config = { desks: [], issues: "org:o", claim: ["true"], release: ["echo", "released"], agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] }
+  const box = host("box", config)
+  const [selected] = box.ready().ready
+  const run = (on) => on.work("run", id, "--reason", selected.reason)
+  const draft = pull("o/r#5", { isDraft: true, headRefName: "copilot/fix-3", body: "> This is for https://github.com/o/r/issues/3" })
+  const refs = { [id]: issue(id) }
+  github({ refs, pulls: [{ ...draft, autoMergeRequest: {} }] })
+  assert.match(run(box).stderr, /released\n.*o\/r#5 fixes it and merges by itself/u)
+  github({ refs, pulls: [draft] })
+  assert.match(run(box).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  const committedDate = new Date().toISOString()
+  const pulls = [{ ...draft, commits: { nodes: [{ commit: { committedDate } }] } }]
+  github({ refs, pulls })
+  assert.match(run(box).stderr, /released\n.*somebody changed it less than two hours ago/u)
+  const oak = host("oak", { ...config, claims: "refs/ouro-claims/" })
+  github({ refs, pulls, noClaims: true })
+  assert.match(run(oak).stderr, /released\n.*GitHub couldn't be read/u)
+  github({ refs, pulls, claims: { [id]: { committedDate, message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` } } })
+  assert.match(run(oak).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+
+  const claim = ["node", "-e", `const fs = require("fs"), file = process.argv[1], data = JSON.parse(fs.readFileSync(file))
+    data.claims = { "o/r#3": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: " + process.argv[2] + " -->", parents: { nodes: Object.values(data.claims ?? {}) } } }
+    fs.writeFileSync(file, JSON.stringify(data))`, path.join(dir, "github.json"), "{worker}"]
+  const manual = host("ash", { ...config, issues: undefined, claim, claims: "refs/ouro-claims/" })
+  const check = () => manual.work("run", id, "--reason", "o/r#5 for it failed a check")
+  github({ refs: { ...refs, "o/r#5": pulls[0] } })
+  assert.match(check().stderr, /released\n.*somebody changed it less than two hours ago/u)
+  const previous = (offset) => github({ refs: { ...refs, "o/r#5": pulls[0] }, claims: { [id]: { committedDate: new Date(Date.parse(committedDate) + offset).toISOString(), message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` } } })
+  previous(1000)
+  assert.match(check().stderr, /released\n.*somebody changed it less than two hours ago/u)
+  previous(-1000)
+  assert.match(check().stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  github({ refs: { ...refs, "o/r#5": { ...draft, autoMergeRequest: {} } } })
+  assert.match(check().stderr, /released\n.*merges by itself/u)
+  github({ refs: { ...refs, "o/r#5": draft } })
+  assert.match(check().stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  github({ refs, unsure: ["o/r#5"] })
+  assert.match(check().stderr, /released\n.*GitHub couldn't be read/u)
+})
+
 test("run reads past the first page of an issue's labels, comments and fixes, and waits when a page can't be read", { skip }, () => {
   const id = "o/r#1"
   const { host, github } = world()

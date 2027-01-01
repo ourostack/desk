@@ -133,14 +133,15 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     let because = reason
     const checkWork = async () => {
       // Another worker may have finished or changed it since somebody looked.
-      const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, branch: cardName(id), env })
+      const selectedPull = issue && /^([\w.-]+\/[\w.-]+#\d+) for it /u.exec(reason)?.[1]
+      const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env })
       if (judged && !judged.reason) {
         const problem = `there is nothing to do now: ${judged.waits}`
         const left = release && release()
         if (left) throw nothing(`${problem}. Its claim couldn't be released: ${left.why}`, left.fix)
         throw nothing(problem)
       }
-      const manual = judged?.plain && !config.issues && !/^\S+#\d+ for it /u.test(reason)
+      const manual = judged?.plain && !config.issues && !selectedPull
       if (judged && !manual) because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
     }
     if (!issue && !command?.length) await checkWork()
