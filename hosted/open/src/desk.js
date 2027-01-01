@@ -6,6 +6,8 @@ import { count } from "./accounts.js";
 import { githubRemote } from "./github.js";
 import { cardOf, cardTime, changed, contentOf, dated, marked, marksOf, nextOf, statusOf, titleOf, undone } from "./notes.js";
 import { BATCH, FULL, MAIN, openRepo, UNPACKED } from "./repo.js";
+import { created } from "./task-links.js";
+import { taskMove } from "./task-move.js";
 import { zip } from "./zip.js";
 
 // Where new notes go in a place. A note there is called what follows this, without .md; any other Markdown file is called by its path in the place.
@@ -155,8 +157,9 @@ export class Desk extends DurableObject {
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
   save(change) {
+    this.#history?.abort();
+    if (change.tracked && change.note && (change.archive !== undefined || change.folder)) return this.#next(() => this.#moveTask(change));
     return new Promise((resolve, reject) => {
-      this.#history?.abort();
       this.#waiting.push({ change, resolve, reject });
       if (this.#waiting.length === 1) this.#next(() => this.#together(), () => true).catch(() => {});
     });
@@ -169,7 +172,7 @@ export class Desk extends DurableObject {
       await this.#ready();
       if (this.#fact("github")) await this.#room();
       all = this.#waiting.splice(0);
-      if (this.#fact("github")) await this.#look();
+      if (this.#fact("github") || this.#fact("moving")) await this.#look();
     } catch (error) {
       for (const { reject } of all.length ? all : this.#waiting.splice(0)) reject(error);
       return;
@@ -421,6 +424,71 @@ export class Desk extends DurableObject {
   // The last changed first. A card says when that was, for a desk whose history isn't all here.
   #names = (root, status = "") => this.sql.exec(`SELECT notes.name, title, status, marks${status && ", body"} FROM (SELECT notes.id AS best, coalesce(saved.at, json_extract(marks, '$.at'), 0) AS last FROM notes INDEXED BY notes_brief LEFT JOIN saved ON saved.path = notes.name WHERE ${HERE} AND ${WANTED} ORDER BY last DESC, best DESC LIMIT ?3) JOIN notes ON notes.id = best ORDER BY last DESC, best DESC`, root, status, status ? TO_DO : LISTED).toArray().map(({ body, ...note }, at) => ({ ...this.#shown(root)(note), next: body && at < NEXT ? nextOf(body) : undefined }));
 
+  // A move cannot be sent as a series of note edits. Publish it against the exact tree we read,
+  // then advance our copy. A stop on either side of the push leaves no unsent files to replay.
+  async #moveTask(change) {
+    await this.#ready(change.known);
+    await this.#room();
+    const { note, version, by } = change;
+    const retry = { state: "retry" };
+    let refused;
+    for (let tries = 0; tries < TRIES; tries++) {
+      if (!(await this.#look())) return retry;
+      if (this.#fact("sent") !== (await this.repo.head()) && !(await this.#send())) return retry;
+      const base = await this.repo.head();
+      if (!base) return { state: "missing", others: [] };
+      if (refused === base || this.#fact("sent") !== base || this.#due() || this.sql.exec("SELECT 1 FROM held WHERE superseded = 0 LIMIT 1").toArray().length) return retry;
+      if (!this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
+      const entries = await this.repo.entries(base);
+      const plan = await taskMove(change, {
+        entries, tracks: this.#tracks(""),
+        read: (path) => {
+          const row = this.#note(path);
+          if (row?.version === entries.get(path).oid.slice(0, 12)) return row.body;
+        },
+        records: (paths) => this.#bodies(paths),
+        last: async (name) => {
+          const last = JSON.parse(this.#fact(`moved:${name}`));
+          if (last?.note !== note || last.version !== version || !(await this.repo.stayed(name, last.head))) return false;
+          const current = this.#note(name);
+          return current && (entries.get(name).oid === last.blob || (last.created && created(current.body) === last.created));
+        },
+      });
+      if (plan.state === "stale") return { state: "stale", note: this.#shown("")(this.#note(note)) };
+      if (plan.state === "there") return { ...plan, version: entries.get(plan.name).oid.slice(0, 12) };
+      if (plan.state) return plan;
+      const { from, to, name, edits, known } = plan;
+      for (const { path, before } of edits) {
+        if (await blobOf(before) !== entries.get(path).oid) return { state: "blocked", why: `Desk can't rewrite ${path} without changing other bytes. Check its text with the Desk plugin first.` };
+      }
+      const { head, take } = await this.repo.move(base, from, to, edits, { name: by });
+      const blob = await this.repo.find(head, name);
+      this.#fact(`moved:${name}`, JSON.stringify({ note, version, head, blob, created: plan.created }));
+      this.#fact("moving", JSON.stringify({ from, to, paths: edits.map(({ path }) => path) }));
+      try {
+        await this.repo.push(await this.#remote(), { from: base, candidate: head, known });
+      } catch (error) {
+        this.#looked = 0;
+        if (error.code === "GitPushError") {
+          refused = base;
+          continue;
+        }
+        this.#failed("push", error);
+        return retry;
+      }
+      this.ctx.storage.transactionSync(() => {
+        take();
+        this.#fact("sent", head);
+        this.#fact("moving", null);
+      });
+      this.#saved = Date.now();
+      await this.#settle();
+      await this.#fill(name);
+      return { state: "saved", name, version: this.#note(name).version, status: plan.status, finished: plan.finished, bytes: this.sql.databaseSize, commit: head };
+    }
+    return retry;
+  }
+
   // Its answer when nothing changed, or else what says how it ended once it is `sent`.
   async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared, tracked }) {
     await this.#ready(known);
@@ -463,7 +531,15 @@ export class Desk extends DurableObject {
     const tracks = !old && marks.status ? this.#tracks(root) : [];
     const end = tracks.includes(folder) ? "/task.md" : ".md";
     if (tracked && tracks.length && end === ".md") return { state: "trackless", tracks };
-    const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#there(one + end))}${end}`;
+    const moving = JSON.parse(this.#fact("moving"));
+    const taken = (one) => {
+      if (this.#there(one + end)) return true;
+      if (!tracked || end === ".md") return false;
+      return moving?.to.replace("/_archive/", "/") === one || this.#there(`${root}${folder}/_archive/${one.split("/").at(-1)}${end}`);
+    };
+    const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, taken)}${end}`;
+    // A lost move reply leaves only its own paths in doubt. Unrelated saves can still queue offline.
+    if (moving && (path.startsWith(`${moving.from}/`) || path.startsWith(`${moving.to}/`) || moving.paths.includes(path))) return { state: "retry" };
     if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
     else if (content) content = dated(content, Date.now());
     // Set before the commit, so a restart at any point after it still sends it. One that is sooner stays, because it goes on filling search.
@@ -588,6 +664,7 @@ export class Desk extends DurableObject {
           if (!this.#hurry()) await this.#tryWhole(remote);
         } else if (this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
       }
+      if (this.#fact("moving")) this.#fact("moving", null);
       return true;
     } catch (error) {
       return this.#failed("look", error);

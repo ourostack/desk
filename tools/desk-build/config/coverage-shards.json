@@ -604,6 +604,8 @@
   "tests/desk/mcp/__tests__/runtime/sync_hook_refused_unwatched.test.js": 8.7,
   "tests/desk/mcp/__tests__/runtime/sync_hook_refused_verdict.test.js": 16.6,
   "tests/desk/mcp/__tests__/runtime/sync_peer_published.test.js": 78.1,
+  "tests/desk/mcp/__tests__/runtime/sync_peer_published_crossed.test.js": 170.6,
+  "tests/desk/mcp/__tests__/runtime/sync_peer_published_withheld.test.js": 157.5,
   "tests/desk/mcp/__tests__/runtime/sync_peer_races.test.js": 10.6,
   "tests/desk/mcp/__tests__/runtime/sync_ref_races.test.js": 6.6,
   "tests/desk/mcp/__tests__/runtime/sync_replay_explanation.test.js": 10.2,

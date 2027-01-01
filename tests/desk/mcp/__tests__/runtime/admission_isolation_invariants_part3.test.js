@@ -28,6 +28,18 @@ test("Wave4 C-requalify-205: repairedCommit requalifies cleanly on >200-commit b
   await commitFiles(req205.desk, { "desks/alice/track-a/t1/config.txt": "clean-v2\n" }, "c205")
   const before = bare(req205.origin, ["rev-parse", "main"]).trim()
   const repairedStep = args => args.includes("commit-tree") && args.includes("desk: publish repaired workspace changes")
+  let repaired = false
+  const superseded = deliver({
+    root: req205.desk, env: process.env, publicationClock: reqServer.clock,
+    overtaken: () => repaired,
+    spawnGit: (cmd, args, opts) => {
+      if (repairedStep(args)) repaired = true
+      assert.ok(!repaired || !args.includes("push"), "no contribution branch push after a peer published")
+      return reqServer.spawnGit(cmd, args, opts)
+    },
+  })
+  assert.equal(superseded.state, "superseded")
+  assert.deepEqual(readPendingIsolations({ root: req205.desk, env: process.env }), [])
   for (const status of [null, 0, 128]) {
     let hits = 0
     const outcome = deliver({
