@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime } from "./issue-claims.js"
+import { ACTIVITY_PAGE, afterPush, afterWaits, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -1462,6 +1462,16 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
       }
       const linked = [...(links.get(number) || []), ...(named.get(number) ?? [])]
       afterPush(peer, await lastClaimPush(api, peer, pulls, linked, check))
+      if (peer.due > now) return
+      await afterWaits(peer, now, async ({ kind, repo, number: id }) => {
+        check()
+        const { body } = await api.get(`/repos/${repo}/${kind === "run" ? "actions/runs" : "issues"}/${id}`, { observe: true })
+        const [over, at] = kind === "run" ? [body?.status === "completed", body?.updated_at] : [body?.state === "closed", body?.closed_at]
+        if (!isText(kind === "run" ? body?.status : body?.state) || (over && !validTime(at))) {
+          throw Object.assign(new Error("Wait for the next poll: GitHub didn't say whether what the claim waits for has ended."), { code: "drains_claim_unverified" })
+        }
+        return over ? Date.parse(at) : undefined
+      })
       if (peer.due > now) return
       check()
       // The worker can start in a comment while we're checking its branches.

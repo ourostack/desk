@@ -4341,6 +4341,96 @@ test("the merge keeper's push doesn't keep another worker's claim", async () => 
   }
 })
 
+// Waits are judged by what they name from 12:00 on 2 January 2027. `hour` counts from midnight after that.
+const waitHour = hour => new Date(Date.parse("2027-01-03T00:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+const waitFor = (first, until, more = "") => `\n\n${first}\nLook again by: ${waitHour(until).slice(0, 16)}Z${more && `\n${more}`}`
+async function waitWorld(texts, { things = {}, notes = [], renewals = [], when = waitHour } = {}) {
+  const first = claimPost(1, "peer", when(0))
+  const commits = [first, ...texts.map(([hour, text], i) => about(i + 2, "says", 1, when(hour), `${first.body}${text}`)),
+    ...renewals.map((hour, i) => ({ ...claimPost(8 - i, "peer", when(hour)) }))].sort((a, b) => a.created_at < b.created_at ? -1 : 1)
+  const w = await peerWorld({ 7: notes }, { 7: commits })
+  w.issues[0].assignees = []
+  const { get } = w.api
+  w.things = things
+  w.api.get = async (route, ...rest) => {
+    const key = Object.keys(w.things).find(key => route === `/repos/acme/widgets/${key}`)
+    if (key) w.reads.push(route)
+    return key ? { body: w.things[key] } : get(route, ...rest)
+  }
+  await w.poll(Date.parse(when(Math.max(0, ...texts.map(([hour]) => hour)) + 0.01)))
+  w.offered = async hour => (await w.poll(Date.parse(when(hour)))).wakes.flatMap(wake => wake.events.filter(event => event.why === "claim lapsed" || event.lapsed).map(event => event.number))
+  return w
+}
+
+test("a peer's real wait keeps its claim until its time, and a later time needs something new beside it", async () => {
+  for (const real of ["a release: the first one with #12 in it", "a person: the owner, see the question", "a date: the week of ordinary use ends", "something outside GitHub: access to the host"]) {
+    const line = `Waiting for ${real}`
+    const until = await waitWorld([[1, waitFor(line, 10)]])
+    assert.deepEqual(await until.offered(9), [], real)
+    assert.deepEqual(await until.offered(11.9), [], `${real}, just after its time`)
+    assert.deepEqual(await until.offered(12.1), [7], `${real}, two hours after it`)
+    const moved = await waitWorld([[1, waitFor(line, 4)], [3, waitFor(line, 20)]])
+    assert.deepEqual(await moved.offered(5.9), [], `${real}, moved: the earlier time stands`)
+    assert.deepEqual(await moved.offered(6.1), [7], `${real}, moved with nothing new`)
+    const looked = await waitWorld([[1, waitFor(line, 4)], [3, waitFor(line, 20, "Checked: it still isn't there.")]])
+    assert.deepEqual(await looked.offered(19), [], `${real}, moved with what was checked`)
+    const again = await waitWorld([[1, waitFor(line, 4, "Checked: no.")], [3, waitFor(line, 20, "Checked: no.")]])
+    assert.deepEqual(await again.offered(6.1), [7], `${real}, moved with the same words`)
+  }
+})
+
+test("a peer's wait for an issue, pull request or run counts only while that is open", async () => {
+  for (const [line, key, open, over] of [
+    ["Waiting for #12", "issues/12", { state: "open" }, { state: "closed", closed_at: waitHour(5) }],
+    ["Waiting for [#12](https://github.com/acme/widgets/pull/12) to merge", "issues/12", { state: "open" }, { state: "closed", closed_at: waitHour(5) }],
+    ["Waiting for https://github.com/acme/widgets/actions/runs/77", "actions/runs/77", { status: "in_progress" }, { status: "completed", updated_at: waitHour(5) }],
+  ]) {
+    const w = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: open } })
+    assert.deepEqual(await w.offered(4), [], line)
+    w.things = { [key]: over }
+    assert.deepEqual(await w.offered(6.9), [], `${line}, just ended`)
+    assert.deepEqual(await w.offered(8.1), [7], `${line}, ended three hours ago`)
+    for (const unread of [{}, { state: "closed", status: "completed" }]) {
+      const dark = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: unread } })
+      assert.deepEqual(await dark.offered(10), [], `${line}, can't be read`)
+      assert.equal(dark.state().lastErrorCode, "drains_claim_unverified")
+      assert.deepEqual(await dark.offered(22.1), [7], `${line}, can't be read, and its time is over`)
+    }
+  }
+})
+
+test("a peer's wait for its own worker, for nothing named or for its own issue keeps nothing", async () => {
+  for (const line of ["Waiting for the original author's integrated revision.", "Blocked: the queue replays the old commit.", "Waiting for a release", "Waiting for #7",
+    "Waiting for https://github.com/acme/widgets/issues/12#issuecomment-5"]) {
+    const w = await waitWorld([[1, waitFor(line, 20)]], { things: { "issues/12": { state: "open" } } })
+    assert.deepEqual(await w.offered(1.9), [], line)
+    assert.deepEqual(await w.offered(2.1), [7], line)
+  }
+  const told = await waitWorld([[1, waitFor("Waiting for the author.", 20)]])
+  const [wake] = (await told.poll(Date.parse(waitHour(2.1)))).wakes
+  assert.match(wake.message, /#7 Issue 7 \(claim lapsed\)/u)
+  assert.doesNotMatch(wake.message, /Not offered/u)
+  const bare = await waitWorld([[1, "\n\nWaiting for the author."]])
+  assert.deepEqual(await bare.offered(2.1), [7], "with no time")
+  const renewed = await waitWorld([[1, waitFor("Waiting for the author.", 20)]], { renewals: [1.5] })
+  assert.deepEqual(await renewed.offered(3.4), [], "a renewal keeps the claim whatever its wait says")
+  assert.deepEqual(await renewed.offered(3.6), [7])
+})
+
+test("a hold, a stop or a time that isn't in the peer's claim still keeps the issue, and so does a wait from before the rule", async () => {
+  const line = "Waiting for the author."
+  const note = (id, body) => ({ id, body, created_at: waitHour(0), updated_at: waitHour(0), user: { login: "maintainer" }, author_association: "MEMBER" })
+  for (const [why, texts, options] of [
+    ["a hold", [[1, waitFor(line, 20, "Hold: h7:build")]]],
+    ["a stop", [[1, waitFor(line, 20)]], { notes: [note(91, "Stop work on this.")] }],
+    ["another note's time", [[1, waitFor(line, 20)]], { notes: [note(91, `Ask the owner.\nLook again by: ${waitHour(20).slice(0, 16)}Z`)] }],
+    ["another note's wait", [[1, waitFor(line, 20)]], { notes: [note(91, "Waiting for the owner.")] }],
+  ]) assert.deepEqual(await (await waitWorld(texts, options)).offered(10), [], why)
+  const before = hour => new Date(Date.parse("2027-01-02T00:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+  const old = await waitWorld([[1, `\n\n${line}\nLook again by: 2027-01-02T20:00Z`]], { when: before })
+  assert.deepEqual(await old.offered(19), [])
+})
+
 test("an issue kept out for an assignment is judged again at the next inventory", async () => {
   const w = await peerWorld({ 7: [claimPost(70, "before", isoAt(-400)), handingOut(71, isoAt(0))] })
   w.events = async () => [{ event: "assigned", created_at: isoAt(5), assigner: { login: "maintainer" } }]
