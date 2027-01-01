@@ -67,10 +67,15 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
     assertExternal(2)
   })
 
-  test(`${shell}: input left open retains the partial event at its built-in deadline`, { skip }, async (t) => {
+  test(`${shell}: input left open retains the partial event at its built-in deadline`, { skip }, t => openInput(t, false))
+  test(`${shell}: input left open survives an inherited read timeout between fragments`, { skip }, t => openInput(t, true))
+
+  async function openInput(t, fragmented) {
     const { home, env, assertExternal } = fixture(t)
     const input = '{"session_id":"still-open","source":"startup"}'
-    const command = 'desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=open; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
+    const command = 'desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=open; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
+    env.desk_read = fragmented ? "3" : "1"
+    if (fragmented) env.TMOUT = "1"
     const started = Date.now()
     const child = spawn(shell, ["-c", command], { cwd: home, env, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = ""
@@ -83,8 +88,12 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
       child.once("close", resolve)
     })
     const deadline = setTimeout(() => child.kill(), 5000)
-    child.stdin.write(input)
+    child.stdin.write(fragmented ? input.slice(0, 10) : input)
     try {
+      if (fragmented) {
+        await pause(1500)
+        child.stdin.write(input.slice(10))
+      }
       assert.equal(await closed, 0, stderr)
     } finally {
       clearTimeout(deadline)
@@ -93,7 +102,7 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
     assert.equal(stdout, input)
     assert.ok(Date.now() - started < 4000, "the host need not close its input")
     assertExternal(0)
-  })
+  }
 
   test(`${shell}: a stale answer name gets a fresh inode even when its old file is still open`, { skip }, (t) => {
     const { home, bin, env, runs, assertExternal } = fixture(t)
