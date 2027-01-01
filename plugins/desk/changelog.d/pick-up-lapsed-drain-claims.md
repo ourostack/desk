@@ -1,0 +1,1 @@
+An issue drain picks up eligible work as soon as its claim lapses. It continues from the existing pull request or saved branch without waiting for the former owner. Live claims, standing waits, human holds and protected work stay in place.
