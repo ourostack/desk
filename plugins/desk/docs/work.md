@@ -76,9 +76,9 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 ## When a replaced agent wakes up
 
-A machine that slept longer than `staleSeconds` can wake up with an agent whose work another machine has taken over. No `git push` of that agent changes a branch any more, also one it was in the middle of, and also with `--force`. Before each push of an agent, Git runs a check that notes the branch on the desk and looks whether the work is still that agent's. Before the next agent opens, `run` puts an empty commit on every noted branch, so Git refuses a push that was on its way. If it can't put one there, no agent opens, and the log says which branch it is.
+A machine that slept longer than `staleSeconds` can wake up with an agent whose work another machine has taken over. No `git push` of that agent changes a branch any more, also one it was in the middle of, and also with `--force`. Before each push of an agent, Git runs a check that notes the branch on the desk and looks whether the work is still that agent's. Before the next agent opens, `run` puts an empty commit on every noted branch, so Git refuses a push that was on its way. If it can't put one there, no agent opens, and the log says which branch it is and how to take its note away.
 
 - This needs Git 2.54 or newer. With an older one, `run` starts no agent and says so. It changes no Git settings: the check is only in the agent's environment.
-- It puts no commit on a repository's default branch, and doesn't make a branch again that was merged or deleted. So a push to the default branch that was already on its way can still get through.
-- Pushes to the desks, and to folders in the machine's temporary folder, aren't held back.
-- Anything that isn't a Git push isn't covered, such as a message, a release or a merge through GitHub, and neither is a push with `--no-verify`.
+- It puts no commit on a repository's default branch, and none in a folder this machine doesn't have. A branch that was merged or deleted isn't made again, unless the agent's only push there was the one that made it: that push may still be on its way. A push to the default branch that was already on its way can still get through.
+- Pushes to the desks aren't held back.
+- Anything that isn't a Git push isn't covered, such as a message, a release or a merge through GitHub, and neither is a push with `--no-verify`, or one that an agent left running when it ended by itself.

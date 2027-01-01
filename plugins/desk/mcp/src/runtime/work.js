@@ -146,8 +146,12 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
         if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
         mayStart()
       }
-      // Putting a commit on a branch may take long, so the seat is shown again after that.
-      for (here(); overtakePushes(pushes) > 0; here()) silent = true
+      here()
+      if (overtakePushes({ ...pushes, check: here }) > 0) {
+        silent = true
+        // That may have taken long.
+        here()
+      }
     }
     because ??= "somebody started you by hand"
     if (silent) because += ". The worker before you went silent"

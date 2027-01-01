@@ -2,7 +2,7 @@
 // it notes the branch on the desk, as `refs/pushes/<seat>/<worker>/<branch>`, and only then looks whether the seat is still this worker's.
 // Whoever takes the seat puts an empty commit on every noted branch before its own agent starts. A push that looked before that is refused
 // by Git, because it names what the branch was when it began, and one that looks later is refused here.
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -11,11 +11,12 @@ import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { normalizeRemote } from "../factory/binding.js"
 import { LOCATION_VARIABLES } from "../desk/unpushed-work.js"
 import { EMPTY_TREE, hashOf, readSeats } from "./seats.js"
-import { openDesk, runGit, workHome } from "./work-ready.js"
+import { openDesk, runGit } from "./work-ready.js"
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const HERE = "desk-work is here"
 const notesOf = (seat) => `refs/pushes/${hashOf(seat)}`
+const notesBy = (seat, worker) => `${notesOf(seat)}/${hashOf(worker).slice(0, 12)}`
 const linesOf = (text) => text.split("\n").filter(Boolean).map((line) => line.split(/\s/u))
 
 /** The environment an agent of `worker` gets, so that Git runs this file before its pushes. A Git before 2.54 would leave it out without a word. */
@@ -33,18 +34,19 @@ export function watchPushes({ seat, worker, desks, git, env }) {
 
 /** Takes away what `worker` noted. Once everything it started has ended, none of its pushes is on its way. */
 export function forgetPushes({ seat, worker, git }) {
-  const names = linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/${worker}/*`]).stdout).map(([, name]) => `:${name}`)
+  const names = linesOf(git(["ls-remote", "origin", `${notesBy(seat, worker)}/*`]).stdout).map(([, name]) => `:${name}`)
   if (names.length > 0) git(["push", "-q", "--no-verify", "origin", ...names])
 }
 
-/** Puts an empty commit on each branch that workers before noted for `seat`, and takes each note away after that. Returns how many there were. */
-export function overtakePushes({ seat, git, env, say }) {
+/** Puts an empty commit on each branch that workers before noted for `seat`, and takes each note away after that. `check` throws once the seat is somebody else's. Returns how many there were. */
+export function overtakePushes({ seat, desks: [{ repo: desk }], git, env, say, check }) {
   const notes = linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
   if (notes.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...notes.map(([, name]) => name)])
   for (const [sha, name] of notes) {
     const note = JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout)
-    try { handOver(note, env, say) } catch (error) {
-      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `the worker before may still push to ${note.branch} in ${note.repo}, and an empty commit couldn't be put there: ${saidIn(error)}`, fix: "see that this machine can push there, then it is tried again" })
+    try { handOver(note, { env, say, check }) } catch (error) {
+      if (error.shape?.code !== "work-desk-unreadable") throw error
+      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `the worker before may still push to ${note.branch} in ${note.repo}, and an empty commit couldn't be put there: ${saidIn(error)}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${desk} :${name}` })
     }
     git(["push", "-q", "--no-verify", `--force-with-lease=${name}:${sha}`, "origin", `:${name}`], { allowFailure: true })
   }
@@ -52,12 +54,13 @@ export function overtakePushes({ seat, git, env, say }) {
 }
 const saidIn = (error) => error.shape?.problem ?? error.message
 
-function handOver({ repo, branch, fresh }, env, say) {
+function handOver({ repo, branch, fresh }, { env, say, check }) {
+  if (isFolder(repo) && !existsSync(repo)) return say(`no empty commit on ${branch} in ${repo}, because this machine has no such folder`)
   const ref = `refs/heads/${branch}`
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-push-"))
   const git = (...args) => runGit(["-C", dir, "-c", "user.name=Desk", "-c", "user.email=desk@localhost", ...args], { env, thing: repo, timeout: 5 * 60_000 }).stdout.trim()
   try {
-    git("init", "-q", "--bare")
+    git("init", "-q")
     const shown = linesOf(git("ls-remote", "--symref", repo, "HEAD", ref))
     if (shown.some(([what, name]) => what === "ref:" && name === ref)) return say(`no empty commit on ${branch} in ${repo}, because it is the default branch`)
     const there = shown.some(([, name]) => name === ref)
@@ -67,16 +70,20 @@ function handOver({ repo, branch, fresh }, env, say) {
     if (from) git("fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", repo, from)
     const tip = from && git("rev-parse", "FETCH_HEAD")
     const commit = git("commit-tree", tip ? `${tip}^{tree}` : EMPTY_TREE, ...(tip ? ["-p", tip] : []), "-m", "Hand this branch to its next worker")
+    // Only after the branch was read: whoever took the seat since then may have an agent at work there.
+    check()
     git("push", "-q", "--no-verify", `--force-with-lease=${ref}:${there ? tip : ""}`, repo, `${commit}:${ref}`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
+/** Whether it is a folder and not an address. One letter before the colon is a Windows drive. */
+const isFolder = (repo) => !/^[^/\\]{2,}:/u.test(repo)
 /** One spelling for a repository: no password in an address, and a folder's real path. */
 function placeOf(url) {
   const plain = url.replace(/^file:\/\//u, "").replace(/^(https?:\/\/)[^/]*@/iu, "$1")
-  if (/^[^/\\]{2,}:/u.test(plain)) return plain
+  if (!isFolder(plain)) return plain
   try { return realpathSync.native(plain) } catch { return path.resolve(plain) }
 }
 
@@ -84,8 +91,6 @@ function placeOf(url) {
 async function beforePush({ seat, worker, desks }, url, lines, env) {
   const repo = placeOf(url)
   if (desks.some((desk) => normalizeRemote(placeOf(desk.repo)) === normalizeRemote(repo))) return null
-  // A repository in this worker's own folder or the temporary one is out of everybody else's reach.
-  if ([os.tmpdir(), workHome(env)].some((folder) => repo.startsWith(`${placeOf(folder)}${path.sep}`))) return null
   for (let attempt = 1; ; attempt += 1) {
     try {
       const { git } = openDesk(desks[0], env)
@@ -94,10 +99,10 @@ async function beforePush({ seat, worker, desks }, url, lines, env) {
       // Looking first keeps a replaced worker from leaving new notes. One that is there stays: an earlier push to that branch may still be on its way.
       const why = `another worker has ${seat} now, so nothing of yours is pushed any more. Stop here and change nothing else`
       if (!mine()) return why
-      const notes = lines.filter(([, , ref]) => ref.startsWith("refs/heads/")).map(([, , ref, before]) => {
+      const notes = lines.map((line) => line.slice(-2)).filter(([ref]) => ref.startsWith("refs/heads/")).map(([ref, before]) => {
         const branch = ref.slice("refs/heads/".length)
         const commit = git(["commit-tree", EMPTY_TREE, "-m", JSON.stringify({ repo, branch, fresh: /^0+$/u.test(before) })]).stdout.trim()
-        return [commit, `${notesOf(seat)}/${worker}/${hashOf(`${repo} ${branch}`).slice(0, 12)}`]
+        return [commit, `${notesBy(seat, worker)}/${hashOf(`${repo} ${branch}`).slice(0, 12)}`]
       })
       if (notes.length > 0) git(["push", "-q", "--no-verify", "--force", "origin", ...notes.map((note) => note.join(":"))])
       return mine() ? null : why

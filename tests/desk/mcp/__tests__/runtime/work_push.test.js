@@ -70,7 +70,7 @@ sleep 60
   await first.ended
 })
 
-test("a worker's pushes go through and leave nothing behind, and those to a desk or to its own temporary folders aren't noted", { skip }, () => {
+test("a worker's pushes go through and leave nothing behind, and those to a desk aren't noted", { skip }, () => {
   const { dir, host, script, tops, notes, desk } = shed()
   const oak = host("oak")
   const run = oak.work("run", ID, ...script(`
@@ -78,7 +78,6 @@ make work
 git -C work push -q origin HEAD:refs/heads/new HEAD:refs/tags/v1 || exit 2
 git --git-dir=${desk} for-each-ref --format='noted %(subject)' refs/pushes/
 git -C ${dir}/seed push -q origin HEAD:refs/heads/side || exit 3
-git clone -q --bare app.git "$TMPDIR/own.git" && git -C work push -q "$TMPDIR/own.git" HEAD:refs/heads/x || exit 4
 i=0; while [ "$(eval echo \\$GIT_CONFIG_KEY_$i)" != hook.desk-work.command ]; do i=$((i+1)); done
 echo "HEAD 1 refs/heads/x 2" | sh -c "$(eval echo \\"\\$GIT_CONFIG_VALUE_$i\\") origin https://robin:secret@example.invalid/a/b.git" || exit 5
 git --git-dir=${desk} for-each-ref --format='then %(subject)' refs/pushes/
@@ -153,27 +152,36 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const { dir, app, desk, notes, tops } = shed()
   const home = path.join(dir, "it's home")
   mkdirSync(home)
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Robin" }
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Robin", GIT_CONFIG_KEY_1: "safe.bareRepository", GIT_CONFIG_VALUE_1: "explicit" }
   const desks = [{ name: "home", repo: desk, branch: "main" }]
   const { git } = openDesk(desks[0], env)
   const take = (worker) => startSeat({ seat: ID, session: worker, host: worker, deskBranch: "", pid: process.pid, git, env, staleMs: 60_000 })
-  const seat = take("oak")
+  const seat = take("my oak")
   assert.ok(seat.record)
-  const agent = watchPushes({ seat: ID, worker: "oak", desks, git, env })
+  const agent = watchPushes({ seat: ID, worker: "my oak", desks, git, env })
   const clone = path.join(dir, "clone")
   const inClone = (...args) => spawnSync("git", ["-C", clone, "-c", "user.email=robin@localhost", ...args], { encoding: "utf8", env: agent })
   execFileSync("git", ["clone", "-q", app, clone])
-  assert.equal(inClone("commit", "-q", "--allow-empty", "-m", "work").status, 0)
+  assert.equal(inClone("commit", "-q", "--allow-empty", "-m", "more work").status, 0)
   assert.equal(inClone("log", "-1", "--format=%an").stdout.trim(), "Robin", "the setting that was there is kept")
-  const pushed = inClone("push", "origin", "HEAD:refs/heads/new")
+  const pushed = inClone("push", "origin", ":/more work:refs/heads/new")
   assert.equal(pushed.status, 0, pushed.stderr)
-  assert.equal(notes().length, 1)
+  const spare = path.join(dir, "spare.git")
+  execFileSync("git", ["init", "-q", "--bare", spare])
+  assert.equal(inClone("push", spare, "HEAD:refs/heads/new").status, 0)
+  rmSync(spare, { recursive: true })
+  assert.equal(notes().length, 2)
   seat.leave()
   assert.ok(take("elm").record)
-  assert.equal(overtakePushes({ seat: ID, git, env, say: assert.fail }), 1)
+  const said = []
+  const overtake = (check) => overtakePushes({ seat: ID, desks, git, env, say: (line) => said.push(line), check })
+  assert.throws(() => overtake(() => { throw new Error("somebody else has the seat") }), /^Error: somebody else has the seat$/u)
+  assert.deepEqual(tops("new"), ["more work", "first"])
+  assert.ok(overtake(() => {}) > 0)
+  assert.match(said[0], /spare\.git, because this machine has no such folder/u)
   const late = inClone("push", "--force", "origin", "HEAD:refs/heads/new")
   assert.equal(late.status, 1)
   assert.match(late.stderr, /another worker has home\/garden\/shed now/u)
-  assert.deepEqual(tops("new"), [HAND, "work", "first"])
+  assert.deepEqual(tops("new"), [HAND, "more work", "first"])
   assert.deepEqual(notes(), [])
 })
