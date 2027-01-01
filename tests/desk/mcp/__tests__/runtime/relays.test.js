@@ -1846,9 +1846,9 @@ test("strict: a pull request list an earlier version saved as bare numbers is re
   redMainRun(w)
   assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
   assert.equal(w.state("pages merge").cache[route].value[0].title, FIX_TITLE)
-  // The claim alone doesn't earn an update onto the red main.
-  assert.deepEqual(w.updates(), [7])
-  assert.match(w.state("pages merge").prs["9"].waitingOn[0], /waiting for a repair/u)
+  // The fix is updated onto the red main ahead of #7, whose update is still being published.
+  assert.deepEqual(w.updates(), [7, 9])
+  assert.match(w.state("pages merge").prs["9"].waitingOn[0], /^updated branch to main/u)
 })
 
 test("strict: a fix whose checks never answer still gives up the front after an hour and goes behind", async () => {
