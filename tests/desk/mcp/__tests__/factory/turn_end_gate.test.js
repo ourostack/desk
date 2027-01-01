@@ -284,13 +284,10 @@ for (const host of ["copilot", "claude"]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Done talking." }))).status, "no_open_job")
     }
   }))
-  for (const [name, answer, card] of [
-    ["an open card had its title and took the ask and the focus", { status: "logged", path: "desk-plugin/other-card/task.md", focused: true, work_context: { status: "processing" } }, "desk-plugin/other-card"],
-    ["its name was taken, so the focus stayed", { status: "created", path: "desk-plugin/other-card-2/task.md", focus_note: "Call task_focus" }, "desk-plugin/keep-moving"],
-  ]) test(`${host}: a create asked to focus is followed to the card its answer says: ${name}`, () => scratch(async ctx => {
-    const steps = [FOCUS_STEP, ["task_create", { ...OTHER, title: "Other", focus: true }, answer]]
+  test(`${host}: a create whose name was taken leaves the focus where it was`, () => scratch(async ctx => {
+    const steps = [FOCUS_STEP, ["task_create", { ...OTHER, title: "Other", focus: true }, { status: "created", path: "desk-plugin/other-card-2/task.md", focus_note: "Call task_focus" }]]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
-    assert.equal((await ledger(ctx))[0].card, card)
+    assert.equal((await ledger(ctx))[0].card, "desk-plugin/keep-moving")
   }))
   test(`${host}: an interrupted turn is never corrected`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Stopped.", edit(lines) {
