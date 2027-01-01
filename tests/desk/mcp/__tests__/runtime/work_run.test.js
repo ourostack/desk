@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { renameSync, writeFileSync } from "node:fs"
+import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
-import { card, issue, pull, read, redPull, until, world } from "./_work_helpers.js"
+import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
 const ID = "home/garden/shed"
@@ -17,19 +17,33 @@ const ticking = (file) => ["node", "-e", `setInterval(() => require("fs").append
 const apart = (file) => ["node", "-e", `const { pid } = require("child_process").spawn(process.execPath, ${JSON.stringify(ticking(file).slice(1))}, { detached: true, stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(`${file}.pid`)}, String(pid)); setInterval(() => {}, 1000)`]
 const gone = (file) => { try { process.kill(Number(read(file)), 0); return false } catch { return true } }
 
-test("the agent gets its brief in the work's own folder, and the seat is free again when it ends", { skip }, () => {
+test("the agent reads the whole private brief before acting, and the seat is free again when it ends", () => {
   const { dir, host, publish, refs } = world()
   publish({ shed: OPEN })
   const notes = path.join(dir, "notes.md")
-  writeFileSync(notes, "Speak softly, 'please' {worker}.\n")
-  const oak = host("oak", { brief: notes, agent: ["node", "-e", "console.log(process.cwd()); console.log(process.argv[1], process.argv[2]); process.exit(3)", "{brief}", "{other}"] })
+  const extra = "Speak softly, 'please' {worker}.\n" + "Long instructions.\n".repeat(1600) + "lastwordjxq\n"
+  writeFileSync(notes, extra)
+  const record = path.join(dir, "record.json")
+  const agent = [process.execPath, "-e", `
+    ${readBrief}
+    fs.writeFileSync(process.argv[2], JSON.stringify({ argv: process.argv, cwd: process.cwd(), file, brief }))
+    process.exitCode = 3
+  `, "{brief}", record, "{other}", "{worker}", "{id}"]
+  const oak = host("oak", { brief: notes, agent })
   const run = oak.work("run", ID)
-  assert.equal(run.status, 1)
-  assert.match(run.stdout, new RegExp(`card-${HASH}\\n`, "u"))
-  assert.equal(run.stdout.split(ID).length, 2, "the brief names the work once")
-  assert.match(run.stdout, /Speak softly, 'please' oak-card-/u)
-  assert.match(run.stdout, /\{other\}/u)
+  assert.equal(run.status, 1, run.stderr)
   assert.match(run.stdout, /exit code 3/u)
+  const { argv, cwd, file, brief } = JSON.parse(read(record))
+  assert.ok(!argv.some((arg) => /lastwordjxq|Speak softly|garden|shed|step build|Your one piece/u.test(arg)), "the command line includes the brief or card words")
+  assert.ok(file, "the prompt calls for a full read before any other action")
+  assert.equal(argv[3], "{other}")
+  assert.match(argv[4], /^oak-card-/u)
+  assert.equal(path.basename(cwd), `card-${HASH}`)
+  const saved = path.resolve(cwd, file)
+  assert.equal(realpathSync(path.dirname(saved)), realpathSync(cwd))
+  if (process.platform !== "win32") assert.equal(statSync(saved).mode & 0o777, 0o600)
+  const template = readFileSync(new URL("../../../../../plugins/desk/mcp/src/runtime/work-brief.md", import.meta.url), "utf8")
+  assert.equal(brief, `${template}\n${extra}`.replaceAll("{id}", ID).replaceAll("{card}", `card-${HASH}`).replaceAll("{worker}", argv[4]).replaceAll("{reason}", "step build is pending"))
   assert.equal(refs(), "")
   const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
   assert.equal(own.status, 0, own.stderr)
@@ -210,6 +224,28 @@ exec '${git}' "$@"
   assert.equal(refs(), "")
 })
 
+test("a claim taken while preparing the private file still prevents launch", { skip }, () => {
+  const { dir, host, publish, refs } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
+  const take = path.join(dir, "take.cjs")
+  writeFileSync(take, `
+    const fs = require("node:fs"), open = fs.openSync
+    fs.openSync = (file, ...args) => {
+      const fd = open(file, ...args)
+      if (String(file).includes(".brief-")) fs.writeFileSync(${JSON.stringify(path.join(dir, "github.json"))},
+        JSON.stringify({ refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }))
+      return fd
+    }
+    require("node:module").syncBuiltinESMExports()
+  `)
+  oak.env.NODE_OPTIONS = `${oak.env.NODE_OPTIONS ?? ""} --require "${take}"`
+  const run = oak.work("run", ID)
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
 test("a claimed card leaves predecessor pushes alone, and a claim during handoff prevents launch", { skip }, () => {
   const { dir, desk, git, host, publish, refs, github } = world()
   publish({ shed: card("shed", { next: "Finish https://github.com/o/r/pull/1." }) })
@@ -269,7 +305,7 @@ esac
 test("run checks the issue and its targets even without a desk, and passes on the current reason and earlier tries", { skip }, () => {
   const id = "o/r#1"
   const { host, github } = world()
-  const box = host("box", { desks: [], issues: "org:o", agent: ["node", "-e", "console.log('started', process.argv[1])", "{brief}"] })
+  const box = host("box", { desks: [], issues: "org:o", agent: ["node", "-e", `${readBrief} console.log('started', brief)`, "{brief}"] })
   const run = () => box.work("run", id, "--reason", "its date has come. The last 2 tries got no further")
   const held = (state, why) => {
     github(state)
@@ -302,7 +338,7 @@ test("a required failure on the issue's branch beats a moving fix, and only curr
   const open = issue(id, { pulls: [moving] })
   const { host, publish, github } = world()
   publish({ shed: card("shed", { status: "done" }) })
-  const agent = ["node", "-e", "console.log(process.argv[1])", "{brief}"]
+  const agent = reportBrief
   const oak = host("oak", { issues: "org:o", agent })
   const box = host("box", { desks: [], issues: "org:o", claim: ["true"], release: ["echo", "released"], agent })
   github({ issues: [issue(id)] })
@@ -329,7 +365,7 @@ test("a required failure on the issue's branch beats a moving fix, and only curr
 test("a cloud draft linked or pushed since selection counts, unless our own worker pushed it", { skip }, () => {
   const id = "o/r#3"
   const { dir, host, github } = world({ issues: [issue(id)] })
-  const config = { desks: [], issues: "org:o", claim: ["true"], release: ["echo", "released"], agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] }
+  const config = { desks: [], issues: "org:o", claim: ["true"], release: ["echo", "released"], agent: reportBrief }
   const box = host("box", config)
   const [selected] = box.ready().ready
   const run = (on) => on.work("run", id, "--reason", selected.reason)
@@ -517,7 +553,7 @@ test("a worker stays until what its agent saved last is published, and otherwise
 test("the brief says why the agent was opened, and that the one before went silent", { skip }, async () => {
   const { dir, host, publish } = world({ refs: { "o/r#1": issue("o/r#1") } })
   publish({ shed: card("shed", { next: "Water it. Look again by: 2026-12-02" }) })
-  const oak = host("oak", { agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { agent: reportBrief })
   assert.match(oak.work("run", ID).stdout, /opened:\*\* the next step waited, and its date has come\.\n/u)
   assert.match(oak.work("run", ID, "--reason", "the next step can be done. The last 3 tries got no further").stdout, /opened:\*\* the next step waited, and its date has come\. The last 3 tries got no further\.\n/u, "what the card says now counts")
   assert.match(oak.work("run", "o/r#1", "--reason", "it costs $& now").stdout, /opened:\*\* it costs \$& now\.\n/u)

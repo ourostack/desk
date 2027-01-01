@@ -160,6 +160,50 @@ for (const tidy of [true, false]) test(`a repair that interrupts git add gets th
   assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
 })
 
+for (const holder of ["Desk", "Git", "released"]) test(`#4121: the index becomes locked during git add (${holder})`, async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  const index = path.join(root, ".git", "index")
+  const lock = `${index}.lock`
+  const spawn = (cmd, args, options) => {
+    if (args[2] !== "add") return realSpawn(cmd, args, options)
+    if (holder === "Desk") assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+    else writeFileSync(lock, "", { flag: "wx" })
+    const result = realSpawn(cmd, args, { ...options, env: { ...options.env, GIT_TRACE: "1" } })
+    if (holder === "released") fsModule.unlinkSync(lock)
+    // Older Git adds instructions for a stale lock even when the owner is still working.
+    result.stderr += "\nremove the file manually to continue.\n"
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, { files: [{ path: "notes/a.md", content: "ours\n" }] }))
+  assert.match(answer.next, /index\.lock.*save again/u)
+  assert.doesNotMatch(JSON.stringify(answer), /remove the file manually/u)
+  assert.equal(existsSync(lock), holder !== "released")
+  if (holder !== "released") await fs.unlink(lock)
+  const retry = answer.commit.route_around.steps[1]
+  assert.deepEqual(retry.arguments, { paths: ["notes/a.md"], message: "ours" })
+  assert.equal((await save(root, retry.arguments)).status, "committed")
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+})
+
+for (const holder of ["Desk", "Git"]) test(`#4121: inspect and retry the first save after ${holder} releases the lock`, async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  git(root, ["switch", "--orphan", "first"])
+  const index = path.join(root, ".git", "index")
+  if (holder === "Desk") assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  else writeFileSync(`${index}.lock`, "", { flag: "wx" })
+  const answer = await save(root, { files: [{ path: "ours.md", content: "ours\n" }] })
+  await fs.unlink(`${index}.lock`)
+  write(root, { "elsewhere.md": "theirs\n" })
+  git(root, ["add", "elsewhere.md"])
+  const [look, retry] = answer.commit.route_around.steps
+  assert.match(look.argv.map(argv => git(root, argv.slice(3))).join("\n"), /\?\? ours\.md/u)
+  assert.equal((await save(root, retry.arguments)).status, "committed")
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD"]), "ours.md")
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]), "elsewhere.md")
+})
+
 for (const tidy of [true, false]) test(`a live repair that starts during the commit keeps its lock and HEAD (tidy: ${tidy})`, async t => {
   yieldLock(t)
   const root = await makeDesk()
@@ -243,6 +287,31 @@ test("a repair cannot acquire the index during the save's actual ref update", as
   assert.equal(existsSync(`${index}.lock`), false)
 })
 
+test("#4121: access denied taking the final lock stops a whole-desk save with usable inspection steps", async t => {
+  const root = await makeDesk()
+  const target = git(root, ["rev-parse", "HEAD"])
+  write(root, { "notes/a.md": "ours\n" })
+  const claim = path.join(root, ".git", `index.desk-${process.pid}-claim`)
+  const writeFile = fsModule.writeFileSync
+  t.mock.method(fsModule, "writeFileSync", (file, ...args) => {
+    if (file === claim) throw Object.assign(new Error("permission denied"), { code: "EACCES" })
+    return writeFile(file, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const answer = await save(root, { paths: ["."] })
+    assert.equal(git(root, ["rev-parse", "HEAD"]), target)
+    assert.equal(answer.commit.route_around.held, true)
+    assert.match(answer.commit.reason, /permission denied/u)
+    assert.doesNotMatch(answer.next, /save again/u)
+    const [look] = answer.commit.route_around.steps
+    assert.match(look.argv.map(argv => git(root, argv.slice(3))).join("\n"), /\+ours/u)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+})
+
 test("a repair that wins the final lock keeps its index and the branch", async t => {
   const root = await makeDesk()
   const lock = path.join(root, ".git/index.lock")
@@ -260,6 +329,8 @@ test("a repair that wins the final lock keeps its index and the branch", async t
     assert.equal(answer.status, "commit_failed")
     assert.equal(git(root, ["rev-parse", "HEAD"]), target)
     assert.equal(await fs.readFile(lock, "utf8"), holder)
+    assert.match(answer.next, /index\.lock.*save again/u)
+    assert.deepEqual(answer.commit.route_around.steps[1].arguments, { paths: ["notes"], message: "ours" })
   } finally {
     t.mock.restoreAll()
     syncBuiltinESMExports()

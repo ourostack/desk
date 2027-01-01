@@ -287,6 +287,20 @@ export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
   return { ...pause, reason, notes }
 }
 
+const MERGE_KEEPER = "ouro-merge-keeper[bot]"
+export const ACTIVITY_PAGE = 100
+/** When somebody last pushed to a branch, from a page of GitHub's record of its pushes: 0 when nobody did, undefined when the page
+ * can't say. The merge keeper updates branches by itself, so its pushes show nothing about the worker. `gh ouro-pr` counts the same way. */
+export function lastWorkPush(activity) {
+  if (!Array.isArray(activity)) return undefined
+  const push = activity.find(item => item?.activity_type !== "branch_deletion" && item?.actor?.login !== MERGE_KEEPER)
+  if (!push) return activity.length < ACTIVITY_PAGE ? 0 : undefined
+  return Number.isNaN(Date.parse(push.timestamp)) ? undefined : Date.parse(push.timestamp)
+}
+// GitHub commits the keeper's merges for it. A worker who amends one is its committer, and that's work.
+export const byMergeKeeper = ({ author, commit }) => (author?.login === MERGE_KEEPER || commit?.author?.name === MERGE_KEEPER) &&
+  ["GitHub", MERGE_KEEPER].includes(commit?.committer?.name)
+
 /** Who holds the claim now, from the claims in comments and in git. A push keeps a claim alive as a renewal does. */
 export function liveClaim(drain, everyComment, pushedAt, now) {
   const { comments, claims } = claimsIn(drain, everyComment)
@@ -321,8 +335,26 @@ export function lostTo(drain, everyComment) {
   return taken && [lost, taken].some(({ id }) => commitId.test(id)) ? taken : undefined
 }
 
+// GitHub can stamp a comment up to two seconds after the issue update from the same write.
+export const withinIssueTime = (at, issueTime) => Date.parse(at) - Date.parse(issueTime) <= 2_000
 // A claim commit doesn't move the issue's own time.
-const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
+const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && withinIssueTime(at, issue.updated_at))
+
+// The parenthesis closing a Markdown link isn't part of the ref. Pairs inside it are.
+function branchPath(text) {
+  let depth = 0
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] === "(") depth++
+    if (text[at] === ")" && --depth < 0) return text.slice(0, at)
+  }
+  return text
+}
+
+/** Branches named in a handoff, as owner/repo#branch. */
+export const branchesIn = (repo, texts) => texts.flatMap(text => [
+  ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${repo}#${ref}`),
+  ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#>\[]+)/giu)].map(([, where, ref]) => `${where}#${branchPath(ref)}`),
+])
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
@@ -354,10 +386,7 @@ function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySou
     }
   }
   const due = renewed + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
-  const branches = texts.flatMap(text => [
-    ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${drain.repo}#${ref}`),
-    ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
-  ])
+  const branches = branchesIn(drain.repo, texts)
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
   const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)),
     earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined

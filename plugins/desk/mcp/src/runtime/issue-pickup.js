@@ -5,7 +5,7 @@ import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { journalGitFailure, openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
-import { HOLD_ACTION, holdText, liveReviews, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
+import { HOLD_ACTION, HOLD_SOURCE, holdText, liveReviews, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
 
 const SCHEMA = "desk.issue-pickup/1"
 const FENCED_SCHEMA = "desk.issue-pickup/2"
@@ -502,7 +502,7 @@ function pickupBody({ drain: { repo } }, event, token) {
     claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
     code: "drains_pickup_unconfirmed",
     message: [
-      `Read ${repo}#${event.number}, use the draining-issues skill, and check current instructions, holds and ownership.${existing}${hold}${review}`,
+      `Read ${repo}#${event.number}, use the draining-issues skill, and check current instructions, holds and ownership.${existing}${hold}${review}${hold || review ? ` ${HOLD_SOURCE}` : ""}`,
       "Do not claim or start held work or work someone else owns. Recheck the issue just before posting. Post from the configured account and put the matching marker on its own line at the end of the comment.",
       "If implementation work is free and you can start it now with the authority you have, post a claim with claimMarker. Read back the marked claim and new replies on the issue. If you own the claim and the work is still needed, authorized and not held, start it; do not just acknowledge it.",
       "If the issue only needs a substantive answer, post it with answerMarker without claiming. Read it back with any new replies to check that it still answers the question.",

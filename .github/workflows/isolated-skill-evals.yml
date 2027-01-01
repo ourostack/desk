@@ -41,7 +41,7 @@ on:
         options: [candidate, main]
         default: candidate
       allow_stale_sources:
-        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases)."
+        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases). Always on for plugins_from main with suites_from candidate, unless second_ref is set."
         type: boolean
         default: false
       subject_model:
@@ -225,6 +225,8 @@ jobs:
           fi
           # The run refuses changed sources. Where each case has one try, that would end the series after others had used theirs.
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          # A change's suites are normally reviewed against its own skills, so main's wouldn't match them and nothing would be measured.
+          if [ -z "${SECOND_REF:-}" ] && [ "$PLUGINS_FROM" = main ] && [ "$SUITES_FROM" = candidate ]; then ALLOW_STALE=true; fi
           refuse_stale=false
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${ALLOW_STALE:-false}" != true ]; then refuse_stale=true; fi
           # With main's suites, the run checks every suite's sources against each version's plugins, not only the named ones shown here.
@@ -380,6 +382,8 @@ jobs:
             case "${pair#*:}" in (*[!0-9]*|'') echo "::error::${pair%%:*} must be a whole number"; exit 1;; esac
           done
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          # A change's suites are normally reviewed against its own skills, so main's wouldn't match them and nothing would be measured.
+          if [ -z "${SECOND_REF:-}" ] && [ "$PLUGINS_FROM" = main ] && [ "$SUITES_FROM" = candidate ]; then ALLOW_STALE=true; fi
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
             echo "::error title=Already ran::one_attempt gives each case one try, and this is a re-run, so its cases may already have had it. No round started. Start a new run if the old one shouldn't count."
             exit 1
