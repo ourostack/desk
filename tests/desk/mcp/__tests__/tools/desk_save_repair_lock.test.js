@@ -1,7 +1,9 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { existsSync, promises as fs, writeFileSync } from "node:fs"
+import fsModule, { existsSync, promises as fs, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
+import { lockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitElsewhere, deskHolding, git, makeDesk, realSpawn, save, withSpawn, write } from "./_other_commits.js"
@@ -211,6 +213,59 @@ test("a tidy after an unowned lock is still a tidy", async t => {
   assert.match(git(root, ["log", "-1", "--format=%B"]), /Desk-Tidy: true/u)
 })
 
+test("an unowned lock on a whole-desk save keeps a usable inspection and retry", async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  git(root, ["config", "status.showUntrackedFiles", "no"])
+  const lock = path.join(root, ".git/index.lock")
+  await fs.writeFile(lock, "")
+  const answer = await save(root, { paths: ["."] })
+  await fs.unlink(lock)
+  write(root, { "notes/new.md": "draft\n" })
+  const [look, retry] = answer.commit.route_around.steps
+  assert.match(look.argv.map(argv => git(root, argv.slice(3))).join("\n"), /\?\? notes\/new.md/u)
+  assert.deepEqual(retry.arguments.paths, ["."])
+})
+
+test("a repair cannot acquire the index during the save's actual ref update", async () => {
+  const root = await makeDesk()
+  const index = path.join(root, ".git/index")
+  const target = git(root, ["rev-parse", "HEAD"])
+  write(root, { "notes/a.md": "ours\n" })
+  let taken
+  const spawn = (cmd, args, opts) => {
+    if (args[2] === "update-ref" || args[2] === "var") taken = lockIndex(index, `repairing this checkout to ${target}`)
+    return realSpawn(cmd, args, opts)
+  }
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.equal(taken, "held")
+  assert.equal(answer.status, "committed")
+  assert.equal(existsSync(`${index}.lock`), false)
+})
+
+test("a repair that wins the final lock keeps its index and the branch", async t => {
+  const root = await makeDesk()
+  const lock = path.join(root, ".git/index.lock")
+  const target = git(root, ["rev-parse", "HEAD"])
+  git(root, ["rm", "-q", "notes/a.md"])
+  const link = fsModule.linkSync
+  const holder = `Desk process ${process.pid} is repairing this checkout to ${target}. Its prepared index is index.desk-${process.pid}.\n`
+  t.mock.method(fsModule, "linkSync", (from, to) => {
+    if (to === lock) writeFileSync(lock, holder, { flag: "wx" })
+    return link(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const answer = await save(root, { paths: ["notes"] })
+    assert.equal(answer.status, "commit_failed")
+    assert.equal(git(root, ["rev-parse", "HEAD"]), target)
+    assert.equal(await fs.readFile(lock, "utf8"), holder)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+})
+
 test("a Crew retry keeps the shared file in files and cannot replace a later edit", async t => {
   yieldLock(t)
   const root = await deskHolding({ "_shared/note.md": "initial\n", "notes/b.md": "base\n" })
@@ -251,16 +306,62 @@ async function changeIndex(root, input, afterAdd = false, replace = false) {
   return answer
 }
 
-test("a competing staged version right after add is never mistaken for the caller's edit", async () => {
+for (const tidy of [true, false]) test(`a competing staged version right after add is never mistaken for the caller's edit (tidy: ${tidy})`, async () => {
   const root = await makeDesk()
   const { target } = await repair(root, "notes/a.md", "two\n")
   write(root, { "notes/a.md": "base\n" })
-  const answer = await changeIndex(root, { paths: ["notes/a.md"] }, true, true)
+  const answer = await changeIndex(root, { paths: ["notes/a.md"], tidy }, true, true)
   assert.equal(answer.status, "commit_failed")
   assert.equal(answer.commit.route_around.held, true)
   assert.equal(git(root, ["rev-parse", "HEAD"]), target)
   assert.equal(git(root, ["show", ":notes/a.md"]), "someone else's staging")
   assert.equal(await fs.readFile(path.join(root, "notes/a.md"), "utf8"), "base\n")
+})
+
+for (const race of ["replace", "sibling", "remove", "unstage deletion"]) test(`a competing change after add stays out of a folder save: ${race}`, async () => {
+  const root = await makeDesk()
+  const target = git(root, ["rev-parse", "HEAD"])
+  write(root, { "notes/a.md": "ours\n" })
+  if (race === "unstage deletion") git(root, ["rm", "-q", "notes/b.md"])
+  const spawn = (cmd, args, options) => {
+    const result = realSpawn(cmd, args, options)
+    if (args[2] === "add") {
+      if (race === "unstage deletion") git(root, ["restore", "--staged", "notes/b.md"])
+      else if (race === "remove") git(root, ["rm", "--cached", "-qf", "notes/a.md"])
+      else {
+        const file = race === "replace" ? "notes/a.md" : "notes/b.md"
+        write(root, { [file]: "theirs\n" })
+        git(root, ["add", file])
+      }
+    }
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), target, JSON.stringify(answer))
+  assert.equal(answer.commit.route_around.held, true)
+})
+
+test("a tidy cannot commit a move alone when its edit is unstaged during add", async () => {
+  const root = await makeDesk()
+  git(root, ["mv", "notes/b.md", "notes/moved.md"])
+  write(root, { "notes/a.md": "ours\n" })
+  const input = { paths: ["notes/b.md", "notes/moved.md", "notes/a.md"], tidy: true }
+  const answer = await changeIndex(root, input, true)
+  assert.equal(answer.status, "commit_failed")
+  const retry = answer.commit.route_around.steps.find(step => step.tool === "desk_save")
+  assert.equal((await save(root, retry.arguments)).status, "committed")
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+  assert.equal(git(root, ["show", "HEAD:notes/moved.md"]), "base")
+})
+
+test("a tidy that cannot verify what remains unstaged leaves the move staged", async () => {
+  const root = await makeDesk()
+  git(root, ["mv", "notes/b.md", "notes/moved.md"])
+  write(root, { "notes/a.md": "ours\n" })
+  const spawn = (cmd, args, opts) => args.includes("--ignore-submodules=all") ? { status: 128, stdout: "", stderr: "read failed" } : realSpawn(cmd, args, opts)
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md", "notes/moved.md"], tidy: true }))
+  assert.match(answer.commit.reason, /could not check the tidy/u)
+  assert.match(git(root, ["diff", "--cached", "--name-status"]), /R100\tnotes\/b.md\tnotes\/moved.md/u)
 })
 
 for (const afterAdd of [true, false]) test(`a refused save gives a consistent retry for only the caller's edit (unstaged immediately after add: ${afterAdd})`, async () => {

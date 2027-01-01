@@ -17,7 +17,8 @@ import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, fitsCommandLine, inScope, operationAnswer, treeLines } from "./cas-commit.js"
-import { clearDeadLock, deadLockClearsAt, deskLock, unownedLockAdvice } from "./index-lock.js"
+import { clearDeadLock, deadLockClearsAt, deskLock, lockIndex, unownedLockAdvice } from "./index-lock.js"
+import { removeWithRetry } from "./remove-retry.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { changedNames, readOnlyEnv, readsWorktreeNames } from "./read-only-git.js"
@@ -132,8 +133,7 @@ function waitForIndex(root, spawnGit, deadline, lock) {
 
 // A repair moves HEAD before installing its prepared index. Until then even a
 // read of what's staged can mistake the old index for edits to the new HEAD.
-export function saveIndexRefusal(root, spawnGit) {
-  const lock = indexLockPath(root, spawnGit)
+export function saveIndexRefusal(root, spawnGit, lock = indexLockPath(root, spawnGit)) {
   if (lock === null) return { reason: "Git could not locate the index lock, so Desk could not check what was staged and committed nothing." }
   if (waitForIndex(root, spawnGit, Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS), lock)) return null
   const reason = `Desk could not use the index because of '${lock}': File exists. Nothing was committed.`
@@ -764,13 +764,18 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   const operation = operationAnswer(step, root, { asGitCommit })
   if (operation) return failed(operation.reason, false)
-  // A repair can start after a save's first read, even while its hooks run. Check
-  // again at each compare-and-swap, including after qualifying on a newer HEAD.
-  const checkWorktree = () => {
-    const blocked = saveIndexRefusal(root, step)
-    return blocked && { state: "held", blocked }
+  // Like a move, hold the non-checkout Desk lock only across the ref update.
+  // A check alone would let a repair start while Git prepares that update.
+  const withIndexLock = update => {
+    const lock = indexLockPath(root, step)
+    const blocked = saveIndexRefusal(root, step, lock)
+    if (blocked) return { state: "held", blocked }
+    const taken = lockIndex(indexOf(lock), "archiving in this checkout")
+    if (taken !== "locked") return { state: "held", blocked: { reason: `Desk could not take '${lock}' for the branch update (${taken}). Nothing was committed.` } }
+    try { return update() }
+    finally { removeWithRetry(lock, { force: true }) }
   }
-  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit, since: base, checkWorktree: checkIndex ? checkWorktree : undefined })
+  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit, since: base, withIndexLock: checkIndex ? withIndexLock : undefined })
   // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
   const qualify = (now) => {
     const theirs = changedBetween(root, relPaths, base, now, acceptSame ? expected : null, step, { held: expected })
