@@ -241,13 +241,15 @@ async function readRun(ref, env) {
   return { state: next.status === "completed" ? "CLOSED" : "OPEN", replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
 }
 
+async function readAll(node, field, fields, env) {
+  const query = `query($id:ID!,$endCursor:String){node(id:$id){... on ${node.__typename}{${field}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${fields}}}}}}`
+  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${node.id}`], env)
+  return pages.flatMap((page) => page.data.node[field].nodes)
+}
+
 /** A thread or a reply outside the search result can change whose turn it is. */
 async function readReviews(pull, env) {
-  const all = async (field, fields) => {
-    const query = `query($id:ID!,$endCursor:String){node(id:$id){... on PullRequest{${field}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${fields}}}}}}`
-    const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${pull.id}`], env)
-    return pages.flatMap((page) => page.data.node[field].nodes)
-  }
+  const all = (field, fields) => readAll(pull, field, fields, env)
   if (pull.reviewThreads.pageInfo?.hasNextPage) pull.reviewThreads.nodes = await all("reviewThreads", "isResolved")
   if (pull.latestOpinionatedReviews?.pageInfo?.hasNextPage) pull.latestOpinionatedReviews.nodes = await all("latestOpinionatedReviews", REVIEW)
   if (pull.comments?.pageInfo?.hasPreviousPage && unanswered(pull)) pull.replies = await all("comments", "createdAt viewerDidAuthor")
@@ -284,7 +286,7 @@ async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
     const asked = some.map((ref, index) => {
       const [, owner, name, number] = /^(.+)\/(.+)#(\d+)$/u.exec(ref)
       const commit = prefix ? `object(expression:${JSON.stringify(prefix + number)}){... on Commit{committedDate message${previous}}}` : ""
-      const comments = "comments(last:30){nodes{body updatedAt viewerDidAuthor}}"
+      const comments = "id __typename comments(last:30){pageInfo{hasPreviousPage} nodes{body updatedAt viewerDidAuthor}}"
       const discussion = card ? `issueOrPullRequest(number:${number}){... on Issue{${comments}} ... on PullRequest{${comments}}}` : ""
       return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${commit}${discussion}}`
     })
@@ -294,9 +296,9 @@ async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
       const alias = `a${index}`
       const found = data?.[alias]
       if (!found || unsure.has(undefined) || unsure.has(alias)) return []
-      const claim = latestClaim(found.object ?? null, found.issueOrPullRequest)
+      const claim = found.object ?? null
       // A claim we just took can't account for an earlier push. The claim before ours can.
-      return [[ref, worker && claim?.message.includes(`<!-- ouro-claim: ${worker} -->`) ? claim.parents.nodes[0] : claim]]
+      return [[ref, worker && claim?.message.includes(`<!-- ouro-claim: ${worker} -->`) ? claim.parents.nodes[0] : claim, found.issueOrPullRequest]]
     })
   }))).flat()
 }
@@ -382,13 +384,14 @@ const lostWait = (lost, look) => `waited for ${lost.join(" and ")}, closed witho
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
+const soleReview = (names, refs) => new Set(names.filter((ref) => refs.get(ref)?.__typename === "PullRequest").map((ref) => ref.toLowerCase())).size === 1
 const heldByStep = ({ names, waits, state }, { refs, now, branch }) => {
   const has = (ref) => names.some((name) => name.toLowerCase() === ref.toLowerCase())
   const own = []
   const awaited = (waits ?? []).filter(({ ref }) => ref).flatMap(({ ref, by }) => {
     const pull = refs.get(ref)
     // A stopped review is the step's work even when the step also waits for it.
-    if (pull?.__typename === "PullRequest" && (pull.headRefName === branch || (state === "in review" && has(ref)))) own.push(ref)
+    if (pull?.__typename === "PullRequest" && (pull.headRefName === branch || (state === "in review" && has(ref) && soleReview(names, refs)))) own.push(ref)
     return [ref, ...(pull?.state === "OPEN" && pull.headRefName !== branch && !has(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
   }).map((ref) => ref.toLowerCase())
   return [...new Set([...own, ...names.filter((name) => !awaited.includes(name.toLowerCase()))])]
@@ -403,7 +406,14 @@ const heldBy = ({ rows, next, repos }, known) => {
 async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
   const unread = [...new Set(names)].filter((ref) => !claims.has(ref))
   await attempt(async () => {
-    for (const [ref, claim] of await readClaims(unread, prefix, env, { card: true })) claims.set(ref, claim)
+    for (const [ref, claim, node] of await readClaims(unread, prefix, env, { card: true })) {
+      if (node?.comments?.pageInfo?.hasPreviousPage && !latestClaim(null, node)) {
+        await attempt(async () => {
+          node.comments.nodes = await readAll(node, "comments", "body updatedAt viewerDidAuthor", env)
+          claims.set(ref, latestClaim(claim, node))
+        })
+      } else claims.set(ref, latestClaim(claim, node))
+    }
     const missing = unread.filter((ref) => !claims.has(ref))
     if (missing.length) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read for claims on ${missing.join(", ")}`, fix: "check access to those repositories and try work ready again" })
   })
@@ -467,7 +477,7 @@ async function judgeSteps(card, known) {
     // Whatever replaced it has to be found, and that is work.
     const lost = lostMerges(named ?? [], known)
     // With several it can't be told which one is the step's own.
-    const alone = new Set(pulls.filter(({ pull }) => pull?.__typename === "PullRequest").map(({ ref }) => ref.toLowerCase())).size === 1
+    const alone = state === "in review" && soleReview(names, known.refs)
     const left = await stillAhead(named ?? [], { ...known, needsWork: Boolean(blocker) || lost.length > 0, own: alone ? blockers.map(({ ref }) => ref) : [] })
     // A draft alone can put a step in review before its prerequisites are done.
     if (blocker?.pull.isDraft && !look && !lost.length) {
@@ -662,7 +672,7 @@ function activity(claims, now, ended) {
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), problems: [] })
+export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), problems: [] })
 
 /**
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
@@ -700,8 +710,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt)
 
-  await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.claims)
-  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, claims: github.claims, now, env, branch: cardName(card.id) })])))
+  // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
+  const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
+  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) })])))
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
   const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))

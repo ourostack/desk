@@ -153,7 +153,6 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       const manual = judged?.plain && !config.issues && !selectedPull
       if (judged && !manual) because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
     }
-    if (!issue && !command?.length) await checkWork()
     if (seat) {
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
@@ -166,9 +165,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     }
     here()
     const handed = pushes && overtakePushes({ ...pushes, check: here }) > 0
-    // Even an idle takeover must hold back the previous worker's pushes before it gives up the claim.
-    if ((issue || handed) && !command?.length) await checkWork()
-    if (handed || (issue && !command?.length)) here()
+    // Even looking for the previous worker's pushes can take long enough for somebody to claim a step.
+    if (!command?.length) await checkWork()
+    if (handed || !command?.length) here()
     because ??= "somebody started you by hand"
     if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
@@ -407,7 +406,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
   const github = notRead()
-  const asks = () => config.issues || github.refs.size > 0 || github.claims.size > 0
+  const asks = () => config.issues || github.refs.size > 0 || github.cardClaims.size > 0
   const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()

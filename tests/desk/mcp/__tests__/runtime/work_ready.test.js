@@ -936,6 +936,45 @@ test("a claim still holds a stopped review repeated in a wait or identified by t
   assert.equal(refs(), "")
 })
 
+test("a stacked review leaves its prerequisite pull request available for a separate worker", { skip }, () => {
+  const base = pull("o/r#11", { mergeable: "CONFLICTING" })
+  const { host, publish } = world({ pulls: [base], refs: { "o/r#11": base, "o/r#14": pull("o/r#14") } })
+  publish({ stack: card("stack", { steps: [["land", "in review", "o/r#14 is up, on top of o/r#11. Waits for o/r#11 to merge"]] }) })
+  const { ready, waiting } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#11"])
+  assert.match(why(waiting, "home/garden/stack"), /waits for o\/r#11/u)
+})
+
+test("a new card keeps its issue's comment claim between polls and past a page of replies", { skip }, async () => {
+  const claim = (worker) => ({ body: `<!-- ouro-claim: ${worker} -->`, updatedAt: new Date().toISOString(), viewerDidAuthor: true })
+  const replies = Array(30).fill({ body: "A reply", viewerDidAuthor: true })
+  const comments = [claim("robin"), ...replies]
+  const own = [claim(`elm-${cardName("home/garden/own")}-4f2e`), ...replies]
+  const named = issue("o/r#1", { comments: comments.slice(0, 30) })
+  const { host, publish, github } = world({
+    issues: [named],
+    refs: { "o/r#1": named, "o/r#2": pull("o/r#2", { comments: { nodes: own } }) },
+    reviews: { "o/r#1": { comments }, "o/r#2": { comments: own } },
+  })
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  const options = { config: readConfig(oak.config), env: oak.env, memory: {}, github: notRead() }
+  publish({ own: card("own", { next: "Finish o/r#2." }) })
+  const first = await lookAt(options)
+  assert.match(why(first.waiting, "o/r#1"), /claimed/u)
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  const id = "home/garden/shed"
+  const between = await lookAt({ ...options, read: false })
+  assert.match(why(between.waiting, id), /robin.*o\/r#1/u)
+  github({
+    refs: { "o/r#1": issue("o/r#1", { comments }), "o/r#2": pull("o/r#2", { comments: { nodes: own } }) },
+    reviews: { "o/r#1": { comments }, "o/r#2": { comments: own } },
+  })
+  const later = await lookAt(options)
+  assert.deepEqual(ids(later.ready), ["home/garden/own"])
+  assert.equal(why(later.waiting, id), why(between.waiting, id))
+  assert.match(oak.work("run", id).stderr, /nothing to do now: .*robin/u)
+})
+
 test("one inaccessible repository leaves other steps' claims readable, including claims in comments", { skip }, () => {
   const { host, publish } = world({
     unsure: ["gone/private#8"],
