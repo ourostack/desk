@@ -628,6 +628,27 @@ test("a merged step waits as long as the step after it says", { skip }, () => {
   assert.match(why(ready, "home/garden/plain"), /step land is merged/u)
 })
 
+test("when every step is settled the next step is what's left, so its wait and the issues it names count", { skip }, () => {
+  const { host, publish, github } = world()
+  const over = (slug, next) => card(slug, { next, steps: [["build", "delivered", "—"], ["ask", "dropped", "—"]] })
+  github({ issues: [issue("o/r#1"), issue("o/r#2")], refs: { "o/r#7": pull("o/r#7") } })
+  publish({
+    date: over("date", `Read what they say. Look again by: ${new Date(Date.now() + 86_400_000).toISOString()}`),
+    merge: over("merge", "Waits for o/r#7 to merge"),
+    came: over("came", "See if it held. Waits for 2026-12-02."),
+    work: over("work", "Fix o/r#1."),
+    none: over("none"),
+    half: card("half", { next: "Fix o/r#2.", steps: [["build", "delivered", "—"], ["paint", "pending", "—"]] }),
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/came", "home/garden/half", "home/garden/none", "home/garden/work", "o/r#2"])
+  assert.match(why(waiting, "home/garden/date"), /^every step is settled, and the next step that's left waits for \d{4}-/u)
+  assert.match(why(waiting, "home/garden/merge"), /next step that's left waits for o\/r#7/u)
+  assert.match(why(waiting, "o/r#1"), /home\/garden\/work/u)
+  assert.match(why(ready, "home/garden/work"), /^every step is settled, and the next step that's left can be done$/u)
+  assert.match(why(ready, "home/garden/none"), /^every step is settled, so it only has to be finished/u)
+})
+
 test("a card with only tell-the-person left is no worker's", { skip }, () => {
   const { host, publish } = world()
   publish({ told: card("told", { steps: [["build", "delivered", "—"], ["tell-the-person", "pending", "—"]] }), both: card("both", { steps: [["build", "pending", "—"], ["tell-the-person", "pending", "—"]] }) })
