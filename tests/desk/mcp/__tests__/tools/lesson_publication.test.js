@@ -105,8 +105,39 @@ test("a return to HEAD's lesson wording still reports a conflict with a later pu
   assert.equal(result.in_effect, false, JSON.stringify(result))
   assert.match(result.commit.reason, /Their wording.*Initial/u)
   assertRoute(result.route_around)
+  const again = await add("Initial.")
+  assert.equal(again.in_effect, false, JSON.stringify(again))
+  assertRoute(again.route_around)
   assert.match(show("LESSONS.md"), /Their wording/u)
   assert.match(readFileSync(at("LESSONS.md"), "utf8"), /Initial/u)
+})
+
+test("a mixed reset cannot republish a lesson another session took out", async () => {
+  const a = line("A", "First.")
+  const b = line("B", "Removed.")
+  const { worktree, pushLatest, write, save, show } = await diverged({ "LESSONS.md": shelf(a) })
+  await write("LESSONS.md", shelf(a + b))
+  git(worktree, "commit", "-qam", "Add B")
+  git(worktree, "push", "-q", "origin", "HEAD:main")
+  await pushLatest((write) => write("LESSONS.md", shelf(a)))
+  git(worktree, "reset", "-q", "HEAD~1")
+  await write("LESSONS.md", shelf(a + b + line("C", "Third.")))
+  refused(await save(["LESSONS.md"]), "LESSONS.md")
+  assert.equal(show("LESSONS.md"), shelf(a).trim())
+})
+
+test("a new lesson keeps a mode change pushed on the shelf", async () => {
+  const { mine, writer, origin, remoteShelf } = await fixture(false)
+  git(writer, "update-index", "--chmod=+x", "LESSONS.md")
+  git(writer, "commit", "-qm", "Change shelf mode")
+  git(writer, "push", "-q", "origin", "main")
+  const result = await lesson_add({
+    deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
+    input: { scope: "personal", topic: "Mine", body: "My wording." }, schedulePush: noop,
+  })
+  assert.equal(result.in_effect, true, JSON.stringify(result))
+  assert.match(remoteShelf(), /Seed[\s\S]*My wording/u)
+  assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), /^100755 /u)
 })
 
 test("repeating a refused lesson does not report the staged wording as in effect", async () => {

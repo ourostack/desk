@@ -39,7 +39,7 @@ import { addTeamLesson } from "./lesson-team.js"
 import { lead, oneLine, topicOf } from "./lesson-lines.js"
 import { fastForwardStateBranch } from "../runtime/desk-health.js"
 import { SHELF_FILE, SHELF_GUIDE, shelve } from "../runtime/lessons-shelf.js"
-import { asPublished, beforeWrite, writeEnded } from "../util/newer-text.js"
+import { asPublished, beforeWrite, matchesPublication, writeEnded } from "../util/newer-text.js"
 
 // Every field lesson_add reads off `input`, kept next to the handler so a
 // field added to its reads is a field added here in the same diff.
@@ -137,7 +137,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     // A diverged worktree may still have its last published shelf on disk but not in HEAD. A refused edit is only staged.
     if (changes.length === 0) {
       const heldNames = [path.basename(file), SHELF_FILE]
-      const committed = git && headHoldsStaged(dir, heldNames, spawnGit) && (!hasUnstagedWork(dir, heldNames, spawnGit) || asPublished(shelfFile, spawnGit))
+      const committed = git && headHoldsStaged(dir, heldNames, spawnGit) && (matchesPublication(shelfFile, spawnGit) ?? !hasUnstagedWork(dir, heldNames, spawnGit))
       return { ...outcome, git, committed, commit: undefined, held: [where, shelfWhere], heldNames, line, message }
     }
     const stage = git && (!keepsUnstagedWork(dir, names, spawnGit) ||

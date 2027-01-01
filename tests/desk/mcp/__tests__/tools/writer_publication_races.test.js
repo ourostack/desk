@@ -79,6 +79,21 @@ test("an improvement writer does not undo a published restore of the old card", 
   assert.equal(git(origin, "show", `main:${improvement}`), before)
 })
 
+test("an unreadable archive index leaves the source in place and publishes nothing", async () => {
+  const { origin, writer, mine } = await fixture()
+  git(writer, "rm", "-q", archive)
+  git(writer, "commit", "-qm", "Remove the source")
+  git(writer, "push", "-q", "origin", "main")
+  const before = git(origin, "rev-parse", "main")
+  const spawnGit = (command, args, options) => args.includes("ls-files") && args.includes("-s") && args.at(-1) === archive
+    ? { status: 1, stderr: "index unavailable", stdout: "" } : spawnSync(command, args, options)
+  await assert.rejects(task_archive({
+    deskRoot: mine, spawnGit, schedulePush: noop, input: { track: "track", slug: "card", file: "notes.md" },
+  }), { code: "task_archive_file_index_unreadable" })
+  assert.equal(git(origin, "rev-parse", "main"), before)
+  assert.match(readFileSync(path.join(mine, archive), "utf8"), /Original notes/u)
+})
+
 for (const timing of ["before", "during"]) {
   for (const kind of ["acknowledgement", "improvement", "archive source", "archive deletion", "archive destination", "track"]) {
     test(`${kind} keeps another writer's change ${timing} publication`, async () => {

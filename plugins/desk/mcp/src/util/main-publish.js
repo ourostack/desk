@@ -563,8 +563,16 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           }
         }
       }
-      // Only two existing shelves can be joined. A deletion or a file replaced by a folder still needs the history check.
-      const others = checked.filter((file) => path.posix.basename(file) !== SHELF_FILE || !entries.has(file) || !lineOf(previous, file))
+      // Only the lesson writer can join two shelves by topic. A manual save, deletion or replacement still needs the history check.
+      const others = asked ? checked : checked.filter((file) => {
+        if (path.posix.basename(file) !== SHELF_FILE) return true
+        const local = entries.get(file)
+        const mode = lineOf(previous, file)?.split(" ")[0]
+        if (!/^100(?:644|755)$/u.test(mode) || !/^100(?:644|755)$/u.test(local?.mode)) return true
+        // Recording a lesson changes only the text, never the published file's permissions.
+        entries.set(file, { ...local, mode })
+        return false
+      })
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
         const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked?.before ?? [], files: others, full })

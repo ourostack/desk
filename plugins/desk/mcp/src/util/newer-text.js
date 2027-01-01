@@ -97,8 +97,13 @@ function located(file, spawnGit) {
 
 /** True when `file` (absolute) holds exactly the version it was made from on the default branch, so nobody's unsaved text is in it. */
 export function asPublished(file, spawnGit) {
+  return matchesPublication(file, spawnGit) === true
+}
+
+/** Without a separate publication, the checkout's own HEAD is the source of truth. */
+export function matchesPublication(file, spawnGit) {
   const at = located(file, spawnGit)
-  return at !== null && at.now !== "" && at.now === at.made
+  return at?.commit ? at.now !== "" && at.now === at.made : null
 }
 
 // Files that held a known version just before this process rewrote them, so what the new text lacks was removed on purpose.

@@ -249,12 +249,13 @@ export async function ackNote({ deskRoot, input, person = null, spawnGit = spawn
   const next = acknowledgeNote(text, at)
   const dir = path.dirname(file)
   const isGit = isGitRepository(dir, spawnGit)
+  const message = `note ack: ${name}`
   if (next === null) {
     if (parsed?.status !== "acknowledged") throw Object.assign(new Error(`note: Pass a note from your inbox: ${rel} is not a note (no open or acknowledged status in its frontmatter)`), { code: "note_is_not_a_note_no" })
     const result = { status: "unchanged", note: rel, from: parsed.from, subject: parsed.subject }
     if (isGit && !headHoldsStaged(dir, [name], spawnGit)) {
-      const route_around = heldFileRouteFor({ dir, names: [name], message: `note ack: ${name}`, change: "the acknowledgement", deskRoot })
-      return withNext({ ...result, committed: false, message: `The acknowledgement of ${rel} is staged here. Check the changes before saving it.`, route_around })
+      const route_around = heldFileRouteFor({ dir, names: [name], message, change: "the acknowledgement", deskRoot })
+      return withNext({ ...result, committed: false, code: "note_ack_pending", message: `Check route_around before saving ${rel}: Desk could not confirm the acknowledgement was committed.`, route_around })
     }
     return { ...result, committed: isGit && !hasUnstagedWork(dir, [name], spawnGit), message: `Leave it as it is: ${rel} is already acknowledged.` }
   }
@@ -262,7 +263,7 @@ export async function ackNote({ deskRoot, input, person = null, spawnGit = spawn
   const stage = isGit && !hasUnstagedWork(dir, [name], spawnGit)
   await fs.writeFile(file, next, "utf8")
   search?.noteChange(rel)
-  const commit = stage ? stageAndCommitFiles(dir, [name], `note ack: ${name}`, spawnGit, deskRoot) : undefined
+  const commit = stage ? stageAndCommitFiles(dir, [name], message, spawnGit, deskRoot) : undefined
   const committed = stage && commit === undefined
   if (committed) schedulePush({ root: deskRoot })
   // A commit Desk cannot read back is unknown (R5): `committed` is null, never a false that claims the note is not committed.
