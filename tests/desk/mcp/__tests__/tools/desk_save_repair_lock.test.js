@@ -287,6 +287,31 @@ test("a repair cannot acquire the index during the save's actual ref update", as
   assert.equal(existsSync(`${index}.lock`), false)
 })
 
+test("#4121: access denied taking the final lock stops a whole-desk save with usable inspection steps", async t => {
+  const root = await makeDesk()
+  const target = git(root, ["rev-parse", "HEAD"])
+  write(root, { "notes/a.md": "ours\n" })
+  const claim = path.join(root, ".git", `index.desk-${process.pid}-claim`)
+  const writeFile = fsModule.writeFileSync
+  t.mock.method(fsModule, "writeFileSync", (file, ...args) => {
+    if (file === claim) throw Object.assign(new Error("permission denied"), { code: "EACCES" })
+    return writeFile(file, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const answer = await save(root, { paths: ["."] })
+    assert.equal(git(root, ["rev-parse", "HEAD"]), target)
+    assert.equal(answer.commit.route_around.held, true)
+    assert.match(answer.commit.reason, /permission denied/u)
+    assert.doesNotMatch(answer.next, /save again/u)
+    const [look] = answer.commit.route_around.steps
+    assert.match(look.argv.map(argv => git(root, argv.slice(3))).join("\n"), /\+ours/u)
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+})
+
 test("a repair that wins the final lock keeps its index and the branch", async t => {
   const root = await makeDesk()
   const lock = path.join(root, ".git/index.lock")

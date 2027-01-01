@@ -612,9 +612,6 @@ function keepSaveContext(answer, retry, { input, person, statusContext, deskRoot
   const desk = statusContext?.desk ?? input.desk
   if (desk !== undefined) retry.desk = desk
   if (input.tidy === true) retry.tidy = true
-  const status = route.steps[0].argv.find(argv => argv[3] === "status")
-  if (!status.includes("--untracked-files=all")) status.splice(status.indexOf("--"), 0, "--untracked-files=all")
-  retry.paths = retry.paths.map(name => name || ".")
   const files = input.files === undefined ? [] : filesInput(input.files)
   if (person && !input.content_home) {
     const selected = new Set(retry.paths.map(name => path.posix.normalize(name)))
