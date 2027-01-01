@@ -20,7 +20,7 @@ import { oldCopyWords } from "./checkout-words.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationDifferences, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
-import { ghEnvFor } from "./remote-identity.js"
+import { ghEnvFor, runGhFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, recordOldCopies, syncStatusPath, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -1004,9 +1004,11 @@ function ghRun(spawnGit, root, args) {
   const loopEnv = ghLoopEnv(process.env, "desk-settlement")
   /* istanbul ignore next -- only the real spawnSync asks gh which account can reach the repository; tests inject a fake. */
   const repo = spawnGit === spawnSync ? repositoryOf(args) : null
+  const run = (env) => spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: NETWORK_TIMEOUT_MS, env })
+  const about = { ...repo, env: loopEnv, spawn: spawnSync }
+  // Closing posts its comment first, which needs no push access, so that one asks which account can push before it runs.
   /* istanbul ignore next -- see above. */
-  const env = repo === null ? loopEnv : ghEnvFor({ ...repo, env: loopEnv, spawn: spawnSync })
-  const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: NETWORK_TIMEOUT_MS, env })
+  const result = repo === null ? run(loopEnv) : args[1] === "close" ? run(ghEnvFor(about)) : runGhFor({ ...about, run })
   return { status: result.status, stdout: typeof result.stdout === "string" ? result.stdout : "" }
 }
 
