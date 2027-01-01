@@ -1,1 +1,0 @@
-A drain no longer parks an issue when only part of its work is held. If a draft is only held from merging, a review of its wait starts somebody on its conflicts, or takes off the times and labels that hide the work. A person's stop, a rule, a risk or a stop on pushing still keeps it held. A condition only agents made up is now removed from another agent's note too.
