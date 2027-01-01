@@ -252,7 +252,8 @@ while (!existsSync("end")) {
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
   const box = (name) => {
-    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status") })
+    // So long that the replaced agent isn't stopped while its pushes are tried.
+    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), staleSeconds: 3600 })
     Object.assign(it.env, { TEMP: it.home, TMP: it.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${slashes(app)}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
     return it
   }
