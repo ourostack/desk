@@ -305,7 +305,7 @@ const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
-function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
+function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySource) {
   const { comment } = history.at(-1)
   const login = comment.user?.login?.toLowerCase()
   if (!login || issue.state !== "open" || !Array.isArray(issue.assignees) || !Array.isArray(issue.labels) ||
@@ -338,7 +338,8 @@ function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
     ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
   ])
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
-  const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)) } : undefined
+  const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)),
+    earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined
   return { id: comment.id, since, renewed, due, assignment, branches, pulls }
 }
 
@@ -364,7 +365,7 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   }
   const holder = history.claims.at(-1)
   if (drain.claimAs && holder && holder.name !== drain.claimAs) {
-    return { claimed: true, peer: peerClaim(drain, issue, history.claims, everyComment, progressNotes(comments, claims), waits, bodySource) }
+    return { claimed: true, peer: peerClaim(drain, issue, history.claims, claims, everyComment, progressNotes(comments, claims), waits, bodySource) }
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
