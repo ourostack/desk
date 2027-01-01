@@ -335,7 +335,7 @@ test("only comparable completed rounds count, and main must have a measured miss
     [c => { c.isolated = "false"; }, /counts/],
     [c => { c.reasoningEffort = "unknown"; }, /reasoningEffort/],
     [c => { c.caseFingerprint = "0".repeat(64); }, /caseFingerprint/],
-    [(_, item) => { item.suite.cases[0].checks[0].description = "A different check."; }, /caseFingerprint/],
+    [(_, item) => { item.suite.cases[0].checks[0].description = "A different check."; }, /caseFingerprint.*delete counts and keep the rest/],
     [(_, item) => { item.suite.cases[0].prompt = "A different task."; }, /caseFingerprint/],
     [(_, item) => { item.suite.knownFailure.counts = null; }, /counts/],
   ]) {
