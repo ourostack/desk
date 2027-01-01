@@ -22,8 +22,8 @@ after(async () => {
   for (const dir of owned) await removeTree(dir)
 })
 
-function git(cwd, args) {
-  const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8", windowsHide: true })
+function git(cwd, args, env = {}) {
+  const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, env: { ...process.env, ...env }, encoding: "utf8", windowsHide: true })
   if (run.status !== 0) throw new Error(run.stderr)
   return run.stdout.trim()
 }
@@ -42,6 +42,24 @@ if (query.includes("search(")) {
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("contexts(")) {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3)
+  const number = args.find((arg) => arg.startsWith("number=")).slice(7)
+  const checks = world.checks?.[id]
+  if (!checks || !id.endsWith("#" + number) || !["CheckRun", "StatusContext"].every((type) => query.split("... on " + type + "{")[1]?.split("}")[0].includes("isRequired(pullRequestNumber:$number)"))) {
+    console.error("cannot read checks for " + id); process.exit(1)
+  }
+  const pages = []
+  for (let i = 0; i < checks.length; i += 100) {
+    pages.push({ data: { node: { contexts: { nodes: checks.slice(i, i + 100) } } } })
+    if (!args.includes("--paginate") || !query.includes("after:$endCursor")) break
+  }
+  console.log(JSON.stringify(pages))
+} else if (query.includes("object(")) {
+  if (world.noClaims) { console.error("502"); process.exit(1) }
+  const data = {}
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) data[alias] = { object: world.claims?.[owner + "/" + name + "#" + number] ?? null }
+  console.log(JSON.stringify({ data }))
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
@@ -63,8 +81,9 @@ if (query.includes("search(")) {
 
 export const pull = (ref, extra = {}) => {
   const [nameWithOwner, number] = ref.split("#")
-  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
+  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), isDraft: false, mergeable: "MERGEABLE", repository: { nameWithOwner }, labels: { nodes: [] }, queued: { nodes: [] }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
 }
+export const redPull = (ref, state = "FAILURE", extra = {}) => pull(ref, { autoMergeRequest: { enabledAt: "x" }, commits: { nodes: [{ commit: { statusCheckRollup: { state, id: ref } } }] }, ...extra })
 export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } = {}) => {
   const [nameWithOwner, number] = ref.split("#")
   return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => (typeof body === "string" ? { body } : body)) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
@@ -90,7 +109,7 @@ ${outcome || "It works."}
 
 ${asked}
 
-${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence]) => `| ${id} | — | o/r | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
+${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence, depends = "—", repo = "o/r"]) => `| ${id} | ${depends} | ${repo} | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
 
 export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds: 0.3, heartbeatSeconds: 0.6, staleSeconds: 4, retrySeconds: 1.5, retryMaxSeconds: 6, githubSeconds: 0.5 }
 
@@ -109,8 +128,8 @@ export function world(state = {}) {
   chmodSync(path.join(bin, "gh"), 0o755)
   const github = (next) => writeFileSync(file, JSON.stringify({ issues: [], pulls: [], refs: {}, ...next }))
   github(state)
-  /** Publishes cards, `{ slug: text | null }`. A key with a slash is any other file. */
-  const publish = (cards) => {
+  /** Publishes cards, `{ slug: text | null }`. A key with a slash is any other file. `at` is when, if not now. */
+  const publish = (cards, at) => {
     for (const [slug, text] of Object.entries(cards)) {
       const file = slug.includes("/") ? slug : `garden/${slug}/task.md`
       mkdirSync(path.dirname(path.join(seed, file)), { recursive: true })
@@ -118,7 +137,7 @@ export function world(state = {}) {
       else writeFileSync(path.join(seed, file), text)
     }
     git(seed, ["add", "-A"])
-    git(seed, ["commit", "-q", "-m", "cards"])
+    git(seed, ["commit", "-q", "-m", "cards"], at && { GIT_COMMITTER_DATE: at })
     git(seed, ["push", "-q", "origin", "HEAD:refs/heads/main"])
   }
   /** One machine: `work(...)` runs a command to its end, `start(...)` gives the running process and what it printed so far. */
@@ -148,7 +167,7 @@ export function world(state = {}) {
       if (run.status !== 0) throw new Error(run.stderr + run.stdout)
       return JSON.parse(run.stdout)
     }
-    return { home, config, work, start, ready }
+    return { home, config, env, work, start, ready }
   }
   const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
   return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }

@@ -15,6 +15,9 @@ import { validateWriteSegment } from "../util/paths.js"
 
 export const DESK_READY_FIELDS = ["track", "limit", "include_paused"]
 
+/** A step only a person's own agent can do, because a worker talks to nobody. */
+export const TELL = "tell-the-person"
+
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 
@@ -64,8 +67,7 @@ function extractDependencies(data, rows, defaultTrack) {
   // A `## Steps` row whose evidence points to `task:<track>/<slug>` is a delegated dependency.
   for (const row of rows ?? []) {
     if (SETTLED.includes(row.state)) continue
-    const match = /\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/iu.exec(row.evidence)
-    if (match) deps.add(match[1])
+    for (const [, ref] of row.evidence.matchAll(/\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/giu)) deps.add(ref)
   }
   return [...deps]
 }
@@ -84,11 +86,28 @@ async function readCard(deskRoot, item) {
   }
 }
 
-/** The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row. */
-export function openRows({ rows, next }) {
+/**
+ * The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row.
+ * A merged step waits for its release. When it says no wait itself and every step after it does, those stand for it, so their waits count.
+ */
+export function openRows({ rows, next, repos }) {
   if (rows === null) return [{ id: null, state: "pending", evidence: next ?? "", repo: null }]
   const ready = readyOf(rows)
-  return rows.filter((row) => !SETTLED.includes(row.state) && (row.state !== "pending" || ready.includes(row.id)))
+  const known = new Map(rows.map((row) => [row.id, row]))
+  const waits = (row) => readWait(row.evidence, row.repo ?? repos[0]?.name).waits !== null
+  const passed = (id) => {
+    const row = known.get(id)
+    return SETTLED.includes(row.state) || (row.state === "merged" && !waits(row) && row.depends_on.every(passed))
+  }
+  const standsIn = (row) => ["pending", "blocked"].includes(row.state) && waits(row) && row.depends_on.every(passed)
+  const followed = ({ id }) => {
+    const after = rows.filter((row) => row.id !== TELL && !SETTLED.includes(row.state) && row.depends_on.includes(id))
+    return after.length > 0 && after.every((row) => standsIn(row) || (row.state === "merged" && followed(row)))
+  }
+  return rows.filter((row) => {
+    if (row.state === "pending") return ready.includes(row.id) || standsIn(row)
+    return !SETTLED.includes(row.state) && (row.state !== "merged" || waits(row) || !followed(row))
+  })
 }
 
 function buildReason(item, asked) {

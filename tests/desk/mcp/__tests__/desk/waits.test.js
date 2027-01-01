@@ -18,6 +18,8 @@ test("a wait is the last sentence, in the words cards use", () => {
     "Built. Waits for acme/shop#12 to merge. Look again by: 2027-01-05": [{ ref: "acme/shop#12", by: Date.parse("2027-01-05") }],
     "Waits for #12 and 2027-01-09, or look again by 2027-01-05": [{ ref: "acme/shop#12", by: Date.parse("2027-01-05") }, at("2027-01-05")],
     "Waits for https://github.com/acme/shop/actions/runs/34/job/5 to end and #8.": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop#8" }],
+    "The text is in https://github.com/acme/shop/issues/4#issuecomment-56. Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
+    "Read https://github.com/acme/shop/pull/4/files! Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
     "Look again by: 2027-01-05. Then paint it.": null,
     "Waits for acme/shop#12 to merge. Then paint it.": null,
     "Waits for Robin to answer": null,

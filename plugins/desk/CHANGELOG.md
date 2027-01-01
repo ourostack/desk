@@ -1,5 +1,149 @@
 # desk plugin — changelog
 
+## 3.2.1661 — 2027-01-01
+
+When a card somebody asked for waits for a pull request that stopped, an issue that pull request fixes now takes the card's place in `work`. Before, it kept its usual place, often behind hundreds of others.
+
+[`work`](docs/work.md) gets finished pull requests merged before it starts on new bugs.
+
+- A finished pull request that only has a conflict now goes ahead of issues labelled `bug` and those without a label. Issues labelled `priority` or `fixes-main` still go before it.
+- When somebody has claimed a pull request, no agent opens for its issue either, and the other way round.
+
+When a card has an issue somebody asked for and waits for another card, [`work`](docs/work.md) now starts that other card first, so the issue isn't held up behind older requests.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1660 — 2027-01-01
+
+**Asking for something again ends on its own card.** `task_create` makes the card as before, and its answer now also shows the closest cards on the desks you can read, open, finished or archived, and the other open cards of the same track. When one of them was already meant for it, one `task_update` with `into_task` folds the new card into that one. A desk that can't be read in time is named and never holds the call up.
+
+Words never decide it: a card with the same title is shown first, and the new card is still made. Only a call sent twice, with the same name, title and body as an open card, makes no second one. A name another card already has no longer stops the call: the new card gets the next free name, such as `quiet-boiler-2`, and the answer says so.
+
+`into_task` now takes live work along. The card it goes into comes back if it was finished or archived, and gets the new card's words and date; `step` puts back the part that failed. Before, a finished card stayed closed and an archived one was refused. It works in one call from a worktree too.
+
+A delivered step sent back on a returned card also stays open: its old merged pull request no longer marks it delivered again.
+
+After a fold, the older card's next step starts with a sentence saying when it was asked for again and to see why it isn't done or what didn't hold. The ask's steps go only on a card that has none; otherwise the answer names them, with the call that adds one. Anything else that can't go on the older card, such as a `requester`, is named in the answer too.
+
+If another writer edits a task after it moves, the recovery command `task_archive` gives you now stops and names the file. It checks both the old folder and the archive, even when Desk has already committed the matching log. The edit and the staged move stay in place.
+
+**A card whose change has merged waits for its release when the next step says so.** A step that is `merged` but not yet released counted as ready work, and the wait written on the step after it was never read. So `work serve` opened a new agent for such a card again and again, with nothing for it to do. Now the later step's `Waits for` or `Look again by:` holds the card, and its agent starts when that is over. See [what is ready](docs/work.md#what-is-ready).
+
+[`work`](docs/work.md) shares turns between machines, and an issue can be something a person asked for.
+
+- Cards asked for on the same date take turns on all your machines together: first goes the one where nothing was published for longest.
+- An issue labelled `asked-for` stands among the cards people asked for, by when it was made or last reopened. Set the label when you file an issue because somebody asked for it.
+
+When a required workflow fails on the base branch, a strict serial [merge relay](docs/relays.md#merge-when-green) now stops updating unrelated pull requests onto it, with or without `requireMainWorkflowGreen`. It gives the next turn to a branch whose net changes restore the files of a commit that could have broken it, judged from the history rather than the pull request's title or body. Before, the oldest green pull request could be updated onto the known-broken base and inherit its failure while the repair waited. The repair still has to pass the usual checks and the failed jobs on a head containing the newest base, and normal order resumes, with everyone's place kept, once the base is green again.
+
+- **A replaced issue drain is told, and hands over in writing.** When wakes no longer reach a drain, Desk asks the old session to stop handing out work and save its open claims, reviews, workers and pull requests. Its successor waits for the checkpoint or for the old session to stop working. The kickoff links the checkpoint or says where the records are. A session that isn't running delays nothing. Desk alerts the owner if work waits 30 minutes for the replacement or a checkpoint wake is still unconfirmed after two tries. (#4375)
+
+- **`work serve` no longer opens an agent for a failed optional check** when a pull request is set to merge itself. A failed required check still gets an agent.
+
+A card's `Waits for …` is now read when the sentence before it ends in a link to a comment. Desk took the full stop as part of the link, saw no wait, and opened a worker for work that couldn't start yet.
+
+The launch and archive guides now link to the full test cases, which run in smaller groups on Windows and Linux.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1659 — 2027-01-01
+
+In a busy repository, an issue drain hears about new issues sooner. When a poll runs out of time, the next one now reads the issues it left by number instead of listing every open issue again, and one old unread issue no longer makes it go back through everything that changed since. Passed times and claims are still checked before anything is offered. The whole list is still read once an hour.
+
+Joining a Crew workspace now says you haven't joined yet when your desk's pull request merged but this computer's copy couldn't be updated. It said `joined`, although your row was still missing from the roster, so an agent could finish the setup without it. The answer now names what to put right first and what to run again to add the row.
+
+Running join again also recognises your desk in a repository that merges or rebases its pull requests. Before, it said nobody had recorded whose desk it was and asked you to choose another alias.
+
+When a download from GitHub fails after a merge, start and join no longer assume it was the network. They point to what Git said, and ask for the same command again instead of an update by hand, because Desk checks for files of yours in the way and `git pull` replaces an ignored one without a word.
+
+When start or join stops before it has sent anything to GitHub, it now says just that. Before, running it again after your change had merged could answer that the change wasn't in effect. A file of yours in the way is now asked to be moved out of the workspace, because renaming it there could end in advice to commit it.
+
+Desk's switch back to its own branch also stops if that branch moves while Desk checks which of your ignored files it would replace. Before, a file that arrived in that moment could still replace one.
+
+Desk's MCP server now vendors Ouro UI core v1.18.33 and Ouro UI v1.3.1498, moved by Ouro Current.
+
+[`work`](docs/work.md) puts first what holds up everybody, and opens fewer agents for nothing.
+
+- A card that is fixing a red main goes before everything else, and a card that an asked-for card points to gets its place. Cards asked for on the same date take turns.
+- An issue that an asked-for card waits for gets an agent even when another card mentions it.
+- With `claims` in the config, `work` reads who has claimed an issue or pull request before it opens an agent, and leaves a fresh claim alone for two hours. A reopened issue counts as new.
+- When an ended agent's place couldn't be given back to the other machines, `serve` says so, and it now tries for up to a minute.
+
+Named issue drains offer an issue again when another worker's claim runs out, even if nobody edits the issue. If a hand-off never starts, the drain checks after half an hour instead of waiting two hours.
+
+**Slow work no longer starts over each time and never finishes.** Two cases are fixed.
+
+- **`desk_status` gets its full detail on a busy computer.** Desk works the detail out in the background. When that took longer than 10 seconds, the next `desk_status` call stopped it and began again, so an agent that asked every 12 seconds never got it. Each time Desk starts the work again, it now gives it twice as long as the time before, up to 10 minutes. Work that needs less than that finishes, and work that is really stuck is still replaced. After `desk_status` with `detail: true` comes back without its detail, Desk no longer stops its idle server while it is still working that out, for up to 30 minutes. Ask again within 3 minutes of the work ending to get it.
+- **The search model downloads on a slow connection.** Search by meaning needs a file of about 30 MB. When Desk stopped its idle server during the download, the part it had was deleted and the next server began from nothing. That part is now kept, however long it is until Desk is next used, and the next server asks only for the rest. The file is still used only once all of it matches its pinned hash.
+
+On a desk with a file Desk is holding back from publication, when another push from the same checkout publishes everything else while Desk's worker is still replaying, the worker now stops at the step it is on. It used to replay every save again and push up to three more times. When two pushes overlap like this, the record now keeps the newest save and no longer names a file that has since been published, so a later edit to that file is sent. A network failure at that moment no longer puts the older record back, and a push that is interrupted right after publishing no longer leaves an old reason beside it. A save made in the meantime is still sent, on its own, and a guard you have repaired is still asked again.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1658 — 2027-01-01
+
+`task_archive` no longer leaves an archive stuck when Desk's background worker commits the moved `log.md` while the archive is committing, and Desk can't confirm straight away that this was all that changed. That can happen on a busy Mac, when Git runs out of time. Before, the reply offered only the plain finish step, which always stops with "HEAD moved and Git cannot say whether this change is among the new commits". The same check without Desk's record also refused, because `task_archive` had just marked the card done. Now the reply offers the archive check together with Desk's record of what the archive wrote, and then `task_archive` again, so it can finish. A change somebody else made in either folder is still kept and refused.
+
+If Git cannot switch your clone back after GitHub merges a Crew change, Crew now tells you what merged and how to finish without losing local edits. A brief lock clears on retry. If only your desk merged, Crew says you still need the roster row before you've joined.
+
+`drains launch` now starts one worker on a free, open card even if its check already passes, including in a multi-role mission. The worker checks what landed against the latest ask. An independent observer can verify finished work without a new commit. If a card was reopened without a reason and nothing changed, Desk asks what is missing instead of closing it again.
+
+A finished pull request no longer waits for checks against the newest base branch where a merge queue or relay runs those itself. On a busy repository the base moved faster than the checks ran, so an agent could hold a green draft again after every merge. [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) (PSH-013) now says green checks on the pull request's own newest commit and a clean merge are enough to mark it ready.
+
+- **Agents that `work` opens are told what the card says when they start**, not what it said when they were picked. A card that changed to "only look" in between gets a look.
+- **Work that moved on keeps its place in line.** Only work whose last agent changed nothing lets the others go first. An agent program that couldn't be started doesn't count as a try.
+- **An issue without any label comes with the bugs** until somebody sorts it.
+- **An agent that finished its card and ended normally is reported as a success**, also when `work` saw the finished card first.
+
+On a busy computer, `desk_recall` and `desk_search` answer in time. Desk read its stored search vectors one row at a time, tens of thousands of lookups for each recall, and answered nothing else meanwhile. It now reads them in one pass. If matching by meaning still takes more than 20 seconds, the answer uses exact words and says so. Other desks are searched at the same time as the current one, and one that is late is named instead of holding up the answer.
+
+A call that arrives while Desk is starting now waits up to 45 seconds for it, instead of 10, and is served if the start ends just as the wait does.
+
+Desk notices by itself when many of its calls get no answer. It counts how every call on the computer ended, and when at least 10 in six hours failed and they are a large part of all calls, it opens one public `desk-problem` issue with the counts. No agent has to report it, and it works when the Desk server can't start. The issue holds only numbers and the names of Desk's tools.
+
+A merge-when-green relay now brings a fix for a red base up to date first. On a serial relay, while the base is red, a labelled pull request with the `fixes-main` label, or a title that starts `Fixes main:`, goes ahead of older ones, and takes the front from one whose checks are already running. Before, such a fix waited behind every older pull request's checks, about 40 minutes each, while the base stayed red. The fix still merges only when its own checks are green, a fix whose checks don't answer for an hour still goes behind the others, and nothing else changes order. See [relays](docs/relays.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1657 — 2027-01-01
+
+Desk's development tools now use fixed versions of `glob` and `minimatch`, closing three security alerts. The packages Desk ships to you are unchanged; only the bundle's record of its lockfile is new.
+
+- **`work` and `desk_ready` put what you asked for most recently first.** A card you started counts as asked for, and a card or issue that one of those waits for takes its place in line. In `work`, a passed `Look again by:` on an issue comes before new issues.
+- **Agents that `work` opens know why they were opened**, such as a date that came or a pull request that was closed without merging, and when earlier tries got nowhere. None starts on a card another machine has just finished with.
+- **A card can wait for a workflow run:** `Waits for https://github.com/owner/repo/actions/runs/34`. A step called `tell-the-person` is left to whoever talks to you.
+- **A bot's comment no longer hides a stopped pull request for two hours.**
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1656 — 2027-01-01
+
+A `Look again by:` time written with a space, such as `2026-12-31 15:00Z`, now wakes the drain like one with a `T`. Before, Desk called it invalid and only named it in `drains status`, so the issue stayed with nobody after its time passed. Anything else that isn't a UTC time is still reported as invalid.
+
+Ready work can now get an agent by itself. The new [`work`](docs/work.md) command opens a fresh agent for each card that can go on, each open issue no card has, and each of your own pull requests that stopped moving, for as long as the machine has room. When an agent ends or is killed, the next one picks the work up where it was saved. `work ready` shows the list and what everything else waits for, without starting anything. Nothing runs until you write a config and start `work serve`.
+
+`desk_ready` now lists cards with an open item under `## Asked for` first, and leaves out cards that wait for a date that hasn't come. To make a card wait, end its step's evidence or its next step with `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`. `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z` ends with whichever comes first.
+
+Only one of several machines now starts a card for `drains launch` and `drains launch-org`, also when they try at the same moment: Git refuses the second one. Before, two machines compared their clocks. Update every machine that launches from the same desk, because an older version doesn't see the new one's sessions.
+
+Issue drains can pick up handed-on work even when an older progress note starts with "Blocked" or "Waiting for". Current holds still stop pickup, and `drains status` names handoffs that are not offered.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1655 — 2027-01-01
+
+`drains launch` and `drains launch-org` now give the independent observer the committed card notes, the cumulative result from before earlier work attributed to the card, and a separate patch for the current worker. Unattributed work is not guessed, and incomplete evidence cannot pass as a complete review. An open card whose check already passes still waits for reconciliation.
+
+When a look-again time passes on an issue a drain holds, the drain now starts the missing test or design that the hold is waiting for and nobody has taken. Before, it could set a new time every day because the proof hadn't been posted. The hold itself stays: nothing it covers starts until its condition is met. [Review a wait](docs/issue-drains.md#review-a-wait) has the rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1654 — 2027-01-01
+
+Desk gives a trusted runner [one way to authorize a successor for a shared pickup](docs/issue-drains.md#authorize-a-successor-for-a-finished-worker). Only an exact, definitively ended worker with no marked claim or answer can be replaced. The shared journal keeps one successor authorization and a shared posting pause across observers and restarts. The runner must keep its own worker operation and leave uncertain creates or sends alone. Existing manual pickups and the live pilot are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1653 — 2026-12-31
 
 `task_archive` now finishes an unfinished task when its matching log is committed during the archive, and offers a checked retry if the save still stops. Other writers' changes remain untouched.

@@ -145,7 +145,11 @@ test("a server too busy to answer until after its input was closed still hands i
   t.after(() => h.session.close())
   assert.equal((await h.session.call("task_focus", { action: "focus", ...harbor })).isError, false)
   const { pid } = h.servers().at(-1)
+  // A server still working out the full status it was asked for is kept, and a paused one never finishes it.
+  await h.session.statusUntil((status) => status.detail_pending !== true)
   const inputClosed = () => readFileSync(inputLog, "utf8").split("\n").includes(String(pid))
+  // Left paused after a failure, it would hold this file open until CI stops the whole shard.
+  t.after(() => { if (alive(pid)) process.kill(pid, "SIGKILL") })
   process.kill(pid, "SIGSTOP")
   assert.equal(inputClosed(), false, "the server was paused before the proxy closed its input")
   await waitFor(inputClosed, "the proxy to close the paused server's input")

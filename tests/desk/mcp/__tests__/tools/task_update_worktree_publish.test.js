@@ -212,7 +212,7 @@ test("merging the same task twice keeps the other writer's merged card", async (
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
   await fs.appendFile(path.join(root, "track/existing/task.md"), "\nPublished edit.\n")
   git(root, ["commit", "-qam", "Edit before merging"])
-  const merged = await TOOL_IMPLS.task_update({ deskRoot: root, input: mergeInput, schedulePush() {} })
+  const merged = await TOOL_IMPLS.task_update({ deskRoot: root, input: { ...mergeInput, next_step: "Theirs." }, schedulePush() {} })
   assert.equal(merged.commit, undefined, JSON.stringify(merged))
   assert.equal(`${merged.to}/merged-task.md`, history)
   git(root, ["push", "-q", "origin", "main"])
@@ -221,7 +221,75 @@ test("merging the same task twice keeps the other writer's merged card", async (
   const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {} })
   assert.match(git(origin, ["show", `main:${history}`]), /Published edit/u)
   assert.equal(git(origin, ["rev-parse", "main"]), before)
-  assert.match(result.commit.reason, /merged-task\.md.*Published edit/su)
+  assert.match(result.commit.reason, /origin\/main has a change to track\/keeper\/task\.md/u)
+})
+
+test("a fold sent again after the older card's save was refused still puts the steps and the sentence on it", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const keeper = "track/keeper/task.md"
+  await fs.appendFile(path.join(root, "track/existing/task.md"), "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| valve | - | - | pending | - |\n")
+  git(root, ["commit", "-qam", "Add a step"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["reset", "-q", "--hard", "origin/main"])
+  await fs.appendFile(path.join(root, keeper), "\nTheirs.\n")
+  git(root, ["commit", "-qam", "Change the keeper"])
+  git(root, ["push", "-q", "origin", "main"])
+  const fold = () => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {} })
+  assert.ok((await fold()).commit?.status)
+  git(worktree, ["restore", "--staged", "--worktree", "--", keeper])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "--no-edit", "origin/main"])
+  const again = await fold()
+  assert.equal(again.desk_push, "published", JSON.stringify(again))
+  const kept = git(origin, ["show", `main:${keeper}`])
+  for (const part of [/\*\*Next step:\*\* Asked for again on /u, /^Theirs\.$/mu, /^\| valve \|.*\| pending \|/mu]) assert.match(kept, part)
+  assert.equal((await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8")).match(/was folded into this task/gu).length, 1)
+})
+
+for (const refused of ["save", "move"]) for (const own of ["bleed", "valve"]) test(`a fold sent again after a refused ${refused} names the steps it didn't add, and the log has them, when the older card's own step is ${own}`, async () => {
+  const { root, worktree } = await fixture({ policy: false, track: true })
+  const steps = (id, state, evidence) => `\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| ${id} | - | - | ${state} | ${evidence} |\n`
+  const publish = async (file, text) => {
+    await fs.appendFile(path.join(root, file), text)
+    git(root, ["commit", "-qam", `Change ${file}`])
+    git(root, ["push", "-q", "origin", "main"])
+  }
+  const sync = () => { git(worktree, ["fetch", "-q", "origin"]); git(worktree, ["merge", "-q", "--no-edit", "origin/main"]) }
+  const keeper = "track/keeper/task.md"
+  await publish("track/existing/task.md", steps("valve", "blocked", "still leaks"))
+  if (refused === "move") await publish(keeper, steps(own, "in progress", "new seal"))
+  sync()
+  const fold = (spawnGit = spawnSync) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, spawnGit, schedulePush() {} })
+  if (refused === "move") await assert.rejects(fold((command, args, options) => args[2] === "mv" ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)))
+  else {
+    await publish(keeper, steps(own, "in progress", "new seal"))
+    assert.ok((await fold()).commit?.status)
+    git(worktree, ["restore", "--staged", "--worktree", "--", keeper])
+    sync()
+  }
+  const again = await fold()
+  const differs = refused === "save" && own === "valve"
+  assert.match(again.kept_task[differs ? "steps_differ" : "steps_not_added"], differs ? /valve \(blocked; still leaks\) on the folded card, valve \(in progress; new seal\) here/u : /^valve: /u)
+  const log = await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8")
+  assert.equal(log.match(/(?:not added to this task's own|Steps that differ): valve \(blocked; still leaks\)/gu).length, 1)
+  assert.equal(log.match(/was folded into this task/gu).length, 1)
+})
+
+for (const [state, evidence, differs] of [["blocked", "-", /valve \(blocked\) on the folded card, valve \(blocked; no reason given\) here/u], ["pending", "new seal"]]) test(`a fold sent again after a refused move doesn't call a carried ${state} step left out`, async () => {
+  const { root, worktree } = await fixture({ policy: false, track: true })
+  await fs.appendFile(path.join(root, "track/existing/task.md"), `\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| valve | - | - | ${state} | ${evidence} |\n`)
+  git(root, ["commit", "-qam", "Block the valve"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "--no-edit", "origin/main"])
+  const fold = (spawnGit = spawnSync) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, next_step: "Ring Bob.\nThen fit it." }, spawnGit, schedulePush() {} })
+  await assert.rejects(fold((command, args, options) => args[2] === "mv" ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)))
+  const { kept_task: kept } = await fold()
+  assert.equal(kept?.steps_not_added, undefined)
+  if (differs) assert.match(kept.steps_differ, differs)
+  else assert.equal(kept?.steps_differ, undefined)
+  assert.doesNotMatch(await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8"), /not added to this task's own/u)
 })
 
 test("an occupied merge destination cannot publish just the accompanying update, even on a push retry", async () => {
@@ -231,9 +299,11 @@ test("an occupied merge destination cannot publish just the accompanying update,
   git(root, ["add", history])
   git(root, ["commit", "-qm", "Take the destination"])
   let raced = false
+  let pushes = 0
   const spawnGit = (command, args, options) => {
-    if (!raced && args.includes("push")) {
+    if (args.includes("push") && ++pushes === 2) {
       raced = true
+      git(root, ["pull", "-q", "--no-edit", "--no-rebase", "origin", "main"])
       git(root, ["push", "-q", "origin", "main"])
     }
     return spawnSync(command, args, options)
@@ -247,7 +317,7 @@ test("an occupied merge destination cannot publish just the accompanying update,
   assert.notEqual(result.update?.desk_pushed, true)
 })
 
-test("a merge publishes its accompanying edit in a member desk in a single push", async () => {
+test("a merge in a member desk publishes the older card, then its own edit and move in a single push", async () => {
   const { origin, worktree } = await fixture({ policy: false, track: true, prefix: "desks/tester" })
   let pushes = 0
   const spawnGit = (command, args, options) => {
@@ -257,36 +327,65 @@ test("a merge publishes its accompanying edit in a member desk in a single push"
   const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, person: "tester", input: { ...mergeInput, note: "Same trip." }, spawnGit, schedulePush() {} })
   assert.equal(result.desk_push, "published", JSON.stringify(result))
   assert.match(git(origin, ["show", `main:desks/tester/${history}`]), /Same trip\./u)
-  assert.equal(pushes, 1)
-  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+  assert.match(git(origin, ["show", "main:desks/tester/track/keeper/task.md"]), /Asked for again on/u)
+  assert.equal(pushes, 2)
+  // The older card's entry is a log like any other: the push worker publishes it.
+  assert.equal(git(worktree, ["status", "--porcelain"]), "?? desks/tester/track/keeper/log.md")
 })
 
-test("a merge keeps the source edit local when main has a newer source", async () => {
+for (const archived of [false, true]) test(`a task folded into ${archived ? "an archived" : "a finished"} one publishes that one's return and the move from a worktree`, async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const steps = "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| labels | - | - | delivered | - |\n| shelf | - | - | delivered | - |\n"
+  const keeper = path.join(root, "track/keeper/task.md")
+  await fs.writeFile(keeper, (await fs.readFile(keeper, "utf8")).replace(/^status: .*$/mu, "status: done") + steps)
+  if (archived) {
+    await fs.mkdir(path.join(root, "track/_archive"))
+    git(root, ["add", "."])
+    git(root, ["mv", "track/keeper", "track/_archive/keeper"])
+  }
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Finish the keeper"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["reset", "-q", "--hard", "origin/main"])
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, schedulePush() {},
+    input: { ...mergeInput, return_reason: "The labels fell off", step: { id: "labels", state: "pending" } } })
+  assert.equal(result.desk_push, "published", JSON.stringify(result))
+  const kept = git(origin, ["show", "main:track/keeper/task.md"])
+  assert.match(kept, /^status: processing$/mu)
+  assert.match(kept, /\| labels \|.*\| pending \|/u)
+  assert.match(kept, /\| shelf \|.*\| delivered \|/u)
+  assert.match(await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8"), /was folded into this task/u)
+  assert.match(git(origin, ["show", `main:${history}`]), /merged_into: keeper/u)
+  assert.equal(git(origin, ["ls-tree", "main", "--", "track/existing/task.md", "track/_archive/keeper/task.md"]), "")
+  assert.equal(git(worktree, ["status", "--porcelain", "--", "track/keeper/task.md", "track/existing"]), "")
+})
+
+test("a merge takes in a newer source from main with the older card, so both edits are in the history", async () => {
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
   await fs.appendFile(path.join(root, "track/existing/task.md"), "\nTheir source edit.\n")
   git(root, ["commit", "-qam", "Change the source"])
   git(root, ["push", "-q", "origin", "main"])
   const result = await TOOL_IMPLS.task_update({
     deskRoot: worktree, input: { ...mergeInput, note: "Our note." },
-    schedulePush() { assert.fail("the update must not schedule a separate push") },
+    schedulePush() {},
   })
-  assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
-  assert.match(result.commit.reason, /Their source edit.*Our note/su)
-  assert.match(git(worktree, ["show", `:${history}`]), /Our note/u)
+  assert.equal(result.desk_push, "published", JSON.stringify(result))
+  assert.match(git(origin, ["show", `main:${history}`]), /Their source edit[\s\S]*Our note/u)
 })
 
 for (const [failAt, changed] of [[1, false], [1, true], [2, false]]) test(`a merge-only retry after git mv ${failAt} failed keeps the note once (main changed: ${changed})`, async () => {
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
-  const initial = git(worktree, ["rev-parse", "HEAD"])
   let moves = 0
   const spawnGit = (command, args, options) => args[2] === "mv" && ++moves === failAt
     ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)
   const merge = (extra = {}) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {}, ...extra })
   await assert.rejects(merge({ spawnGit, input: { ...mergeInput, note: "Once only." } }), /Send only the merge again/u)
   assert.equal(remoteCard(origin), CARD)
-  assert.equal(git(worktree, ["rev-parse", "HEAD"]), initial)
+  assert.doesNotMatch(git(worktree, ["show", "HEAD:track/existing/task.md"]), /Once only/u)
   assert.match(git(worktree, ["show", ":track/existing/task.md"]), /Once only/u)
   if (changed) {
+    git(root, ["pull", "-q", "origin", "main"])
     await fs.appendFile(path.join(root, "track/existing/task.md"), "\nLater edit.\n")
     git(root, ["commit", "-qam", "Edit between attempts"])
     git(root, ["push", "-q", "origin", "main"])
