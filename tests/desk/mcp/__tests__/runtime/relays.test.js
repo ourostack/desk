@@ -1048,6 +1048,20 @@ test("strict: a fix for a red main takes the front from an older pull request be
   assert.deepEqual(merges(), ["/repos/o/pages/pulls/9/merge"])
 })
 
+test("strict: a pull request list an earlier version saved as bare numbers is read again, so a fix still goes first", async () => {
+  const w = await serialLine()
+  saysFix(w)
+  assert.deepEqual((await w.poll(NOW)).errors, [])
+  const saved = w.state("pages merge")
+  const route = "/repos/o/pages/pulls?state=open&per_page=100"
+  saved.cache[route].value = [9, 7]
+  writeFileSync(w.paths.state, JSON.stringify({ "pages merge": saved }))
+  redMainRun(w)
+  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+  assert.deepEqual(w.updates(), [7, 9])
+  assert.equal(w.state("pages merge").cache[route].value[0].title, FIX_TITLE)
+})
+
 test("strict: a fix whose checks never answer still gives up the front after an hour and goes behind", async () => {
   const w = await serialLine()
   saysFix(w)
