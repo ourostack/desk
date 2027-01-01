@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { deriveSteps } from "../../../plugins/desk/mcp/src/desk/step-delivery.js";
 import { readSteps } from "../../../plugins/desk/mcp/src/desk/steps.js";
+import { outcomeState, recordFromLines } from "../../../plugins/desk/mcp/src/factory/outcome.js";
 import { doctorRuntime } from "../../../plugins/desk/mcp/src/tools/doctor.js";
 import { rankedCards } from "../../../plugins/desk/mcp/src/tools/ready.js";
 import { desk_search } from "../../../plugins/desk/mcp/src/tools/search.js";
@@ -17,7 +18,7 @@ import { BIG, edit, git, service } from "./github.js";
 const card = "---\nschema_version: 1\ntitle: Mend the fence\nstatus: done\ntrack: garden\ncreated: '2026-12-03T12:00:00Z'\nupdated: '2026-12-04T12:00:00Z'\n---\n\nCedarpost work finished. [Plan](../../_shared/plan.md#east) and [log](log.md).\n";
 const track = "---\nschema_version: 1\nstatus: active\nscope: Outdoor work; not the house\n---\n\n## Tasks\n\n| Slug | State | Details |\n| --- | --- | --- |\n";
 const files = {
-  "garden/track.md": track + "| `mend-fence` | done | [log](mend-fence/log.md) [Photo][photo] `mend-fence/measure` |\n\n[photo]: mend-fence/images/photo.bin\n",
+  "garden/track.md": track + "| `mend-fence` | done | [log](mend-fence/log.md) [Photo][photo] `./mend-fence/measure` `./_notes/supplies.md` |\n\n[photo]: mend-fence/images/photo.bin\n\nRead `mend-fence/log.md`.\n",
   "garden/_notes/supplies.md": "# Supplies\n\n[Measurements](../mend-fence/measure)\n",
   "repairs/track.md": track,
   "repairs/_notes/list.md": "# Repairs\n",
@@ -70,7 +71,7 @@ function clone(t, repository) {
   return deskRoot;
 }
 
-test("one hosted commit moves the folder, track row and links; the plugin finds one healthy task after every step", async (t) => {
+test("one guarded push moves the folder, track row and links; the plugin finds one healthy task after every step", async (t) => {
   const { repository, main, show, search, save, start } = await whole(t, "moves");
   let current = start;
   for (const [change, folder, verb] of [
@@ -81,6 +82,7 @@ test("one hosted commit moves the folder, track row and links; the plugin finds 
     [{ folder: "garden" }, "garden/_archive/mend-fence", "Moved to garden"],
   ]) {
     const before = main("rev-parse", "main");
+    const pushes = service.github.state.pushes;
     const request = { ...current, ...change };
     const { text, error, note, version } = await save(request);
     assert.equal(error, false, text);
@@ -90,7 +92,8 @@ test("one hosted commit moves the folder, track row and links; the plugin finds 
     assert.equal((await search(note)).version, version);
     assert.ok((await search(current.note)).error);
     assert.match((await save(request)).text, /^Already there/);
-    assert.equal(main("rev-parse", "main^"), before);
+    assert.equal(service.github.state.pushes, pushes + 1);
+    assert.equal(main("rev-parse", "main~2"), before);
     assert.deepEqual(main("ls-tree", "-r", "--name-only", "main").split("\n").filter((p) => p.includes("/mend-fence/")), ["images/photo.bin", "log.md", "measure", "task.md"].map((p) => `${folder}/${p}`));
     assert.match(main("ls-tree", "main", `${folder}/measure`), /^100755/);
     assert.equal(main("rev-parse", `main:${folder}/images/photo.bin`), main("rev-parse", `${before}:${dirname(current.note)}/images/photo.bin`));
@@ -102,7 +105,9 @@ test("one hosted commit moves the folder, track row and links; the plugin finds 
     assert.ok(show("garden/_notes/supplies.md").includes(`[Measurements](${track === "garden" ? "../" + folder.slice(7) : "../../" + folder}/measure)`));
     assert.equal(JSON.parse(show("_shared/job.json")).source, note);
     assert.ok(show(`${track}/track.md`).includes(`[log](${folder.slice(track.length + 1)}/log.md)`));
-    assert.ok(show(`${track}/track.md`).includes(`\`${folder.slice(track.length + 1)}/measure\``));
+    assert.ok(show(`${track}/track.md`).includes(`${folder.slice(track.length + 1)}/measure\``));
+    assert.ok(show(`${track}/track.md`).includes(track === "garden" ? "`_notes/supplies.md`" : "`../garden/_notes/supplies.md`") || (track === "garden" && show("garden/track.md").includes("`./_notes/supplies.md`")));
+    assert.ok(show("garden/track.md").includes(`Read \`${track === "garden" ? folder.slice(7) : "../" + folder}/log.md\``));
     const targets = linkTargets(show(`${track}/track.md`), `${track}/track.md`);
     assert.ok([...targets.values()].includes(`${folder}/images/photo.bin`));
     assert.doesNotMatch(show(`${track === "garden" ? "repairs" : "garden"}/track.md`), /^\| `mend-fence` \|/m);
@@ -125,7 +130,8 @@ test("one hosted commit moves the folder, track row and links; the plugin finds 
 
 test("older cards and Windows cards finish without losing metadata, proof or unrelated links", async (t) => {
   for (const [id, schema, eol] of [["legacy", "", "\n"], ["zero", "schema_version: 0\n", "\r\n"], ["current", "schema_version: 1\n", "\r\n"]]) {
-    const text = card.replace("schema_version: 1\n", `# My task\n${schema}live_readers: []\nevidence:\n  kind: non_code\n  ref: garden/mend-fence/log.md\n  screenshot: garden/mend-fence/images/photo.bin\nartifacts: [_shared/plan.md, https://example.org/proof]\n`).replace("status: done", "status: processing # still working").replaceAll("\n", eol);
+    const returned = id === "current" ? "flow:\n  deliveries: 1\n  reached: processing\nsignoff: {state: refused}\nreturns: ['Earlier refusal']\n" : id === "zero" ? "signoff: # awaiting delivery\nflow: # original\n" : "";
+    const text = card.replace("schema_version: 1\n", `# My task\n${schema}${returned}live_readers: []\nevidence:\n  kind: non_code\n  ref: >-\n    garden/mend-fence/log.md\n  also: garden/mend-fence/measure\n  screenshot: garden/mend-fence/images/photo.bin\n`).replace("status: done", "status: processing # still working").replace("\n---\n\n", "\nartifacts:\n  - _shared/plan.md\n  - https://example.org/proof\n  - >-\n    garden/mend-fence/log.md\n---\n\n").replaceAll("\n", eol);
     const { show, start, save } = await whole(t, id, {}, { ...files, [original]: text, "garden/track.md": files["garden/track.md"].replace("| done |", "| processing |") });
     let current = start;
     for (const change of [{ archive: true, status: "done" }, { archive: false }, { folder: "repairs" }]) {
@@ -138,8 +144,16 @@ test("older cards and Windows cards finish without losing metadata, proof or unr
       assert.match(content, /Cedarpost work finished/);
       assert.match(show(`${data.track}/track.md`), /\| done \|/);
       assert.equal(data.evidence.ref, `${dirname(note)}/log.md`);
+      assert.equal(data.evidence.also, `${dirname(note)}/measure`);
       assert.equal(data.evidence.screenshot, `${dirname(note)}/images/photo.bin`);
-      assert.deepEqual(data.artifacts, ["_shared/plan.md", "https://example.org/proof"]);
+      assert.deepEqual(data.artifacts, ["_shared/plan.md", "https://example.org/proof", `${dirname(note)}/log.md`]);
+      assert.equal(outcomeState(data, data.status), "delivered_unsigned");
+      assert.equal(data.flow.deliveries, id === "current" ? 2 : 1);
+      const record = recordFromLines(raw.split(/\r?\n/).slice(1, -1));
+      assert.equal(record.signoff.state, "delivered_unsigned");
+      assert.equal(record.flow.deliveries, data.flow.deliveries);
+      assert.equal(record.flow.delivered_at, data.flow.delivered_at);
+      if (id === "current") assert.deepEqual(data.returns, ["Earlier refusal"]);
       current = { note, version };
     }
   }
@@ -147,11 +161,14 @@ test("older cards and Windows cards finish without losing metadata, proof or unr
 
 test("the plugin still follows dependencies and delegated steps when either end moves", async (t) => {
   const open = card.replace("status: done", "status: processing");
-  const parent = open.replace("track: garden", "track: garden\ndepends_on: [mend-fence]\nblocked_by: {track: garden, slug: mend-fence}") + "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fence | - | - | pending | task:garden/mend-fence |\n";
+  const parent = open.replace("track: garden", "track: garden\ndepends_on: [mend-fence]\nblocked_by: {track: garden, slug: mend-fence}\npredecessor: {track: garden, slug: mend-fence}") + "\n  ## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fence | - | - | pending | task:garden/mend-fence |\n";
   const { repository, search, save, start } = await whole(t, "steps", {}, {
     ...files, [original]: open.replace("track: garden", "track: garden\ndepends_on: [get-wood]"),
     "garden/get-wood/task.md": open, "garden/paint/task.md": parent,
+    "_archive/garden/_archive/paint/task.md": parent, "_archive/garden/other/task.md": parent,
+    "réparations/track.md": track,
   });
+  assert.match((await save({ ...start, folder: "réparations" })).text, /delegated step/);
   const changeTrack = async (note, folder) => {
     const { version } = await search(note);
     const moved = await save({ note, version, folder });
@@ -174,7 +191,13 @@ test("the plugin still follows dependencies and delegated steps when either end 
     const waits = (slug) => cards.find((c) => c.slug === slug).waits_on;
     assert.deepEqual(waits("paint"), step === "finish" ? [] : [dirname(child)]);
     if (step !== "finish") assert.deepEqual(waits("mend-fence"), ["garden/get-wood"]);
-    const { content } = await readMarkdown(join(deskRoot, owner));
+    const { data, content } = await readMarkdown(join(deskRoot, owner));
+    assert.equal(data.predecessor.track, child.split("/")[0]);
+    for (const path of ["_archive/garden/_archive/paint/task.md", "_archive/garden/other/task.md"]) {
+      const old = await readMarkdown(join(deskRoot, path));
+      assert.equal(old.data.predecessor.track, data.predecessor.track);
+      assert.equal(readSteps(old.content).rows[0].evidence, `task:${dirname(child)}`);
+    }
     const result = await deriveSteps(readSteps(content).rows, { env, cardStatus: async (track, slug) => {
       const found = await findCard({ deskRoot, track, slug });
       return found && (await readMarkdown(found.file)).data.status;
@@ -187,8 +210,14 @@ test("declared or unreadable live readers keep the old task available", async (t
   const { save, search, main, start } = await whole(t, "readers", {}, {
     ...files, [original]: card.replace("track: garden", "track: garden\nlive_readers: [importer]"),
     "garden/other/task.md": card.replace("track: garden", "track: garden\nlive_readers: bad"),
+    "garden/inherited/task.md": card.replace("track: garden", "track: garden\n<<: {live_readers: [importer]}"),
+    "garden/tagged/task.md": card.replace("track: garden", "track: garden\n!!merge <<: {live_readers: [importer]}"),
   });
   const other = await search("garden/other/task.md");
+  for (const slug of ["inherited", "tagged"]) {
+    const inherited = await search(`garden/${slug}/task.md`);
+    assert.ok((await save({ note: inherited.note, version: inherited.version, archive: true })).error);
+  }
   for (const { note, version } of [start, other]) {
     for (const change of [{ archive: true }, { folder: "repairs" }]) assert.match((await save({ note, version, ...change })).text, /live_readers/);
   }
@@ -210,7 +239,67 @@ test("a concurrent GitHub log, link and attachment survive a push race on a part
   assert.match(show("_shared/plan.md"), /New link\]\(\.\.\/repairs\/mend-fence\/log.md\)/);
   assert.equal(show("repairs/mend-fence/price.txt"), "12");
   assert.equal(main("ls-tree", "main", "garden/mend-fence"), "");
-  assert.equal(main("log", "-1", "--format=%s", "main^"), "Laptop");
+  assert.equal(main("log", "-1", "--format=%s", "main~2"), "Laptop");
+});
+
+test("even one-link logs keep their Git history, and symlinks still open the intended files", async (t) => {
+  const { repository, main, start, save } = await whole(t, "short", {}, { ...files, "garden/mend-fence/log.md": "[plan](../../_shared/plan.md)\n" });
+  edit(t, repository, (copy) => {
+    symlinkSync("../garden/mend-fence/log.md", join(copy, "_shared/latest.md"));
+    symlinkSync("../garden", join(copy, "_shared/alias"));
+    symlinkSync("alias/mend-fence/log.md", join(copy, "_shared/through-alias"));
+    symlinkSync("../garden/mend-fence", join(copy, "_shared/job"));
+    symlinkSync("job/../_notes/supplies.md", join(copy, "_shared/supplies"));
+    symlinkSync("../../_shared/alias", join(copy, "garden/mend-fence/garden"));
+    symlinkSync("garden/../_shared/plan.md", join(copy, "garden/mend-fence/chained"));
+    symlinkSync("../../_shared/plan.md", join(copy, "garden/mend-fence/plan"));
+    symlinkSync("log.md", join(copy, "garden/mend-fence/latest"));
+    git(copy, "add", ".");
+    git(copy, "commit", "-qm", "Links");
+  });
+  const archived = await save({ ...start, archive: true });
+  assert.equal(archived.error, false, archived.text);
+  const folder = dirname(archived.note);
+  assert.match(main("log", "--follow", "--format=%s", "main", "--", `${folder}/log.md`), /Work in the garden/);
+  const root = clone(t, repository);
+  assert.equal(realpathSync(join(root, "_shared/supplies")), join(root, "garden/_notes/supplies.md"));
+  for (const ref of ["_shared/latest.md", "_shared/through-alias", `${folder}/latest`]) assert.equal(realpathSync(join(root, ref)), join(root, folder, "log.md"));
+  for (const ref of ["plan", "chained"]) assert.equal(realpathSync(join(root, folder, ref)), join(root, "_shared/plan.md"));
+});
+
+test("a hosted task in a numeric track can move, but a replacement in one GitHub commit isn't ours", async (t) => {
+  const { repository, save } = await whole(t, "numeric", {}, { ...files, "2026/track.md": track, "007/track.md": track, "9007199254740993/track.md": track });
+  for (const folder of ["007", "9007199254740993"]) {
+    let current = await save({ title: `Job ${folder}`, text: `Work ${folder}`, folder, status: "done" });
+    for (const change of [{ archive: true }, { archive: false }, { folder: "repairs" }]) {
+      current = await save({ note: current.note, version: current.version, ...change });
+      assert.equal(current.error, false, current.text);
+      const { data } = parseMarkdownText(git(repository.at, "show", `main:${current.note}`), current.note);
+      assert.equal(data.track, change.folder ?? folder);
+    }
+  }
+  const { note, version } = await save({ title: "Gate", text: "Paint.", folder: "2026", status: "done" });
+  const request = { note, version, archive: true };
+  const archived = await save(request);
+  assert.equal(archived.error, false, archived.text);
+  edit(t, repository, (copy) => {
+    writeFileSync(join(copy, archived.note), card.replace("track: garden", "track: '2026'"));
+    git(copy, "commit", "-qam", "Different task");
+  });
+  assert.ok((await save(request)).error);
+});
+
+test("a retry confirms an edited card but never a replacement at the same name", async (t) => {
+  const { start, save, search } = await whole(t, "replacement", {}, { ...files, "build/track.md": track });
+  const request = { ...start, folder: "repairs" };
+  const moved = await save(request);
+  const edited = await save({ note: moved.note, add: "Paint it." });
+  assert.equal((await save(request)).version, edited.version);
+  const onward = await save({ note: moved.note, version: edited.version, folder: "build" });
+  assert.equal(onward.error, false, onward.text);
+  assert.equal((await save({ title: "Mend fence", text: "Other work.", folder: "repairs", status: "open" })).note, moved.note);
+  assert.ok((await save(request)).error);
+  assert.match((await search(onward.note)).text, /Paint it/);
 });
 
 test("a waiting save goes with the task, and a new task with the same title leaves room to restore", async (t) => {
@@ -250,10 +339,14 @@ test("a changed card, a destination taken during the push and ambiguous requests
   assert.equal(main("rev-list", "--count", "main"), "3");
 });
 
-for (const when of ["before", "after"]) test(`a restart ${when} GitHub accepts the move needs only the same call`, { timeout: 90_000 }, async (t) => {
-  const { main, show, search, start, save } = await whole(t, `stop-${when}`, {}, { ...files, [original]: card.replace("status: done", "status: processing"), "garden/other/task.md": card });
+for (const when of ["before", "after"]) for (const job of ["archive", "reassign"]) test(`a restart ${when} GitHub accepts ${job} needs only the same call`, { timeout: 90_000 }, async (t) => {
+  const { main, show, search, start, save } = await whole(t, `stop-${when}-${job}`, {}, { ...files, [original]: card.replace("status: done", "status: processing"), "garden/other/task.md": card });
   assert.match((await save({ ...start, archive: true })).text, /isn't finished/);
-  const request = { ...start, status: "done", archive: true };
+  let request = { ...start, status: "done", archive: true };
+  if (job === "reassign") {
+    const { note, version } = await save(request);
+    request = { note, version, folder: "repairs" };
+  }
   const { github } = service;
   const { answer } = github;
   const stop = Promise.withResolvers();
@@ -270,11 +363,16 @@ for (const when of ["before", "after"]) test(`a restart ${when} GitHub accepts t
   github.answer = answer;
   delete github.state.pushed;
   await lost;
-  assert.equal(main("rev-list", "--count", "main"), when === "before" ? "1" : "2");
+  const initial = job === "archive" ? 1 : 3;
+  assert.equal(Number(main("rev-list", "--count", "main")), initial + (when === "before" ? 0 : 2));
   github.state.down = true;
   await service.start();
   assert.ok((await save({ title: "Offline", folder: "garden/_notes", text: "Remember the paint." })).error);
   assert.match((await search("garden/_notes/offline.md")).text, /Remember the paint/);
+  if (job === "reassign") {
+    assert.ok((await save({ title: "Mend fence", text: "New work.", folder: "repairs", status: "open" })).error);
+    assert.match((await search("repairs/mend-fence-2/task.md")).text, /New work/);
+  }
   await service.stop();
   github.state.down = false;
   await service.start();
@@ -283,10 +381,14 @@ for (const when of ["before", "after"]) test(`a restart ${when} GitHub accepts t
   assert.equal(separate.error, false, separate.text);
   const done = await save(request);
   assert.equal(done.error, false, done.text);
-  assert.match(done.text, when === "before" ? /Marked done/ : /Already there/);
-  assert.equal(done.note, "garden/_archive/mend-fence/task.md");
+  assert.match(done.text, when === "after" ? /Already there/ : job === "archive" ? /Marked done/ : /Moved to repairs/);
+  assert.equal(done.note, `${job === "archive" ? "garden" : "repairs"}/_archive/mend-fence/task.md`);
   assert.match((await search(done.note)).text, /^status: done$/m);
   assert.equal(main("ls-tree", "main", "garden/mend-fence"), "");
   assert.match(show("garden/_notes/offline.md"), /Remember the paint/);
-  assert.equal(main("rev-list", "--count", "main"), "4");
+  assert.equal(main("rev-list", "--count", "main"), job === "archive" ? "6" : "9");
+  if (job === "reassign") {
+    assert.match(show("repairs/mend-fence-2/task.md"), /New work/);
+    assert.equal((await save({ note: done.note, version: done.version, archive: false })).note, "repairs/mend-fence/task.md");
+  }
 });

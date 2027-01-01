@@ -493,19 +493,36 @@ export function openRepo(storage, away = async () => null) {
       return found;
     },
 
-    /** Prepare one move without advancing main. A refused push must never become a queue of independent note saves. */
+    /** An edit can follow a lost reply; a task which left and was replaced isn't the one we moved. */
+    async stayed(path, since) {
+      const seen = new Set();
+      const next = [await last()];
+      for (const oid of next) {
+        if (oid === since) return true;
+        if (seen.has(oid)) continue;
+        seen.add(oid);
+        const commit = await commitAt(oid).catch(missing);
+        if (commit && await blobAt(commit.tree, path)) next.push(...commit.parent);
+      }
+      return false;
+    },
+
+    /** Keep the exact rename visible to git log --follow even for a one-line log whose only link changes.
+     * Both revisions go in one guarded ref update. Neither enters the per-note replay queue. */
     async move(parent, from, to, edits, by) {
       let tree = (await commitAt(parent)).tree;
-      for (const { path, content } of edits) {
-        const old = await entryAt(tree, path);
-        if (!/^100(644|755)$/.test(old?.mode)) throw new Error("Only regular files can be rewritten");
-        tree = await edit(tree, path.split("/"), { ...old, oid: await write("blob", text.encode(content)) });
-      }
       const source = await entryAt(tree, from);
       if (source?.type !== "tree" || (await entryAt(tree, to))) throw new Error("The folder cannot move there");
       tree = await edit(tree, from.split("/"), { type: "tree", oid: null });
       tree = await edit(tree, to.split("/"), source);
-      const head = await revision(parent, tree, `Move ${from} to ${to}`, by);
+      let head = await revision(parent, tree, `Move ${from} to ${to}`, by);
+      for (const { path, content } of edits) {
+        const next = path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+        const old = await entryAt(tree, next);
+        if (!/^(100644|100755|120000)$/.test(old?.mode)) throw new Error("Only files and links can be rewritten");
+        tree = await edit(tree, next.split("/"), { ...old, oid: await write("blob", text.encode(content)) });
+      }
+      if (edits.length) head = await revision(head, tree, `Update the card and links for ${to}`, by);
       return { head, take: () => at.fs.writeText(`${gitdir}/${MAIN}`, `${head}\n`) };
     },
 

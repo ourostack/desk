@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { setTaskState } from "../../../plugins/desk/mcp/src/tools/track-row.js";
 import { rewriteForMove } from "../../../plugins/desk/mcp/src/util/archive-links.js";
 import { rewriteCitations } from "../../../plugins/desk/mcp/src/util/citations.js";
@@ -7,6 +8,30 @@ import { cardLinks } from "./task-links.js";
 const regular = (entry) => /^100(644|755)$/.test(entry?.mode);
 const blocked = (why) => ({ state: "blocked", why });
 const check = (path) => blocked(`Desk couldn't safely update ${path}. Check it with the Desk plugin on a computer, then call desk_save again.`);
+
+// Unlike Markdown destinations, Git symlinks and track-relative file names use literal path segments.
+function relative(ref, path, next, from, to, aliases) {
+  if (posix.isAbsolute(ref)) return ref;
+  let target = posix.dirname(path);
+  const parts = ref.split("/");
+  // Resolve a directory link before interpreting a following "..", as a checkout does.
+  let hops = 0;
+  while (parts.length) {
+    const part = parts.shift();
+    target = posix.join(target, part);
+    if (parts.length && aliases?.has(target)) {
+      const link = aliases.get(target);
+      if (++hops > 40 || posix.isAbsolute(link)) return null;
+      target = posix.dirname(target);
+      parts.unshift(...link.split("/"));
+    }
+  }
+  const moved = target === from || target.startsWith(`${from}/`) ? to + target.slice(from.length) : target;
+  if (!hops && target === moved && path === next) return ref;
+  if (moved === ".." || moved.startsWith("../")) return null;
+  const dest = posix.relative(posix.dirname(next), moved) || ".";
+  return ref.startsWith("./") && !dest.startsWith(".") ? `./${dest}` : dest;
+}
 
 // A track's optional Tasks table. Keep the whole row, including any extra columns.
 function table(text, slug) {
@@ -45,6 +70,7 @@ function transferRow(texts, source, target, slug) {
   // Its links already point at the new task, but are still relative to the old track.
   const row = rewriteForMove({ text: line, filePath: target, sourcePrefix: source, destinationPrefix: target, mentions: false });
   if (row.unresolved.length) return false;
+  row.text = row.text.replace(/`(\.{1,2}\/[^`\s]+)`/g, (span, ref) => `\`${relative(ref, source, target, source, target) ?? ref}\``);
   texts.set(source, before.lines.join(""));
   const text = texts.get(target);
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -85,30 +111,34 @@ export async function taskMove({ note, archive, folder, status, version }, { ent
   const source = `${track}/track.md`;
   const target = `${dest}/track.md`;
   const texts = new Map();
-  const json = [];
+  const pointers = [];
   const known = new Set();
   for (const [path, entry] of entries) {
     const inside = path.startsWith(`${from}/`);
     if (inside || path === from) known.add(entry.oid);
     if (entry.type !== "blob") continue;
+    if (entry.mode === "120000" && path !== source && path !== target) {
+      pointers.push([path, entry.oid]);
+      continue;
+    }
     if (!regular(entry)) {
       if (inside || path === source || path === target) return check(path);
       continue;
     }
-    if (/^(_shared|pages)\/.*\.json$/.test(path)) json.push([path, entry.oid]);
+    if (/^(_shared|pages)\/.*\.json$/.test(path)) pointers.push([path, entry.oid]);
     if (!path.endsWith(".md")) continue;
     const text = read(path);
     if (text === undefined) return check(path);
     let content = path === note ? card.text : text;
-    const own = /^([^_./][^/]*)\/(?:_archive\/)?[^/]+\/task\.md$/.exec(path)?.[1];
+    const own = /^(?:_archive\/)?([^_./][^/]*)\/(?:_archive\/)?[^/]+\/task\.md$/.exec(path)?.[1];
     if (own && path !== note && (text.includes(from) || (folder && text.includes(slug)))) {
       const linked = cardLinks(text, { ...move, own, moving: false });
       if (!linked) return check(path);
+      if (linked.why) return blocked(linked.why);
       content = linked.text;
     }
-    if (path === source && !folder) {
-      const old = from.slice(track.length + 1);
-      content = content.replace(/`([^`\s]+)`/g, (span, ref) => ref.startsWith(`${old}/`) ? `\`${to.slice(track.length + 1)}${ref.slice(old.length)}\`` : span);
+    if (/^[^/]+\/track\.md$/.test(path)) {
+      content = content.replace(/`([^`\s]+\/[^`\s]+)`/g, (_, ref) => `\`${relative(ref, path, path, from, to)}\``);
     }
     if (!inside && path !== source && path !== target && content === text && !text.includes("]") && !text.includes("`")) continue;
     const filePath = inside ? to + path.slice(from.length) : path;
@@ -123,9 +153,19 @@ export async function taskMove({ note, archive, folder, status, version }, { ent
     const before = read(path);
     if (before !== content) edits.push({ path, before, content });
   }
-  for await (const [path, , before] of records(json)) {
-    const { text, count } = rewriteCitations(before, from, to);
-    if (count) edits.push({ path, before, content: text });
+  const aliases = new Map();
+  for await (const [path, , before] of records(pointers)) {
+    if (entries.get(path).mode === "120000") aliases.set(path, before);
+    else {
+      const { text, count } = rewriteCitations(before, from, to);
+      if (count) edits.push({ path, before, content: text });
+    }
   }
-  return { from, to, name, edits, known, finished: card.finished, status: card.status };
+  for (const [path, before] of aliases) {
+    const next = path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+    const content = relative(before, path, next, from, to, aliases);
+    if (content === null) return check(path);
+    if (content !== before) edits.push({ path, before, content });
+  }
+  return { from, to, name, edits, known, finished: card.finished, status: card.status, created: card.created };
 }

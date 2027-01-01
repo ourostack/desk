@@ -6,6 +6,7 @@ import { count } from "./accounts.js";
 import { githubRemote } from "./github.js";
 import { cardOf, cardTime, changed, contentOf, dated, marked, marksOf, nextOf, statusOf, titleOf, undone } from "./notes.js";
 import { BATCH, FULL, MAIN, openRepo, UNPACKED } from "./repo.js";
+import { created } from "./task-links.js";
 import { taskMove } from "./task-move.js";
 import { zip } from "./zip.js";
 
@@ -448,7 +449,9 @@ export class Desk extends DurableObject {
         records: (paths) => this.#bodies(paths),
         last: async (name) => {
           const last = JSON.parse(this.#fact(`moved:${name}`));
-          return last?.note === note && last.version === version && await this.repo.has(last.head);
+          if (last?.note !== note || last.version !== version || !(await this.repo.stayed(name, last.head))) return false;
+          const current = this.#note(name);
+          return current && (entries.get(name).oid === last.blob || (last.created && created(current.body) === last.created));
         },
       });
       if (plan.state === "stale") return { state: "stale", note: this.#shown("")(this.#note(note)) };
@@ -459,7 +462,8 @@ export class Desk extends DurableObject {
         if (await blobOf(before) !== entries.get(path).oid) return { state: "blocked", why: `Desk can't rewrite ${path} without changing other bytes. Check its text with the Desk plugin first.` };
       }
       const { head, take } = await this.repo.move(base, from, to, edits, { name: by });
-      this.#fact(`moved:${name}`, JSON.stringify({ note, version, head }));
+      const blob = await this.repo.find(head, name);
+      this.#fact(`moved:${name}`, JSON.stringify({ note, version, head, blob, created: plan.created }));
       this.#fact("moving", JSON.stringify({ from, to, paths: edits.map(({ path }) => path) }));
       try {
         await this.repo.push(await this.#remote(), { from: base, candidate: head, known });
@@ -527,10 +531,14 @@ export class Desk extends DurableObject {
     const tracks = !old && marks.status ? this.#tracks(root) : [];
     const end = tracks.includes(folder) ? "/task.md" : ".md";
     if (tracked && tracks.length && end === ".md") return { state: "trackless", tracks };
-    const taken = (one) => this.#there(one + end) || (tracked && end === "/task.md" && this.#there(`${root}${folder}/_archive/${one.split("/").at(-1)}${end}`));
+    const moving = JSON.parse(this.#fact("moving"));
+    const taken = (one) => {
+      if (this.#there(one + end)) return true;
+      if (!tracked || end === ".md") return false;
+      return moving?.to.replace("/_archive/", "/") === one || this.#there(`${root}${folder}/_archive/${one.split("/").at(-1)}${end}`);
+    };
     const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, taken)}${end}`;
     // A lost move reply leaves only its own paths in doubt. Unrelated saves can still queue offline.
-    const moving = JSON.parse(this.#fact("moving"));
     if (moving && (path.startsWith(`${moving.from}/`) || path.startsWith(`${moving.to}/`) || moving.paths.includes(path))) return { state: "retry" };
     if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
     else if (content) content = dated(content, Date.now());
