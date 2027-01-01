@@ -31,6 +31,50 @@ test("a file that outgrows one shard counts however little it moved, and one alr
   assert.deepEqual(movedFiles({ files: { "a.test.js": 200, "b.test.js": 220 } }, { files: { "a.test.js": 212, "b.test.js": 230 } }), ["a.test.js"])
 })
 
+test("both tables advance past over-budget medians, report every offender even on quiet runs, and recover", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "desk-duration-limits-"))
+  t.after(() => removeTreeSync(root))
+  const tables = ["windows", "coverage"].map((name) => ({ suite: name, root, artifacts: `${name}-*`, table: path.join(root, `${name}.json`) }))
+  const env = { GITHUB_OUTPUT: path.join(root, "output"), GITHUB_STEP_SUMMARY: path.join(root, "summary"), SPLIT_REPORT: path.join(root, "report") }
+  for (const { table } of tables) writeFileSync(table, JSON.stringify({ files: { slow: 199, normal: 4 } }))
+  for (const name of ["normal", "slow", "new", "edge"]) writeFileSync(path.join(root, name), "")
+  const run = (windows, coverage, argv = []) => {
+    const gh = (...args) => {
+      if (args[1] === "list") return JSON.stringify([{ databaseId: 1, headBranch: "main", conclusion: "success" }])
+      const folder = args[args.indexOf("--dir") + 1]
+      mkdirSync(folder)
+      if (args.includes("windows-*")) {
+        const results = Object.entries(windows).map(([file, seconds]) => ({ file, ms: seconds * 1000 }))
+        writeFileSync(path.join(folder, "results.json"), JSON.stringify({ results }))
+      } else writeFileSync(path.join(folder, "timings.json"), JSON.stringify({ file_seconds: coverage }))
+    }
+    main(argv, { tables, gh, env })
+    return tables.map(({ table }) => JSON.parse(readFileSync(table, "utf8")))
+  }
+  const win = { normal: 20, slow: 200.3, new: 532.4, edge: 200 }
+  const linux = { normal: 22, slow: 210.1, new: 290.7, edge: 210 }
+  const dry = run(win, linux, ["--dry-run"])
+  assert.equal(dry[0].files.slow, 199)
+  assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /532\.4s/u)
+  const [windows, coverage] = run(win, linux)
+  assert.deepEqual(windows.files, { normal: 20, slow: 200, new: 200, edge: 200 })
+  assert.deepEqual(coverage.files, { normal: 22, slow: 210, new: 210, edge: 210 })
+  assert.deepEqual(windows.overLimit, { slow: 200.3, new: 532.4 })
+  assert.deepEqual(coverage.overLimit, { slow: 210.1, new: 290.7 })
+  assert.deepEqual(run({ ...win, slow: 201 }, linux), [windows, coverage])
+  assert.match(readFileSync(env.GITHUB_OUTPUT, "utf8"), /changed=true\nchanged=false\n$/u)
+  const report = readFileSync(env.SPLIT_REPORT, "utf8")
+  for (const seconds of [201, 532.4, 210.1, 290.7]) assert.ok(report.includes(`${seconds}s`))
+  assert.match(report, /windows: `slow`.*201s.*200s/u)
+  assert.match(report, /coverage: `new`.*290\.7s.*210s/u)
+  assert.doesNotMatch(report, /`edge`|`normal`/u)
+  const recovered = run({ ...win, slow: 200, new: 199 }, { ...linux, new: 210, slow: 209 })
+  assert.equal(recovered[0].files.new, 199)
+  assert.equal(recovered[1].files.slow, 209)
+  assert.ok(recovered.every((table) => !table.overLimit))
+  assert.equal(readFileSync(env.SPLIT_REPORT, "utf8"), "")
+})
+
 test("a run whose medians match the tables changes nothing, and one moved file of either suite reports changed=true", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-durations-refresh-"))
   try {
@@ -96,4 +140,10 @@ test("the workflow is weekly and manual, Linux only, bounded, never overlaps, an
   assert.match(steps, /git push --force origin "HEAD:refs\/heads\/\$BRANCH"/u)
   assert.equal(job.steps.find((s) => s.id === "refresh").run.includes("git push"), false, "the no-change path pushes nothing")
   assert.match(job.steps.find((s) => s.run?.includes("git push"))["if"], /steps\.refresh\.outputs\.changed == 'true'/u)
+  const report = job.steps.find((step) => step.run?.includes("gh issue create"))
+  assert.equal(job.permissions.issues, "write")
+  assert.ok(job.steps.indexOf(report) > job.steps.findIndex((step) => step.run?.includes("git push")))
+  assert.equal(report.if, "${{ !cancelled() && steps.refresh.outcome == 'success' }}")
+  assert.match(report.run, /creator=github-actions\[bot\]/u)
+  assert.match(report.run, /gh issue close/u)
 })

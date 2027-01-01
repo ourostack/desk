@@ -3,8 +3,8 @@ name: Refresh shard durations
 # Keeps the weights that balance the Windows shards (.github/scripts/suite-durations.json) and the Linux coverage shards
 # (tools/desk-build/config/coverage-shards.json) current without a person remembering.
 # Weekly (and on demand) it takes the median per-file time of each suite's last four full main runs
-# (.github/scripts/refresh-suite-durations.mjs, which uses suite-durations.mjs's own `refresh`) and, only when a file's weight moved
-# by 2 seconds and 25% or more, pushes the suite-durations-refresh branch, opens or updates its one pull request and turns on auto-merge (squash).
+# (.github/scripts/refresh-suite-durations.mjs). A material change, including crossing a file limit, pushes the suite-durations-refresh
+# branch, opens or updates its one pull request and turns on auto-merge (squash). Over-budget files also get a separate issue.
 # The pull request's own runs start held for approval (it is opened with the workflow token), so the workflow approves them; auto-merge then merges the
 # pull request when the required checks are green. Checks from a workflow_dispatch on the branch do not count toward the merge. A quiet week changes nothing and opens nothing.
 
@@ -27,6 +27,7 @@ jobs:
     permissions:
       actions: write
       contents: write
+      issues: write
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -44,6 +45,8 @@ jobs:
 
       - name: Refresh the tables from the last main runs
         id: refresh
+        env:
+          SPLIT_REPORT: ${{ runner.temp }}/split-tests.md
         run: node .github/scripts/refresh-suite-durations.mjs
 
       - name: Push the branch and open or update the pull request
@@ -57,7 +60,7 @@ jobs:
           git commit --quiet --message "Refresh the shard duration tables" --message "Median per-file time of the last four full main runs, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
           # The branch belongs to this workflow and is rebuilt from main every run.
           git push --force origin "HEAD:refs/heads/$BRANCH"
-          body="The [scheduled refresh]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) took the median per-file time of the last four full main runs of the Windows suite and the coverage shards (\`node .github/scripts/refresh-suite-durations.mjs\`), because a file's weight had moved by 2 seconds and 25% or more. CI is dispatched on this branch and auto-merge (squash) merges it when the required checks pass."
+          body="The [refresh]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) updated the shard weights from the last four full main runs. Files over budget are listed separately in the run summary and tracked for splitting. Auto-merge (squash) merges this when the required checks pass."
           number="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
             url="$(gh pr create --head "$BRANCH" --base main --title "Refresh the shard duration tables" --body "$body")"
@@ -75,3 +78,24 @@ jobs:
           done
           gh pr merge "$number" --auto --squash
           echo "Pull request #$number: auto-merge (squash) is on." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Track files that need splitting, even when the weights did not change
+        if: ${{ !cancelled() && steps.refresh.outcome == 'success' }}
+        env:
+          TITLE: Split test files that exceed the shard time budget
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/split-tests.md"
+          # No successful runs to measure: do not clear an outstanding report.
+          test -f "$report" || exit 0
+          number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f 'creator=github-actions[bot]' -f state=open -F per_page=100 --paginate --jq '.[] | select(.title == env.TITLE and .pull_request == null) | .number')"
+          if test -s "$report"; then
+            printf '\n\n[Refresh run and source runs](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$report"
+            if test -n "$number"; then
+              gh issue edit "$number" --body-file "$report"
+            else
+              gh issue create --title "$TITLE" --body-file "$report"
+            fi
+          elif test -n "$number"; then
+            gh issue close "$number" --comment "No test file is over budget in the latest refresh."
+          fi
