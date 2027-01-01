@@ -1,0 +1,1 @@
+When another session commits your changes just after Desk stages them, `desk_save` now says who committed them. A tidy saves any remaining changes only after checking that the other commit kept your version.
