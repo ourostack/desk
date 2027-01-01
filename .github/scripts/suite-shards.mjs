@@ -33,16 +33,24 @@ export function assignShards(files, total, table = loadDurations()) {
   return shards
 }
 
-// The fewest shards that keep each one within the target; the Windows suite and the coverage run start this many. A file that takes longer than the target alone gets its own shard, and more shards would not help it.
+// The fewest serial groups that keep each one within the target. A file that takes longer than the target alone gets its own group, and more groups would not help it.
 export function shardsNeeded(files, table = loadDurations()) {
   let total = 1
   while (assignShards(files, total, table).some((shard) => shard.seconds > SHARD_TARGET_SECONDS && shard.files.length > 1)) total += 1
   return total
 }
 
-// The step outputs a workflow builds its shard matrix from.
-export function shardOutputs(files, table) {
+// Share the four cores of a public Windows runner on pull requests. Keep main's groups intact so its per-file timings still measure one file at a time.
+export function windowsPullRequestJobs(files, table) {
   const total = shardsNeeded(files, table)
+  const jobs = Array.from({ length: Math.ceil(total / 4) }, () => [])
+  assignShards(files, total, table).forEach((group, i) => jobs[i % jobs.length].push(group))
+  return jobs
+}
+
+// The step outputs a workflow builds its shard matrix from.
+export function shardOutputs(files, table, { windowsPullRequest = false } = {}) {
+  const total = windowsPullRequest ? windowsPullRequestJobs(files, table).length : shardsNeeded(files, table)
   return `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`
 }
 

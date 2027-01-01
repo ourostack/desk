@@ -78,6 +78,38 @@ test("a failed test makes the job exit non-zero and is still written to the resu
   assert.match(summary, /\| 2 \| 1 \| 0 \| 1 \| 1 \|/u)
 })
 
+test("pull request groups overlap, keep separate homes and report a failure beside a passing file", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-shared-"))
+  try {
+    const durations = path.join(dir, "weights.json")
+    writeFileSync(durations, JSON.stringify({ defaultSeconds: 180, files: {} }))
+    const together = `
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { setTimeout } from "node:timers/promises"
+test("both groups start before either finishes", async () => {
+  const progress = JSON.parse(readFileSync(new URL("../results.json", import.meta.url)))
+  assert.deepEqual(progress.runningFiles.map(r => r.file).sort(), ["a.test.js", "b.test.js"])
+  const mine = import.meta.url.endsWith("a.test.js") ? "a" : "b"
+  const other = new URL(mine === "a" ? "b" : "a", import.meta.url)
+  const staged = new URL(mine + ".tmp", import.meta.url)
+  writeFileSync(staged, process.env.HOME)
+  renameSync(staged, new URL(mine, import.meta.url))
+  const deadline = Date.now() + 10000
+  while (!existsSync(other) && Date.now() < deadline) await setTimeout(20)
+  assert.notEqual(readFileSync(other, "utf8"), process.env.HOME)
+})
+`
+    const { status, results, summary } = run({ "a.test.js": together, "b.test.js": `${together}\ntest("intentional failure", () => assert.fail())` }, ["--pull-request", "--durations", durations])
+    assert.equal(status, 1)
+    assert.deepEqual(results.map(r => [r.file, r.pass, r.fail]).sort(), [["a.test.js", 1, 0], ["b.test.js", 1, 1]])
+    assert.match(summary, /\| 2 \| 1 \| 0 \| 2 \| 1 \|/u)
+  } finally {
+    removeTreeSync(dir)
+  }
+})
+
 function failingWriter(reason) {
   return `
 import { test } from "node:test"
@@ -564,6 +596,13 @@ test("a shard whose results say it did not finish fails and names the file it wa
   assert.equal(result.status, 1)
   assert.match(result.out, /windows-standard-shard-2: the shard did not finish \(0 files reported, b\.test\.js was running since 2026-11-28T04:50:00\.000Z\)/u)
   assert.match(result.out, /b\.test\.js: no shard reported it/u)
+})
+
+test("an interrupted shared machine reports every unfinished group", () => {
+  const runningFiles = ["a.test.js", "b.test.js"].map(file => ({ file, startedAt: "2027-01-01T12:00:00Z" }))
+  const result = verdictOf({ "windows-standard-shard-1": { shard: "1/1", complete: false, results: [], runningFiles } }, 1)
+  assert.equal(result.status, 1)
+  for (const { file, startedAt } of runningFiles) assert.ok(result.out.includes(`${file} was running since ${startedAt}`))
 })
 
 test("a file that ran no tests fails, and a file whose tests were all skipped does not", () => {
