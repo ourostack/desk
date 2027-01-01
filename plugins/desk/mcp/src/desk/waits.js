@@ -14,7 +14,7 @@ const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
 const plain = (text) => text
   .replace(/\s*\(was: .*\)$/su, "")
   .replace(/\[[^\]]*\]\(([^)\s]+)\)/gu, "$1")
-  .replace(/<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#][^\s,;>)]*)?>?(?=[\s.,;)]|$)/gu, "$1#$2")
+  .replace(/<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#][^\s,;>)]*(?<![.!?]))?>?(?=[\s.,;)!?]|$)/gu, "$1#$2")
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
 const refsOf = (text, repo) => [...text.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
 
