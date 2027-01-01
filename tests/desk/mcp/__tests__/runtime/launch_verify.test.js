@@ -1131,6 +1131,19 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(neitherReadable.desk.cardStatus, null)
   assert.equal(neitherReadable.holdReason, "offsite_observer_publish_failed:target_repo_unreadable")
   assert.equal(neitherReadable.verification.outcomesVerified, false)
+
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nCheck blob failure.\n", "Reset for stopped card lookup")
+  let published = false
+  const stoppedLookup = await runLaunch({
+    workspace: ws, host: "copilot", now: NOW + 16000, env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main")) published = true
+      if (published && args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main:synthetic/ledger-summary/task.md") return { status: null }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(stoppedLookup.holdReason, "offsite_observer_publish_failed:card_blob_unreadable")
+  assert.equal(stoppedLookup.verification.outcomesVerified, false)
 })
 
 test("a failed Desk audit fetch never describes cached card status as live", async () => {

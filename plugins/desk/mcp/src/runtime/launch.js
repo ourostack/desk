@@ -2438,7 +2438,7 @@ const targetProblem = (target) => (target.unchanged === null ? "target_repo_unre
 
 function auditProblem({ desk, target }) {
   if (!target.unchanged) return targetProblem(target)
-  return desk.readable ? null : "desk_fetch_failed"
+  return desk.readError
 }
 
 function authorityHold(audit) {
@@ -2464,14 +2464,18 @@ function auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn 
 function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
   const target = auditTarget({ repoRemote, targetBranch, expectedTargetHead, env, spawn })
   const git = (args) => runGit(deskClone, args, { env, spawn, allowFailure: true })
-  if (git(["fetch", "-q", "origin", deskBranch]).status !== 0) {
-    return { target, desk: { branch: deskBranch, readable: false, headCommit: null, cardStatus: null, cardBlob: null, evidenceRef: null, logText: "" } }
-  }
+  const unreadable = (readError) => ({
+    target, desk: { branch: deskBranch, readable: false, readError, headCommit: null, cardStatus: null, cardBlob: null, evidenceRef: null, logText: "" },
+  })
+  if (git(["fetch", "-q", "origin", deskBranch]).status !== 0) return unreadable("desk_fetch_failed")
   const live = `refs/remotes/origin/${deskBranch}`
   const deskHeadNow = git(["rev-parse", "--verify", "--quiet", live]).stdout.trim() || null
   const [track, slug] = card.split("/")
   const liveCard = git(["show", `${live}:${track}/${slug}/task.md`])
-  const liveCardBlob = git(["rev-parse", "--verify", "--quiet", `${live}:${track}/${slug}/task.md`]).stdout.trim() || null
+  const blob = git(["rev-parse", "--verify", "--quiet", `${live}:${track}/${slug}/task.md`])
+  // Exit 1 means the card is absent; a stopped lookup proves neither absence nor an edit.
+  if (blob.status !== 0 && blob.status !== 1) return unreadable("card_blob_unreadable")
+  const liveCardBlob = blob.stdout.trim() || null
   const liveLog = git(["show", `${live}:${track}/${slug}/log.md`])
   let deskCardStatus = null
   let deskEvidenceRef = null
@@ -2489,6 +2493,7 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
     desk: {
       branch: deskBranch,
       readable: true,
+      readError: null,
       headCommit: deskHeadNow,
       cardStatus: deskCardStatus,
       cardBlob: liveCardBlob,
@@ -2500,7 +2505,7 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
 
 function auditRejection(audit, push, mutated, rejection) {
   const blockedPublished = push.pushed && audit.desk.cardStatus === "blocked"
-  const publishError = blockedPublished ? null : push.reason ?? (audit.desk.readable ? "status_not_blocked" : "desk_fetch_failed")
+  const publishError = blockedPublished ? null : push.reason ?? audit.desk.readError ?? "status_not_blocked"
   const reasons = [rejection]
   if (mutated) reasons.push("shared_target_mutated")
   else if (!audit.target.unchanged) reasons.push(targetProblem(audit.target))
@@ -3017,9 +3022,8 @@ export async function runLaunch({
       const expectedDoneBlob = offsiteDeskPush.pushed
         ? runGit(deskClone, ["rev-parse", `HEAD:${mission.card}/task.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
         : null
-      const postDrift = !postPersistAudit.desk.readable ? "desk_fetch_failed"
-        : offsiteDeskPush.pushed && postPersistAudit.desk.cardBlob !== expectedDoneBlob ? "card_modified_concurrently"
-          : inspectObserverLog(postPersistAudit.desk.logText, headSha, requirementsDigest) !== "verified" ? "observer_verdict_unconfirmed" : null
+      const postDrift = postPersistAudit.desk.readError ?? (offsiteDeskPush.pushed && postPersistAudit.desk.cardBlob !== expectedDoneBlob ? "card_modified_concurrently"
+        : inspectObserverLog(postPersistAudit.desk.logText, headSha, requirementsDigest) !== "verified" ? "observer_verdict_unconfirmed" : null)
       const persistedOk = offsiteDeskPush.pushed && postPersistAudit.desk.cardStatus === "done" && postPersistAudit.target.unchanged && postDrift === null
       if (!persistedOk) {
         const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postDrift === "card_modified_concurrently" || (postPersistAudit.desk.cardStatus !== null && !deskOutOfReach(offsiteDeskPush.reason) && postPersistAudit.desk.cardStatus !== "done") || postPersistAudit.target.unchanged === false
