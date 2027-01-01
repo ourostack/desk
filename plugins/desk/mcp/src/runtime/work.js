@@ -576,7 +576,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     try {
       launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason }))
     } catch (error) {
-      return ended(id, { failed: true, refused: `couldn't save its private instructions: ${error.message}` })
+      return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
     const mine = { id, file: launch, at: Date.now() }
