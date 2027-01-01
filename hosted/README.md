@@ -119,7 +119,7 @@ DESK_AZURITE=1 npm test
 
 Set `DESK_AZURITE_ENDPOINT` if Azurite listens somewhere other than `http://127.0.0.1:10002/devstoreaccount1`.
 
-The workflow `.github/workflows/hosted-tests.yml` runs every test, the end-to-end and Azurite tests included, on each pull request and push to main that touches `hosted/`, `plugins/desk/mcp/`, the `hosted-tests.yml`, `hosted-deploy-cloudflare.yml` or `identity-checks.yml` workflows, or the two scripts that split the tests (`open-desk-tests.mjs` and `suite-shards.mjs` in `.github/scripts`). The tests in `hosted/open` are split over three jobs by how long each file takes.
+The workflow `.github/workflows/hosted-tests.yml` runs every test, the end-to-end and Azurite tests included, on each pull request and push to main that touches `hosted/`, `plugins/desk/mcp/`, the `hosted-tests.yml`, `hosted-deploy-cloudflare.yml` or `identity-checks.yml` workflows, or the two scripts that split the tests (`open-desk-tests.mjs` and `suite-shards.mjs` in `.github/scripts`). The tests in `hosted/open` are split over six jobs by how long each file takes. A job over seven minutes of tests fails the pull request and warns on main.
 
 ## Build the image
 
