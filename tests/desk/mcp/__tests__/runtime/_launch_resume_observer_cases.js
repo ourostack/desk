@@ -223,7 +223,8 @@ if (agent === "desk:observer") {
             if (deskPushAfterCritic && !intervened && args.includes("fetch")) {
               intervened = true
               if (kind === "critic verdict drift") {
-                updateCard(f, "critic-readback", () => "# Organization log\n", `${options.mission.mission.card}/log.md`)
+                const { track, id } = options.mission.mission
+                updateCard(f, "critic-readback", () => "# Organization log\n", `${track}/${id}/log.md`)
               } else {
                 updateCard(f, "critic-readback", (text) => `${text}\n- 2026-12-17: ${laterNote}\n`)
                 return { status: 1, stdout: "", stderr: "Fixture readback outage" }
