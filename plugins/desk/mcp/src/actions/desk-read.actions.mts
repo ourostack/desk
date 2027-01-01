@@ -35,10 +35,10 @@ export const deskSearch = defineAction({
   consent: "read",
   label: "Search the desk",
   description: "Find documents on the desk by their exact words.",
-  agent: "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Pass a hit's `path` to read that whole file.",
+  agent: "Use to find exact words across registered desks or see what changed. Cite desk, path and source when shown. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Read a hit with `desks: [hit.desk]` and `path: hit.path`. When both copies exist, `fetched` holds the origin/main copy.",
   input: {
     query: field.string({ label: "Query", description: "The search query. Omit it to list documents by update time.", optional: true }),
-    path: field.string({ label: "Path", description: "Read this one file in full, with who last changed it and the `hash` desk_save takes as `expected_hash`.", optional: true }),
+    path: field.string({ label: "Path", description: "Read this file in full with its last change. Only a local copy has a `hash` for desk_save's `expected_hash`.", optional: true }),
     newest: field.boolean({ label: "Newest first", description: "Pass true to order by update time, newest first, instead of by match.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),
     scope: SCOPE,
@@ -65,7 +65,7 @@ export const deskRecall = defineAction({
   consent: "read",
   label: "Recall",
   description: "Recall what the desk says about a topic.",
-  agent: "Use to recall what the operator said about a topic across registered desks. Cite each hit's desk and path. Matches exact words and, when available, meaning. `scope`: 'active', 'archived' or 'all' (default).",
+  agent: "Use to recall what the operator said about a topic across registered desks. Cite desk, path and source when shown. Read the full file with desk_search using `desks: [hit.desk]` and `path: hit.path`. Matches exact words and, when available, meaning. `scope`: 'active', 'archived' or 'all' (default).",
   input: {
     topic: field.string({ label: "Topic", description: "What to recall." }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),

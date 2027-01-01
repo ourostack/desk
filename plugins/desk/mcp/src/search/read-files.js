@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads"
 import { directLexicalSearch } from "./direct-lexical.js"
+import { fetchedView } from "./fetched.js"
 
 // How long a search may take before it answers with what it has. Some hosts give up on a call after 60 s and show the agent nothing.
 export const ANSWER_WITHIN_MS = 20_000
@@ -15,15 +16,32 @@ export async function readFiles(targets, request, onPage) {
   const recall = request.kind === "recall"
   for (const target of targets) {
     try {
-      const found = await directLexicalSearch({
-        ...request, deskRoot: target.path,
-        ...(recall ? { query: request.topic, scope: request.scope ?? "all" } : {}),
-      }, { person: target.person, strict: true, shortlist: true })
-      const result = recall ? {
-        topic: request.topic, search_mode: "exact_words",
-        results: found.results.map(({ score_breakdown, ...hit }) => ({ ...hit, match: "exact_words" })),
-      } : found
-      send({ target, result })
+      const search = async options => {
+        const found = await directLexicalSearch({
+          ...request, deskRoot: target.path,
+          ...(recall ? { query: request.topic, scope: request.scope ?? "all" } : {}),
+        }, { person: target.person, strict: true, shortlist: true, ...options })
+        return recall ? {
+          topic: request.topic, search_mode: "exact_words",
+          results: found.results.map(({ score_breakdown, ...hit }) => ({ ...hit, match: "exact_words" })),
+        } : found
+      }
+      if (target.fetched) {
+        try {
+          if (request.kind === "file") {
+            send({ target, file: await fetchedView(target, request.file) })
+          } else {
+            const { snapshot, local, dateWarning } = await fetchedView(target)
+            const result = await search({ snapshot })
+            const changes = await search({ local })
+            send({ target: { ...target, dateWarning }, result, changes })
+          }
+          continue
+        } catch {
+          target.fetchedFailed = true
+        }
+      }
+      send({ target, result: request.kind === "file" ? null : await search() })
     } catch {
       send({ desk: target.name, reason: "Check that the desk files and .gitignore are readable, then retry." })
     }
