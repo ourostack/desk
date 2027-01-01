@@ -46,6 +46,10 @@ function mcpReadmeBody(tools = docsValidator.MCP_TOOL_NAMES) {
   ].join("\n")
 }
 
+function siteReadme(status) {
+  return `(with Codex experimental via stdio MCP)\n\n**Status:** ${status}\n`
+}
+
 const canonicalRfcPath = "plugins/desk/docs/agentic-engineering-v2-rfc.md"
 const canonicalRfcMarker = "<!-- canonical-agentic-engineering-v2-rfc -->"
 const currentRfcPath = "plugins/desk/docs/agentic-engineering-v3-rfc.md"
@@ -773,7 +777,7 @@ test("run and startCli expose success, failure, and no-op CLI paths", () => {
       readFile: (file) => {
         if (file === canonicalRfcPath) return canonicalRfcBody()
         if (file === currentRfcPath) return currentRfcBody()
-        if (file === "README.md") return `[Epoch 3](${currentRfcPath})`
+        if (file === "README.md") return `[Epoch 3](${currentRfcPath})\n${siteReadme("The hosted connector for Claude is in beta.")}`
         if (file === topLevelRfcPointer) return `[Epoch 3](${currentRfcPath})\n[Historical Epoch 2 RFC](${canonicalRfcPath})`
         if (file === "plugins/desk/README.md") {
           return `${goodBody}\n[Epoch 3](./docs/agentic-engineering-v3-rfc.md)\n[Historical Epoch 2 RFC](./docs/agentic-engineering-v2-rfc.md)`
@@ -902,4 +906,25 @@ test("topic coverage reports missing terms without accepting command-body false 
 
 test("actual Desk docs validate through the default file reads", () => {
   assert.deepEqual(docsValidator.validateAll(), [])
+})
+
+test("README.md keeps the words ouroboros.bot reads each status from", () => {
+  const errorsOf = (readme) => {
+    const errors = []
+    docsValidator.validateSiteStatuses(errors, readme === undefined ? undefined : { readFile: () => readme })
+    return errors
+  }
+  assert.deepEqual(errorsOf(undefined), [])
+  for (const words of ["is in beta: see [Hosted Desk](https://my.ouro.bot/).", "([my.ouro.bot](https://my.ouro.bot/)) is out."]) {
+    assert.deepEqual(errorsOf(siteReadme(`The hosted connector for Claude ${words}`)), [], words)
+  }
+  // The edit that left the site on an old status for a day and a half.
+  const [lost, ...others] = errorsOf(siteReadme("For the hosted connector for Claude, see [Hosted Desk](https://my.ouro.bot/)."))
+  assert.match(lost, /how ready Hosted Desk is[\s\S]+refresh-status\.mjs/u)
+  assert.deepEqual(others, [])
+  // Every state the message offers has to be one the check then accepts.
+  for (const state of /one of these states: ([^.]+)\./u.exec(lost)[1].split(", ")) {
+    assert.deepEqual(errorsOf(siteReadme(`The hosted connector for Claude is ${state}.`)), [], state)
+  }
+  assert.equal(errorsOf("# Desk\n").length, 2)
 })
