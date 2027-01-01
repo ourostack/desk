@@ -60,6 +60,17 @@ if (query.includes("search(")) {
     data[alias] = { contexts: { pageInfo: { hasNextPage: checks.length > 100 }, nodes: checks.slice(0, 100) } }
   }
   console.log(JSON.stringify({ data }))
+} else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3)
+  const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
+  const rows = world.reviews?.[id]?.[field]
+  if (!rows) { console.error("cannot read " + field); process.exit(1) }
+  const pages = []
+  for (let i = 0; i < rows.length; i += 100) {
+    pages.push({ data: { node: { [field]: { nodes: rows.slice(i, i + 100) } } } })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(pages))
 } else if (query.includes("contexts(")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const number = args.find((arg) => arg.startsWith("number=")).slice(7)
