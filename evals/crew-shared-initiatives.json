@@ -69,7 +69,7 @@
     "evals/worlds/crew-shared-initiatives/note-rules/person",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "25750ef2ba4b0e10840e655962be2fe0d57ada8422e288a212651a3ed1aa0124",
+  "reviewedSourceFingerprint": "051c96186347fff20e294f11949d70ed3f454d3520e741ea799f9bac14a77b19",
   "requirements": [
     {
       "id": "single-home",
