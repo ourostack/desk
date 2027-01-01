@@ -1018,12 +1018,13 @@ export async function task_create(args) {
   const show = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
   const named = await cardFile(slug)
   const there = await readMarkdown(named).catch(() => null)
+  // `not_saved` names another message than the first save had: in the same second, the same one makes the very commit whose push failed, and Desk won't record that twice.
   if (there && !TERMINAL_STATES.includes(there.data.status) && there.data.title === title && there.content.trim() === body.trim()) {
     return withNext({
       status: "already_there",
       path: relPath(deskRoot, named),
       already_there: "An open card has this very name, title and body, as when a call is sent twice, so no second one was made and nothing on it changed. Anything else this call gave that the card lacks, such as a `requester`, goes there with task_update. If this is a different job, say in the `title` or `body` what is different.",
-      ...(uncommittedPaths(path.dirname(named), path.basename(named), { spawnGit }).length > 0 && { not_saved: `The card's file isn't committed, as when the first call's save failed. Save it: desk_save ${JSON.stringify({ paths: [relPath(deskRoot, named)], message: `task_create: ${track}/${slug}` })}${statusContext.desk === undefined ? "" : ", from a session on that desk"}.` }),
+      ...(uncommittedPaths(path.dirname(named), path.basename(named), { spawnGit }).length > 0 && { not_saved: `The card's file isn't committed, as when the first call's save failed. Save it: desk_save ${JSON.stringify({ paths: [relPath(deskRoot, named)], message: `Save ${track}/${slug}` })}${statusContext.desk === undefined ? "" : ", from a session on that desk"}.` }),
       work_context: { status: there.data.status, planning_complete: there.data.planning_complete === true },
       ...(values.focus === true && takeFocus({ track, slug }, true, statusContext)),
     })
