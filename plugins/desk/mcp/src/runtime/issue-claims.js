@@ -77,6 +77,12 @@ function claimWait(text, at) {
     checks: lines.filter(line => /^ {0,3}Checked: *\S/u.test(line)), ...(thing ? { thing } : {}) }
 }
 
+/** When the wait in a claim's text ends, or 0 when it keeps nothing. One from before the rule has the two hours after its time that it had. */
+export function waitEnds(text, at) {
+  const wait = claimWait(text, at)
+  return wait.at < STRICT_FROM ? wait.until && wait.until + LAPSE_MS : wait.counts ? wait.until : 0
+}
+
 /** The waits that may keep a holder's claims, by the rules `gh ouro-pr` and the PR clock follow: the first line names one thing, and a later
  * time counts only with a "Checked:" line these claims never had. A thing is still to be looked at: it counts only while it's open. */
 function keptWaits(history, own) {

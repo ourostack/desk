@@ -501,6 +501,9 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
     [[`_Waiting for_ #12${time}`], false],
     [[`Waiting for #12\n\n\`\`\`npm test\`\`\` fails${time}`], false],
     [[`Waiting for #12\n\n- \`\`\`\n  x\n  \`\`\`${time}`], false],
+    [[`Waiting for #12\n\n1. \`\`\`\n   npm test\n   \`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [["Waiting on #12", "Waiting on #13", ended("No longer waiting for #13, unlike:\n\n```\n<!-- ouro-hold-ended: 1 -->\n```", 2)], false],
+    [["Waiting on #12", "Waiting on #13", ended("No longer waiting for #13, unlike:\n\n```\n<!-- ouro-hold-ended: 1 -->\n```", 2), ended("No longer waiting for #12", 1)], true],
     [[`Waiting for #12, after \`<!-- ouro-claim: x -->\`${time}`], false],
     [["Waiting on #12", "No longer waiting for CI, unlike `<!-- ouro-hold-ended: 1 -->`"], false],
   ]) {

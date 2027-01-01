@@ -4465,6 +4465,16 @@ test("a released claim's own wait doesn't hold the issue, and a hold in it does"
   }
 })
 
+test("a claim's text says when its wait ends, for `work` too", async () => {
+  const { waitEnds } = await import("../../../../../plugins/desk/mcp/src/runtime/issue-claims.js")
+  const ends = (line, at = waitHour(0)) => waitEnds(waitFor(line, 20), at)
+  assert.equal(ends("Waiting for a date: x"), Date.parse(waitHour(20)))
+  assert.equal(ends("Waiting on #12"), Date.parse(waitHour(20)))
+  assert.equal(ends("Waiting for the author."), 0)
+  assert.equal(ends("Waiting for the author.", "2027-01-01T00:00:00Z"), Date.parse(waitHour(22)))
+  assert.equal(waitEnds("Building this now.", "2027-01-01T00:00:00Z"), 0)
+})
+
 test("a peer's wait that is taken out stops counting at once", async () => {
   const commits = [claimPost(1, "peer", waitHour(0)), about(2, "says", 1, waitHour(1), `${claimPost(1, "peer", waitHour(0)).body}${waitFor("Waiting for a date: x", 20)}`)]
   const w = await peerWorld({ 7: [] }, { 7: commits })

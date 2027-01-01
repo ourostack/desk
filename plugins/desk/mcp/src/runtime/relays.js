@@ -385,7 +385,21 @@ async function squashCredit(ctx, state, relay, pr) {
 }
 
 // Only a closed code block is left out: what can't be told apart from text counts, because a hold that is missed can't be undone.
-const outsideCode = (body) => body.replaceAll("\r", "").replace(/^ {0,3}(`{3,}|~{3,})[^`\n]*\n(?:[^\n]*\n)*? {0,3}\1[`~]*[ \t]*$/gmu, "")
+function outsideCode(body) {
+  const kept = []
+  let open = null
+  for (const line of body.split(/\r?\n/u)) {
+    const [, fence, rest] = /^(?:[ \t]|[-*+>] |\d{1,9}[.)] )*(`{3,}|~{3,})(.*)$/u.exec(line) ?? []
+    if (open && fence?.startsWith(open.fence) && !rest.trim()) {
+      kept.length = open.at
+      open = null
+      continue
+    }
+    if (!open && fence && !(fence[0] === "`" && rest.includes("`"))) open = { fence, at: kept.length }
+    kept.push(line)
+  }
+  return kept.join("\n")
+}
 const CLAIM = /^\s*<!-- ouro-claim: [\w.-]+ -->\s*$/mu
 const LOOK_AGAIN = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/mu
 
@@ -397,11 +411,14 @@ function waitPage(comments, next) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
     if (typeof body !== "string") return { incomplete: true }
     const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
-    const ends = /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null
     // People also write "Waiting for CI", or that they no longer do, with no hold in mind. So a hold in those words needs a time to look
     // again, past or not, and an end needs its marker. A claim that waits holds the issue, not the merge.
     if (/^waiting on/iu.test(line) || (/^waiting for(?![a-z])/iu.test(line) && LOOK_AGAIN.test(outsideCode(body)) && !CLAIM.test(outsideCode(body)))) marks.push({ hold: String(id) })
-    else if (/^no longer waiting( on|:|$)/iu.test(line) || (/^no longer waiting for(?![a-z])/iu.test(line) && /^\s*<!-- ouro-hold-ended: \d+ -->\s*$/mu.test(outsideCode(body)))) marks.push({ ends })
+    else if (/^no longer waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
+    else if (/^no longer waiting for(?![a-z])/iu.test(line)) {
+      const ends = /^\s*<!-- ouro-hold-ended: (\d+) -->\s*$/mu.exec(outsideCode(body))?.[1]
+      if (ends) marks.push({ ends })
+    }
   }
   return { marks, bothWords: true, count: comments.length, more: next || comments.length === CHECKS_PAGE }
 }

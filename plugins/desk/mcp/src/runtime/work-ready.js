@@ -10,7 +10,7 @@ import { dateAhead, readIssueWait, readWait } from "../desk/waits.js"
 import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
-import { branchesIn } from "./issue-claims.js"
+import { branchesIn, waitEnds } from "./issue-claims.js"
 import { drainsHome, readStates, writeStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
@@ -781,12 +781,8 @@ function withSaid(claims, nodes) {
   }
   return all
 }
-/** When a claim lapses. One that says it waits until a time is kept for two hours after that, as `gh ouro-pr claim` counts it. */
-const lapses = ({ committedDate, message }) => {
-  const waits = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message)
-  const times = waits ? [...message.matchAll(/^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\dZ)\s*$/gmu)].map(([, time]) => time) : []
-  return Math.max(...[committedDate, ...times].map((time) => Date.parse(time) || 0)) + BUSY_MS
-}
+/** When a claim lapses: two hours after it was made or changed, or when its wait ends, if that is later. What a wait names isn't looked up here. */
+const lapses = ({ committedDate, message }) => Math.max((Date.parse(committedDate) || 0) + BUSY_MS, waitEnds(message, committedDate))
 
 function activity(claims, now, ended) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
