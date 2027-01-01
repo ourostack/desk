@@ -275,17 +275,21 @@ function installedRevision(root, id) {
   try { return migrationRevision(readFileSync(path.join(root, "migrations", `${id}.md`), "utf8")) } catch { return null }
 }
 
+const MIGRATION_HELPERS = { "02-tidy-desk": "tidy-status.js", "03-desk-release-channel": "agency-desk-channel.js" }
+
 /**
  * Prefer the installed plugin, then a complete release copy, then Agency's cached Desk install. Never defer to a session
  * folder. Its replacement must have both the runner and the same migration, not just a file with the same name.
  */
 export function runnableRoot(pluginRoot, id, env, { host = "copilot", revision } = {}) {
   const temporary = isAgencySession({ env: {}, pluginRoot }) || cachedRunner(pluginRoot)
-  const expected = revision ?? (temporary ? installedRevision(pluginRoot, id) : null)
+  const expected = revision ?? installedRevision(pluginRoot, id)
   if (temporary && expected === null) return null
   const runs = (root) => {
     if (isAgencySession({ env: {}, pluginRoot: root })) return false
     if (!statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile()) return false
+    const helper = MIGRATION_HELPERS[id]
+    if (helper && !statSyncOrNull(path.join(root, "mcp", "scripts", helper))?.isFile()) return false
     if (expected !== null) return installedRevision(root, id) === expected
     return statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
   }
@@ -315,26 +319,25 @@ function statSyncOrNull(file) {
   try { return statSync(file) } catch { return null }
 }
 
+// The loader must not itself live in the cache. A copy can be pruned even while Node is loading its modules.
+function deferredScript(pluginRoot, script, id, revision, desk) {
+  const file = path.join(pluginRoot, "mcp", "scripts", script)
+  if (!cachedRunner(pluginRoot)) return `node ${shellQuote(file)}`
+  const loader = [
+    `process.env.DESK_MIGRATION_REVISION="${revision}";`,
+    'import(require("url").pathToFileURL(process.argv[1])).catch(e=>{',
+    'if(!["ENOENT","ENOTDIR","EISDIR","EACCES","ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND"].includes(e.code))throw e;',
+    `const code="migration_copy_unavailable";console.error("Retry at the next session start. ${id} remains pending: the cached copy is missing or incomplete.",code);process.exitCode=1})`,
+  ].join("")
+  const binding = desk ? `DESK=${shellQuote(desk)} ` : ""
+  return `${binding}node -e ${shellQuote(loader)} ${shellQuote(path.resolve(file))}`
+}
+
 /** The command that runs one migration, for the agent to copy. `desk_status` supplies the bracketed values. */
 export function migrationCommand(pluginRoot, id, { tools = false, revision, overlayDesk } = {}) {
   const flags = tools ? " --tools-root <root.path> --tools-person <write_scope.person; leave out when none>" : ""
-  const args = `run ${id}${flags}`
-  if (!cachedRunner(pluginRoot)) return `node ${shellQuote(path.join(pluginRoot, "mcp", "scripts", "migrations.js"))} ${args}`
-
-  // The loader must not itself live in the cache. Check after Node starts and catch pruning during module loading.
-  const expected = revision ?? installedRevision(pluginRoot, id)
-  const helper = { "02-tidy-desk": "tidy-status.js", "03-desk-release-channel": "agency-desk-channel.js" }[id]
-  const loader = [
-    'const p=process.argv[1],fs=require("fs");',
-    `const pending=()=>{const code="migration_copy_unavailable";console.error("Retry at the next session start. ${id} remains pending: the cached copy is missing, incomplete or changed.",code);process.exitCode=1};`,
-    'const failed=e=>{if(!["ENOENT","ENOTDIR","EISDIR","EACCES","ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND"].includes(e.code))throw e;pending()};',
-    `try{const text=fs.readFileSync(p+"/migrations/${id}.md","utf8").replace(/\\r\\n/g,"\\n");`,
-    `if(require("crypto").createHash("sha256").update(text).digest("base64")!=="${expected}"`,
-    helper ? `||!fs.statSync(p+"/mcp/scripts/${helper}").isFile()` : "",
-    ')pending();else import(require("url").pathToFileURL(p+"/mcp/scripts/migrations.js")).catch(failed)}catch(e){failed(e)}',
-  ].join("")
-  const binding = overlayDesk ? `DESK=${shellQuote(overlayDesk)} ` : ""
-  return `${binding}node -e ${shellQuote(loader)} ${shellQuote(path.resolve(pluginRoot))} ${args}`
+  const runner = deferredScript(pluginRoot, "migrations.js", id, revision ?? installedRevision(pluginRoot, id), overlayDesk)
+  return `${runner} run ${id}${flags}`
 }
 
 /**
@@ -709,10 +712,19 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
   async function runMigration(args) {
     let out = ""
     const migration = readMigrations(pluginRoot).find((candidate) => candidate.id === args.id)
+    const unavailable = () => new AxError({ code: "migration_copy_unavailable", exit: 1, thing: args.id, problem: "the migration remains pending: the plugin copy is missing, incomplete or changed", fix: "retry at the next session start" })
+    if (env.DESK_MIGRATION_REVISION && migration?.revision !== env.DESK_MIGRATION_REVISION) throw unavailable()
     if (migration === undefined) throw new AxError({ code: "unknown-migration", exit: 2, thing: args.id, problem: `Desk has no migration ${args.id}`, fix: "migrations run <id> with the id of a file in Desk's migrations folder" })
     const blockEnv = { ...env, DESK_PLUGIN_ROOT: pluginRoot, DESK_TOOLS_ROOT: args.toolsRoot, DESK_TOOLS_PERSON: args.toolsPerson }
     if (!args.toolsRoot) delete blockEnv.DESK_TOOLS_ROOT
     if (!args.toolsPerson) delete blockEnv.DESK_TOOLS_PERSON
+    const tidy = args.id === "02-tidy-desk"
+    if (tidy) {
+      const script = deferredScript(pluginRoot, "tidy-status.js", args.id, migration.revision, env.DESK)
+      const flags = `${args.toolsRoot ? ` --root ${shellQuote(args.toolsRoot)}` : ""}${args.toolsPerson ? ` --person ${shellQuote(args.toolsPerson)}` : ""}`
+      blockEnv.DESK_TIDY_RECORD = `${script} --write-record${flags}`
+      blockEnv.DESK_TIDY_DEFER = `${script} --defer '<one-line reason>'${flags}`
+    }
     const tracksIndex = typeof cwd === "string" && isGitRepository(cwd, spawnGit)
     const blockTag = { Detect: "detect", "Safety check": "safety-check", Migrate: "migrate" }
     const watchIndex = async (tag, run) => {
@@ -743,6 +755,8 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
     const detect = needsFolder(await run("Detect"))
     if (detect.unavailable) throw new AxError({ code: "bash-missing", exit: 1, thing: "bash", problem: "bash is required to run Desk's migrations", fix: `install bash, then run migrations run ${args.id}` })
     if (detect.status !== 0) {
+      const helper = MIGRATION_HELPERS[args.id]
+      if (helper && (/MODULE_NOT_FOUND/u.test(detect.stderr) || !statSyncOrNull(path.join(pluginRoot, "mcp", "scripts", helper))?.isFile())) throw unavailable()
       const held = /^held: (.+)$/mu.exec(detect.stdout)
       out += held ? `Migration ${args.id} is on hold because ${oneLine(held[1])}; nothing to do now.\n` : `Migration ${args.id} is not needed; nothing to do.\n`
       return { text: out }
@@ -758,6 +772,7 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
       return { text: out, failed: true }
     }
     const migrate = needsFolder(await run("Migrate"))
+    if (tidy && !migrate.stdout.trim() && migrate.stderr.trim()) throw unavailable()
     out += migrate.stdout
     if (migrate.status !== 0) {
       out += migrate.stderr
