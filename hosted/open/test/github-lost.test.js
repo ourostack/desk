@@ -52,9 +52,9 @@ test("named searches during recovery don't wait for the rebuilt save to reach Gi
   assert.equal(show("a.md"), "# A\n\nfrom GitHub\n\ntapir");
 });
 
-test("unread notes don't wait for a push when replay stopped between two edits", { timeout: 200_000 }, async (t) => {
-  const { desk, repository, show, inspect, alarms } = await onGitHub(t, "sam/interrupted", (copy) => {
-    for (const name of ["a", "b", "c", "d"]) add(`${name}.md`, `# ${name}\n`)(copy);
+for (const refused of [false, true]) test(`unread notes don't wait for a push${refused ? " that is refused" : ""} when replay stopped between two edits`, { timeout: 200_000 }, async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, refused ? "sam/interrupted-refused" : "sam/interrupted", (copy) => {
+    for (const name of ["a", "b", "c"]) add(`${name}.md`, `# ${name}\n`)(copy);
   }, BIG);
   const { github } = service;
   const { answer, state } = github;
@@ -63,9 +63,12 @@ test("unread notes don't wait for a push when replay stopped between two edits",
   for (const note of ["a.md", "b.md"]) assert.match((await desk.save({ note, add: "tapir" })).text, /isn't safely saved yet/);
   state.down = false;
   await service.stop();
-  // Rebuild search from scratch. GitHub has changed b, but won't send its text or the two unread notes.
+  // The old index needs rebuilding. GitHub has changed b and added d, which isn't even listed yet.
   inspect((db) => db.exec("DELETE FROM facts WHERE name = 'index'"));
-  edit(t, repository, add("b.md", "# b\n\nfrom GitHub\n"));
+  edit(t, repository, (copy) => {
+    add("b.md", "# b\n\nfrom GitHub\n")(copy);
+    add("d.md", "# d\n")(copy);
+  });
   const unavailable = ["b.md", "c.md", "d.md"].map((path) => git(repository.at, "rev-parse", `main:${path}`));
   const begun = Promise.withResolvers();
   let pushing = false;
@@ -77,18 +80,20 @@ test("unread notes don't wait for a push when replay stopped between two edits",
       begun.resolve(true);
       await new Promise((done) => setTimeout(done, 10_000));
       pushing = false;
+      if (refused) return json({}, 503);
     }
     return answer(request, url, body, json, response);
   };
   await service.start();
   const sent = alarms(1);
   assert.ok(await Promise.race([begun.promise, sent]), "the first edit is being sent");
-  const found = await Promise.all(["c.md", "d.md"].map((note) => desk.search({ note })));
+  const found = await Promise.all(["c.md", "d.md", "unknown.md"].map((note) => desk.search({ note })));
   const during = pushing;
   await sent;
   github.answer = answer;
   assert.ok(during, "the unread notes answered before the first push finished");
   for (const { text } of found) assert.match(text, /Desk hasn't read it yet/);
+  assert.doesNotMatch(found[2].text, /That note is there|there is no note/i);
   await alarms(1);
   assert.equal(show("a.md"), "# a\n\ntapir");
   assert.equal(show("b.md"), "# b\n\nfrom GitHub\n\ntapir");

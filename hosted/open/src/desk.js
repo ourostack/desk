@@ -65,6 +65,7 @@ const LAST = EARLY + STOPS - HALF;
 export const TOO_BIG = "This desk's repository is too big to open here";
 /** What anything about a note that couldn't be fetched just now fails with, so that it isn't taken for missing. */
 export const NOT_HERE = "That note isn't here yet";
+export const NOT_READY = "Desk hasn't finished checking the names";
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
 const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
@@ -194,12 +195,13 @@ export class Desk extends DurableObject {
     const path = note && pathOf(note.normalize("NFC"), root);
     const unread = () => path && this.#due(path);
     // Neither a save that is being sent nor the daily try for all of a big desk holds this up, because Desk looked just before it.
-    const ready = async () => {
-      // Even if replay stopped between edits, the due list can answer "not read yet" during a push.
-      if (this.#sending && unread()) return true;
-      return this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
-    };
-    if (!(await ready())) await this.#sooner(ready, () => this.#ready(known));
+    const ready = async () => this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
+    if (!(await ready())) {
+      // Replay can stop between edits and send the first one before even the list of names is current.
+      const pushing = () => note && this.#sending;
+      if (!pushing()) await this.#sooner(() => pushing() || ready(), () => this.#ready(known));
+      if (pushing() && !(await ready())) throw new Error(NOT_READY);
+    }
     const asked = Date.now();
     const seen = () => !this.#fact("github") || this.#sending || this.#history || asked - this.#looked <= RETRY;
     if (!seen()) await this.#sooner(seen, () => this.#look());
