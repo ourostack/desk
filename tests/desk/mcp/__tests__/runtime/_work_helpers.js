@@ -42,6 +42,19 @@ if (query.includes("search(")) {
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("contexts(")) {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3)
+  const number = args.find((arg) => arg.startsWith("number=")).slice(7)
+  const checks = world.checks?.[id]
+  if (!checks || !id.endsWith("#" + number) || !["CheckRun", "StatusContext"].every((type) => query.split("... on " + type + "{")[1]?.split("}")[0].includes("isRequired(pullRequestNumber:$number)"))) {
+    console.error("cannot read checks for " + id); process.exit(1)
+  }
+  const pages = []
+  for (let i = 0; i < checks.length; i += 100) {
+    pages.push({ data: { node: { contexts: { nodes: checks.slice(i, i + 100) } } } })
+    if (!args.includes("--paginate") || !query.includes("after:$endCursor")) break
+  }
+  console.log(JSON.stringify(pages))
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
@@ -65,6 +78,7 @@ export const pull = (ref, extra = {}) => {
   const [nameWithOwner, number] = ref.split("#")
   return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
 }
+export const redPull = (ref, state = "FAILURE", extra = {}) => pull(ref, { autoMergeRequest: { enabledAt: "x" }, commits: { nodes: [{ commit: { statusCheckRollup: { state, id: ref } } }] }, ...extra })
 export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } = {}) => {
   const [nameWithOwner, number] = ref.split("#")
   return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => (typeof body === "string" ? { body } : body)) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
@@ -148,7 +162,7 @@ export function world(state = {}) {
       if (run.status !== 0) throw new Error(run.stderr + run.stdout)
       return JSON.parse(run.stdout)
     }
-    return { home, config, work, start, ready }
+    return { home, config, env, work, start, ready }
   }
   const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
   return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
