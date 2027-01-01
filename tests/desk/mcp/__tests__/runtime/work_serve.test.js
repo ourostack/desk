@@ -134,6 +134,22 @@ test("serve opens one worker per ready card while there's room, and again when o
   assert.equal(count(next.text, "ended itself"), 1)
 })
 
+test("serve notices a released card claim without an issue search or a change to the card", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  github({ claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { claims: "refs/ouro-claims/", watch: [watched], open: ["true"] }).start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  await until(() => asked(), { say })
+  assert.doesNotMatch(serve.text, /opened/u)
+  github({})
+  appendFileSync(watched, "x")
+  await until(() => serve.text.includes("opened home/garden/shed:"), { say })
+})
+
 test("serve leaves an optional failure alone across polls and after the worker for a required failure ends", { skip }, async (t) => {
   const { dir, host, publish, github, asked } = world()
   publish({ a: card("a", { steps: [["land", "in review", "https://github.com/o/r/pull/1"]] }) })
