@@ -1,4 +1,3 @@
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import fsModule, { promises as fs, chmodSync, existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
@@ -17,6 +16,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 
 // Catching up a checkout (#3745) when Git, the disk or another session gets in the way part way through.
 
+export function tests(test) {
 const posix = { skip: process.platform === "win32" ? "Windows has no such file names, links or modes" : false }
 const timeout = { status: null, signal: "SIGTERM", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
 const branchUpdate = args => args.includes("update-ref") && args.includes("-m")
@@ -1127,3 +1127,4 @@ for (const doubt of ["Git can't read what the repair saved", "Git can't compare 
   assert.equal(git(desk, ["show", ":notes/shared.md"]), staged)
   assert.equal(readFileSync(path.join(desk, "notes/shared.md"), "utf8"), "incoming\n")
 })
+}
