@@ -120,7 +120,7 @@ function checkHidden(root, lines, spawnGit) {
 // A recreated source file is untracked, not a diff against the staged deletion. Ignored evidence moves with the task outside Git.
 function archiveEdits({ root, branch, paths: [source, destination], expected, spawnGit, env }) {
   const stop = (file, change, command) => held(`Desk did not finish the archive: ${JSON.stringify(file)} ${change}. Keep both folders. Inspect the file with: git -C ${shellQuote(root)} --no-optional-locks --literal-pathspecs ${command} -- ${shellQuote(file)}`)
-  const unknown = why => ({ state: "unknown", reason: `Keep both folders and repeat the check. Git could not read the archive on disk: ${why}` })
+  const unknown = why => ({ state: "unknown", reason: `Git stopped while checking the task folders for later edits (${why}). Desk committed nothing. Keep both folders and repeat the read without --commit.` })
   const disk = git(spawnGit, root, ["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--", source, destination])
   if (!disk.ok) return unknown(disk.stderr)
   // A matching log can land between the archive's record and the commit attempt, so their parent commits can differ.
