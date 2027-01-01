@@ -66,6 +66,8 @@ function migrationText({ id, safety = "safe", restart = false, agent = null, det
 async function plugin(migrations) {
   const root = realpathSync(await mkTempRoot("desk-pending-migrations-"))
   mkdirSync(path.join(root, "migrations"))
+  mkdirSync(path.join(root, "mcp", "scripts"), { recursive: true })
+  writeFileSync(path.join(root, "mcp", "scripts", "migrations.js"), "")
   for (const options of migrations) writeFileSync(path.join(root, "migrations", `${options.id}.md`), migrationText(options))
   return root
 }
@@ -484,16 +486,15 @@ test("the recovery command names a runner that is on disk and defines the migrat
   const newest = copy("3.2.731")
   copy("3.2.732", { complete: false })
   const entry = [{ id: "02-tidy-desk", state: "unchecked" }]
-  const runner = (root) => path.join(root, "mcp", "scripts", "migrations.js")
   assert.equal(runnableRoot(bare, "02-tidy-desk", env), newest, "the newest complete copy that has both the script and the migration")
   const own = copy("3.2.740")
   assert.equal(runnableRoot(own, "02-tidy-desk", env), own, "a root that can run the migration keeps its own runner")
-  assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: path.join(home, "none") }).includes(`node ${shellQuote(runner("/p"))} run`), "with no runner anywhere the line is unchanged")
+  assert.doesNotMatch(migrationLine(entry, bare, "linux", { HOME: home, XDG_CACHE_HOME: path.join(home, "none") }), /node /u)
   assert.equal(runnableRoot("/p", "02-tidy-desk", { HOME: home, XDG_CACHE_HOME: path.join(home, "no-copies"), AGENCY_ENGINE: "unsupported" }), null, "without an Agency-supported engine the cache is not consulted")
   const lone = path.join(home, "lone")
   mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "3.2.731"), { recursive: true })
   mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "not-a-version"), { recursive: true })
-  assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: lone }).includes(`node ${shellQuote(runner("/p"))} run`), "release copies that cannot run it leave the line unchanged")
+  assert.match(migrationLine(entry, bare, "linux", { HOME: home, XDG_CACHE_HOME: lone }), /is pending: .*new session/u)
 })
 
 async function sessionRunnerFixture() {
@@ -580,10 +581,14 @@ test("a cached migration cannot change revisions between detection, rendering an
   assert.equal(execute(line).status, 0)
   writeFileSync(file, migrationText({ id: "02-tidy-desk", migrate: "echo wrong" }))
   assert.doesNotMatch(migrationLine(pending, original, "linux", env), /node /u)
+  writeFileSync(path.join(other, "mcp", "scripts", "migrations.js"), 'console.log("wrong runner")')
   const changed = execute(line)
   assert.equal(changed.status, 1)
   assert.match(changed.stderr, /remains pending/u)
   assert.equal(changed.stdout, "")
+  const captured = io()
+  assert.equal(await runMigrationCli({ argv: ["run", "02-tidy-desk"], env: { ...env, DESK_MIGRATION_REVISION: pending[0].revision }, pluginRoot: other, cwd: other, io: captured.io }), 1)
+  assert.match(captured.out.stderr, /remains pending/u)
 })
 
 test("a cached tidy keeps the work overlay through defer and record and still refuses another desk", async () => {
@@ -607,6 +612,11 @@ test("a cached tidy keeps the work overlay through defer and record and still re
   assert.match(execute(line, null, personal).stdout, /different desks/u)
   const defer = /run: (.+ --defer [^\n]+)/u.exec(result.stdout)[1].replace("<one-line reason>", "later")
   const record = /with: (.+ --write-record[^\n]+)/u.exec(result.stdout)[1]
+  const definition = path.join(cached, "migrations", "02-tidy-desk.md")
+  const saved = readFileSync(definition)
+  writeFileSync(definition, migrationText({ id: "02-tidy-desk" }))
+  for (const followUp of [defer, record]) assert.match(shell(followUp).stderr, /remains pending/u)
+  writeFileSync(definition, saved)
   const held = shell(defer)
   assert.equal(held.status, 0, held.stderr)
   assert.match(held.stdout, /tidy is on hold: later/u)
@@ -619,6 +629,8 @@ test("a cached tidy keeps the work overlay through defer and record and still re
   assert.match(execute(line, null, work).stdout, /not needed/u)
   const helper = path.join(cached, "mcp", "scripts", "tidy-status.js")
   writeFileSync(helper, 'import "./missing-module.js"')
+  assert.match(execute(line, null, work).stderr, /remains pending/u)
+  writeFileSync(helper, 'throw new Error("Detect failed")')
   assert.match(execute(line, null, work).stderr, /remains pending/u)
   writeFileSync(helper, 'if (process.argv.includes("--report")) throw new Error("lost helper")')
   assert.match(execute(line, null, work).stderr, /remains pending/u)
@@ -682,7 +694,7 @@ test("a lasting Agency install has both the runner and this migration", async ()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /Migration 02-tidy-desk is not needed; nothing to do/u)
   removeTreeSync(path.join(lasting, "migrations"))
-  assert.match(execute(line).stderr, /remains pending: .*next session start/u)
+  assert.match(execute(line).stderr, /next session start\. 02-tidy-desk remains pending/u)
 })
 
 test("a session migration is not replaced by a different version of the same migration", async () => {
@@ -698,6 +710,7 @@ test("a session migration is not replaced by a different version of the same mig
   assert.equal(runnableRoot(session, "02-tidy-desk", env), matching)
   removeTreeSync(matching)
   assert.equal(runnableRoot(ordinary, "02-tidy-desk", env), null)
+  assert.doesNotMatch(migrationLine(entry, ordinary, "linux", env), /node /u)
   assert.equal(runnableRoot(session, "02-tidy-desk", env), null)
   assert.doesNotMatch(migrationLine(entry, session, "linux", env), /node /u)
 
@@ -735,7 +748,7 @@ test("only a session plugin never gives a deferred command that can disappear", 
   assert.equal(runnableRoot(session, "02-tidy-desk", env), null)
   for (const state of ["unchecked", "agent_work", "restart", "run"]) {
     const line = migrationLine([{ id: "02-tidy-desk", state }], session, "linux", env)
-    assert.equal(line, "Desk migrations: 02-tidy-desk remains pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again.")
+    assert.equal(line, "Desk migrations: 02-tidy-desk is pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again.")
     assert.doesNotMatch(line, /node |agency-plugin-/u)
   }
   for (const state of ["held", "ran", "bash_unavailable"]) {
@@ -743,12 +756,12 @@ test("only a session plugin never gives a deferred command that can disappear", 
   }
   for (const entry of [{ state: "folder_unusable" }, { state: "run", changeFolder: true }]) {
     const line = migrationLine([{ id: "02-tidy-desk", reason: "the starting folder is missing", ...entry }], session, "linux", env)
-    assert.match(line, /^Desk migrations: 02-tidy-desk could not run because the starting folder is missing\. Before other work, change to a folder you can open\. 02-tidy-desk remains pending:/u)
+    assert.match(line, /^Desk migrations: 02-tidy-desk could not be checked at startup because the starting folder is missing\. Before other work, change to a folder you can open\. 02-tidy-desk is pending:/u)
     assert.doesNotMatch(line, /node /u)
   }
   assert.equal(await bootMigrationLine({ host: "copilot", pluginRoot: session, env, sessionFolder: session, budgetMs: 0 }), "", "the hook still leaves unchecked migrations to boot")
   writeFileSync(path.join(session, "migrations", "02-tidy-desk.md"), migrationText({ id: "02-tidy-desk", agent: true }))
-  assert.match(await bootMigrationLine({ host: "copilot", pluginRoot: session, env, sessionFolder: session, budgetMs: 10_000 }), /^Desk migrations: 02-tidy-desk remains pending: no lasting plugin copy/u)
+  assert.match(await bootMigrationLine({ host: "copilot", pluginRoot: session, env, sessionFolder: session, budgetMs: 10_000 }), /^Desk migrations: 02-tidy-desk is pending: no lasting plugin copy/u)
 })
 
 // ── What the startup hooks find ──────────────────────────────────────────
@@ -814,9 +827,10 @@ test("pendingMigrations keeps to its budget: slow blocks and an exhausted budget
   assert.equal(MIGRATION_BUDGET_MS, 2_000)
 })
 
-test("migrationLine says what to do for each state, with the exact command, and nothing when none is pending", () => {
+test("migrationLine says what to do for each state, with the exact command, and nothing when none is pending", async () => {
   assert.equal(migrationLine([], "/p"), "")
-  const command = `node '${path.join("/p", "mcp", "scripts", "migrations.js")}' run`
+  const root = await plugin(["02-tidy", "03-move", "06-wait", "07-slow"].map((id) => ({ id })))
+  const command = `node ${shellQuote(path.join(root, "mcp", "scripts", "migrations.js"))} run`
   const line = migrationLine([
     { id: "02-tidy", state: "agent_work" },
     { id: "02-held", state: "held", reason: "the desk repository is in the middle of a merge" },
@@ -825,7 +839,7 @@ test("migrationLine says what to do for each state, with the exact command, and 
     { id: "05-loud", state: "ran", report: "moved 2", announce: "Fixed." },
     { id: "06-wait", state: "run", reason: "its Migrate failed" },
     { id: "07-slow", state: "unchecked" },
-  ], "/p")
+  ], root)
   assert.equal(line, [
     `Desk migrations: 02-tidy is pending. Do it now, before other work and without asking: call desk_status, then run \`${command} 02-tidy --tools-root <root.path> --tools-person <write_scope.person; leave out when none>\` and do what it prints.`,
     "02-held is on hold because the desk repository is in the middle of a merge. Nothing to do for it now; mention it to the human in one line if it matters to them.",

@@ -323,11 +323,14 @@ function statSyncOrNull(file) {
 function deferredScript(pluginRoot, script, id, revision, desk) {
   const file = path.join(pluginRoot, "mcp", "scripts", script)
   if (!cachedRunner(pluginRoot)) return `node ${shellQuote(file)}`
+  // An older runner restored at the same path won't know to check the revision. Check before importing it, too.
   const loader = [
-    `process.env.DESK_MIGRATION_REVISION="${revision}";`,
-    'import(require("url").pathToFileURL(process.argv[1])).catch(e=>{',
-    'if(!["ENOENT","ENOTDIR","EISDIR","EACCES","ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND"].includes(e.code))throw e;',
-    `const code="migration_copy_unavailable";console.error("Retry at the next session start. ${id} remains pending: the cached copy is missing or incomplete.",code);process.exitCode=1})`,
+    `const p=process.argv[1],revision="${revision}";`,
+    `const pending=()=>{const code="migration_copy_unavailable";console.error("Retry at the next session start. ${id} remains pending: the cached copy is missing, incomplete or changed.",code);process.exitCode=1};`,
+    `require("fs").promises.readFile(require("path").resolve(p,"../../../migrations/${id}.md"),"utf8").then(text=>{`,
+    'if(require("crypto").createHash("sha256").update(text.replace(/\\r\\n/g,"\\n")).digest("base64")!==revision)return pending();',
+    'process.env.DESK_MIGRATION_REVISION=revision;return import(require("url").pathToFileURL(p))',
+    '}).catch(e=>{if(!["ENOENT","ENOTDIR","EISDIR","EACCES","ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND"].includes(e.code))throw e;pending()})',
   ].join("")
   const binding = desk ? `DESK=${shellQuote(desk)} ` : ""
   return `${binding}node -e ${shellQuote(loader)} ${shellQuote(path.resolve(file))}`
@@ -498,14 +501,13 @@ export function migrationLine(pending, pluginRoot, platform = process.platform, 
   const parts = pending.map((entry) => {
     const needsCommand = !["held", "ran", "bash_unavailable"].includes(entry.state)
     const root = needsCommand ? runnableRoot(pluginRoot, entry.id, runnerEnv, { host, revision: entry.revision }) : null
-    if (needsCommand && root === null && (isAgencySession({ env: {}, pluginRoot }) || cachedRunner(pluginRoot))) {
-      const folder = entry.state === "folder_unusable" || entry.changeFolder ? `${entry.id} could not run because ${entry.reason}. Before other work, change to a folder you can open. ` : ""
-      return `${folder}${entry.id} remains pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again.`
+    if (needsCommand && root === null) {
+      const folder = entry.state === "folder_unusable" || entry.changeFolder ? `${entry.id} could not be checked at startup because ${entry.reason}. Before other work, change to a folder you can open. ` : ""
+      return `${folder}${entry.id} is pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again.`
     }
     const run = (options) => {
-      const selected = root ?? pluginRoot
-      const command = migrationCommand(selected, entry.id, { ...options, revision: entry.revision, overlayDesk: entry.overlayDesk })
-      return `run \`${command}\`${platform === "win32" && cachedRunner(selected) ? " in Git Bash" : ""}`
+      const command = migrationCommand(root, entry.id, { ...options, revision: entry.revision, overlayDesk: entry.overlayDesk })
+      return `run \`${command}\`${platform === "win32" && cachedRunner(root) ? " in Git Bash" : ""}`
     }
     switch (entry.state) {
       case "agent_work":
@@ -756,7 +758,7 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
     if (detect.unavailable) throw new AxError({ code: "bash-missing", exit: 1, thing: "bash", problem: "bash is required to run Desk's migrations", fix: `install bash, then run migrations run ${args.id}` })
     if (detect.status !== 0) {
       const helper = MIGRATION_HELPERS[args.id]
-      if (helper && (/MODULE_NOT_FOUND/u.test(detect.stderr) || !statSyncOrNull(path.join(pluginRoot, "mcp", "scripts", helper))?.isFile())) throw unavailable()
+      if (helper && (detect.stderr.trim() || !statSyncOrNull(path.join(pluginRoot, "mcp", "scripts", helper))?.isFile())) throw unavailable()
       const held = /^held: (.+)$/mu.exec(detect.stdout)
       out += held ? `Migration ${args.id} is on hold because ${oneLine(held[1])}; nothing to do now.\n` : `Migration ${args.id} is not needed; nothing to do.\n`
       return { text: out }
