@@ -4257,6 +4257,36 @@ test("a replacement peer handout recognizes both claim assignments but not a per
   assert.deepEqual(await w.at(135), [[11, "claim lapsed"], [12, "claim lapsed"]])
 })
 
+test("an assignment from before a peer's claim keeps the issue only while it stands and no earlier claim made it", async () => {
+  const notes = Object.fromEntries([7, 8, 9, 10, 11, 12, 13, 14].map(n => [n, [claimPost(n * 10, "before", isoAt(-400)), handingOut(n * 10 + 1, isoAt(0))]]))
+  Object.assign(notes[14][0], { user: { login: "another-member" }, author_association: "MEMBER" })
+  const w = await peerWorld(notes)
+  const me = { login: "maintainer" }
+  const gave = (minute, assigner = me) => ({ event: "assigned", created_at: isoAt(minute), assigner, assignee: me })
+  const took = (minute, assignee = me) => ({ event: "unassigned", created_at: isoAt(minute), assignee })
+  w.events = async (_, n) => [...({
+    7: [gave(-300), took(-200)],
+    8: [gave(-400)],
+    9: [gave(-300)],
+    10: [gave(-400, { login: "someone-else" })],
+    11: [gave(-300), took(-200, { login: "someone-else" })],
+    12: [took(-350), gave(-300)],
+    13: [took(-300), gave(-300)],
+    14: [gave(-400)],
+  })[n], gave(0)]
+  assert.deepEqual(await w.at(30), [[7, "claim lapsed"], [8, "claim lapsed"]])
+})
+
+test("an issue kept out for an assignment is judged again at the next inventory", async () => {
+  const w = await peerWorld({ 7: [claimPost(70, "before", isoAt(-400)), handingOut(71, isoAt(0))] })
+  w.events = async () => [{ event: "assigned", created_at: isoAt(5), assigner: { login: "maintainer" } }]
+  assert.deepEqual(await w.at(30), [])
+  assert.equal(w.state().seen[7].peer, null)
+  w.events = async () => [{ event: "assigned", created_at: isoAt(-400), assigner: { login: "maintainer" }, assignee: { login: "maintainer" } }, { event: "assigned", created_at: isoAt(0), assigner: { login: "maintainer" } }]
+  assert.deepEqual(await w.at(31), [], "nothing is read again before the inventory")
+  assert.deepEqual(await w.at(95), [[7, "claim lapsed"]])
+})
+
 test("a peer's cleared wait and a free-pickup reminder both leave the lapse actionable, not just acknowledged", async () => {
   const notes = Object.fromEntries([7, 8, 9, 10].map(n => [n, [handingOut(n, isoAt(0))]]))
   const reminder = "Look again by: 2026-11-14T06:00Z"

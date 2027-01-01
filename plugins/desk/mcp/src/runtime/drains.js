@@ -1405,11 +1405,15 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
         const events = await api.issueEvents(drain.repo, number, isoSeconds(peer.since))
         // A replacement can assign itself too. A person's assignment between the
         // two hand-outs isn't part of either one, even on the same GitHub login.
-        const separate = events.some(event => {
+        const separate = events.some((event, index) => {
           if (event.event !== "assigned") return false
           const by = (event.assigner ?? event.actor)?.login?.toLowerCase()
           const at = Date.parse(event.created_at)
-          return (by && by !== peer.assignment.login) || !peer.assignment.claims.some(time => Math.abs(at - time) <= CLAIM_SLACK_MS)
+          const near = times => times?.some(time => Math.abs(at - time) <= CLAIM_SLACK_MS)
+          // GitHub lists the events from before this claim too. One that has ended, or that an earlier claim made, isn't a person's.
+          if (at < peer.since - CLAIM_SLACK_MS && events.slice(index + 1).some(later => later.event === "unassigned" && later.assignee?.login &&
+              later.assignee.login === event.assignee?.login && Date.parse(later.created_at) >= at)) return false
+          return (by && by !== peer.assignment.login) || !(near(peer.assignment.claims) || near(peer.assignment.earlier))
         })
         if (separate) {
           state.seen[number].peer = null

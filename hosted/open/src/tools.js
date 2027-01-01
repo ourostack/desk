@@ -6,7 +6,7 @@ import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validatio
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
 import { inUse } from "./in-use.js";
-import { NOT_HERE, TOO_BIG, TOO_LONG } from "./desk.js";
+import { NOT_HERE, NOT_READY, TOO_BIG, TOO_LONG } from "./desk.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
 const schemas = new CfWorkerJsonSchemaValidator();
@@ -347,7 +347,9 @@ async function run({ name, arguments: args = {} }, context) {
   } catch (error) {
     console.error(error);
     if (error.message?.includes(TOO_BIG)) return refuse("desk_too_big", `Nothing was ${name === "desk_save" ? "saved" : "found"}, because Desk can't open their repository on GitHub: each time it tried, it was stopped before it had read all of it. Most likely the repository is too big. Everything in it is safe on GitHub. Tell them that many files, big ones and the earlier versions of a big one can each do that, that Desk can't tell which it is, and that deleting a file leaves its earlier versions there. Desk tries once a day, so don't try again now.`);
-    if (error.message?.includes(NOT_HERE)) return refuse("note_not_here", `Nothing was ${{ desk_save: "changed", space_share: "shared" }[name] ?? "found"}. That note is there, but Desk hasn't read it yet. It couldn't be fetched just now, and nothing is lost. Try again in a minute.`);
+    const nothing = `Nothing was ${{ desk_save: "changed", space_share: "shared" }[name] ?? "found"}.`;
+    if (error.message?.includes(NOT_READY)) return refuse("note_not_here", `${nothing} Desk hasn't read it yet. It's still checking which notes are there. Call desk_search again in a minute.`);
+    if (error.message?.includes(NOT_HERE)) return refuse("note_not_here", `${nothing} That note is there, but Desk hasn't read it yet. It couldn't be fetched just now, and nothing is lost. Try again in a minute.`);
     if (name === "space_share") return refuse("share_failed", "That may be only partly done. Something went wrong on Desk's side. Call space_share with nothing filled in to see their spaces before you try again.");
     if (name === "desk_save") return refuse("save_failed", "That may not be saved. Something went wrong on Desk's side. Look for it with desk_search before you try again.");
     return refuse("search_failed", "Desk couldn't look just now. Something went wrong on its side. Try once more.");
