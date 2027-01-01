@@ -922,5 +922,9 @@ test("README.md keeps the words ouroboros.bot reads each status from", () => {
   const [lost, ...others] = errorsOf(siteReadme("For the hosted connector for Claude, see [Hosted Desk](https://my.ouro.bot/)."))
   assert.match(lost, /how ready Hosted Desk is[\s\S]+refresh-status\.mjs/u)
   assert.deepEqual(others, [])
+  // Every state the message offers has to be one the check then accepts.
+  for (const state of /one of these states: ([^.]+)\./u.exec(lost)[1].split(", ")) {
+    assert.deepEqual(errorsOf(siteReadme(`The hosted connector for Claude is ${state}.`)), [], state)
+  }
   assert.equal(errorsOf("# Desk\n").length, 2)
 })
