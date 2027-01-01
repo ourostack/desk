@@ -35,6 +35,7 @@ import { stoppable } from "../runtime/spawn-git-sync.js"
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "../runtime/merge-credit.js"
 import { resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
+import { shellQuote } from "../util/shell-quote.js"
 
 const GIT_TIMEOUT_MS = 120_000
 const MERGE_TRIES = 3
@@ -776,12 +777,24 @@ async function landByPullRequest({ git, base, origin, write, message, body, comm
   const start = git(["rev-parse", "HEAD"]).stdout
   const method = await mergeMethod(hub, origin)
   const name = reuse?.branch ?? freeBranch(git, prefix, stamp)
+  // A previous switch may have left a local branch with work that must never go into the reused PR.
+  let local = name
+  for (let n = 1; reuse && git(["show-ref", "--verify", "--quiet", `refs/heads/${local}`]).ok; n += 1) local = `${name}-retry-${n}`
   let paths = []
   let pushed = false
   const unpush = () => git(["push", "--quiet", git.remote, "--delete", name], { network: true })
-  const back = () => {
-    git.must(["switch", "--quiet", base], "branch")
-    git(["branch", "-D", name])
+  const back = async (pushedTip) => {
+    const args = ["switch", "--quiet", "--no-overwrite-ignore", base]
+    try {
+      git.must(args, "branch")
+    } catch (error) {
+      if (!error.message.includes("index.lock")) throw error
+      await wait(250)
+      git.must(args, "branch")
+    }
+    // A writer can commit on this branch while we wait for the index. Only remove our own tip.
+    if (pushedTip) git(["update-ref", "-d", `refs/heads/${local}`, pushedTip])
+    else git(["branch", "-D", local])
     putBackAdopted(git)
   }
   // The pull request has nothing left to do: close it and its branch.
@@ -807,7 +820,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, comm
     }
     if (rebuilt === null) {
       await abandon("Closed by Crew's crew.js: the default branch already has this change.")
-      back()
+      await back()
       return false
     }
     paths = rebuilt
@@ -818,12 +831,16 @@ async function landByPullRequest({ git, base, origin, write, message, body, comm
     ours = git(["rev-parse", "HEAD"]).stdout
     return true
   }
+  let state = {}
+  let refusal = ""
+  // Switching back from the desk PR can carry someone else's edits with it. Don't commit or reset them in the row PR.
+  if (result.deskPr && git.must(["status", "--porcelain"], "roster") !== "") throw new Failed("roster", "this clone has new edits; stash them before joining and restore them afterwards")
   try {
-    git.must(["switch", "--quiet", "-c", name], "branch")
+    git.must(["switch", "--quiet", "-c", local], "branch")
     if (reuse === undefined) {
       paths = write()
       if (paths === null) {
-        back()
+        await back()
         return { unchanged: true }
       }
       commitAll(git, paths, commitMessage)
@@ -840,8 +857,6 @@ async function landByPullRequest({ git, base, origin, write, message, body, comm
       result.reused = true
       if (!(await rebuild())) return { unchanged: true }
     }
-    let state = {}
-    let refusal = ""
     for (let attempt = 1; ; attempt += 1) {
       if (validate !== undefined) {
         fetchBase(git, base)
@@ -865,29 +880,34 @@ async function landByPullRequest({ git, base, origin, write, message, body, comm
       } else if (state.mergeable === "UNKNOWN") await wait(2000)
       else break
     }
-    back()
-    if (state.state !== "MERGED") {
-      result.branch = name
-      return { open: state.mergeStateStatus ?? "unknown", refusal }
-    }
-    unpush()
-    const commit = state.mergeCommit?.oid ?? null
-    // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
+  } catch (error) {
+    if (pushed && result.pr === undefined) unpush()
+    restore(git, base, start, paths, created, currentBranch(git) === base ? undefined : local)
+    throw error
+  }
+
+  // GitHub has answered. A local switch can't change that answer, and rollback could discard a concurrent edit.
+  const open = state.state === "MERGED" ? null : { open: state.mergeStateStatus ?? "unknown", refusal }
+  const commit = state.mergeCommit?.oid ?? null
+  try {
+    if (open) result.branch = name
+    else unpush()
+    await back(ours)
+    if (open) return open
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
     if (!fetched.ok) {
       return { commit, unfetched: firstLine(fetched.stderr) || "git fetch failed", first: "Put right what stopped Git from downloading the merged change, such as a lost connection or a locked file: `reason` has Git's own words" }
     }
-    try {
-      moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
-    } catch (error) {
-      // It merged, so this must not read as a failed write.
-      return { commit, unfetched: error.message, first: error.first ?? `Fix what stopped Git from updating this copy of the workspace (${error.message})` }
-    }
+    moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
-    if (pushed && result.pr === undefined) unpush()
-    restore(git, base, start, paths, created, currentBranch(git) === base ? undefined : name)
-    throw error
+    if (open || error.stage === "branch") {
+      const fix = error.message.includes("index.lock") ? "Wait for Git to finish. If index.lock remains, have its owner verify it's stale before moving it aside" : `Fix what stopped Git switching branches (${error.message})`
+      const first = `${fix}. Stash any edits in this clone, then run \`git switch --no-overwrite-ignore ${shellQuote(base)}\``
+      if (open) return { ...open, first }
+      return { commit, unfetched: error.message, first, branch: local }
+    }
+    return { commit, unfetched: error.message, first: error.first ?? `Fix what stopped Git from updating this copy of the workspace (${error.message})` }
   }
 }
 
@@ -903,7 +923,9 @@ async function beforeWriting(step) {
 
 function failedResult(result, error, extra = "") {
   if (!(error instanceof Failed)) throw error
-  const effect = error.wroteNothing ? "This run sent nothing to GitHub: it" : "Not in effect: the shared write"
+  let effect = "Not in effect: the shared write"
+  if (error.wroteNothing) effect = "This run sent nothing to GitHub: it"
+  else if (result.deskPr) effect = `Not joined yet: GitHub merged ${result.deskPr}, so ${result.desk}/ is in, but the roster row`
   const open = result.pr ? ` The pull request ${result.pr} is open.` : ""
   return { ...result, state: "failed", stage: error.stage, reason: error.message, message: `Fix what the parentheses name, then run the same command again. ${effect} stopped at ${error.stage} (${error.message}).${open}${extra}` }
 }
@@ -915,11 +937,23 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back, or could not be
 // updated. After what stopped it (`first`), the next step is a rerun (`again`), which looks for files in the way before it updates
 // the clone: `git pull` would replace one without a word. Git's own words go in `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to update this copy without replacing a file of yours. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer's copy was left as it was. ${next}` })
+const unconfirmedResult = (result, landed, state, done, next, again = "run the same command again") => {
+  let lead = `${landed.first}. Then ${again} to update this copy without replacing a file of yours.`
+  let why = "This computer's copy was left as it was."
+  if (result.stage === "verify") {
+    lead = `Fix what stopped the local check (${landed.unfetched}), then check the roster and desk before continuing.`
+    why = "This computer could not verify the join."
+  } else if (landed.branch) {
+    const review = result.adoption ? " If the desk changed, review a fresh join preview and confirm --adopt-existing again." : ""
+    lead = `${landed.first}. Once that succeeds, run the same command again to update this copy.${review} Restore any stashed edits afterwards.`
+    why = `This clone could not switch back from ${landed.branch}.`
+  }
+  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${lead} ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. ${why} ${next}`.trimEnd() }
+}
 
 // The desk's own pull request merged, and this clone couldn't take it in, so the run stopped before the roster row: the
 // person isn't on the roster yet. The rerun updates the clone itself, with the look for files in the way; an adopter's reviewed inventory is then out of date.
-const rowMissingResult = (result, landed, desk, again) => ({ ...result, state: "failed", stage: "fetch", commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to add the roster row. Not joined yet: GitHub merged the pull request ${result.pr}, so ${desk}/ is in, but this computer's copy was left as it was, so the roster row was not added.` })
+const rowMissingResult = (result, landed, desk, again) => ({ ...result, state: "failed", stage: "fetch", confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to add the roster row. Not joined yet: GitHub merged the pull request ${result.pr}, so ${desk}/ is in, but this computer's copy was left as it was, so the roster row was not added.` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {
@@ -929,7 +963,8 @@ function openResult(result, landed, base, lead) {
   }
   const why = reasons[landed.open] ?? `GitHub reports ${landed.open}`
   const said = landed.refusal ? ` GitHub said: ${landed.refusal.replace(/\.$/u, "")}.` : ""
-  return { ...result, state: "pr_open", reason: landed.open, message: `Run the same command again to retry the merge, or merge the pull request ${result.pr} yourself. ${lead}the pull request ${result.pr} is open on branch ${result.branch} and has not merged: ${why}.${said} Running the same command again reuses this pull request and tries to merge it again; it never opens a second one.` }
+  const first = landed.first ? `${landed.first}. Restore any stashed edits after the retry. ` : ""
+  return { ...result, state: "pr_open", reason: landed.open, message: `${first}Run the same command again to retry the merge, or merge the pull request ${result.pr} yourself. ${lead}the pull request ${result.pr} is open on branch ${result.branch} and has not merged: ${why}.${said} Running the same command again reuses this pull request and tries to merge it again; it never opens a second one.` }
 }
 
 // ── start ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1277,6 +1312,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const toolingNote = status.tooling === null ? "" : ` ${status.tooling.message}`
   const created = new Set()
   let deskPushed = false
+  let mergedRow
   try {
     const checkout = await beforeWriting(() => prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) })))
     if (checkout.refused) return refuse(checkout.refused)
@@ -1288,7 +1324,10 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     if (exists(top, desk)) await recoverHistory(checkout.base)
     if (exists(top, desk) && deskProblem() !== null) return refuse(deskProblem())
     deskPushed = exists(top, desk)
-    if (!deskPushed || adopting) {
+    // A completed adoption needs only the roster row. Its earlier branch can still exist after a blocked switch.
+    const byPullRequest = (!deskPushed || adopting) && pullRequestOnly(git, checkout.base)
+    const adopted = byPullRequest && adopting && files.every((rel) => exists(top, rel)) && recordedAdoption(git, desk)
+    if (!deskPushed || (adopting && !adopted)) {
       const writeDesk = () => {
         if (adopting) {
           const current = holders()
@@ -1309,16 +1348,17 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         return missing.map((rel) => `${desk}/${rel}`)
       }
       const deskMessage = `Crew: ${adopting ? "adopt" : "add"} ${alias}'s desk`
-      // On the commit as well as in the pull request: a rerun reads whose desk it is from the commit that added the files, and only a squash gives that commit the pull request's text.
+      // After a rebase or merge commit, a retry reads ownership from the original commit, not the PR body.
       const deskMark = `${IDENTITY_TRAILER}: ${identity}${adopting ? `\n${ADOPTION_TRAILER}: ${desk}` : ""}`
       const deskCommit = `${deskMessage}\n\n${deskMark}`
-      if (pullRequestOnly(git, checkout.base)) {
+      if (byPullRequest) {
         // The team's .desk/publication.json requires a pull request for every write to the default branch, so the desk goes through one too.
         const deskPrefix = `crew/join-desk-${alias}-`
         const deskBody = `${deskMessage}.\n\nOpened by Crew's crew.js. It is merged at once: this team publishes through pull requests, and the desk's only writer is its owner.\n\n${deskMark}`
         const deskReuse = adopting ? undefined : await openPullRequest(checkout.hub, status.origin, { account: result.account, base: checkout.base, branch: new RegExp(`^${escaped(deskPrefix)}[0-9a-z]+$`, "u"), identity, paths: files })
         const landedDesk = await landByPullRequest({ git, base: checkout.base, origin: status.origin, write: writeDesk, message: deskMessage, body: deskBody, commitMessage: deskCommit, prefix: deskPrefix, stamp: now(), hub: checkout.hub, wait, result, reuse: deskReuse, created })
         if (landedDesk.open !== undefined) return openResult(result, landedDesk, checkout.base, `Not joined yet: ${desk}/ is not in ${checkout.base} yet, and `)
+        if (landedDesk.branch !== undefined) return unconfirmedResult({ ...result, stage: "branch" }, landedDesk, "failed", "The desk is in", `Not joined yet: the roster row for ${desk}/ is still missing.`)
         if (landedDesk.unfetched !== undefined) return rowMissingResult(result, landedDesk, desk, `run the same command again${adopting ? " to update this copy, review a fresh adoption preview and confirm --adopt-existing again" : ""}`)
         result.deskPr = result.pr
         delete result.pr
@@ -1370,6 +1410,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
       return memberResult(settled, unused)
     }
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, `Not joined yet: ${desk}/ is pushed, and `)
+    mergedRow = landed
     const next = `A Desk session started in this clone writes to ${desk}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done. ${PLATFORM.about}${toolingNote}`
     if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next, adopting ? "review a fresh adoption preview and confirm --adopt-existing again" : undefined)
     if (adopting && (changedAdoption("HEAD") || reservationAt("HEAD") !== null || adoptionOwnershipProblem(git, desk, identity) !== null)) return { ...result, state: "failed", stage: "verify", reason: "the adopted desk, template, registry reservations or pending claims changed during the roster merge", message: "Keep onboarding open and review the current contents and authority before continuing: the registry row merged, but the adopted desk, template, registry reservations or pending claims changed during the merge." }
@@ -1381,6 +1422,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     if (missing.length > 0) return notConfirmed(result, checkout.base, missing.map(([, item]) => item), `${identity}'s ${missing.map(([, , plain]) => plain).join(" and ")}`, "The join adds only what is missing.")
     return { ...result, state: "joined", commit: landed.commit, message: `Joined: ${identity} is on the roster as ${alias}, with an own desk at ${desk}/. The roster row merged in ${result.pr}. ${next}` }
   } catch (error) {
+    if (mergedRow && error instanceof Failed) return unconfirmedResult({ ...result, stage: "verify" }, { ...mergedRow, unfetched: error.message }, "failed", "The roster row is in", "")
     return failedResult(result, error, deskPushed && error.stage !== "alias" ? ` ${desk}/ is pushed; ${adopting ? "review a fresh adoption preview and confirm --adopt-existing again to finish the roster row" : "run join again to add the roster row"}.` : "")
   }
 }

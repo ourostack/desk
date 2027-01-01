@@ -418,6 +418,8 @@ for (const [method, stderr] of [["squash", "fatal: unable to access: Could not r
   const run = (extra) => joinWorkspace({ repo: bob.clone, spawnGit: flaky, gh, identity: "bob_example", alias: "bob", wait: noWait, now: NOW, apply: true, ...extra })
   const result = await run()
   assert.equal(result.state, "failed")
+  assert.equal(result.stage, "fetch")
+  assert.equal(result.confirmed, false)
   assert.match(result.message, /^Put right what stopped Git from downloading the merged change, such as a lost connection or a locked file: `reason` has Git's own words\. Then run the same command again to add the roster row\. Not joined yet: GitHub merged the pull request \S+, so desks\/bob\/ is in,/u)
   assert.equal(result.reason, stderr || "git fetch failed")
   assert.ok(mainFiles(repo.bare).includes("desks/bob/AGENTS.md"))
