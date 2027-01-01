@@ -256,6 +256,37 @@ test("a wake the old drain took just before its notice goes to the new one too, 
   assert.ok(wake.message.includes(`${d.old} may already have seen some of these`), wake.message)
 })
 
+test("a late receipt from an absent predecessor cannot cancel a successor awaiting its first reply", async () => {
+  const d = await refusedDrain()
+  d.outcome = { ok: true, session: d.next, expected: setup }
+  assert.deepEqual((await d.poll(NOW + MINUTE)).wakes, [])
+  d.ack(d.refused, NOW + 2 * MINUTE, undefined, d.old)
+  assert.equal(d.state().targetGone.candidate.session, d.next)
+  assert.deepEqual((await d.poll(NOW + 3 * MINUTE)).wakes, [])
+  d.session(d.next)
+  const [wake] = (await d.poll(NOW + 4 * MINUTE)).wakes
+  assert.equal(wake.session, d.next)
+  assert.ok(wake.message.includes(`${d.old} may already have seen`))
+  assert.equal(d.starts.length, 1)
+})
+
+test("a short successor ID keeps the wait for its working predecessor, but a different session does not", async () => {
+  const d = await refusedDrain()
+  d.recover(NOW)
+  d.session(d.old)
+  d.save()
+  insist(d, "task", { prompt: "Take #2 in the src/index.js file" })
+  for (const session of [d.next, d.next.slice(0, 8).toUpperCase()]) {
+    d.configure({ session })
+    const waiting = await d.poll(NOW + MINUTE)
+    assert.deepEqual(waiting.wakes, [])
+    assert.match(waiting.status.join(" "), /handed out work/u)
+  }
+  const other = randomUUID()
+  d.configure({ session: other })
+  assert.equal((await d.poll(NOW + 2 * MINUTE)).wakes[0].session, other)
+})
+
 test("a drain that changes just as its wait is saved is not told, and is looked at again at the next poll", async () => {
   const d = await refusedDrain()
   d.session(d.old)
@@ -464,6 +495,29 @@ test("when issues have waited half an hour for a drain that never saves, its ale
   assert.equal(d.state().owed, undefined)
 })
 
+test("the alert clock starts at recovery, but new work doesn't inherit the wait of an issue that closed", async () => {
+  for (const replaced of [false, true]) {
+    const d = await refusedDrain()
+    const owner = randomUUID()
+    d.configure({ alertSession: owner })
+    d.session(d.old)
+    d.recover(NOW)
+    if (replaced) {
+      await d.poll(NOW + MINUTE)
+      d.issues.splice(1, 1, issue(3))
+    }
+    d.session(d.old, { at: NOW + 40 * MINUTE })
+    let out = await d.poll(NOW + 40 * MINUTE)
+    if (replaced) {
+      assert.deepEqual(out.wakes, [])
+      d.session(d.old, { at: NOW + 70 * MINUTE })
+      out = await d.poll(NOW + 70 * MINUTE)
+    }
+    assert.equal(out.wakes[0].session, owner)
+    assert.ok(out.wakes[0].message.includes(`1 issue has waited since ${new Date(NOW + (replaced ? 40 : 0) * MINUTE).toISOString()}`))
+  }
+})
+
 test("no alert goes to the waiting drain itself, or nowhere", async () => {
   for (const alertSession of ["old", undefined]) {
     const d = await refusedDrain()
@@ -538,6 +592,9 @@ test("a call hands out this repository's work however it names the issue, and wh
     ["task", { prompt: "Take #2. Follow https://github.com/acme/.github/blob/main/agents/rules.md" }],
     ["task", { prompt: "Take the login bug. Follow https://github.com/acme/.github/blob/main/agents/rules.md" }],
     ["task", { prompt: "Fix src/index.js" }],
+    ["task", { prompt: "Take #2 in the src/index.js file" }],
+    ["send_session_message", { message: "Fix #2 in `src/index.js`" }],
+    ["send_session_message", { message: "Compare [#9](https://github.com/acme/gadgets/issues/9), then take #2" }],
     ["create_session", { prompt: "Take #2; the same fix landed in acme/gadgets" }],
     ["create_session", { prompt: "Take:\n#2 in https://github.com/acme/widgets.git" }],
     ["create_session", { project: "acme/widgets", prompt: "Take the next one" }],
@@ -563,6 +620,9 @@ test("handing out issues placed in another repository leaves the checkpoint alon
   const others = [
     ["task", { prompt: "Fix the lint in acme/gadgets" }],
     ["task", { prompt: "Fix #9 in acme/gadgets" }],
+    ["task", { prompt: "Fix #9 in `acme/gadgets`" }],
+    ["send_session_message", { message: "Take [#9](https://github.com/acme/gadgets/issues/9)" }],
+    ["task", { prompt: "Review [PR #9](https://github.com/acme/gadgets/pull/9)" }],
     ["task", { prompt: "Fix #9 in other/gadgets" }],
     ["send_session_message", { message: "Fix other/gadgets issue 9" }],
     ["create_session", { project: "acme/gadgets", prompt: "Take #9" }],
@@ -692,6 +752,70 @@ test("work handed out after a delivered checkpoint is told with the first issue 
   bash(d, "ls")
   insist(d, "create_session", { prompt: "Take #2" })
   assert.match(d.toNext(await d.poll(NOW + 20 * MINUTE))[0], /Work was handed out from there at .*, after it was saved/u)
+})
+
+test("an older issue receipt cannot settle a later warning, even if a reprint kept the same batch ID", async () => {
+  for (const changed of [true, false]) {
+    const d = await refusedDrain()
+    const [early] = (await d.poll(NOW + MINUTE)).wakes
+    insist(d, "send_session_message", { message: "Fix #2 in src/index.js" })
+    if (changed) d.issues.push(issue(3))
+    const [later] = (await d.poll(NOW + 2 * MINUTE)).wakes
+    assert.match(later.message, /handed out work/u)
+    d.ack(early, NOW + 3 * MINUTE, undefined, d.next)
+    assert.equal(d.state().successor.unmet, undefined)
+    if (!changed) d.issues.push(issue(3))
+    const [retry] = (await d.poll(NOW + 4 * MINUTE)).wakes
+    assert.match(retry.message, /handed out work/u)
+    d.ack(retry, NOW + 4 * MINUTE, undefined, d.next)
+    d.issues.push(issue(4))
+    assert.doesNotMatch(d.toNext(await d.poll(NOW + 5 * MINUTE))[0], /handed out work/u)
+  }
+})
+
+test("a warning confirmed with an earlier batch is not repeated when a larger batch retries", async () => {
+  const d = await refusedDrain()
+  d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
+  insist(d, "task", { prompt: "Take #3" })
+  d.issues.push(issue(3))
+  const [first] = (await d.poll(NOW + 2 * MINUTE)).wakes
+  assert.match(first.message, /handed out work/u)
+  d.issues.push(issue(4))
+  assert.match(d.toNext(await d.poll(NOW + 3 * MINUTE))[0], /handed out work/u)
+  d.ack(first, NOW + 3 * MINUTE, undefined, d.next)
+  assert.doesNotMatch(d.toNext(await d.poll(NOW + 4 * MINUTE))[0], /handed out work/u)
+})
+
+test("a checkpoint-only wake warns about another active predecessor, and each missing receipt alerts independently", async () => {
+  const d = await refusedDrain()
+  const owner = randomUUID()
+  d.configure({ alertSession: owner })
+  d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
+  d.issues.push(issue(3))
+  const second = replaceAgain(d, (await d.poll(NOW + 2 * MINUTE)).wakes[0], NOW + 2 * MINUTE)
+  d.ack((await d.poll(NOW + 3 * MINUTE)).wakes[0], NOW + 3 * MINUTE)
+  d.session(d.old, { at: NOW + 4 * MINUTE })
+  insist(d, "task", { prompt: "Take #3" })
+  writeFileSync(d.checkpoint.replace(d.old, second), "Review #1")
+  const [only] = (await d.poll(NOW + 4 * MINUTE)).wakes
+  assert.ok(only.message.includes(`${d.old} handed out work`), only.message)
+  d.save()
+  const poll = async minutes => {
+    const out = await d.poll(NOW + minutes * MINUTE)
+    for (const wake of out.wakes) d.ack(wake, NOW + minutes * MINUTE, wake.session === owner ? undefined : "not delivered", wake.session)
+    return out
+  }
+  await poll(5)
+  await poll(100)
+  const out = await poll(195)
+  const alerts = out.wakes.filter(wake => wake.session === owner)
+  assert.equal(new Set(alerts.map(wake => wake.replaces)).size, 2)
+  for (const session of [second, d.old]) {
+    assert.ok(out.status.join(" ").includes(`checkpoint wake from ${session}`))
+    assert.ok(out.errors.some(entry => entry.error.includes(`checkpoint wake from ${session}`)))
+    assert.ok(alerts.some(wake => wake.message.includes(`checkpoint wake from ${session}`)))
+  }
+  assert.ok(!(await poll(300)).wakes.some(wake => wake.session === owner))
 })
 
 test("every earlier drain still at work is named", async () => {

@@ -480,7 +480,7 @@ export function draftWakes(drain, state, now, configured, done, handover) {
     const { offers, waiting: id, waits } = entry
     const offer = offers[id]
     if (standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
-    const news = handover(offer)
+    const news = handover(offer, id)
     if (news === null) continue
     offer.printedAt = now
     offer.firstAt ??= now

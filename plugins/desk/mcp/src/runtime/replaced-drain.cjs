@@ -24,6 +24,7 @@ const NAME = String.raw`[\w-]+/[\w.-]*\w`;
 const REPOSITORY = new RegExp(String.raw`https?://github\.com/(${NAME})(?:/(?:issues|pull)/(\d+))?(?:[/?#][^\s"')]*\w)?|(?<![\w/.-])(${NAME})(?![\w/-]|\.\w)`, "giu");
 const LOCATION = /\b(?:in|of|from|on|for|repo(?:sitory)?:?|project:?)\s+(?:the\s+)?$/iu;
 const ISSUE_AFTER = /^(?:#\d|\s+(?:issues?|prs?|pull requests?)\s+#?\d)/iu;
+const ISSUE_LINK = /\[[^\]\n]*\]\((https?:\/\/github\.com\/[\w-]+\/[\w.-]+\/(?:issues|pull)\/\d+[^\s)]*)\)/giu;
 /** Issues and pull requests by number, and `<own>` or `<other>` where the text named a repository. */
 const NUMBERS = String.raw`(?:#|\b(?:issues?|prs?|pull requests?)[\s:]+#?|\bgh-)\d+(?:(?:[\s,&]|and)+#?\d+\b)*`;
 const PLACED = new RegExp(String.raw`<(own|other)>|${NUMBERS}(?:\s+(?:in|of|from|on|for(?=\s+(?:the\s+)?<\w+>(?!\s+[a-z])))\s+(?:the\s+)?<(own|other)>)?`, "giu");
@@ -159,10 +160,13 @@ function sentences(text, own) {
   const place = (whole, linked, number, named, offset, source) => {
     const name = repoName(linked ?? named);
     // A bare path outside this owner (e.g. src/index.js) needs a repository or issue cue.
-    if (!linked && !name.startsWith(`${owner}/`) && !LOCATION.test(source.slice(0, offset)) && !ISSUE_AFTER.test(source.slice(offset + whole.length))) return whole;
+    if (!linked && !name.startsWith(`${owner}/`) && !ISSUE_AFTER.test(source.slice(offset + whole.length))) {
+      if (!LOCATION.test(source.slice(0, offset)) || /\.\w+$/u.test(name)) return whole;
+    }
     return ` <${name === own ? "own" : "other"}>${number ? ` #${number}` : " "}`;
   };
-  return text.replace(/https?:\/\/(?:(?!github\.com\/)\S+|\S+\/(?:blob|tree|raw)\/\S+)/giu, " ").replace(REPOSITORY, place).split(/[.;!?](?=\s|$)|\n/u);
+  return text.replace(ISSUE_LINK, "$1").replaceAll("`", "")
+    .replace(/https?:\/\/(?:(?!github\.com\/)\S+|\S+\/(?:blob|tree|raw)\/\S+)/giu, " ").replace(REPOSITORY, place).split(/[.;!?](?=\s|$)|\n/u);
 }
 
 /**

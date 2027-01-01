@@ -1528,12 +1528,31 @@ test("no successor is offered a draft while the drain's own session is being rep
 
 test("a candidate who also wrote the draft waits for verification before taking work", async () => {
   const w = await heldDraft()
-  w.end("h7:build", "h8:review")
+  w.config(["h7:build", "h8:review"], { alertSession: HELPER })
   const states = readDrainStates(w.paths.state)
-  states[REPO].targetGone = { session: DRAIN.session, candidate: { session: AUTHOR } }
+  states[REPO].targetGone = { session: DRAIN.session, candidate: { session: AUTHOR }, error: "waiting for reply" }
   writeFileSync(w.paths.state, JSON.stringify(states))
-  const out = await pollDrains({ paths: w.paths, connect: async () => w.api, now: at("02:10"), ackCommand: [], recover: () => {} })
-  assert.deepEqual(out.wakes, [])
+  const poll = time => pollDrains({ paths: w.paths, connect: async () => w.api, now: at(time), ackCommand: [], recover: () => {} })
+  assert.deepEqual((await poll("02:10")).wakes, [])
+  const { wakes } = await poll("02:40")
+  assert.deepEqual(wakes.map(wake => wake.session), [HELPER])
+  assert.match(wakes[0].message, /A draft has waited since .*verify the first reply/u)
+})
+
+test("a late draft confirmation ends the initial wait only for delivery to the successor", async () => {
+  for (const [author, error] of [[null, undefined], [null, "not delivered"], [AUTHOR, undefined]]) {
+    const w = await heldDraft()
+    w.commits = [commit(author, "00:20")]
+    w.end("h7:build", "h8:review")
+    const states = readDrainStates(w.paths.state)
+    states[REPO].successor = { from: DRAIN.session, to: HELPER, predecessor: DRAIN.session, unmet: true, handovers: [{ session: DRAIN.session, owed: true }] }
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    const [wake] = (await w.poll("02:10")).wakes
+    w.ack(wake, "02:11", "held: this issue batch was already claimed")
+    assert.equal(w.state().successor.unmet, true)
+    assert.equal(w.ack(wake, "02:12", error).changed, true)
+    assert.equal(w.state().successor.unmet, author || error ? true : undefined)
+  }
 })
 
 test("a draft cannot start a successor before handover, even if the author is a previous drain; other authors keep working", async () => {
