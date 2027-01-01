@@ -25,7 +25,7 @@ function pluginFixture(t) {
     cases: [{
       id: "read", description: "Read.", prompt: "Read the card.", world,
       checks: ["must", "must_not"].map(polarity => ({
-        id: polarity, polarity, covers: ["read"], evidenceType: "response", description: "Check the reply.",
+        id: polarity, polarity, covers: ["read"], evidenceType: "response", description: "No fault in the reply.",
       })),
     }],
   }
