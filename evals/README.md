@@ -123,7 +123,9 @@ Keep any failure, and report it on the affected issue. If a check misses outside
 
 ## Running a suite
 
-To see what your changes affect, run `node scripts/skill-evals.cjs run --changed --dry-run`. To preview one suite, use `node scripts/skill-evals.cjs run <suite-file|suite-id> --dry-run`. Both list the selected suites, case counts and models without calling the harness, checking your login or writing files, even with `--keep` or `--isolated`. A preview flags suites whose sources changed since review. Review those cases and update `reviewedSourceFingerprint` before running them.
+To see what your changes affect, run `node scripts/skill-evals.cjs run --changed --dry-run`. To preview one suite, use `node scripts/skill-evals.cjs run <suite-file|suite-id> --dry-run`. Both list the selected suites, case counts and models without calling the harness or writing files, even with `--keep` or `--isolated`. A preview flags suites whose sources changed since review. Review those cases and update `reviewedSourceFingerprint` before running them.
+
+The changed-suite preview also uses the selected `gh` login to read open pull requests in this checkout's GitHub repository. It names shared suites when another pull request changes their sources, declarations or receipts, including renamed sources and sources added in that pull request's declarations. Whichever change lands second may need to run those suites again: agree an order before paying for runs. This is advisory only, not authorization or a gate. No overlap is one line; an unreadable, incomplete or moving GitHub result says `Eval overlap unavailable` instead, without blocking a run. The preview does not retry failed reads or change accounts. A named-suite preview makes no overlap reads.
 
 **Without `--dry-run`, the command runs the models.** Use `--no-receipt` to run and judge a suite without writing a receipt. This replaces the old `--dry-run` behavior. `--case`, `--input-root` and different reasoning efforts for the two models already skip the receipt. You can still save evidence with `--keep`.
 

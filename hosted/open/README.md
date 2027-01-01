@@ -105,3 +105,5 @@ Each look is one sign-up, and a second look a minute later is what confirms a fa
 ## Tests
 
 `npm ci` in `hosted` and here, then `npm test`. The tests run the real Worker in Cloudflare's local simulator with a made-up sign-in and a made-up GitHub.
+
+`node --test --test-concurrency=1 --test-name-pattern="^fifty saves" test/github.test.js test/repo.test.js` times a burst of 50 saves before and after moving to the local GitHub stand-in. It checks each answer against search and Git history. The time is local, not a prediction for Cloudflare. The repository test counts object reads instead of putting a clock limit on CI.

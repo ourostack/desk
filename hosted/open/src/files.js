@@ -3,7 +3,8 @@
 const PART = 32_000;
 const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
 
-export function sqlFiles(sql, expand) {
+export function sqlFiles(storage, expand) {
+  const { sql } = storage;
   sql.exec("CREATE TABLE IF NOT EXISTS files (path TEXT NOT NULL, part INTEGER NOT NULL, folder TEXT NOT NULL, data BLOB, PRIMARY KEY (path, part)) WITHOUT ROWID");
   sql.exec("CREATE INDEX IF NOT EXISTS files_folder ON files (folder, path) WHERE part = 0");
   const remove = (path) => sql.exec("DELETE FROM files WHERE path = ?", path);
@@ -58,7 +59,8 @@ export function sqlFiles(sql, expand) {
         return options === "utf8" || options?.encoding === "utf8" ? new TextDecoder().decode(bytes) : bytes;
       },
       async writeFile(path, data) {
-        put(path, typeof data === "string" ? new TextEncoder().encode(data) : data);
+        // Keep the old ref or object on failure, and never let Git retry with half an object.
+        storage.transactionSync(() => put(path, typeof data === "string" ? new TextEncoder().encode(data) : data));
       },
       async mkdir(path) {
         if (sql.exec("SELECT 1 FROM files WHERE path = ? LIMIT 1", path).toArray().length) throw fail("EEXIST", path);

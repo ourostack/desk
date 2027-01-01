@@ -1,4 +1,5 @@
 // One desk's Git repository, without a working tree: every save is one commit, written straight into the object's database and then pushed.
+import { Buffer } from "node:buffer";
 import { deflateSync, inflateSync } from "node:zlib";
 import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
@@ -86,18 +87,42 @@ async function* upTo(most, body) {
 }
 // Whoever saved is the commit's author, by the name others here know them by. Their address stays out of it.
 const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
-const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
+const authorOf = (name, at) => `${plain(name) || "Desk"} <desk@users.noreply.ouro.bot> ${Math.floor(at / 1000)} +0000`;
 
-/** `away` gives where the rest is of a repository held in part, or null. With `folders` a whole desk can also ask for a lost folder. `stored` waits until everything written so far is stored. */
-export function openRepo(sql, away = async () => null, stored = async () => {}) {
+function checkName(path) {
+  if (!path || path.includes("\0") || UNSAFE.test(path.replace(UNSEEN, ""))) throw new Error(`A name in that repository isn't safe on every computer: ${path}`);
+}
+
+// Git orders names by their UTF-8 bytes, as though a folder's name ends in a slash.
+function treeOf(entries) {
+  const sorted = entries.map(({ mode, path, oid }) => ({ mode, path, oid, name: Buffer.from(mode === "040000" ? `${path}/` : path) }));
+  sorted.sort((a, b) => Buffer.compare(a.name, b.name));
+  const parts = [];
+  for (const { mode, path, oid } of sorted) {
+    parts.push(text.encode(`${mode === "040000" ? "40000" : mode} ${path}\0`), Buffer.from(oid, "hex"));
+  }
+  return joined(parts);
+}
+
+/** `away` gives where the rest is of a repository held in part, or null. With `folders` a whole desk can also ask for a lost folder. */
+export function openRepo(storage, away = async () => null) {
+  const { sql } = storage;
   const trees = sharedTrees(sql);
-  const files = sqlFiles(sql, trees.loose);
+  const files = sqlFiles(storage, trees.loose);
   // What the last download brought, by path, and how much more fits.
   const fresh = new Map();
   let room = KEPT;
+  // Saves in one turn usually ask about the same acknowledged revision. Appending
+  // to the checked tip preserves its ancestry; taking another history does not.
+  let checked;
   const at = { fs: { ...files, promises: { ...files.promises, readFile: async (path, options) => fresh.get(path) ?? files.promises.readFile(path, options) } }, gitdir };
-  // Only writeTree uses this: leave arbitrary blobs, even very large ones, alone.
-  const treeFs = { promises: { ...at.fs.promises, async writeFile(path, data) { files.put(path, trees.compact(path, data) ?? data); } } };
+  // Keep the pieces and the listing in one transaction, including on a Git retry.
+  const share = (path, split, loose) => storage.transactionSync(() => {
+    const ids = split();
+    if (ids || loose) files.put(path, ids ?? loose);
+    return Boolean(ids);
+  });
+  const treeFs = { promises: { ...at.fs.promises, async writeFile(path, data) { share(path, () => trees.compact(path, data), data); } } };
   // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
   // What a download that was stopped left behind, before 2026-12-26.
@@ -105,13 +130,15 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   const missing = (error) => { if (error.code === "NotFoundError") return null; throw error; };
   const last = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
   const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
+  // Use the same native compression as for a download. A separate compression
+  // stream for each object made a save yield between each of its writes.
+  const write = (type, object) => {
+    const oid = sha1(`${type} ${object.byteLength}\0`, object);
+    return git.writeObject({ ...at, fs: type === "tree" ? treeFs : at.fs, type, oid, format: "deflated", object: loose(type, object) });
+  };
   const keep = async (oid, type, object, packed) => {
     const path = objectPath(oid);
-    const ids = type === "tree" && trees.split(object);
-    if (ids) {
-      files.put(path, ids);
-      return path;
-    }
+    if (type === "tree" && share(path, () => trees.split(object))) return path;
     const data = loose(type, object, packed);
     await at.fs.promises.writeFile(path, data);
     if (data.byteLength < MOST && (room -= data.byteLength + EACH) > 0) fresh.set(path, data);
@@ -168,7 +195,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       const end = bytes.indexOf(0, space);
       const mode = bytes.toString("latin1", start, space).padStart(6, "0");
       const path = bytes.toString("utf8", space + 1, end);
-      if (UNSAFE.test(path.replace(UNSEEN, ""))) throw new Error(`A name in that repository isn't safe on every computer: ${path}`);
+      checkName(path);
       found.push({ mode, path, oid: bytes.toString("hex", end + 1, start = end + 21), type: { "040000": "tree", 160000: "commit" }[mode] ?? "blob" });
     }
     return found;
@@ -226,6 +253,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
 
   // The tree `oid` with `bytes` at `path`, or without that file when `bytes` is null. Null when nothing is left in it.
   async function edit(oid, [name, ...rest], bytes) {
+    checkName(name);
     const others = await entries(oid);
     const old = others.find((entry) => entry.path === name);
     const kept = others.filter((entry) => entry !== old);
@@ -237,9 +265,12 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       while (kept.some((entry) => entry.path === path)) path += "-2";
       kept.push({ ...theirs, path });
     }
-    const next = rest.length ? await edit(theirs ? null : old?.oid, rest, bytes) : bytes && (await git.writeBlob({ ...at, blob: bytes }));
+    const next = rest.length ? await edit(theirs ? null : old?.oid, rest, bytes) : bytes && (await write("blob", bytes));
     if (next) kept.push(rest.length ? { mode: "040000", path: name, oid: next, type: "tree" } : { mode: "100644", path: name, oid: next, type: "blob" });
-    return kept.length ? git.writeTree({ ...at, fs: treeFs, tree: kept }) : null;
+    if (!kept.length) return null;
+    // Leave normalization of non-standard modes from another writer to Git.
+    if (kept.some(({ mode }) => !/^(040000|100644|100755|120000|160000)$/.test(mode))) return git.writeTree({ ...at, fs: treeFs, tree: kept });
+    return write("tree", treeOf(kept));
   }
 
   // Every commit in the history of `oid` that is here and isn't in `seen`, which grows. Every parent, because someone who pulls before they push can have ours as the second.
@@ -311,11 +342,11 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       // Cloudflare stops a desk whose writes have waited for half a minute, which taking 45 MB of notes apart in one go did. So no more than two lots wait at once.
       await new Promise((next) => setTimeout(next));
       await before;
-      before = stored();
+      before = storage.sync();
     }
     // And none are left when it ends: an alarm that was set while a lot still waited had Cloudflare stop the desk every time (measured 2026-12-26).
     await before;
-    await stored();
+    await storage.sync();
   }
 
   // The blob at `path` in `tree`, or null.
@@ -363,11 +394,9 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       let size = 0;
       for (const { path } of sql.exec("SELECT path FROM files WHERE path LIKE '/git/objects/%' AND typeof(data) = 'blob' GROUP BY path HAVING sum(length(data)) BETWEEN ? AND ?", MIN_LOOSE, MOST).toArray()) {
         const data = files.read(path);
-        const ids = trees.compact(path, data, true);
-        if (!ids) continue;
-        files.put(path, ids);
+        if (!share(path, () => trees.compact(path, data, true))) continue;
         if ((size += data.byteLength) >= LOT) {
-          await stored();
+          await storage.sync();
           size = 0;
         }
       }
@@ -391,7 +420,14 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       ];
     },
     /** Whether `commit` is in this desk's history, or the history of `tip`. */
-    has: async (commit, tip) => reaches(tip ?? await last(), commit),
+    async has(commit, tip) {
+      if (tip != null) return reaches(tip, commit);
+      const head = await last();
+      if (checked && checked.head === head && checked.commit === commit) return true;
+      if (!(await reaches(head, commit))) return false;
+      checked = { head, commit };
+      return true;
+    },
     /** The newest of `ours` and the commits before it that `theirs` has too, or null when they never met. */
     async shared(ours, theirs) {
       const seen = new Set();
@@ -431,8 +467,14 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       const parent = await last();
       let tree = parent && (await commitAt(parent)).tree;
       for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
-      tree ??= await git.writeTree({ ...at, tree: [] });
-      return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: authorOf(by), committer: authorOf() });
+      tree ??= await write("tree", new Uint8Array());
+      const body = message.replaceAll("\r", "").replace(/^\n+|\n+$/g, "");
+      const when = by?.at || Date.now();
+      const header = `tree ${tree}\n${parent ? `parent ${parent}\n` : ""}author ${authorOf(by?.name, when)}\ncommitter ${authorOf(null, when)}\n`;
+      const head = await write("commit", text.encode(`${header}\n${body}\n`));
+      await git.writeRef({ ...at, ref: MAIN, value: head, force: true });
+      if (checked && checked.head === parent) checked.head = head;
+      return head;
     },
 
     /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`, as far as it can find out in time: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
@@ -515,6 +557,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     rest() {
       fresh.clear();
       room = KEPT;
+      checked = null;
     },
 
     // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
@@ -632,6 +675,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
         whole,
         part,
         take(emptyBase, pending = []) {
+          checked = null;
           if (emptyBase !== undefined || !there) {
             if (emptyBase === null) sql.exec("DELETE FROM files WHERE path = ?", `${gitdir}/${MAIN}`);
             else if (emptyBase) at.fs.writeText(`${gitdir}/${MAIN}`, `${emptyBase}\n`);
