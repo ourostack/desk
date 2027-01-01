@@ -224,5 +224,6 @@ test("a made-up run of failures becomes an open public issue by itself, and come
   issues[0].state_reason = "not_planned"
   assert.equal((await file(START + 8 * day)).result, "known")
   issues[0].state_reason = "completed"
-  assert.deepEqual(await file(START + 8 * day), { result: "filed", url: `https://github.com/${store}/issues/2` })
+  issues.push({ ...issues[0], number: 2, state_reason: "duplicate" })
+  assert.deepEqual(await file(START + 8 * day), { result: "filed", url: `https://github.com/${store}/issues/3` })
 }))

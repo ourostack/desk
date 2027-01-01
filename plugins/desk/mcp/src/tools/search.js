@@ -12,7 +12,7 @@ import { searchRouter } from "../search/files-router.js"
 import { readDesks } from "../desk/read-desks.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { runGitRead } from "../runtime/git-read-worker.js"
-import { ANSWER_WITHIN_MS, searchFiles } from "../search/read-files.js"
+import { answerWithin, searchFiles } from "../search/read-files.js"
 import { readableFile } from "../indexer/discover.js"
 import { fileRevision } from "../util/revision.js"
 import { objectInput } from "../util/object-input.js"
@@ -620,10 +620,11 @@ async function acrossDesks(context, desks, kind, input) {
   const request = timeline ? { ...input, from: input.filters?.since, to: input.filters?.until }
     : targets.length > 1 ? { ...input, coverageFirst: true } : input
   const answers = []
+  const withinMs = answerWithin(statusContext?.waitedMs)
   // The other desks are read on their own thread at the same time. Once this desk can answer, they may not hold it up.
   const stop = new AbortController()
   const reading = others.length ? searchFiles(others, { ...request, kind, now: opts?.now }, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, {
-    withinMs: current ? context.othersWithinMs ?? ANSWER_WITHIN_MS : undefined,
+    withinMs: current ? context.othersWithinMs ?? withinMs : undefined,
   }) : null
   reading?.catch(() => {})
   if (current) {
@@ -632,7 +633,7 @@ async function acrossDesks(context, desks, kind, input) {
       const result = timeline
         ? await newestDocuments({ ...context, input: request })
         : recall
-          ? await router.semantic({ ...request, deskRoot, opts, signal, kind })
+          ? await router.semantic({ ...request, answerWithinMs: withinMs, deskRoot, opts, signal, kind })
           : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
       answers.push({ target: current, result })
     } catch (error) {

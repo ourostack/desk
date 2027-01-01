@@ -103,7 +103,7 @@ function fakeRuntime(overrides = {}) {
   return {
     calls,
     callTool: async ({ name, input, person, statusContext }) => {
-      calls.push({ name, input, person, search: statusContext.search })
+      calls.push({ name, input, person, search: statusContext.search, ...(name === "desk_recall" ? { waitedMs: statusContext.waitedMs } : {}) })
       return { content: [{ type: "text", text: JSON.stringify({ status: "ok", tool: name, person }) }] }
     },
     createSearchEngine: ({ deskRoot }) => fakeEngine({ deskRoot }),
@@ -2279,6 +2279,7 @@ test("a start that ends together with the wait for it serves the call", async (t
     loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
     await called
     assert.deepEqual(runtime.calls.map((call) => call.name), [name])
+    if (name === "desk_recall") assert.equal(runtime.calls.at(-1).waitedMs, GATE_WAIT_MS + 5000, "the recall is told how much of its time is gone")
   }
 })
 

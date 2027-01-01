@@ -3,6 +3,9 @@ import { directLexicalSearch } from "./direct-lexical.js"
 
 // How long a search may take before it answers with what it has. Some hosts give up on a call after 60 s and show the agent nothing.
 export const ANSWER_WITHIN_MS = 20_000
+// A host that gives up after 60 s counts from when it sent the call, so time already spent waiting for Desk to start comes off.
+const ANSWER_BY_MS = 50_000
+export const answerWithin = (waitedMs = 0) => Math.min(ANSWER_WITHIN_MS, Math.max(1000, ANSWER_BY_MS - waitedMs))
 
 // One disposable corpus at a time, off the MCP thread. Never start another desk's engine: that would install
 // hooks, write indexes and trust cached sections outside the selected member's scope.

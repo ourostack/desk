@@ -10,6 +10,7 @@ import * as path from "node:path"
 import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
+import { answerWithin } from "../../../../../plugins/desk/mcp/src/search/read-files.js"
 import { loadEmbedder } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot, writeFile } from "../tools/_search_helpers.js"
@@ -113,6 +114,12 @@ test("a recall that cannot catch up or search by meaning in time answers with ex
   busy.mock.restore()
   assert.deepEqual([slow.search_mode, slow.note], ["exact_words", SEARCH_WORDING.recallTooSlow])
   assert.deepEqual(slow.results.map((r) => r.path).sort(), ["food/task-b/task.md", "food/task-c/task.md"])
+
+  const spent = engineFor(t, deskRoot, countingModel())
+  await writeFile(deskRoot, "food/task-e/task.md", SOUP)
+  assert.equal((await spent.semantic({ kind: "recall", topic: "soup", answerWithinMs: 0 })).note, SEARCH_WORDING.recallBehind, "a call that already waited gets less time")
+  await spent.settled()
+  assert.deepEqual([answerWithin(), answerWithin(45_000), answerWithin(90_000)], [20_000, 5_000, 1_000])
 })
 
 test("an edit embeds only the changed section, and vectors survive a restart", async (t) => {
@@ -1022,6 +1029,28 @@ test("damaged vectors leave the shared index alone: searches and recall answer b
   await engine.settled()
   assert.equal(await inode(), before)
   assert.equal(engine.searchStatus().sections_ready, 0)
+})
+
+test("a vectors file damaged from its first byte while open is replaced, and the shared index stays", async (t) => {
+  const deskRoot = await desk({ "cars/task-a/task.md": CAR, "food/task-b/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, countingModel())
+  await engine.reindex()
+  await engine.settled()
+  const index = indexDbPath(path.join(deskRoot, ".state"))
+  const before = (await fs.stat(index)).ino
+  const file = path.join(deskRoot, ".state", "desk-vectors.sqlite")
+  const other = new Database(file)
+  other.pragma("wal_checkpoint(TRUNCATE)")
+  other.exec("CREATE TABLE touched (x)")
+  other.pragma("wal_checkpoint(TRUNCATE)")
+  other.close()
+  const handle = await fs.open(file, "r+")
+  await handle.write(Buffer.alloc((await handle.stat()).size, "garbage "), 0)
+  await handle.close()
+  await engine.semantic({ kind: "recall", topic: "soup" })
+  await engine.settled()
+  assert.equal((await engine.semantic({ kind: "recall", topic: "soup" })).search_mode, "meaning")
+  assert.equal((await fs.stat(index)).ino, before)
 })
 
 test("an index that fails while recall waits for the model, or during a refresh, is rebuilt before it is used", async (t) => {

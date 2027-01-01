@@ -641,7 +641,7 @@ export function createSearchEngine(options) {
     const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, MAX_LIMIT) : DEFAULT_LIMIT
     const effectiveNow = request.opts?.now ?? now()
     try {
-      return await recallFromIndex(topic, request.scope, limit, effectiveNow, request.coverageFirst)
+      return await recallFromIndex(topic, request.scope, limit, effectiveNow, request.coverageFirst, Math.min(answerWithinMs, request.answerWithinMs ?? answerWithinMs))
     } catch (error) {
       const found = await fromFiles({ query: topic, scope: request.scope ?? "all", limit, now: effectiveNow, coverageFirst: request.coverageFirst }, error)
       return { topic, results: asExactWords(found), search_mode: "exact_words", note: SEARCH_WORDING.recallFromFiles }
@@ -654,7 +654,7 @@ export function createSearchEngine(options) {
     return ensureDb().prepare("SELECT 1 FROM docs LIMIT 1").get() !== undefined
   }
 
-  async function recallFromIndex(topic, scope, limit, effectiveNow, coverageFirst) {
+  async function recallFromIndex(topic, scope, limit, effectiveNow, coverageFirst, withinMs) {
     const started = performance.now()
     const byWords = async (note) => ({ topic, results: await exactWords(topic, scope, limit, effectiveNow, coverageFirst), search_mode: "exact_words", note })
     const catchingUp = (async () => {
@@ -665,7 +665,7 @@ export function createSearchEngine(options) {
       return true
     })()
     let timer
-    const inTime = await Promise.race([catchingUp, new Promise((resolve) => { timer = setTimeout(resolve, answerWithinMs, false) })])
+    const inTime = await Promise.race([catchingUp, new Promise((resolve) => { timer = setTimeout(resolve, withinMs, false) })])
     clearTimeout(timer)
     if (!inTime) {
       if (hasEarlierRead()) {
@@ -676,7 +676,7 @@ export function createSearchEngine(options) {
       await catchingUp
     }
     embedInBackground()
-    if (model !== null && performance.now() - started > answerWithinMs) return byWords(SEARCH_WORDING.recallTooSlow)
+    if (model !== null && performance.now() - started > withinMs) return byWords(SEARCH_WORDING.recallTooSlow)
     let meaning = null
     try {
       if (model !== null) meaning = embedText(topic)
