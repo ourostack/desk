@@ -287,6 +287,20 @@ export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
   return { ...pause, reason, notes }
 }
 
+const MERGE_KEEPER = "ouro-merge-keeper[bot]"
+export const ACTIVITY_PAGE = 100
+/** When somebody last pushed to a branch, from a page of GitHub's record of its pushes: 0 when nobody did, undefined when the page
+ * can't say. The merge keeper updates branches by itself, so its pushes show nothing about the worker. `gh ouro-pr` counts the same way. */
+export function lastWorkPush(activity) {
+  if (!Array.isArray(activity)) return undefined
+  const push = activity.find(item => item?.activity_type !== "branch_deletion" && item?.actor?.login !== MERGE_KEEPER)
+  if (!push) return activity.length < ACTIVITY_PAGE ? 0 : undefined
+  return Number.isNaN(Date.parse(push.timestamp)) ? undefined : Date.parse(push.timestamp)
+}
+// GitHub commits the keeper's merges for it. A worker who amends one is its committer, and that's work.
+export const byMergeKeeper = ({ author, commit }) => (author?.login === MERGE_KEEPER || commit?.author?.name === MERGE_KEEPER) &&
+  ["GitHub", MERGE_KEEPER].includes(commit?.committer?.name)
+
 /** Who holds the claim now, from the claims in comments and in git. A push keeps a claim alive as a renewal does. */
 export function liveClaim(drain, everyComment, pushedAt, now) {
   const { comments, claims } = claimsIn(drain, everyComment)

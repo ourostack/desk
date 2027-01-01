@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime } from "./issue-claims.js"
+import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -1366,12 +1366,13 @@ async function lastClaimPush(api, peer, pulls, linked, check) {
   let pushed = 0
   for (const ref of refs) {
     check()
-    const at = ref.indexOf("#")
-    const { body } = await api.get(`/repos/${ref.slice(0, at)}/activity?ref=${encodeURIComponent(`refs/heads/${ref.slice(at + 1)}`)}&per_page=1`)
-    if (!Array.isArray(body) || (body.length && !validTime(body[0]?.timestamp))) {
+    const cut = ref.indexOf("#")
+    const { body } = await api.get(`/repos/${ref.slice(0, cut)}/activity?ref=${encodeURIComponent(`refs/heads/${ref.slice(cut + 1)}`)}&per_page=${ACTIVITY_PAGE}`)
+    const at = lastWorkPush(body)
+    if (at === undefined) {
       throw Object.assign(new Error("Check the last push before offering this issue."), { code: "drains_claim_unverified" })
     }
-    if (body.length) pushed = Math.max(pushed, Date.parse(body[0].timestamp))
+    pushed = Math.max(pushed, at)
   }
   return pushed
 }
@@ -1507,7 +1508,7 @@ async function verifyLapses(api, drain, state, open, now, lapse, canRead, deferr
         marker.pushUnread = true
         break
       }
-      branches.add(`/repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${pull.headRefName}`)}&per_page=1`)
+      branches.add(`/repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${pull.headRefName}`)}&per_page=${ACTIVITY_PAGE}`)
     }
     if (marker.pushUnread || pulls.some(({ name, pull }) => pull.isDraft && draftReserved(drain, state, name))) continue
     try {
@@ -1515,11 +1516,12 @@ async function verifyLapses(api, drain, state, open, now, lapse, canRead, deferr
       for (const route of branches) {
         check()
         const { body } = await api.get(route, { observe: true })
-        if (!Array.isArray(body) || !validTime(body[0]?.timestamp)) {
+        const at = lastWorkPush(body)
+        if (at === undefined || !body.length) {
           marker.pushUnread = true
           break
         }
-        latest = Math.max(latest, Date.parse(body[0].timestamp))
+        latest = Math.max(latest, at)
       }
       if (marker.pushUnread || now - latest <= lapse) continue
       check()
