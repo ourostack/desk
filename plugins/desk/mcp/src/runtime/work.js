@@ -314,16 +314,15 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (opening?.id === id) opening = null
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
-    if (end?.idle) {
+    if (!end?.taken) {
       const now = Date.now()
-      // It was ready when somebody looked, so the next look may still think so.
-      memory[id] = { ended: now, fails: memory[id]?.fails ?? 0, until: now + seconds("retry") }
-      writeStates(memoryFile, memory)
-    } else if (!end?.taken) {
-      const { fails = 0 } = memory[id] ?? {}
-      const now = Date.now()
+      const { fails = 0, same = 0 } = memory[id] ?? {}
+      // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
+      if (end?.idle) memory[id] = { ...memory[id], until: now + seconds("retry") }
+      else if (end?.refused) memory[id] = { ...memory[id], fails: fails + 1, until: now + wait(fails + 1) }
+      else if (end?.failed) memory[id] = { ended: now, fails: fails + 1, same: same + 1, until: now + wait(fails + 1) }
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
-      memory[id] = end?.refused || end?.failed ? { ended: now, fails: fails + 1, until: now + wait(fails + 1) } : { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
+      else memory[id] = { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
       writeStates(memoryFile, memory)
     }
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
@@ -340,11 +339,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
-      for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
+      for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
         // Whether a worker changed anything can't be told from what was read before it ended.
         if (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
         const more = print === now.get(id) ? fails + 1 : 0
-        if (look) memory[id] = { ended, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
+        if (look) memory[id] = { ended, ...(more > 0 && { fails: more, same: same + 1, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
       }
     }

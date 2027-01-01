@@ -321,10 +321,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   // What an asked-for card waits for takes that card's place.
   const places = new Map()
-  const asked = cards.filter((card) => card.asked_at !== null).sort((a, b) => b.asked_at - a.asked_at)
-  for (const [place, card] of asked.entries()) {
-    if (card.status !== "paused") for (const { waits } of rowsOf(card)) for (const { ref } of waits ?? []) if (ref && !places.has(ref.toLowerCase())) places.set(ref.toLowerCase(), place)
-  }
+  const asked = cards.filter((card) => card.asked_at !== null && card.status !== "paused").sort((a, b) => b.asked_at - a.asked_at)
+  // The newest ask last, because the last one counts.
+  for (const [place, card] of [...asked.entries()].reverse()) for (const { waits } of rowsOf(card)) for (const { ref } of waits ?? []) places.set(ref?.toLowerCase(), place)
   const placeOf = (ref, group) => (places.has(ref.toLowerCase()) ? { group: 0, place: places.get(ref.toLowerCase()) } : { group })
   const items = [
     ...await Promise.all(cards.map(async (card) => ({ id: card.id, title: card.title ?? card.slug, group: card.asked_at === null ? 4 : 0, place: asked.indexOf(card), asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...(card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })) }))),
@@ -355,11 +354,11 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const cut = left.has(ref) && sameWork(left.get(ref).record, asks)
     const cuts = cut ? left.get(ref).record?.cuts ?? 0 : 0
     const again = cuts > 0 ? left.get(ref).at + waitMs(config, cuts) : 0
-    const { fails = 0, until = 0, look } = memory[id] ?? {}
+    const { fails = 0, same = 0, until = 0, look } = memory[id] ?? {}
     const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) waiting.push({ id, title, reason: why })
-    else ready.push({ id, title, reason: fails >= 2 ? `${reason}. The last ${fails} tries got no further` : reason, group, place, created, cut: cut && cuts === 0 })
+    else ready.push({ id, title, reason: same >= 2 ? `${reason}. The last ${same} tries got no further` : reason, group, place, created, cut: cut && cuts === 0 })
   }
   const ended = ({ id }) => memory[id]?.ended ?? 0
   ready.sort((a, b) => a.group - b.group || b.cut - a.cut || ended(a) - ended(b) || a.place - b.place || b.created.localeCompare(a.created))

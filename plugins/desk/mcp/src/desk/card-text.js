@@ -32,9 +32,9 @@ export function nextStepText(content) {
 
 const sectionOf = (content, heading) => new RegExp(String.raw`^##[ \t]+${heading}[ \t]*$([\s\S]*?)(?=^##?[ \t]|$(?![\s\S]))`, "imu").exec(withoutFences(content))?.[1] ?? ""
 
-const DATED = /\b(\d{4}-\d\d-\d\d|\d{1,2} [A-Z][a-z]{2,8} \d{4})(?:,? ?T?(\d{1,2}:\d\d)(?: ?([ap]m))?)?/gu
-/** The first date in `line` that isn't ahead, in milliseconds, or 0. */
-const dateIn = (line, now) => [...line.matchAll(DATED)].map(([, day, time = "00:00", half = ""]) => Date.parse(`${day} ${time} ${half} UTC`)).find((at) => at <= now) ?? 0
+const DATED = /\b(\d{4}-\d\d-\d\d|\d{1,2} [A-Z][a-z]{2,8} \d{4})(?:,? ?T?(\d{1,2}:\d\d)(?: ?([ap]m))?(?: ?(Z|UTC)\b)?)?/gu
+/** The first date in `line` that isn't ahead, in milliseconds, or 0. People write their own time, so that's how one without a Z is read. */
+const dateIn = (line, now) => [...line.matchAll(DATED)].map(([, day, time = "00:00", half = "", zone = ""]) => Date.parse(`${day} ${time} ${half} ${zone && "UTC"}`)).find((at) => at <= now) ?? 0
 
 /** What people asked for: `open` are the unticked items under `## Asked for`, `quotes` their quoted words there and under `## Outcome`.
  * `on` is when the newest open item was asked, in milliseconds, or 0: its own date, or that of the last dated line above it, such as `- **28 December 2026, 7:38pm, Robin:** "..."`. */

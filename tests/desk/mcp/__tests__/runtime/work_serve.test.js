@@ -69,6 +69,7 @@ test("work that gets no further waits longer each time, and says so", { skip }, 
     at.push(Date.now())
   }
   assert.ok(at[1] - at[0] >= 1400 && at[2] - at[1] >= 2900, `${at[1] - at[0]} ${at[2] - at[1]}`)
+  assert.match(serve.text, /The last 2 tries got no further/u)
   await until(() => /retry at .*3 tries/u.test(oak.ready().waiting[0]?.reason ?? ""))
 })
 
@@ -345,4 +346,32 @@ test("work that turns out to be finished with is tried later and counts as no fa
   await until(() => /refused home\/garden\/a: there is nothing to do now: the next step waits for o\/r#1/u.test(serve.text), { say: () => serve.text })
   github({ refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } })
   assert.match(oak.ready().waiting[0].reason, /retry at .*: a moment ago there was nothing to do/u)
+})
+
+test("starts that were refused aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
+  const { host, publish } = world()
+  publish({ a: open("a"), b: open("b") })
+  const oak = host("oak", { open: ["node", "-e", "process.exit(1)"], retrySeconds: 0.3, retryMaxSeconds: 0.3 })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => count(serve.text, "opened ") >= 4, { say: () => serve.text })
+  assert.doesNotMatch(serve.text, /The last/u)
+  serve.child.kill("SIGTERM")
+  await serve.ended
+  await sleep(400)
+  assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["home/garden/a", "home/garden/b"])
+})
+
+test("a full machine reads GitHub again only once there is room", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ a: card("a", { status: "done" }) })
+  github({ issues: [issue("o/r#1")] })
+  const space = path.join(dir, "space")
+  const serve = host("oak", { issues: "org:o", roomRetrySeconds: 1.5, room: ["node", "-e", "require('fs').appendFileSync(process.argv[1], 'r'); process.exit(require('fs').existsSync(process.argv[2]) ? 0 : 1)", path.join(dir, "rooms"), space] }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => read(path.join(dir, "rooms")).length >= 3, { say: () => serve.text })
+  assert.equal(count(asked(), "is:issue"), 1)
+  writeFileSync(space, "")
+  await until(() => /opened o\/r#1/u.test(serve.text), { say: () => serve.text })
+  assert.ok(count(asked(), "is:issue") >= 2)
 })

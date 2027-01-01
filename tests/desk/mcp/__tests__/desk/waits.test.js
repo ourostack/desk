@@ -54,8 +54,9 @@ test("what is asked for: unticked items and people's own words, not the agent's 
 
 test("when something was asked is the item's own date, or the last one above it, and never one ahead", () => {
   const on = (asked) => askedFor(`## Asked for\n\n${asked}\n`, Date.parse("2027-01-02")).on
-  assert.equal(on('- **28 December 2026, 7:38pm Lagos, Robin:** "a door"\n  - [ ] A door'), Date.parse("2026-12-28T19:38Z"))
+  assert.equal(on('- **28 December 2026, 7:38pm Lagos, Robin:** "a door"\n  - [ ] A door'), new Date(2026, 11, 28, 19, 38).getTime())
   assert.equal(on("- [ ] Old, 2026-12-20\n- [ ] New, 2026-12-31T10:00Z\n- [x] Done, 2027-01-01"), Date.parse("2026-12-31T10:00Z"))
-  assert.equal(on("Robin, 2026-12-20:\n- [ ] A gate by 2027-01-09"), Date.parse("2026-12-20"))
+  assert.equal(on("Robin, 2026-12-20:\n- [ ] A gate by 2027-01-09"), new Date(2026, 11, 20).getTime())
+  assert.equal(on("- [ ] A pond, 29 December 2026, 7:38pm UTC"), Date.parse("2026-12-29T19:38Z"))
   assert.equal(on("- [ ] A gate by 31 Smarch 2026"), 0)
 })

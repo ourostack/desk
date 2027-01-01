@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { writeFileSync } from "node:fs"
-import { cardName } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, judgeAgain } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -244,6 +244,9 @@ test("the newest ask goes first, and an issue it waits for takes its place", { s
     f: card("f", { steps: [["build", "pending", "task:garden/g"]], asked: "- [ ] A pond, 2026-12-10" }),
     g: card("g", { steps: [["dig", "pending", "task:garden/h"]] }),
     h: card("h", { steps }),
+    // An older ask that waits for the same issue leaves its place alone, and a paused one gives none.
+    i: card("i", { steps: [["build", "pending", "Waits for o/r#1 to close"]], asked: "- [ ] A path, 2026-12-02" }),
+    j: card("j", { status: "paused", steps: [["build", "pending", "Waits for o/r#2 to close"]], asked: "- [ ] A well, 2026-12-11" }),
   })
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/h", "o/r#1", "home/garden/d", "home/garden/c", "home/garden/a", "o/r#2", "home/garden/e"])
 })
@@ -267,4 +270,12 @@ test("a card with only tell-the-person left is no worker's", { skip }, () => {
   const { ready, waiting } = host("oak").ready()
   assert.deepEqual(ids(ready), ["home/garden/both"])
   assert.match(why(waiting, "home/garden/told"), /only tell-the-person is left/u)
+})
+
+test("judging one card again says when it is gone, or when what it waits for can't be read", { skip }, async () => {
+  const { dir, host, publish, github } = world()
+  assert.deepEqual(await judgeAgain({ desk: { withCards: (use) => use(dir) }, path: "garden/a", env: {} }), { waits: "it is finished or gone" })
+  publish({ a: card("a", { next: "Water it. Waits for https://github.com/o/r/actions/runs/7" }) })
+  github({ runs: { 7: "broken" } })
+  assert.match(host("oak").work("run", "home/garden/a").stderr, /nothing to do now: .*runs\/7/u)
 })

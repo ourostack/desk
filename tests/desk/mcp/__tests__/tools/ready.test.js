@@ -228,12 +228,14 @@ test("desk_ready handles object/single-slug/self/settled dependencies, tie-break
 
   // Crew desks: alex and sam.
   await seedCard(root, "desks/alex/team", "alex-base", { status: "processing", updated: "2026-12-05T00:00:00Z" })
-  await seedCard(root, "desks/alex/team", "alex-child", { status: "processing", depends_on: "team/alex-base", updated: "2026-12-05T00:00:00Z" })
+  await seedCard(root, "desks/alex/team", "alex-child", { status: "processing", initiated_by: "operator", depends_on: "team/alex-base", updated: "2026-12-05T00:00:00Z" })
   await seedCard(root, "desks/sam/team", "sam-task", { status: "processing", updated: "2026-12-05T00:00:00Z" })
 
   const allRes = await desk_ready({ deskRoot: root })
-  assert.equal(allRes.ready[0].slug, "dep-root")
-  assert.equal(allRes.ready[0].blocks_count, 2)
+  // A card somebody asked for waits for it.
+  assert.equal(allRes.ready[0].slug, "alex-base")
+  assert.equal(allRes.ready[1].slug, "dep-root")
+  assert.equal(allRes.ready[1].blocks_count, 2)
   assert.ok(allRes.ready.some((item) => item.slug === "alex-base" && item.desk === "alex" && item.blocks_count === 1))
   assert.ok(allRes.ready.some((item) => item.slug === "sam-task" && item.desk === "sam"))
   const tieAIdx = allRes.ready.findIndex((item) => item.slug === "tie-a")
