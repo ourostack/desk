@@ -88,15 +88,22 @@ async function readCard(deskRoot, item) {
 
 /**
  * The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row.
- * A merged step waits for its release, and a step after it often says how long. That step then stands for it, so its wait counts.
+ * A merged step waits for its release. When it says no wait itself and every step after it does, those stand for it, so their waits count.
  */
 export function openRows({ rows, next, repos }) {
   if (rows === null) return [{ id: null, state: "pending", evidence: next ?? "", repo: null }]
   const ready = readyOf(rows)
-  const passed = new Set(rows.filter((row) => row.state === "merged" || SETTLED.includes(row.state)).map((row) => row.id))
-  const waits = (row) => readWait(row.evidence, row.repo ?? repos?.[0]?.name).waits !== null
-  const standsIn = (row) => row.id !== TELL && ["pending", "blocked"].includes(row.state) && row.depends_on.every((id) => passed.has(id)) && waits(row)
-  const followed = ({ id }) => rows.some((row) => row.depends_on.includes(id) && (standsIn(row) || (row.state === "merged" && followed(row))))
+  const known = new Map(rows.map((row) => [row.id, row]))
+  const waits = (row) => readWait(row.evidence, row.repo ?? repos[0]?.name).waits !== null
+  const passed = (id) => {
+    const row = known.get(id)
+    return SETTLED.includes(row.state) || (row.state === "merged" && !waits(row) && row.depends_on.every(passed))
+  }
+  const standsIn = (row) => ["pending", "blocked"].includes(row.state) && waits(row) && row.depends_on.every(passed)
+  const followed = ({ id }) => {
+    const after = rows.filter((row) => row.id !== TELL && !SETTLED.includes(row.state) && row.depends_on.includes(id))
+    return after.length > 0 && after.every((row) => standsIn(row) || (row.state === "merged" && followed(row)))
+  }
   return rows.filter((row) => {
     if (row.state === "pending") return ready.includes(row.id) || standsIn(row)
     return !SETTLED.includes(row.state) && (row.state !== "merged" || waits(row) || !followed(row))
