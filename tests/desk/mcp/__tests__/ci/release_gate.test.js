@@ -200,6 +200,29 @@ test("an exact PR needs one complete read of the changing parent attempt, includ
   }
 })
 
+test("a changing job list keeps required skips distinct from the Mac skip on a PR", () => {
+  for (const pr of [true, false]) {
+    const checks = pr ? [ci, windowsJob("success"), job("macOS checks", { conclusion: "skipped" })] :
+      [...passed, mainJob("Linux / Windows", { conclusion: "skipped" })]
+    const jobs = [...checks, ...Array.from({ length: 52 - checks.length }, (_, i) => (pr ? job : mainJob)(`Shard ${i}`))]
+    const api = fakeApi({ prs: pr ? mergedPr : [], mainRuns: pr ? {} : { "main-tests.yml": [running] }, jobs })
+    const judge = (skip) => {
+      let first = true
+      return decide({ api: route => {
+        const result = api(route)
+        if (first && result.jobs) {
+          first = false
+          result.total_count--
+          if (skip) result.jobs = result.jobs.map(job => job.name === skip ? { ...job, conclusion: "skipped" } : job)
+        }
+        return result
+      } }).release
+    }
+    assert.equal(judge(), true)
+    for (const name of checks.slice(0, 2).map(check => check.name)) assert.equal(judge(name), false, name)
+  }
+})
+
 test("the push rechecks the whole watched attempt after jobs appear and still refuses bad evidence", () => {
   const { load } = createRequire(import.meta.url)("js-yaml")
   const workflow = load(readFileSync(path.join(scripts, "../workflows/desk-release.yml"), "utf8"))
@@ -237,6 +260,11 @@ test("the push rechecks the whole watched attempt after jobs appear and still re
   assert.equal(judge([changing, changing, changing, stable]), 1)
   assert.equal(judge([changing, stable], { ...running, run_attempt: 3 }), 1)
   assert.equal(judge([pages("pending", 51, { conclusion: "failure" }), stable]), 1)
+  for (const name of [ready.name, win.name]) {
+    const skipped = pages("queued", 51)
+    skipped[0].jobs = skipped[0].jobs.map(job => job.name === name ? { ...job, conclusion: "skipped" } : job)
+    assert.equal(judge([skipped, stable]), 1, name)
+  }
   for (const report of [{ name: "Linux / other" }, { conclusion: undefined }, { conclusion: "cancelled" }]) {
     assert.equal(judge([pages("pending", 52, {}, report), stable]), 1)
   }

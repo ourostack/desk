@@ -402,21 +402,21 @@ jobs:
                     def active: has("conclusion") and .conclusion == null and
                       (.status | IN("requested", "waiting", "pending", "queued", "in_progress")) and
                       ($kind != "ready" or (.name | IN("Linux / macOS checks", "Linux / CI gate", "Linux / Report main health", "Linux / Start Desk release")));
+                    def allowed_skip: .conclusion == "skipped" and ($kind != "ready" or .name == "Linux / Windows") and
+                      (.name | IN("Linux / macOS checks", "macOS checks", "Linux / Release checks", "Linux / Main Windows / Windows suite") | not);
                     if type == "array" and $count > 0 and $count <= 500 and length <= 10 and
                       all(to_entries[]; (.value.total_count | positive and . <= 500) and (.value.jobs | type == "array") and
                         (.value.jobs | length) == ([50, ([0, .value.total_count - .key * 50] | max)] | min)) and
                       ($jobs | unique_by(.id) | length) == $count and
                       all($jobs[]; (.id | positive) and (.name | type == "string" and test("\\S")) and
                         .run_id == $id and .run_attempt == $attempt and .head_sha == $source and
-                        (if .status == "completed" then .conclusion == "success" or .conclusion == "skipped" else active end)) and
-                      all($jobs[] | select(.name == "Linux / macOS checks" or .name == "macOS checks"); .conclusion != "skipped")
+                        (if .status == "completed" then .conclusion == "success" or allowed_skip else active end))
                     then
                       if (map(.total_count) | unique | length) > 1 then "changed"
                       else .[0].total_count == $count and length == ($count / 50 | ceil) and
                         (if $kind == "linux" then one("macOS checks") else true end) and
                         (if $kind == "ready" or $kind == "mac" then one("Linux / macOS checks") else true end) and
-                        (if $kind == "ready" then green("Linux / Release checks") and green("Linux / Main Windows / Windows suite")
-                          and all($jobs[]; .conclusion != "skipped" or .name == "Linux / Windows") else true end)
+                        (if $kind == "ready" then green("Linux / Release checks") and green("Linux / Main Windows / Windows suite") else true end)
                       end
                     else false end' | tr -d '\r')" || return 1
                 [ "$verdict" = changed ] || break

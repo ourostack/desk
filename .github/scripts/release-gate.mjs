@@ -79,7 +79,7 @@ function readJobPages(repo, run, api) {
       jobs.push(job)
     }
     count ??= total
-    if (count !== total) return blockingJob(jobs) ? [] : null
+    if (count !== total) return blockingJob(jobs, run.event) ? [] : null
     if (jobs.length === count) return jobs
   }
   return []
@@ -143,9 +143,11 @@ function beforeMac(run, jobs) {
   return true
 }
 
-function blockingJob(jobs) {
+function blockingJob(jobs, event) {
+  const required = event === "pull_request" ? ["CI gate", WINDOWS_CHECK] :
+    [MAC, "macOS checks", "Linux / Release checks", "Linux / Main Windows / Windows suite"]
   return jobs.find((job) => !passed(job) && !active(job) &&
-    !(job.status === "completed" && job.conclusion === "skipped" && job.name !== MAC && job.name !== "macOS checks"))
+    !(job.status === "completed" && job.conclusion === "skipped" && !required.includes(job.name)))
 }
 
 function checkDispatches(repo, api, jobsFor, lastGreen) {
