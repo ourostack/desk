@@ -686,7 +686,7 @@ function validateFailureCounts(counts, fingerprint, label, settled) {
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
     fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
   }
-  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture${settled ? ". If the case changed since the run it missed in, delete the entry" : ""}`);
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture${settled ? ". If the case changed since the run it missed in, delete the entry" : ". If the case changed since these counts were taken, delete counts and keep the rest of the entry. The case stays listed and can run. Add new counts once it's measured"}`);
   validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
   const runs = new Set();
   for (const side of ["main", "change"]) {

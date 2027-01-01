@@ -26,6 +26,8 @@ Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs finge
 
 Existing entries without counts keep their rule. For example, `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` still prevents `verify` from accepting a fully passing receipt. In a mixed list review only the entries without counts.
 
+**Changed a listed case or its checks?** Its counts belong to the old case, so the suite won't start, even to measure the new one. Delete `counts` and keep the rest of the entry, measure the case, then add the new counts.
+
 Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only to declare a main-only measurement. A comparison needs two different full commit SHAs and distinct run IDs. Here is a fictional entry:
 
 ```json
