@@ -419,6 +419,15 @@ test("a card with the same title in an archived track can't come back by a call:
   assert.deepEqual([answer.status, answer.cards_already_there.cards[0].path], ["created", "_archive/house/night-noise/task.md"])
 })
 
+test("an open card with the title takes the ask before a finished one under the name in the call", async () => {
+  const here = await desk()
+  const finished = await card(here, `${AGAIN.track}/${AGAIN.slug}`, { title: NEW.title, status: "done" })
+  await card(here, "garden/night-noise", { title: NEW.title })
+  const answer = await call(here, "task_create", AGAIN, await registered([["home", here]]))
+  assert.equal(answer.path, "garden/night-noise/task.md")
+  assert.equal((await readFront(finished)).data.status, "done")
+})
+
 test("a card whose steps can't be read still takes the ask, and keeps them as they are", async () => {
   const here = await desk()
   await card(here, "garden/night-noise", { title: NEW.title, body: "## Steps\n\nBleed it, then the valve.\n" })
@@ -434,7 +443,7 @@ test("a title with no letters or digits is nobody's own title", async () => {
   assert.equal((await call(here, "task_create", { track: "house", slug: "two", title: "!!!" }, await registered([["home", here]]))).status, "created")
 })
 
-for (const taken of ["house/quiet-boiler", "house/_archive/quiet-boiler"]) test(`a name that ${taken} has is not used again: the card gets the next free one, on this desk or another`, async () => {
+for (const taken of ["house/quiet-boiler", "house/_archive/quiet-boiler", "_archive/house/quiet-boiler", "_archive/house/_archive/quiet-boiler"]) test(`a name that ${taken} has is not used again: the card gets the next free one, on this desk or another`, async () => {
   for (const where of ["this", "another"]) {
     const [here, other] = [await desk(), await desk()]
     const env = await registered([["home", here], ["reports", other]])

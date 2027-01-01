@@ -887,10 +887,10 @@ const focusElsewhere = (card, { desk } = {}) => (desk !== undefined
   ? "`focus` was not used: this session can't focus a card on another desk."
   : `Call task_focus ${JSON.stringify(card)} now: this call named another card, so its \`focus\` was left as it was.`)
 
-/** `slug`, or with a number after it when a card in this track has that name, live or archived. */
-async function freeName({ deskRoot, person, track, slug }) {
+/** `slug`, or with a number after it when a card in this track has that name, live or archived. `shown` says the answer shows the cards already there: then one in an archived track counts too, since the answer says how to move it back here. */
+async function freeName({ deskRoot, person, track, slug, shown }) {
   const taken = async (name) => {
-    for (const segments of [[track, name, "task.md"], [track, "_archive", name]]) {
+    for (const segments of [[track, name, "task.md"], [track, "_archive", name], ...(shown ? [["_archive", track, name], ["_archive", track, "_archive", name]] : [])]) {
       const file = await resolveWriteTarget({ deskRoot, person, segments })
       if (await pathExists(file) || worktreePublication()?.listing(file)) return true
     }
@@ -1066,11 +1066,11 @@ export async function task_create(args) {
   let nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
   // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
   const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
-  for (const target of [{ track, slug }, look?.same]) {
+  for (const target of [look?.same, { track, slug }]) {
     const again = target && await askedAgain(args, target, { body, stepNotes, proposalNote })
     if (again) return again
   }
-  slug = await freeName({ deskRoot, person, track, slug })
+  slug = await freeName({ deskRoot, person, track, slug, shown: look !== undefined })
   if (slug !== values.slug) nameNote = ["Use the name in `path` from here on: another card has the one you gave.", nameNote].filter(Boolean).join(" ")
   const filePath = await cardFile(slug)
   const shown = look?.answer(slug)
