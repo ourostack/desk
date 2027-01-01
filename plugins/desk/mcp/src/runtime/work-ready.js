@@ -296,15 +296,15 @@ function stoppedBy(pull) {
 
 const UNREAD = "GitHub couldn't be read"
 /** What is still ahead of `wait`, or null when it's over. Closed without merging is over too: nothing more would come. */
-async function ahead(wait, { refs, now, env, branch, needsWork }) {
+async function ahead(wait, { refs, now, env, branch, needsWork, own }) {
   if (wait.at !== undefined) return wait.at > now ? iso(wait.at) : null
   const { ref, tag } = wait
   const found = refs.get(ref)
   if (found === undefined) return `${ref} (${UNREAD})`
   if (found === null) return null
-  // The card's own pull request that stopped is work for the card, so there's nothing to wait for.
+  // Its own pull request that stopped is work for the card or issue, so there's nothing to wait for.
   if (found.state === "OPEN") {
-    if (found.headRefName !== branch) return ref
+    if (found.headRefName !== branch && !own.some((one) => one.toLowerCase() === ref.toLowerCase())) return ref
     const stopped = stoppedBy(found)
     if (stopped === null && !automatic(found)) return needsWork ? null : `${ref}, which ${going(found)}`
     return stopped === undefined ? `${ref} (${UNREAD})` : stopped ? null : ref
@@ -375,7 +375,9 @@ async function judgeSteps(card, known) {
     let blocker = blockers.find(({ pull }) => !pull.isDraft) ?? blockers[0]
     // Whatever replaced it has to be found, and that is work.
     const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
-    const left = await stillAhead(named ?? [], { ...known, needsWork: Boolean(blocker) || lost.length > 0 })
+    // With several it can't be told which one is the step's own.
+    const alone = new Set(pulls.filter(({ pull }) => pull?.__typename === "PullRequest").map(({ ref }) => ref.toLowerCase())).size === 1
+    const left = await stillAhead(named ?? [], { ...known, needsWork: Boolean(blocker) || lost.length > 0, own: alone ? blockers.map(({ ref }) => ref) : [] })
     // A draft alone can put a step in review before its prerequisites are done.
     if (blocker?.pull.isDraft && !look && !lost.length) {
       const first = unsettled.filter((row) => before.includes(row.id))
@@ -444,8 +446,8 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
-  const left = await stillAhead(waits, known)
-  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) } : dateCame(waits, known.now) ? { reason: CAME, look: true } : { reason: "what it waited for has come" }
+  const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
+  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) } : dateCame(waits, known.now) ? { reason: CAME, look: true } : { reason: stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come" }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
