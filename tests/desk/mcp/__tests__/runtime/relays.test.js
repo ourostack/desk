@@ -1219,14 +1219,16 @@ test("strict: a fork's failing pull request run is not the main gate's result", 
 })
 
 test("strict: a required workflow that never runs on the base costs a bounded read per poll", async () => {
-  const w = await brokenLine()
-  w.world.more = route => route.includes("actions/runs?branch=") && !route.endsWith("page=10")
-  w.world.on("GET", /\/actions\/runs\?branch=/u, route => ({ workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 200 + i, name: "deploy", path: "deploy.yml", workflow_id: 2 })) }))
-  w.world.on("GET", /\/actions\/workflows\/1\/runs\?/u, () => ({ workflow_runs: [] }))
-  assert.deepEqual((await w.poll()).errors, [])
-  assert.deepEqual(w.turn(), ["7/update-branch"])
-  assert.equal(w.world.reads.filter(read => read.route.includes("/actions/runs?branch=")).length, 3)
-  assert.equal(w.world.reads.filter(read => read.route.includes("/workflows/1/runs?branch=")).length, 1)
+  for (const forks of [false, true]) {
+    const w = await brokenLine()
+    w.world.more = route => (route.includes("actions/runs?branch=") || route.includes("/workflows/1/runs?")) && !route.endsWith("page=10")
+    w.world.on("GET", /\/actions\/runs\?branch=/u, () => ({ workflow_runs: Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 200 + i, name: "deploy", path: "deploy.yml", workflow_id: 2 })) }))
+    w.world.on("GET", /\/actions\/workflows\/1\/runs\?/u, () => ({ workflow_runs: forks ? Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 500 + i, event: "pull_request" })) : [] }))
+    assert.deepEqual((await w.poll()).errors, [], String(forks))
+    assert.deepEqual(w.turn(), ["7/update-branch"], String(forks))
+    assert.equal(w.world.reads.filter(read => read.route.includes("/actions/runs?branch=")).length, 3, String(forks))
+    assert.equal(w.world.reads.filter(read => read.route.includes("/workflows/1/runs?branch=")).length, 1, String(forks))
+  }
 })
 
 test("strict: an advisory failure does not interrupt ordinary update order", async () => {
