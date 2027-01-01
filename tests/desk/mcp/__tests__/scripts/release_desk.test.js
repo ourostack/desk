@@ -774,6 +774,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     const reads = `gh() {
       [ "$1" = api ] || exit 91
       if [[ "$2" == */runs/77/attempts/2/jobs* ]]; then
+        [[ "$2" == *'?per_page=50' && "$3" == --paginate && "$4" == --slurp ]] || { echo 'HTTP 502' >&2; return 1; }
         if [ -n "\${DISPATCH_SHA:-}" ]; then
           jq -nc --arg sha "$DISPATCH_SHA" --arg state "$DISPATCH_JOB" '
             [{total_count:1,jobs:[{id:1,run_id:77,run_attempt:2,head_sha:$sha,status:"completed",
@@ -790,7 +791,9 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
            {id:2,name:"Linux / Release checks",status:"completed",conclusion:(if $change=="skipped" then "skipped" else "success" end)},
            {id:3,name:"Linux / Main Windows / Windows suite",status:"completed",conclusion:"success"}]
           | map(select((.id|tostring) != $change) | . + {run_id:77,run_attempt:2,head_sha:$sha})
-          | [{total_count:length,jobs:.}]'
+          | [range(4;215) | {id:.,run_id:77,run_attempt:2,head_sha:$sha,name:"Shard",status:"completed",conclusion:"success"}] + .
+          | . as $jobs | [range(0;length;50) as $i | {total_count:length,jobs:$jobs[$i:$i+50]}]
+          | if $change == "short" then .[1].jobs |= .[1:] else . end'
         return
       fi
       if [[ "$2" == */runs/77 ]]; then
@@ -834,7 +837,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       assert.throws(() => run(push, "bash", args, { ...inputs, DISPATCH_SHA: passed, DISPATCH_JOB: "success", COUNT: "101" }),
         (error) => error.stderr.includes("Incomplete workflow history"))
       const watched = { ...inputs, WATCH: `77:2:${passed}:ready` }
-      for (const change of [{ LATE: "before" }, { ATTEMPT: "3" }, { LATE: "1" }, { LATE: "2" }, { LATE: "3" }, { LATE: "skipped" }, { LATE: "retry" }]) {
+      for (const change of [{ LATE: "before" }, { ATTEMPT: "3" }, { LATE: "1" }, { LATE: "2" }, { LATE: "3" }, { LATE: "skipped" }, { LATE: "short" }, { LATE: "retry" }]) {
         assert.throws(() => run(push, "bash", args, { ...watched, ...change }), (error) => error.stdout.includes("since confirmation"), JSON.stringify(change))
         assert.equal(git(origin, "rev-parse", "release"), extra.LAST)
         assert.equal(git(origin, "rev-parse", "main"), change.LATE === "retry" ? git(root, "rev-parse", "main") : failed)

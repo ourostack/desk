@@ -12,6 +12,13 @@ import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready
 import { removeTree } from "../_remove_tree.js"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
+// A worker that follows the instruction it gets and reports what it read.
+export const readBrief = `
+const fs = require("node:fs")
+const file = process.argv[1].match(/^read .*whole .*before .*: (.+)$/iu)[1]
+const brief = fs.readFileSync(file, "utf8")
+`
+export const reportBrief = ["node", "-e", `${readBrief} console.log(brief)`, "{brief}"]
 const owned = []
 const children = []
 after(async () => {
@@ -76,8 +83,9 @@ if (query.includes("search(")) {
   const ids = args.filter((arg) => arg.startsWith("ids[]=")).map((arg) => arg.slice(6))
   appendFileSync(${JSON.stringify("@WORLD@.log")}, "read in full: " + ids.join(" ") + "\\n")
   const found = ids.map((id) => world.issues.find((issue) => issue.repository.nameWithOwner + "#" + issue.number === id))
+  const last = ({ nodes }) => ({ nodes: nodes.slice(-30), pageInfo: { hasPreviousPage: nodes.length > 30, startCursor: String(Math.max(0, nodes.length - 30)) } })
   const errors = ids.filter((id) => world.unread?.[id]).map((id) => ({ type: world.unread[id], message: "no " + id }))
-  console.log(JSON.stringify({ errors, data: { nodes: found.map((issue, index) => issue && !world.unread?.[ids[index]] ? { updatedAt: new Date().toISOString(), ...issue, id: ids[index], closedByPullRequestsReferences: undefined } : null) } }))
+  console.log(JSON.stringify({ errors, data: { nodes: found.map((issue, index) => issue && !world.unread?.[ids[index]] ? { updatedAt: new Date().toISOString(), ...issue, comments: last(issue.comments), id: ids[index], closedByPullRequestsReferences: undefined } : null) } }))
   if (errors.length > 0) process.exit(1)
 } else if (query.includes("contexts(") && !query.includes("$id")) {
   const data = {}
@@ -87,7 +95,17 @@ if (query.includes("search(")) {
     data[alias] = { contexts: { pageInfo: { hasNextPage: checks.length > 100 }, nodes: checks.slice(0, 100) } }
   }
   console.log(JSON.stringify({ data }))
-} else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
+} else if (query.includes("comments(last:100,before:")) {
+  if (world.noMore === "offline") { console.error("502"); process.exit(1) }
+  const data = {}
+  for (const [, alias, id, cursor] of query.matchAll(/(a\\d+):node\\(id:"([^"]+)"\\).*?comments\\(last:100,before:"(\\d+)"/g)) {
+    if (world.noMore) { data[alias] = null; continue }
+    const nodes = world.issues.find((issue) => issue.repository.nameWithOwner + "#" + issue.number === id).comments.nodes
+    const start = Math.max(0, Number(cursor) - 100)
+    data[alias] = { comments: { nodes: nodes.slice(start, Number(cursor)), pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) } } }
+  }
+  console.log(JSON.stringify({ data }))
+} else if ((query.includes("... on PullRequest{") || query.includes("... on Issue{")) && query.includes("after:$endCursor")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
   const rows = world.reviews?.[id]?.[field]
@@ -111,11 +129,41 @@ if (query.includes("search(")) {
     if (!args.includes("--paginate") || !query.includes("after:$endCursor")) break
   }
   console.log(JSON.stringify(pages))
-} else if (query.includes("object(")) {
+} else if (query.includes("associatedPullRequests(")) {
+  if (world.noBranches === "offline") { console.error("502"); process.exit(1) }
+  if (world.noBranches === "refused") { console.log(JSON.stringify({ message: "rate limit exceeded" })); process.exit(1) }
+  const data = {}
+  const errors = []
+  for (const [, alias, owner, name, ref, head] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\).*?ref\\(qualifiedName:"refs\\/heads\\/([^"]+)"\\).*?defaultBranchRef\\{compare\\(headRef:"refs\\/heads\\/([^"]+)"/g)) {
+    const key = owner + "/" + name + "#" + ref
+    const branch = world.branches[key]
+    if (ref !== head || !query.includes("states:[OPEN]")) throw Error("expected open pull requests and comparison for the same branch")
+    data[alias] = { ref: branch ? { associatedPullRequests: { totalCount: branch.open ?? 0 }, ...(query.includes("target{oid}") && { target: { oid: branch.oid ?? "a".repeat(40) } }) } : null, defaultBranchRef: { compare: branch ? { aheadBy: branch.ahead } : null } }
+    if (!branch) errors.push({ type: "NOT_FOUND", path: [alias, "defaultBranchRef", "compare"] })
+    if (branch?.unread) errors.push({ type: "FORBIDDEN", path: [alias, "ref"], message: "Cannot read " + key })
+  }
+  console.log(JSON.stringify({ data, ...(errors.length && { errors }) }))
+  if (errors.length) process.exitCode = 1
+} else if (query.includes("object(") || query.includes("comments(last:30)") && !query.includes("releases(")) {
   if (world.noClaims) { console.error("502"); process.exit(1) }
   const data = {}
-  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{object\\(expression:"refs\\/ouro-claims\\/(\\d+)"\\)/g)) data[alias] = { object: world.claims?.[owner + "/" + name + "#" + number] ?? null }
-  console.log(JSON.stringify({ data }))
+  const errors = []
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{(?:object\\(expression:"refs\\/ouro-claims\\/|issueOrPullRequest\\(number:)(\\d+)/g)) {
+    const ref = owner + "/" + name + "#" + number
+    if (world.unsure?.includes(ref)) errors.push({ type: "FORBIDDEN", path: [alias] })
+    else {
+      const item = world.refs[ref]
+      if (query.includes("issueOrPullRequest(") && !item) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
+      const comments = item?.comments?.nodes ?? []
+      const at = Math.max(0, comments.length - 30)
+      data[alias] = {
+        object: query.includes("object(") ? world.claims?.[ref] ?? null : null,
+        issueOrPullRequest: query.includes("issueOrPullRequest(") && item ? { id: ref, __typename: item.__typename, comments: { nodes: comments.slice(at), pageInfo: { hasPreviousPage: at > 0, startCursor: String(at) } } } : null,
+      }
+    }
+  }
+  console.log(JSON.stringify({ data, ...(errors.length && { errors }) }))
+  if (errors.length) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
@@ -135,11 +183,28 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
   if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
+} else if (args[1].includes("/actions/workflows/")) {
+  const { pathname, searchParams } = new URL(args[1], "https://api.github.com/")
+  const listed = world.workflows?.[[pathname, searchParams.get("event"), searchParams.get("branch")].join(" ")]
+  if (!listed) { console.error("502"); process.exit(1) }
+  const end = searchParams.get("created")?.split("..")[1]
+  const runs = listed.filter((run) => !end || run.created_at <= end).slice(0, 1000)
+  const size = Number(searchParams.get("per_page") ?? 30)
+  const pages = []
+  for (let i = 0; i < runs.length || i === 0; i += size) {
+    pages.push({ total_count: runs.length + (world.missingRuns ?? 0), workflow_runs: runs.slice(i, i + size) })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(args.includes("--slurp") ? pages : pages[0]))
 } else if (args[1].includes("/actions/runs/")) {
   const status = world.runs?.[args[1].split("/").at(-1)]
   if (status === "broken") { console.error("502"); process.exit(1) }
   if (!status) { console.error("gh: Not Found (HTTP 404)"); process.exit(1) }
-  console.log(JSON.stringify({ status }))
+  console.log(JSON.stringify(typeof status === "string" ? { status } : status))
+} else if (args[1].endsWith("/pulls")) {
+  const numbers = world.pullsOf?.[args[1]]
+  if (!numbers) { console.error("gh: No commit found (HTTP 422)"); process.exit(1) }
+  console.log(JSON.stringify(numbers.map((number) => ({ number }))))
 } else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
 `
 
@@ -230,8 +295,10 @@ export function world(state = {}) {
     }
     const ready = () => {
       const run = work("ready", "--json")
-      if (run.status !== 0) throw new Error(run.stderr + run.stdout)
-      return JSON.parse(run.stdout)
+      const said = run.stdout.startsWith("{") && JSON.parse(run.stdout)
+      // It ends with 1 when it couldn't read everything.
+      if (!said?.ready || run.status !== (said.problems ? 1 : 0)) throw new Error(run.stderr + run.stdout)
+      return said
     }
     return { home, config, env, work, start, ready }
   }

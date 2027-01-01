@@ -51,7 +51,8 @@ function snapshotApi(w) {
     get: async route => ({ body: current(Number(route.split("/").at(-1))) }),
     comments: async (_, number) => comments(number).map(c => ({ created_at: c.updated_at, ...c })),
     issueEvents: async (_, number) => number === 7 ? structuredClone(w.events) : [],
-    timeline: async () => [],
+    timeline: async (_, number) => number === 7 ? structuredClone(w.references ?? []) : [],
+    keptClaims: async (_, numbers) => new Map(numbers.map(number => [number, { claims: structuredClone(w.kept ?? []), ids: [] }])),
     editPage: async (_, number) => {
       const issue = current(number)
       const edits = w.editsByIssue?.[number] ?? w.edits ?? []

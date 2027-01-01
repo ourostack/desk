@@ -65,6 +65,7 @@ const LAST = EARLY + STOPS - HALF;
 export const TOO_BIG = "This desk's repository is too big to open here";
 /** What anything about a note that couldn't be fetched just now fails with, so that it isn't taken for missing. */
 export const NOT_HERE = "That note isn't here yet";
+export const NOT_READY = "Desk hasn't finished checking the names";
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
 const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
@@ -191,14 +192,25 @@ export class Desk extends DurableObject {
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, `held` names saves whose text was lost, and `filling` says how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
+    const path = note && pathOf(note.normalize("NFC"), root);
+    const unread = () => path && this.#due(path);
     // Neither a save that is being sent nor the daily try for all of a big desk holds this up, because Desk looked just before it.
     const ready = async () => this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
-    if (!(await ready())) await this.#sooner(ready, () => this.#ready(known));
+    if (!(await ready())) {
+      const pushing = () => note && this.#sending;
+      if (!pushing()) await this.#sooner(() => pushing() || ready(), () => this.#ready(known));
+    }
     const asked = Date.now();
     const seen = () => !this.#fact("github") || this.#sending || this.#history || asked - this.#looked <= RETRY;
     if (!seen()) await this.#sooner(seen, () => this.#look());
+    // Even a desk that was ready can be halfway through replay after looking at GitHub.
+    if (path && !(await ready())) throw new Error(NOT_READY);
     const part = Boolean(this.#fact("part"));
-    if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
+    if (unread()) {
+      // A save ahead of this fetch can start pushing while we wait for our turn.
+      if (!this.#sending) await this.#sooner(() => this.#sending || !unread(), () => this.#fill(path));
+      if (unread()) throw new Error(NOT_HERE);
+    }
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
     const held = this.sql.exec("SELECT path, blob, superseded FROM held WHERE sending = 0 AND (superseded = 0 OR superseded > ?2) AND substr(path, 1, length(?1)) = ?1 ORDER BY at", root, Date.now() - NAMED).toArray().map(({ path, blob, superseded }) => ({ name: nameOf(path, root), version: blob.slice(0, 12), superseded }));
     return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), part, filling: this.#filling(root), held, unsent: this.#fact("sent") !== this.#fact("indexed") };
@@ -406,9 +418,15 @@ export class Desk extends DurableObject {
   // Waits for a turn to do `work`, or only until `done` says that what goes on before it has done it.
   #sooner(done, work) {
     return new Promise((resolve, reject) => {
-      const look = async () => { if (await done()) resolve(); };
+      const look = async () => {
+        if (await done()) {
+          this.#soon.delete(look);
+          resolve();
+        }
+      };
       this.#soon.add(look);
-      this.#next(async () => (await done()) || work()).then(resolve, reject).finally(() => this.#soon.delete(look));
+      // A push can end before our turn. Don't fetch for a search that already answered.
+      this.#next(async () => !this.#soon.has(look) || (await done()) || work()).then(resolve, reject).finally(() => this.#soon.delete(look));
     });
   }
   // A check that fails is made again in its own turn.
@@ -1092,6 +1110,8 @@ export class Desk extends DurableObject {
   async #send() {
     // No search waits for a push, so what changed there comes first.
     if (this.#fact("github") && this.#fact("sent") !== (await this.repo.head()) && Date.now() - this.#looked > RETRY) await this.#look();
+    // A failed look can leave only the first edits ready to push. Keep the retry for the rest.
+    if (this.#fact("open") === "carry") await this.#wakeBy(Date.now() + RETRY);
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
       const push = async () => {
@@ -1101,8 +1121,9 @@ export class Desk extends DurableObject {
       };
       this.#sending = true;
       try {
-        await this.#tell();
         for (let tries = 1; ; tries += 1) {
+          // A search can arrive while a damaged commit is being rebuilt between attempts.
+          await this.#tell();
           const error = await push().then(() => null, (refused) => refused);
           if (!error) break;
           // Packing stops before GitHub can tell us it has moved on. Rebuild the waiting commits once, even if it hasn't.
@@ -1121,6 +1142,7 @@ export class Desk extends DurableObject {
         this.#sending = false;
       }
     }
+    if (this.#fact("open") === "carry") return false;
     this.sql.exec("DELETE FROM held WHERE sending = 1");
     this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND NOT EXISTS (SELECT 1 FROM held WHERE oid = changes.made AND path = changes.path)");
     this.#fact("cut_off", null);
