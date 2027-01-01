@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { FULL } from "../src/repo.js";
 import { zip } from "../src/zip.js";
 import { browser, client, connect, person, rpc, startService } from "./service.js";
 
@@ -33,11 +34,7 @@ const folder = (t) => {
 };
 const run = (at, ...command) => execFileSync(command[0], command.slice(1), { cwd: at, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1e8 }).toString();
 
-test("a downloaded desk has every note as a file, and its whole history as a Git repository", async (t) => {
-  const who = person();
-  const sam = await connect(service, who);
-  const first = await sam.save({ title: "Répertoire", text: "Lisbon in May." });
-  await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
+async function download(t, who) {
   const { web, page } = await open(who);
   assert.match(page.html, /You have one way to sign in/);
   service.ouro.person = who;
@@ -48,6 +45,15 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   const at = folder(t);
   writeFileSync(join(at, "desk.zip"), Buffer.from(await response.arrayBuffer()));
   run(at, "unzip", "-q", "desk.zip");
+  return { at, file, web };
+}
+
+test("a downloaded desk has every note as a file, and its whole history as a Git repository", async (t) => {
+  const who = person();
+  const sam = await connect(service, who);
+  const first = await sam.save({ title: "Répertoire", text: "Lisbon in May." });
+  await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
+  const { at, file, web } = await download(t, who);
   assert.equal(readFileSync(join(at, "Desk/notes", `${first.note}.md`), "utf8"), "# Répertoire\n\nLisbon in June.\n");
   run(at, "git", "clone", "-q", "Desk/history.git", "again");
   assert.equal(run(join(at, "again"), "git", "log", "--format=%s").trim().split("\n").length, 2);
@@ -57,6 +63,49 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   const late = new URL(file);
   late.searchParams.set("at", Number(late.searchParams.get("at")) + 1);
   for (const other of [late, `${service.url}/account/desk.zip`]) assert.match((await web.visit(other)).html, /This download has run out/);
+});
+
+test("a desk full of old folder listings makes room on the next save and downloads every version", async (t) => {
+  const who = person();
+  const sam = await connect(service, who);
+  const saves = [];
+  for (let batch = 0; batch < 8; batch += 1) {
+    const next = await Promise.all(Array.from({ length: 50 }, (_, i) => {
+      const n = batch * 50 + i;
+      return sam.save({ title: `Plans ${n * 7919}`, text: `Orchard ${n}`, folder: "notes/2027-01" });
+    }));
+    for (const saved of next) assert.match(saved.text, /^Saved\./);
+    saves.push(...next);
+  }
+  const before = join((await download(t, who)).at, "Desk/history.git");
+  const head = run(before, "git", "--git-dir=.", "rev-parse", "HEAD").trim();
+  // Put back the old loose files from the download, then fill the remaining space.
+  await service.stop();
+  try {
+    service.damage("Orchard 0", (db) => {
+      const used = () => db.prepare("SELECT (page_count - freelist_count) * page_size AS bytes FROM pragma_page_count, pragma_freelist_count, pragma_page_size").get().bytes;
+      const compact = used();
+      for (const { path } of db.prepare("SELECT path FROM files WHERE typeof(data) = 'text'").all()) {
+        db.prepare("UPDATE files SET data = ? WHERE path = ?").run(readFileSync(join(before, path.slice("/git/".length))), path);
+      }
+      db.exec("DELETE FROM pieces");
+      assert.ok(used() > compact + 500_000, "the repeated listings used at least half a megabyte more");
+      for (let part = 0; used() < FULL; part += 1) db.prepare("INSERT INTO files VALUES ('/full', ?, '', zeroblob(?))").run(part, Math.min(1_000_000, FULL - used()));
+    });
+  } finally {
+    await service.start();
+  }
+  const old = saves[170];
+  const changed = await sam.save({ note: old.note, version: old.version, text: "The pears are ripe." });
+  assert.match(changed.text, /^Saved\./);
+  assert.match((await sam.search({ note: old.note })).text, /The pears are ripe/);
+  const after = join((await download(t, who)).at, "Desk/history.git");
+  const git = (...args) => run(after, "git", "--git-dir=.", ...args).trim();
+  assert.equal(git("rev-parse", "HEAD^"), head);
+  assert.equal(git("rev-list", "--count", "HEAD"), "401");
+  assert.match(git("show", `HEAD^:notes/${old.note}.md`), /Orchard 170/);
+  assert.match(git("show", `HEAD:notes/${old.note}.md`), /The pears are ripe/);
+  assert.equal(git("fsck", "--strict"), "");
 });
 
 test("a zip can hold more files than the old format counts", async (t) => {

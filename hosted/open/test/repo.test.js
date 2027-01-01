@@ -280,6 +280,31 @@ test("a folder that is damaged where it is kept isn't taken for what it was", as
   await assert.rejects(desk.repo.files(first), /is damaged/);
 });
 
+for (const part of [true, false]) test(`an imported folder held ${part ? "in part" : "whole"} keeps its other files through saves, undo and replacement`, async (t) => {
+  const desk = begin(t, part);
+  const paths = Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`month/${n}.md`, `${n}\n`]));
+  const first = desk.commit("Ann", [], paths, null);
+  desk.push(first);
+  const take = async () => (await desk.repo.restore(desk.remote)).take();
+  await take();
+  const reopened = openRepo(desk.store, async () => part ? desk.remote : null);
+  const path = "month/139.md";
+  const changed = await reopened.commit([{ path, content: null }], "Forget");
+  await reopened.push(desk.remote, { from: first });
+  assert.equal(desk.git("show", `main^:${path}`), "139");
+  assert.equal(desk.git("ls-tree", "-r", "--name-only", "main").split("\n").length, 199);
+  const undo = await reopened.commit([{ path, content: paths[path] }], "Put it back");
+  await reopened.push(desk.remote, { from: changed });
+  assert.equal(desk.git("rev-parse", `${undo}^{tree}`), desk.git("rev-parse", `${first}^{tree}`));
+  assert.equal(desk.git("fsck", "--full", "--no-dangling", "--no-progress"), "");
+  desk.push(desk.commit("Ann", [], { "new.md": "New\n" }, null));
+  const replacement = await reopened.restore(desk.remote);
+  assert.equal((await reopened.files(undo)).size, 200, "a stopped download leaves every piece in place");
+  replacement.take();
+  assert.deepEqual([...(await reopened.files(replacement.head)).keys()], ["new.md"]);
+  assert.equal(desk.store.exec("SELECT count(*) AS n FROM pieces").one().n, 0, "no old content remains after a rewrite");
+});
+
 test("a folder's names come as Git has them, and one that isn't safe on a computer is refused", async (t) => {
   const desk = begin(t, false);
   const first = desk.commit("Old", [], { "a b/caf\u00e9 \u2615.md": "# X\n", ":x.md": "# Y\n", ".github/z.md": "# Z\n" }, null);
