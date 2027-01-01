@@ -82,7 +82,7 @@ test("a card finished while its worker was taking the seat gets no agent", { ski
   const done = git("rev-parse", "main")
   git("update-ref", "refs/heads/main", before)
   const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
-  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" push "*) '${real}' -C '${desk}' update-ref refs/heads/main ${done};; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" push "*) '${real}' --git-dir='${desk}' update-ref refs/heads/main ${done};; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
   const run = host("oak").work("run", ID, "--", "node", "-e", "console.log('ran')")
   assert.equal(run.status, 1)
   assert.match(run.stderr, /published card is done/u)
@@ -409,7 +409,7 @@ test("work nobody can start is refused with what's wrong", { skip }, () => {
 test("no agent starts when somebody took the seat during a slow claim", { skip }, () => {
   const { host, publish, desk } = world({ refs: { "o/r#1": issue("o/r#1") } })
   publish({ shed: OPEN })
-  const take = `sleep 1; cd '${desk}'; new=$(git -c user.name=T -c user.email=t@example.invalid commit-tree 'main^{tree}' -m '{"session":"other","host":"elm"}'); git for-each-ref --format='%(refname)' refs/seats/ | while read -r ref; do git update-ref $ref $new; done`
+  const take = `sleep 1; export GIT_DIR='${desk}'; new=$(git -c user.name=T -c user.email=t@example.invalid commit-tree 'main^{tree}' -m '{"session":"other","host":"elm"}'); git for-each-ref --format='%(refname)' refs/seats/ | while read -r ref; do git update-ref $ref $new; done`
   assert.equal(host("elm", { claim: ["sh", "-c", "sleep 1"] }).work("run", "o/r#1").status, 0)
   const run = host("oak", { claim: ["sh", "-c", take], agent: ["node", "-e", "console.log('ran')"] }).work("run", "o/r#1")
   assert.equal(run.status, 1)
