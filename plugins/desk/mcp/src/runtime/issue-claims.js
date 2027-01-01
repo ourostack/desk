@@ -235,6 +235,17 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
+// A takeover kept in git leaves this on the issue for whoever had it.
+const tookOver = /^For [\w.-]+: [\w.-]+ took this issue over from you\b/u
+const takenBack = /^This claim was taken back: another session has the issue\.\s*$/mu
+/** What `gh ouro-pr` writes when anybody takes, renews or loses a claim. A release, or a claim that asks for a review, needs somebody. */
+export function takesIssue(drain, comment) {
+  const text = withoutFences(comment.body)
+  if (!trustedIssueNotes(drain, [comment]).has(comment)) return false
+  return tookOver.test(text) || /^(?:Claimed|Claim renewed|Taken over) by /u.test(text) &&
+    (takenBack.test(text) || [...text.matchAll(claimed)].length > 0) && !/^Ready for review:/mu.test(text)
+}
+
 const byDrain = drain => reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
 function claimsIn(drain, everyComment) {
   const owned = byDrain(drain)
@@ -286,6 +297,16 @@ export function liveClaim(drain, everyComment, pushedAt, now) {
   return { name: held[0].name }
 }
 
+/** The claim that stands, whatever its age: when its owner took the issue and last renewed it. */
+export function standingClaim(drain, everyComment) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const { claims: held } = standingClaims(claims, comments)
+  const [since, renewed] = [held[0], held.at(-1)].map(item => Date.parse(item?.comment.created_at))
+  return held.length ? { since, renewed } : null
+}
+
+export const claimLasts = (from, now) => now - from <= LAPSE_MS
+
 /** Whether nobody has the issue, by the claims and releases on it. */
 export function isFree(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
@@ -300,8 +321,10 @@ export function lostTo(drain, everyComment) {
   return taken && [lost, taken].some(({ id }) => commitId.test(id)) ? taken : undefined
 }
 
+// GitHub can stamp a comment up to two seconds after the issue update from the same write.
+export const withinIssueTime = (at, issueTime) => Date.parse(at) - Date.parse(issueTime) <= 2_000
 // A claim commit doesn't move the issue's own time.
-const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
+const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && withinIssueTime(at, issue.updated_at))
 
 // The parenthesis closing a Markdown link isn't part of the ref. Pairs inside it are.
 function branchPath(text) {

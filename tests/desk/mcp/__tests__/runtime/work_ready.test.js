@@ -547,6 +547,60 @@ test("an issue whose own pull request failed a required check is ready while tha
   assert.equal((await judgeAgain({ issue: "o/r#1", branch: "mine", env: oak.env })).reason, "o/r#50 for it failed a check")
 })
 
+test("a wait that is only a time ends when the issue's own pull request, set to merge, has a conflict or failed a required check since", { skip }, async () => {
+  const { host, publish, github } = world()
+  const at = (hour) => `2026-12-02T${hour}:00:00Z`
+  const time = `Look again by: ${AHEAD}`
+  const conflict = { mergeable: "CONFLICTING", autoMergeRequest: { enabledAt: "x" } }
+  const waits = (number, body, { label = "waiting", ...extra } = {}) => issue(`o/r#${number}`, { labels: [label], comments: [{ body, updatedAt: at(12) }], pulls: [{ number: number + 50, repository: { nameWithOwner: "o/r" } }], ...extra })
+  const red = (time, more = {}) => ({ isRequired: true, conclusion: "FAILURE", completedAt: time && at(time), ...more })
+  const checks = { 5: [red("14"), red("13")], 6: [red("14"), red("11")], 7: [{ isRequired: true, state: "FAILURE", createdAt: at("13") }], 8: [red("13")], 9: [red()], 10: [red("13")], 11: [red("13")], 12: [red("13")] }
+  const issues = [
+    waits(1, time), waits(2, time), waits(3, time, { label: "blocked" }), waits(4, `Waits for o/r#90 to close. ${time}`),
+    waits(5, time), waits(6, time), waits(7, time), waits(8, `Waits for o/r#90 to close. ${time}`), waits(9, time), waits(10, "Waits for o/r#90 to close", { body: time }),
+    waits(11, `Waits for ${AHEAD}`), waits(12, time, { comments: [{ body: time, updatedAt: at(12) }, { body: "I'll look again by Friday", updatedAt: at(15) }] }),
+    waits(13, time, { closedByPullRequestsReferences: { nodes: [56, 51].map((number) => ({ number, repository: { nameWithOwner: "o/r" } })) } }),
+  ]
+  github({
+    issues, checks: Object.fromEntries(Object.entries(checks).map(([number, found]) => [`o/r#${Number(number) + 50}`, found])),
+    refs: {
+      "o/r#1": issues[0], "o/r#5": issues[4], "o/r#90": issue("o/r#90"), "o/r#51": pull("o/r#51", conflict), "o/r#52": pull("o/r#52", { ...conflict, autoMergeRequest: null }), "o/r#53": pull("o/r#53", conflict), "o/r#54": pull("o/r#54", conflict),
+      ...Object.fromEntries(Object.keys(checks).map((number) => `o/r#${Number(number) + 50}`).map((ref) => [ref, redPull(ref)])),
+    },
+  })
+  publish({ shed: card("shed") })
+  const oak = host("oak", { issues: "org:o" })
+  const { ready } = oak.ready()
+  const mine = ready.filter(({ id }) => id.startsWith("o/r"))
+  assert.deepEqual(ids(mine).sort(), ["o/r#1", "o/r#11", "o/r#12", "o/r#13", "o/r#5", "o/r#7"])
+  for (const number of [1, 13]) assert.equal(why(mine, `o/r#${number}`), "o/r#51 for it has a conflict")
+  for (const number of [5, 7, 11, 12]) assert.equal(why(mine, `o/r#${number}`), `o/r#${number + 50} for it failed a check`)
+  for (const [number, said] of [[1, "has a conflict"], [5, "failed a check"]]) assert.equal((await judgeAgain({ issue: `o/r#${number}`, branch: "mine", env: oak.env })).reason, `o/r#${number + 50} for it ${said}`)
+})
+
+test("a conflict in an issue's own pull request, set to merge, ends a wait for it or for a run of its newest commit", { skip }, async () => {
+  const { host, publish, github } = world()
+  const [head, older] = ["a".repeat(40), "b".repeat(40)]
+  const run = (id) => `Waits for https://github.com/o/r/actions/runs/${id}`
+  const conflict = { mergeable: "CONFLICTING", autoMergeRequest: { enabledAt: "x" }, headRefOid: head }
+  const waits = (number, body, pulls, label = "waiting") => issue(`o/r#${number}`, { labels: [label], body, pulls: pulls.map((own) => ({ number: own, repository: { nameWithOwner: "o/r" } })) })
+  const issues = [
+    waits(1, `${run(1)}. Look again by: ${AHEAD}`, [51]), waits(2, "Waits for O/r#51 to merge and https://github.com/o/r/actions/runs/2", [51]),
+    waits(3, run(1), [52]), waits(4, run(2), [51]), waits(5, run(1), [51], "blocked"), waits(6, "Waits for o/r#90 to close", [51]),
+    waits(7, run(1), [53, 51]),
+  ]
+  github({
+    issues, runs: { 1: { status: "in_progress", head_sha: head }, 2: { status: "in_progress", head_sha: older } }, checks: { "o/r#53": [{ isRequired: true, conclusion: "FAILURE" }] },
+    refs: { "o/r#1": issues[0], "o/r#90": issue("o/r#90"), "o/r#51": pull("o/r#51", conflict), "O/r#51": pull("o/r#51", conflict), "o/r#52": pull("o/r#52", { ...conflict, autoMergeRequest: null }), "o/r#53": { ...redPull("o/r#53"), headRefOid: older } },
+  })
+  publish({ shed: card("shed") })
+  const oak = host("oak", { issues: "org:o" })
+  const mine = oak.ready().ready.filter(({ id }) => id.startsWith("o/r"))
+  assert.deepEqual(ids(mine).sort(), ["o/r#1", "o/r#2", "o/r#7"])
+  for (const number of [1, 2, 7]) assert.equal(why(mine, `o/r#${number}`), "o/r#51 for it has a conflict")
+  assert.equal((await judgeAgain({ issue: "o/r#1", branch: "mine", env: oak.env })).reason, "o/r#51 for it has a conflict")
+})
+
 test("work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it", { skip }, () => {
   const { host, publish, github } = world()
   const auto = { autoMergeRequest: { enabledAt: "x" } }

@@ -179,6 +179,10 @@ if (query.includes("search(")) {
   if (status === "broken") { console.error("502"); process.exit(1) }
   if (!status) { console.error("gh: Not Found (HTTP 404)"); process.exit(1) }
   console.log(JSON.stringify(typeof status === "string" ? { status } : status))
+} else if (args[1].endsWith("/pulls")) {
+  const numbers = world.pullsOf?.[args[1]]
+  if (!numbers) { console.error("gh: No commit found (HTTP 422)"); process.exit(1) }
+  console.log(JSON.stringify(numbers.map((number) => ({ number }))))
 } else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
 `
 

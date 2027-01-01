@@ -6,12 +6,13 @@ import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { LOCATION_VARIABLES } from "../desk/unpushed-work.js"
 import { readStates, writeStates } from "./poll-state.js"
-import { cardName, noteFile, openDesk, readRefs, runGit, workHome } from "./work-ready.js"
+import { cardName, gh, noteFile, openDesk, readRefs, runGit, workHome } from "./work-ready.js"
 
 // Windows may name a folder in two ways, and a clone taken for somebody else's would go unchecked.
 const real = realpathSync.native
 const FINISHED = ["done", "cancelled", "closed", "merged"]
 const LATER = "its remote can't be read now"
+const GITHUB = /(?:^|[/@])github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/iu
 const within = (root, file) => !/^\.\.(?:[\\/]|$)/u.test(path.relative(root, file)) && !path.isAbsolute(path.relative(root, file))
 
 /** Every repository in `dir`: the folders with a `.git`, and the bare ones, which may have checkouts in them. */
@@ -22,7 +23,7 @@ function repositories(dir) {
 }
 
 /** What is only in `folder`, in words, or null; throws for what Git can't read. `remotes` keeps what each address answered, so many folders ask it once. */
-function onlyIn(folder, env, remotes) {
+async function onlyIn(folder, env, remotes) {
   // A clone without all its objects would fetch each commit it's asked about and doesn't have.
   const clean = { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" }
   for (const name of LOCATION_VARIABLES) delete clean[name]
@@ -59,13 +60,20 @@ function onlyIn(folder, env, remotes) {
     })
     if (there.includes(null)) return LATER
     const not = there.flatMap(lines).map((line) => `^${line.split("\t")[0]}\n`).join("")
-    const count = () => git(["rev-list", "--count", "--ignore-missing", "--stdin", ...tips], not)
-    let left = count()
+    const list = (how) => git(["rev-list", how, "--ignore-missing", "--stdin", ...tips], not)
     // A main that has moved on since isn't known here, and neither is that it has the old one in it.
-    if (left > 0) {
-      for (const remote of lines(names)) ask("fetch", "-q", "--no-tags", "--no-write-fetch-head", remote, "HEAD")
-      left = count()
+    // Only brings commits in: without the empty refmap, a clone's own fetch rules could overwrite a branch.
+    const fetch = (remote, ref) => ask("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", remote, ref)
+    if (list("-1")) for (const remote of lines(names)) fetch(remote, "HEAD")
+    // Nor is the newest commit of a pull request that went on elsewhere. GitHub keeps those for good, also without their branch.
+    for (let last, newest; (newest = list("-1")) && newest !== last; last = newest) {
+      for (const remote of lines(names)) {
+        const repo = GITHUB.exec(ask("config", "--get", `remote.${remote}.url`))?.[1]
+        const pulls = repo ? await gh([`repos/${repo}/commits/${newest}/pulls`], env).catch(() => []) : []
+        for (const { number } of pulls) fetch(remote, `refs/pull/${number}/head`)
+      }
     }
+    const left = list("--count")
     if (left !== "0") return `${name} has commits or stashed changes that are on no remote: ${left}`
   }
   return null
@@ -121,7 +129,7 @@ async function tidyFolders({ config, env, open, log }) {
     try {
       const end = await stateOf(id, config, env).catch(() => null)
       if (!FINISHED.includes(end)) continue
-      stays = onlyIn(folder, env, remotes) ?? usedBy(folder, env)
+      stays = await onlyIn(folder, env, remotes) ?? usedBy(folder, env)
       if (!stays) {
         const gone = path.join(home, `gone-${cardName(id)}`)
         renameSync(folder, gone)
