@@ -92,12 +92,14 @@ export function personEnv(home) {
 }
 
 export function git(cwd, args, env) {
-  // A leading space in porcelain status means the first change is unstaged.
-  return execFileSync("git", args, { cwd, env, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).replace(/\r?\n$/u, "")
+  return execFileSync("git", args, { cwd, env, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim()
 }
 
 export function uncommittedChanges(desk, env) {
-  const status = git(desk, ["--no-optional-locks", "status", "--porcelain"], env)
+  const result = spawnSync("git", ["--no-optional-locks", "status", "--porcelain"], { cwd: desk, env, encoding: "utf8", windowsHide: true, timeout: 10000 })
+  if (result.status !== 0 || result.error) return `git status failed (${result.error?.code ?? result.signal ?? result.status}); the desk's changes are unknown`
+  // A leading space in porcelain status means the first change is unstaged.
+  const status = result.stdout.replace(/\r?\n$/u, "")
   return status && `the desk was left with uncommitted changes:\n${status}`
 }
 

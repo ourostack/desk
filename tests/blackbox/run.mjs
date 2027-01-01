@@ -840,8 +840,8 @@ async function timedOutTaskUpdate(ctx, world, session) {
   const slug = "rank-recent-cards-higher"
   const card = `${track}/${slug}/task.md`
   const note = "Checked the recency boost against last week's searches."
-  const hooksDir = path.resolve(desk, git(desk, ["rev-parse", "--git-path", "hooks"], env))
-  await check(ctx, "task_update.slow_commit_finished", "tools", async () => {
+  async function commitNote() {
+    const hooksDir = path.resolve(desk, git(desk, ["rev-parse", "--git-path", "hooks"], env))
     // Desk's guard stays the pre-commit hook; a hook that was there before is chained after it (desk/card-commit-guard.js).
     const guard = path.join(hooksDir, "pre-commit")
     assert(fs.existsSync(guard) && fs.readFileSync(guard, "utf8").includes("desk-card-commit-guard"), "Desk's card guard is not the pre-commit hook, so the slow hook would not run beside it")
@@ -884,13 +884,17 @@ async function timedOutTaskUpdate(ctx, world, session) {
       const trail = JSON.stringify({ route: trace.map((t) => ({ status: t.status, out: t.stdout.slice(0, 300) })), committedLocally: committedLocally.map((t) => t.status) }).slice(0, 900)
       assert(finished, `the route did not commit the card change; the tool reported ${commit.status} (${commit.reason}); the route stopped: ${trail}`)
     }
+  }
 
-    const head = git(desk, ["rev-parse", "HEAD"], env)
-    const files = git(desk, ["show", "--name-only", "--format=", head], env).split("\n").filter(Boolean)
-    assert(files.length === 1 && files[0] === card, `expected a commit of only ${card}, found:\n${files.join("\n")}`)
-    // Never retry the status read: a later push or session cleanup must not mask a dirty checkout.
-    const changes = uncommittedChanges(desk, env)
+  await check(ctx, "task_update.slow_commit_finished", "tools", async () => {
+    let changes
     try {
+      await commitNote()
+      const head = git(desk, ["rev-parse", "HEAD"], env)
+      const files = git(desk, ["show", "--name-only", "--format=", head], env).split("\n").filter(Boolean)
+      assert(files.length === 1 && files[0] === card, `expected a commit of only ${card}, found:\n${files.join("\n")}`)
+      // Never retry the status read: a later push or session cleanup must not mask a dirty checkout.
+      changes = uncommittedChanges(desk, env)
       assert(git(desk, ["show", `${head}:${card}`], env).includes(note), "the committed card lacks the progress note")
       assert(fs.readFileSync(path.join(desk, card), "utf8").includes(note), "the card on disk lacks the progress note")
       await waitFor(async () => {
@@ -899,8 +903,9 @@ async function timedOutTaskUpdate(ctx, world, session) {
         return { done: remoteHead === head, detail: { remoteHead, head } }
       }, { timeoutMs: 60000, intervalMs: 500, label: "the route publishes the card commit to origin's main" })
     } catch (error) {
+      changes ??= uncommittedChanges(desk, env)
       if (!changes) throw error
-      throw new Error(`${changes}\n${error.message}`, { cause: error })
+      throw new Error(`${changes}\n${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
     assert(!changes, `${changes}\nThe progress note reached origin's main.`)
   })
@@ -1118,7 +1123,7 @@ function summarize(options, shared, wallMs) {
     entry.runs += 1
     entry[r.ok ? "passed" : "failed"] += 1
     entry.ms.push(r.ms)
-    if (r.error && entry.errors.length < 3) entry.errors.push(r.error)
+    if (r.error && (entry.errors.length < 3 || r.id === "task_update.slow_commit_finished")) entry.errors.push(r.error)
   }
   const checkRows = Object.values(checks).map((c) => ({ ...c, p50_ms: median(c.ms), p95_ms: percentile(c.ms, 95), ms: undefined }))
   const metricRows = {}

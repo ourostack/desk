@@ -16,3 +16,10 @@ test("a dirty black-box desk reports Git's two status columns and relative names
   fs.writeFileSync(path.join(desk, "draft.md"), "PRIVATE\n")
   assert.equal(uncommittedChanges(desk, env), "the desk was left with uncommitted changes:\n M AGENTS.md\nA  staged.md\n?? draft.md")
 })
+
+test("an unreadable black-box checkout is not reported as clean and exposes no local paths", async () => {
+  const root = await mkTempRoot("blackbox-git-")
+  const message = uncommittedChanges(path.join(root, "missing"), personEnv(makeHome(root)))
+  assert.match(message, /git status failed/u)
+  assert.ok(!message.includes(root))
+})
