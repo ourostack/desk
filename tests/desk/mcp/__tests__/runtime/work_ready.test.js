@@ -1024,7 +1024,7 @@ test("one inaccessible repository leaves other steps' claims readable, including
     shed: card("shed", { steps: [["lost", "pending", "Fix gone/private#8"], ["build", "pending", "Fix o/r#20"]] }),
     tree: card("tree", { next: "Fix o/r#21" }),
   })
-  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
   const { ready, waiting, problems } = oak.ready()
   assert.match(why(ready, "home/garden/shed"), /^step build is pending.*step lost.*couldn't be read/u)
   assert.match(problems.join(), /incomplete answer for claims on gone\/private#8/u)
@@ -1044,7 +1044,7 @@ test("a readable claim does not stand in for the status of a review GitHub omitt
 
 test("work run reads card claims again before dispatch, even without an issue search", { skip }, () => {
   const { host, publish, github, refs } = world()
-  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
   const id = "home/garden/shed"
   const build = ["build", "pending", "Fix #1"]
   publish({ shed: card("shed", { steps: [build] }) })
