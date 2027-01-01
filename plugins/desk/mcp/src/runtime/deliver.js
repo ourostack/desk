@@ -94,7 +94,7 @@ function subcommand(args) {
 }
 
 /** Runs Git in `cwd`. `slow` on the answer is the last read that never answered: `{ args, limit }`. With `patient`, a question about history that timed out is asked again for much longer. */
-export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false } = {}) {
+export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false, retryReads = true } = {}) {
   const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
@@ -106,7 +106,7 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     let retried = false
     const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
     const history = patient && HISTORY.has(subcommand(args))
-    if (retry && (history || LOCAL_READS.has(subcommand(args)))) {
+    if (retryReads && retry && (history || LOCAL_READS.has(subcommand(args)))) {
       retried = true
       limit = history ? Math.max(timeout * 3, PATIENT_HISTORY_MS) : timeout * 3
       result = once(limit)
@@ -639,6 +639,11 @@ function stageEntries(git, file) {
     if (!match || entry.slice(match[0].length) !== file || stages[match[3]]) return null
     stages[match[3]] = { mode: match[1], sha: match[2] }
   }
+  // A listing cut exactly between two records looks like a deletion. Confirm it against the index before keeping just one side.
+  if (!stages[2] || !stages[3]) {
+    const index = git(["ls-files", "--stage", "-z", "--", `:(literal)${file}`])
+    if (index.status !== 0 || index.error || index.signal || index.stdout !== listed.stdout) return null
+  }
   return stages
 }
 
@@ -676,7 +681,7 @@ const stepLogPath = file => path.posix.join(path.posix.dirname(file), "log.md")
 function stepLogText(git, entry, note, time) {
   if (entry.mode !== "100644" || !Number.isFinite(time)) return null
   const read = git(["cat-file", "blob", entry.sha])
-  if (read.status !== 0 || /[\0\uFFFD]/u.test(read.stdout)) return null
+  if (read.status !== 0 || read.error || read.signal || /[\0\uFFFD]/u.test(read.stdout)) return null
   const stamp = new Date(time).toISOString().slice(0, 16).replace("T", " ")
   const eol = read.stdout.includes("\r\n") ? "\r\n" : "\n"
   const addition = `${read.stdout.endsWith("\n") ? "" : "\n"}\n## ${stamp}\n\n${note}\n`
@@ -726,6 +731,32 @@ function commitOrder(git, file, onto, commit, replayed) {
   return { oursIsNewer: ours > incoming[0], at: Math.max(ours, incoming[0]) * 1000 }
 }
 
+// Both replay and withheld-file recovery merge text. Empty stdout is a valid file only when Git finished reading it.
+function mergeInputs(git, scratch) {
+  let failure
+  const answer = args => {
+    if (failure) return ""
+    const result = git(args)
+    if (result.status !== 0 || result.error || result.signal) {
+      failure = { ok: false, command: `git ${args[0]}`, failure: result }
+      return ""
+    }
+    return result.stdout
+  }
+  return {
+    get failure() { return failure },
+    read: entry => entry == null ? null : answer(["cat-file", "blob", entry.sha]),
+    union(b, o, t) {
+      mkdirSync(scratch, { recursive: true })
+      const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(scratch, name))
+      writeFileSync(bf, b)
+      writeFileSync(of, o)
+      writeFileSync(tf, t)
+      return answer(["merge-file", "-p", "--union", of, bf, tf])
+    },
+  }
+}
+
 function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser, oldCopies }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
@@ -735,27 +766,12 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replaye
     return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
   }
   if (!MERGEABLE.test(file)) return false
-  // An empty answer from a Git step that failed is not an empty file: merging it would lose both sides' lines.
-  let failed = false
-  const answer = (args) => {
-    const result = git(args)
-    if (result.status !== 0 || result.error || result.signal) failed = true
-    return result.stdout
-  }
-  const read = (entry) => (entry === undefined ? null : answer(["cat-file", "blob", entry.sha]))
-  const [base, ours, theirs] = [read(stages[1]) ?? "", read(stages[2]), read(stages[3])]
-  if (failed) return false
+  const inputs = mergeInputs(git, scratch)
+  const [base, ours, theirs] = [inputs.read(stages[1]) ?? "", inputs.read(stages[2]), inputs.read(stages[3])]
+  if (inputs.failure) return false
   // One side deleted or moved the file and the other changed it: keep the changed copy, so no line is lost.
   const kept = ours === null || theirs === null ? (ours ?? theirs) : null
   if ([base, ours, theirs].some((text) => text?.includes("\0"))) return false
-  const union = (b, o, t) => {
-    mkdirSync(scratch, { recursive: true })
-    const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(scratch, name))
-    writeFileSync(bf, b)
-    writeFileSync(of, o)
-    writeFileSync(tf, t)
-    return answer(["merge-file", "-p", "--union", of, bf, tf])
-  }
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
   const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
   const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
@@ -763,12 +779,12 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replaye
   const merged = archivedStatus
     ? archiveRow(ours, archivedStatus)
     : kept ?? mergeDeskText({
-      base, ours, theirs, union, loadParser, file,
+      base, ours, theirs, union: inputs.union, loadParser, file,
       readOrder: () => commitOrder(git, file, onto, commit, replayed),
       keepHeader: retainEarlierHeader(git, stages[2], stages[3]),
       saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at),
     })
-  if (merged === null || failed) return false
+  if (merged === null || inputs.failure) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
   // `--sparse`: cherry-pick follows renames, so a conflict can land on a path outside the replay worktree's patterns.
@@ -984,7 +1000,8 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0 || added.error || added.signal) return stoppedStep("git worktree add", added)
-  const inTree = runner(spawnGit, paths.tree, { patient })
+  // Retrying even a read can switch to a formerly hidden object if a replacement disappears between attempts.
+  const inTree = runner(spawnGit, paths.tree, { patient, retryReads: view.GIT_NO_REPLACE_OBJECTS === "1" })
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
@@ -2694,20 +2711,10 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
   const isBlob = (entry) => entry !== null && entry.type === "blob"
   if (!isBlob(currentOnto) || !isBlob(localEntry) || currentOnto.mode !== localEntry.mode) return { ok: false }
   if (ontoBase !== null && (!isBlob(ontoBase) || ontoBase.mode !== currentOnto.mode)) return { ok: false }
-  const baseRead = ontoBase === null ? { status: 0, stdout: "" } : topGit(["cat-file", "blob", ontoBase.sha])
-  const oursRead = topGit(["cat-file", "blob", currentOnto.sha])
-  const theirsRead = topGit(["cat-file", "blob", localEntry.sha])
-  if (baseRead.status !== 0 || oursRead.status !== 0 || theirsRead.status !== 0) return { ok: false }
-  const [base, ours, theirs] = [baseRead.stdout, oursRead.stdout, theirsRead.stdout]
+  const inputs = mergeInputs(topGit, paths.scratch)
+  const [base, ours, theirs] = [inputs.read(ontoBase) ?? "", inputs.read(currentOnto), inputs.read(localEntry)]
+  if (inputs.failure) return inputs.failure
   if ([base, ours, theirs].some((text) => text.includes("\0"))) return { ok: false }
-  const union = (b, o, t) => {
-    mkdirSync(paths.scratch, { recursive: true })
-    const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(paths.scratch, name))
-    writeFileSync(bf, b)
-    writeFileSync(of, o)
-    writeFileSync(tf, t)
-    return topGit(["merge-file", "-p", "--union", of, bf, tf]).stdout
-  }
   const changes = []
   try {
     const saveStepLog = (note, at) => {
@@ -2720,10 +2727,11 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
       return true
     }
     const text = mergeDeskText({
-      base, ours, theirs, union, file: filePath, saveStepLog,
+      base, ours, theirs, union: inputs.union, file: filePath, saveStepLog,
       readOrder: () => commitOrder(topGit, filePath, onto, head),
       keepHeader: retainEarlierHeader(topGit, currentOnto, localEntry),
     })
+    if (inputs.failure) return inputs.failure
     changes.push({ path: filePath, mode: currentOnto.mode, text })
   } finally {
     rmSync(paths.scratch, { recursive: true, force: true })
@@ -3127,6 +3135,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           })
           if (rec.ok) {
             reconcileOverrides.push(...rec.overrides)
+          } else if (rec.failure) {
+            cleanup()
+            return preparationFailure(rec, `Check the repository state and retry: ${rec.command} failed while merging withheld edits`, "merging withheld edits", promotedMeta(activeQuarantine, promoted))
           } else {
             remoteQuarantineConflicts.push(entry.path)
             reconcileOverrides.push({ path: entry.path, entry: currentOnto })

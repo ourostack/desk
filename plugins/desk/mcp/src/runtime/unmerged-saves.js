@@ -707,7 +707,7 @@ function ownPublicationScope({ root, env }) {
 function prBaseCommit(git, head, main) {
   const read = git(["merge-base", main, head])
   const base = read.stdout.trim()
-  return read.status === 0 && OBJECT_ID.test(base) ? base : null
+  return !failed(read) && OBJECT_ID.test(base) ? base : null
 }
 
 function prChangedPaths(git, head, main) {
@@ -912,7 +912,7 @@ const FRONTMATTER_KEY = /^([A-Za-z][\w-]*):(?:\s|$)/u
 // The mode, type and object of `file` in `commit`'s tree; null when the tree reads fine and has no such path; undefined when the read failed.
 function treeEntry(git, commit, file) {
   const read = git(["ls-tree", "-z", commit, "--", file])
-  if (read.status !== 0) return undefined
+  if (failed(read)) return undefined
   const line = read.stdout.split("\0").find((entry) => entry.endsWith(`\t${file}`))
   if (line === undefined) return null
   const [mode, type, oid] = line.split("\t")[0].split(" ")
@@ -930,8 +930,12 @@ function supersession(git, head, main, link) {
   const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", parent, head])
   const files = changed.stdout.split("\0").filter(Boolean)
   // A failed or empty read of what the commit changes is no evidence at all.
-  if (changed.status !== 0 || files.length === 0) return null
-  const headTime = Number(git(["log", "-1", "--format=%ct", head]).stdout.trim())
+  if (failed(changed) || !changed.stdout.endsWith("\0") || files.length === 0) return null
+  const time = (...args) => {
+    const read = git(["log", "-1", "--format=%ct", ...args])
+    return !failed(read) && /^\d+$/u.test(read.stdout.trim()) ? Number(read.stdout.trim()) : NaN
+  }
+  const headTime = time(head)
   const evidence = []
   for (const file of files) {
     const mainEntry = treeEntry(git, main, file)
@@ -946,14 +950,14 @@ function supersession(git, head, main, link) {
     if (mainEntry.mode !== headEntry.mode || mainEntry.type !== headEntry.type) return null
     const onMain = git(["cat-file", "blob", `${main}:${file}`])
     const onHead = git(["cat-file", "blob", `${head}:${file}`])
-    if (onMain.status !== 0 || onHead.status !== 0) return null
+    if (failed(onMain) || failed(onHead)) return null
     if (onMain.stdout === onHead.stdout) { evidence.push(`${file} is identical on main (${link(file)})`); continue }
     const had = new Set(git(["cat-file", "blob", `${parent}:${file}`]).stdout.split("\n"))
     const added = onHead.stdout.split("\n").filter((line) => line.trim() !== "" && !had.has(line))
     const mainLines = onMain.stdout.split("\n")
     const missing = added.filter((line) => !mainLines.includes(line))
     if (missing.length === 0) { evidence.push(`every line the save adds to ${file} is already on main (${link(file)})`); continue }
-    const newer = Number(git(["log", "-1", "--format=%ct", main, "--", file]).stdout.trim()) > headTime
+    const newer = time(main, "--", file) > headTime
     const replaced = missing.every((line) => {
       const key = FRONTMATTER_KEY.exec(line)?.[1]
       return key !== undefined && mainLines.some((other) => FRONTMATTER_KEY.exec(other)?.[1] === key)
@@ -1187,10 +1191,12 @@ function prReplayCommits(git, head, main) {
   const base = prBaseCommit(git, head, main)
   if (base === null) return { ok: false, reason: "git merge-base found no common ancestor between main and the pull request head" }
   const merges = git(["rev-list", "--merges", `${base}..${head}`])
-  if (merges.status !== 0 || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
+  if (failed(merges) || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
   const listed = git(["rev-list", "--reverse", `${base}..${head}`])
-  const commits = listed.status === 0 ? listed.stdout.split("\n").map((sha) => sha.trim()).filter((sha) => OBJECT_ID.test(sha)) : []
-  return commits.length > 0 ? { ok: true, commits } : { ok: false, reason: "git rev-list returned no commits between the merge-base and the pull request head" }
+  const commits = listed.stdout.trim().split(/\r?\n/u)
+  return !failed(listed) && commits.at(-1) === head && commits.every(sha => OBJECT_ID.test(sha))
+    ? { ok: true, commits }
+    : { ok: false, reason: "git rev-list did not return the complete history through the pull request head" }
 }
 
 function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope, patient }) {

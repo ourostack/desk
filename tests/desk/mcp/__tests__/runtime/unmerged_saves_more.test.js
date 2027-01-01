@@ -247,6 +247,11 @@ test("a deleted file and re-set frontmatter count as superseded only when main a
   git(seed, ["rm", "-q", "gone.md"])
   git(seed, ["commit", "-q", "-m", "gone"])
   git(seed, ["push", "-q", "origin", "HEAD:main"])
+  const noTime = (cmd, args, opts) => args.includes("log") && args.includes("--format=%ct") && args.includes(head)
+    ? { status: 0, error: { code: "ETIMEDOUT" }, stdout: "" }
+    : gh(cmd, args, opts)
+  assert.deepEqual(settleSaves({ root: desk, env, spawnGit: noTime, clock: clockOf() }).waiting, [url])
+  assert.equal(gh.prs.get(1).state, "OPEN")
   const outcome = settleSaves({ root: desk, env, spawnGit: gh, clock: clockOf() })
   assert.deepEqual(outcome.closed, [url])
   assert.match(gh.prs.get(1).closedWith, /gone\.md is absent on main/u)

@@ -492,26 +492,55 @@ for (const [step, isStep] of Object.entries({
   assert.deepEqual(await snapshot(desk), before)
 })
 
-test("a failed stage read with only one side cannot turn an edit into a deletion (#4657)", async () => {
+test("a stage read with only one side cannot turn an edit into a deletion (#4657)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "shared notes\nremote\n", "remote edit")
   git(elsewhere, ["push", "-q", "origin", "main"])
   await commit(desk, "notes/shared.md", "shared notes\nlocal\n", "local edit")
   const before = bare(origin, ["rev-parse", "main"])
-  const spawnGit = (cmd, args, opts) => {
-    const result = spawnSync(cmd, args, opts)
-    if (!args.includes("ls-files") || !args.includes("-u")) return result
-    const [base, ours, theirs] = result.stdout.split("\0")
-    assert.ok(theirs)
-    return { ...result, status: 128, stdout: `${base}\0${ours}\0` }
+  for (const status of [128, 0]) {
+    const spawnGit = (cmd, args, opts) => {
+      const result = spawnSync(cmd, args, opts)
+      if (!args.includes("ls-files") || !args.includes("-u")) return result
+      const [base, ours, theirs] = result.stdout.split("\0")
+      assert.ok(theirs)
+      return { ...result, status, stdout: `${base}\0${ours}\0` }
+    }
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem() {} })
+    assert.equal(result.result, "blocked")
+    assert.equal(result.unpushed, 1)
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
   }
-  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem() {} })
-  assert.equal(result.result, "blocked")
-  assert.equal(result.unpushed, 1)
-  assert.equal(bare(origin, ["rev-parse", "main"]), before)
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem() {} }), { result: "ok" })
   const text = bare(origin, ["show", "main:notes/shared.md"])
   for (const line of ["shared notes", "remote", "local"]) assert.equal(text.split(line).length, 2, line)
+})
+
+test("losing a replacement during a private history timeout cannot publish the hidden next save (#3454)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "shared notes\nremote\n", "remote edit")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "notes/shared.md", "shared notes\nlocal\n", "local edit")
+  await commit(desk, "hidden.txt", "original only\n", "hidden save")
+  const original = git(desk, ["rev-parse", "HEAD"]).trim()
+  git(desk, ["checkout", "-qb", "replacement", "HEAD^"])
+  await commit(desk, "visible.md", "visible\n", "replacement save")
+  git(desk, ["checkout", "-q", "main"])
+  git(desk, ["replace", original, "replacement"])
+  const before = bare(origin, ["rev-parse", "main"])
+  let interrupted = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!interrupted && args.includes("log") && args.includes("--raw") && args.includes("-m")) {
+      interrupted = true
+      git(desk, ["replace", "-d", original])
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [0], findNewerScript: () => null, fileProblem() {} })
+  assert.ok(interrupted)
+  assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 2 })
 })
 
 // Each answer needs four minutes, every time, as an old commit-graph on a busy machine has taken.
