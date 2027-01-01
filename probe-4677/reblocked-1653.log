@@ -1,0 +1,73 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 43e8c308a277ba691a8754022a20cababf5e2df7  plugins/desk bdb6c3759706623f9429591eb4ed0b6bbcdecf48
+git version 2.56.1
+Desk 3.2.1653 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+case crew-pr before reblocked #1
+initial result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr before reblocked #1 checkpoint=1 sent=v1 second=absent remaining=1
+cached result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=0: sync-push.js: ok: delivered 1 local commit(s) to the remote; desk is up to date.
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr before reblocked #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr before reblocked #2
+initial result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr before reblocked #2 checkpoint=1 sent=v1 second=absent remaining=1
+cached result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=0: sync-push.js: ok: delivered 1 local commit(s) to the remote; desk is up to date.
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr before reblocked #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr before reblocked #3
+initial result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr before reblocked #3 checkpoint=1 sent=v1 second=absent remaining=1
+cached result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=0: sync-push.js: ok: delivered 1 local commit(s) to the remote; desk is up to date.
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr before reblocked #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr after reblocked #1
+initial result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr after reblocked #1 checkpoint=1 sent=v1 second=absent remaining=1
+cached result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=0: sync-push.js: ok: delivered 1 local commit(s) to the remote; desk is up to date.
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr after reblocked #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr after reblocked #2
+initial result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr after reblocked #2 checkpoint=1 sent=v1 second=absent remaining=1
+cached result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=0: sync-push.js: ok: delivered 1 local commit(s) to the remote; desk is up to date.
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr after reblocked #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr after reblocked #3
+initial result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr after reblocked #3 checkpoint=1 sent=v1 second=absent remaining=1
+cached result=blocked reason=publication_blocked unpushed=1 checkpoint=1 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=0: sync-push.js: ok: delivered 1 local commit(s) to the remote; desk is up to date.
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr after reblocked #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+Desk 3.2.1653 | sync | children remaining: 0
+Offline PID namespace exited.

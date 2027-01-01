@@ -1,0 +1,403 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 20553d7b6ec628ee85fa4e2f7421b769d432d276  plugins/desk f627c7d8ff295abd0fcf58ca24d0edda61b857af
+git version 2.56.1
+Desk 3.2.1655 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+case crew count partial #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: desks/alice/sample/item/two.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew count partial #1 checkpoint=1 sent=v1 second=absent remaining=1
+case crew count partial #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: desks/alice/sample/item/two.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew count partial #2 checkpoint=1 sent=v1 second=absent remaining=1
+case crew count partial #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: desks/alice/sample/item/two.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew count partial #3 checkpoint=1 sent=v1 second=absent remaining=1
+case crew before resume #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before resume #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before resume #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before resume #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before resume #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before resume #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before other #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before other #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before other #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before other #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before other #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before other #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before edit #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew before edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew before edit #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew before edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew before edit #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew before edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew before delete #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew before delete #1 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew before delete #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew before delete #2 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew before delete #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew before delete #3 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew before partial #1
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before partial #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before partial #2
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before partial #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew before partial #3
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew before partial #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after resume #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after resume #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after resume #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after resume #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after resume #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after resume #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after other #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after other #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after other #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after other #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after other #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after other #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after edit #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew after edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew after edit #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew after edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew after edit #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew after edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew after delete #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew after delete #1 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew after delete #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew after delete #2 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew after delete #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew after delete #3 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew after partial #1
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after partial #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after partial #2
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after partial #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew after partial #3
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew after partial #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last resume #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last resume #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last resume #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last resume #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last resume #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last resume #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last other #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last other #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last other #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last other #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last other #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: The files match, but the fetched history does not verify every local save. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last other #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last edit #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew last edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew last edit #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew last edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew last edit #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=peer
+observed crew last edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew last delete #1
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew last delete #1 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew last delete #2
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew last delete #2 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew last delete #3
+initial result=blocked reason=admission_blocked unpushed=1 checkpoint=1 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+again result=blocked reason=conflict unpushed=1 checkpoint=1 remote=absent
+observed crew last delete #3 remote=absent v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=0
+case crew last partial #1
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last partial #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last partial #2
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last partial #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+case crew last partial #3
+initial result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+newer result=blocked reason=admission_blocked unpushed=2 checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=2
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: A local save restores earlier file contents. Without a publication receipt, Desk cannot tell which local saves reached the Crew
+observed crew last partial #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=0
+Desk 3.2.1655 | sync | children remaining: 0
+Offline PID namespace exited.

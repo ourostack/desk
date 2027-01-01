@@ -1,0 +1,79 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 65f5567ff75de27f17d4676eb1e2cad596b28588  plugins/desk 53cd8c154db62a8d42e2cbb78ab7f65d3412d671
+git version 2.56.1
+Desk 3.2.1652 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+case crew-pr before reblocked #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked: admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): modified on upstream while withheld locally; to look further, compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ':(top,literal)desks/alice/sample/item/one.html'; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr before reblocked #1 checkpoint=2 sent=v1 second=absent remaining=not-printed
+cached result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked: admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): modified on upstream while withheld locally; to look further, compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ':(top,literal)desks/alice/sample/item/one.html'; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before reblocked #1 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before reblocked #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked: admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): modified on upstream while withheld locally; to look further, compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ':(top,literal)desks/alice/sample/item/one.html'; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr before reblocked #2 checkpoint=2 sent=v1 second=absent remaining=not-printed
+cached result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked: admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): modified on upstream while withheld locally; to look further, compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ':(top,literal)desks/alice/sample/item/one.html'; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before reblocked #2 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before reblocked #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked: admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): modified on upstream while withheld locally; to look further, compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ':(top,literal)desks/alice/sample/item/one.html'; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr before reblocked #3 checkpoint=2 sent=v1 second=absent remaining=not-printed
+cached result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked: admission guard refused publication (withheld files remain only on this local checkout): desks/alice/sample/item/one.html (task sample/item, desk alice): modified on upstream while withheld locally; to look further, compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ':(top,literal)desks/alice/sample/item/one.html'; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before reblocked #3 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr after reblocked #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+sync-push.js exit=1: desk: sync-push.js: Crew checkout is still behind: Local files differ from the recorded merge; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; keep local saves and drafts, and use the published files for current results. Fix: to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew e42924783807e7b9c053d0b87267ba456852c40b:15e8dcc8b826c40bbf0e4b124a484a10cb3bc8f7.
+count crew-pr after reblocked #1 checkpoint=0 sent=v1 second=absent remaining=not-printed
+cached result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=1: desk: sync-push.js: Crew checkout is still behind: Local files differ from the recorded merge; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; keep local saves and drafts, and use the published files for current results. Fix: to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew e42924783807e7b9c053d0b87267ba456852c40b:15e8dcc8b826c40bbf0e4b124a484a10cb3bc8f7.
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after reblocked #1 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after reblocked #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+sync-push.js exit=1: desk: sync-push.js: Crew checkout is still behind: Local files differ from the recorded merge; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; keep local saves and drafts, and use the published files for current results. Fix: to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew 9bd08d6bd60ca6f629bb1d4f2f7146d9aa34c4ea:c812a0ebd9ba7f6cca4b02bc169400c13461681a.
+count crew-pr after reblocked #2 checkpoint=0 sent=v1 second=absent remaining=not-printed
+cached result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=1: desk: sync-push.js: Crew checkout is still behind: Local files differ from the recorded merge; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; keep local saves and drafts, and use the published files for current results. Fix: to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew 9bd08d6bd60ca6f629bb1d4f2f7146d9aa34c4ea:c812a0ebd9ba7f6cca4b02bc169400c13461681a.
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after reblocked #2 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after reblocked #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+sync-push.js exit=1: desk: sync-push.js: Crew checkout is still behind: Local files differ from the recorded merge; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; keep local saves and drafts, and use the published files for current results. Fix: to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew dd85c0aab7352fe3924a595e49d7f30c5ed217dc:9407503c4dd6002f65b2923a404b6add2e550ec4.
+count crew-pr after reblocked #3 checkpoint=0 sent=v1 second=absent remaining=not-printed
+cached result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk
+sync-push.js exit=1: desk: sync-push.js: Crew checkout is still behind: Local files differ from the recorded merge; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; keep local saves and drafts, and use the published files for current results. Fix: to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew dd85c0aab7352fe3924a595e49d7f30c5ed217dc:9407503c4dd6002f65b2923a404b6add2e550ec4.
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after reblocked #3 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+Desk 3.2.1652 | sync | children remaining: 0
+Offline PID namespace exited.

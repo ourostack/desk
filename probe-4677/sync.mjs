@@ -99,7 +99,8 @@ async function worker() {
       rename(from, to)
       if (pushed && to === statusFile) {
         const current = JSON.parse(read(to))
-        if (current.delivered?.includes(first)) cut('after-record')
+        // A partial release can record the new remote tip without marking the save delivered.
+        if (current.delivered?.includes(first) || (variant === 'partial' && current.quarantine?.remote_tip === tip())) cut('after-record')
       }
     }
     syncBuiltinESMExports()
@@ -137,16 +138,23 @@ async function worker() {
   if (result.reason === 'publication_unverified') console.log('review:', status().error?.split('\n')[0].replaceAll(group, '<fixture>').replaceAll(here, '<install>').slice(0, 180))
   if (job === 'older') throw new Error('did not reach interruption')
 }
-function count() {
-  const cli = run(process.execPath, ['plugins/desk/mcp/scripts/sync-push.js', '--root', root, '--debounce-ms', '0'])
+function cliRun(...args) {
+  const cli = run(process.execPath, ['plugins/desk/mcp/scripts/sync-push.js', '--root', root, ...args])
   const text = (cli.stdout + cli.stderr).replaceAll(group, '<fixture>').replaceAll(here, '<install>').trim()
   console.log(`sync-push.js exit=${cli.status}: ${text}`)
-  assert.equal(cli.status, 1)
-  assert.match(text, /two\.html/)
+  assert.equal(cli.signal, null)
+  return { code: cli.status, text }
+}
+function count(reblocked = false) {
+  const { code, text } = cliRun('--debounce-ms', '0')
+  assert.equal(code, 1)
   assert.equal(remote(a), 'v1')
   assert.equal(remote(b), 'absent')
-  assert.equal(read(join(root, b)), 'withheld')
-  console.log(`count ${label} checkpoint=${blocked()} sent=${remote(a)} second=${remote(b)} remaining=${text.match(/(\d+) local commit/ )?.[1] ?? 'not-printed'}`)
+  if (!reblocked) {
+    assert.match(text, /two\.html/)
+    assert.equal(read(join(root, b)), 'withheld')
+  }
+  console.log(`count ${label} checkpoint=${blocked()} sent=${remote(a)} second=${remote(b)} remaining=${text.match(/(\d+) local commit/)?.[1] ?? 'not-printed'}`)
 }
 function compare() {
   console.log(`case ${label}`)
@@ -175,13 +183,22 @@ function compare() {
   assert.equal(read(join(root, a)), 'v2')
   assert.equal(remote(note), 'newer side')
   const sent = tip()
-  if (['edit', 'delete', 'other'].includes(variant)) {
+  const unrelated = ['other', 'reblocked'].includes(variant)
+  if (['edit', 'delete'].includes(variant) || unrelated) {
     git(peer, 'pull', '-q', '--ff-only')
-    save(peer, 'peer', variant === 'other' ? { 'other.md': 'keep' } : { [a]: variant === 'edit' ? 'peer' : null })
+    save(peer, 'peer', unrelated ? { 'other.md': 'keep' } : { [a]: variant === 'edit' ? 'peer' : null })
     git(peer, 'push', '-q')
   }
   const upstream = tip()
-  work('resume')
+  if (variant === 'reblocked') {
+    guard(a)
+    count(true)
+    assert.equal(tip(), upstream)
+    guard()
+    work('cached')
+    console.log('manual retry: node plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk')
+    cliRun()
+  } else work('resume')
   const after = tip()
   work('again')
   const history = git(origin, 'rev-list', '--first-parent', '--reverse', `${sent}..main`, '--', a).split('\n').filter(Boolean)
@@ -189,20 +206,20 @@ function compare() {
   console.log(`observed ${label} remote=${remote(a)} v2=${v2.length} retryQuiet=${after === tip()} reason=${status().reason ?? '-'} local=${read(join(root,a))} commits=${git(origin, 'rev-list', '--count', `${upstream}..main`)} squashes=${pr ? JSON.parse(read(`${group}/pulls.json`)).filter(p => p.state === 'MERGED').length : 0}`)
   assert.equal(read(join(root,a)), 'v2')
   assert.equal(remote(note), 'newer side')
-  if (variant === 'other') assert.equal(remote('other.md'), 'keep')
+  if (unrelated) assert.equal(remote('other.md'), 'keep')
   if (variant === 'partial') assert.equal(remote(b), 'absent')
 }
 if (job === 'single') compare()
-else if (job === 'matrix') {
-  for (const when of ['count','before','after','last']) {
-      const variants = when === 'count' ? ['partial'] : ['resume','other','edit','delete']
-      if (mode === 'crew' && when !== 'count') variants.push('partial')
-      for (const what of variants) {
-        for (let i = 1; i <= 3; i++) {
-          const result = node('single', mode, when, what, String(i))
-          process.stdout.write(result.stdout)
-          assert.equal(result.status, 0, result.stderr)
-        }
+else if (job === 'matrix' || job === 'reblocked') {
+  for (const when of job === 'matrix' ? ['count', 'before', 'after', 'last'] : ['before', 'after']) {
+    const variants = when === 'count' ? ['partial'] : ['resume', 'other', 'edit', 'delete']
+    if (mode === 'crew' && when !== 'count') variants.push('partial')
+    for (const what of job === 'matrix' ? variants : ['reblocked']) {
+      for (let i = 1; i <= 3; i++) {
+        const result = node('single', mode, when, what, String(i))
+        process.stdout.write(result.stdout)
+        assert.equal(result.status, 0, result.stderr)
       }
+    }
   }
 } else await worker()

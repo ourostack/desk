@@ -1,0 +1,313 @@
+runtime-deps.tgz: OK
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+release 65f5567ff75de27f17d4676eb1e2cad596b28588  plugins/desk 53cd8c154db62a8d42e2cbb78ab7f65d3412d671
+git version 2.56.1
+Desk 3.2.1652 | MCP 1.4.0-alpha.6 | Node v26.13.1 (>=22.18.0) | linux/x64
+case crew-pr count partial #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked: Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: desks/alice/sample/item/two.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr count partial #1 checkpoint=2 sent=v1 second=absent remaining=not-printed
+case crew-pr count partial #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked: Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: desks/alice/sample/item/two.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr count partial #2 checkpoint=2 sent=v1 second=absent remaining=not-printed
+case crew-pr count partial #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+sync-push.js exit=1: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 2 admissible path(s), but withheld work remains blocked: Desk published 2 admissible path(s), while withheld refused path(s) remain only on this local checkout: desks/alice/sample/item/two.html (task sample/item, desk alice): disallowed HTML artifact in context repository; to look further, call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count; to file a bug with its evidence, call friction_add with {"error_code":"sync_push_publication_blocked"}; local commits are preserved and nothing was forced, so keep working in the workspace. Fix: resolve the blocking path(s) in sample/item (desk alice), then run node <install>/plugins/desk/mcp/scripts/sync-push.js --root <fixture>/desk.
+count crew-pr count partial #3 checkpoint=2 sent=v1 second=absent remaining=not-printed
+case crew-pr before resume #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before resume #1 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before resume #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before resume #2 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before resume #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before resume #3 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before other #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before other #1 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before other #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before other #2 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before other #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr before other #3 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before edit #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+observed crew-pr before edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before edit #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+observed crew-pr before edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before edit #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+observed crew-pr before edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr before delete #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: Crew publication is partial or still pending
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: Crew publication is partial or still pending
+observed crew-pr before delete #1 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=4
+case crew-pr before delete #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: Crew publication is partial or still pending
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: Crew publication is partial or still pending
+observed crew-pr before delete #2 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=4
+case crew-pr before delete #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=before-record remote=v1 waiting=2
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: Crew publication is partial or still pending
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v2
+review: Crew publication is partial or still pending
+observed crew-pr before delete #3 remote=v2 v2=1 retryQuiet=true reason=publication_unverified local=v2 commits=1 squashes=4
+case crew-pr after resume #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after resume #1 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after resume #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after resume #2 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after resume #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after resume #3 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after other #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after other #1 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after other #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after other #2 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after other #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=v1
+review: Local files differ from the recorded merge
+observed crew-pr after other #3 remote=v1 v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after edit #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=peer
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=peer
+review: Local files differ from the recorded merge
+observed crew-pr after edit #1 remote=peer v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after edit #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=peer
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=peer
+review: Local files differ from the recorded merge
+observed crew-pr after edit #2 remote=peer v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after edit #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=peer
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=peer
+review: Local files differ from the recorded merge
+observed crew-pr after edit #3 remote=peer v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after delete #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=absent
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=absent
+review: Local files differ from the recorded merge
+observed crew-pr after delete #1 remote=absent v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after delete #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=absent
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=absent
+review: Local files differ from the recorded merge
+observed crew-pr after delete #2 remote=absent v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr after delete #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+resume result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=absent
+review: Local files differ from the recorded merge
+again result=blocked reason=publication_unverified unpushed=- checkpoint=0 remote=absent
+review: Local files differ from the recorded merge
+observed crew-pr after delete #3 remote=absent v2=0 retryQuiet=true reason=publication_unverified local=v2 commits=0 squashes=3
+case crew-pr last resume #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr last resume #1 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last resume #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr last resume #2 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last resume #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr last resume #3 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last other #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr last other #1 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last other #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr last other #2 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last other #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=v1
+observed crew-pr last other #3 remote=v1 v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last edit #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+observed crew-pr last edit #1 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last edit #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+observed crew-pr last edit #2 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last edit #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+again result=blocked reason=conflict unpushed=- checkpoint=2 remote=peer
+observed crew-pr last edit #3 remote=peer v2=0 retryQuiet=true reason=conflict local=v2 commits=0 squashes=3
+case crew-pr last delete #1
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr last delete #1 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr last delete #2
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr last delete #2 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+case crew-pr last delete #3
+initial result=blocked reason=publication_blocked unpushed=- checkpoint=1 remote=absent
+newer result=blocked reason=publication_blocked unpushed=- checkpoint=2 remote=absent
+older stopped=after-record remote=v1 waiting=0
+peer checkpoint replayed last: waiting=2
+resume result=ok reason=- unpushed=- checkpoint=0 remote=v2
+again result=ok reason=- unpushed=- checkpoint=0 remote=v2
+observed crew-pr last delete #3 remote=v2 v2=1 retryQuiet=true reason=- local=v2 commits=1 squashes=4
+Desk 3.2.1652 | sync | children remaining: 0
+Offline PID namespace exited.

@@ -3,6 +3,7 @@
 # bash probe-4677/run.sh 1653 archive     # or hold
 # bash probe-4677/run.sh 1653 sync matrix direct     # or crew, crew-pr
 # bash probe-4677/run.sh 1653 sync single crew before resume 1
+# bash probe-4677/run.sh 1653 sync reblocked crew-pr
 # Each invocation prints its own disposable root on stderr. Keep stdout for evidence.
 # From the evidence directory: python3 capture.py archive hold sync crew
 set -euo pipefail
