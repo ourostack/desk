@@ -9,6 +9,7 @@ import { cardName, noteFile, openDesk, readRefs, runGit, workHome } from "./work
 
 // Windows may name a folder in two ways, and a clone taken for somebody else's would go unchecked.
 const real = realpathSync.native
+const LATER = "its remote can't be read now"
 const within = (root, file) => !/^\.\.(?:[\\/]|$)/u.test(path.relative(root, file)) && !path.isAbsolute(path.relative(root, file))
 
 /** Every repository in `dir`: the folders with a `.git`, and the bare ones, which may have checkouts in them. */
@@ -55,7 +56,7 @@ function onlyIn(folder, env, remotes) {
       if (!remotes.has(url)) remotes.set(url, git(["ls-remote", remote]))
       return remotes.get(url)
     })
-    if (there.includes(null)) return `${name}'s remote can't be read`
+    if (there.includes(null)) return LATER
     const not = there.flatMap(lines).map((line) => `^${line.split("\t")[0]}\n`).join("")
     const count = () => git(["rev-list", "--count", "--ignore-missing", "--stdin", ...tips], not)
     let left = count()
@@ -95,9 +96,9 @@ async function endOf(id, config, env) {
 function usedBy(folder, env) {
   /* istanbul ignore next -- Windows only, where a folder in use can't be renamed, and coverage is measured on Linux */
   if (process.platform === "win32") return null
-  const { stdout } = spawnSync("lsof", ["-w", "-d", "cwd", "-Fn"], { env: { ...env, PATH: `${env.PATH}:/usr/sbin` }, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 28, windowsHide: true })
+  const { stdout, error } = spawnSync("lsof", ["-w", "-d", "cwd", "-Fn"], { env: { ...env, PATH: `${env.PATH}:/usr/sbin` }, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 28, windowsHide: true })
   const places = (stdout ?? "").split("\n").filter((line) => line.startsWith("n/"))
-  if (places.length === 0) return "lsof couldn't say whether a process works in it"
+  if (error || places.length === 0) return "lsof couldn't say whether a process works in it"
   const root = real(folder)
   return places.some((line) => within(root, line.slice(1))) ? "a process still works in it" : null
 }
@@ -106,13 +107,15 @@ function usedBy(folder, env) {
 async function tidyFolders({ config, env, open, log }) {
   const home = workHome(env)
   const clear = (dir) => {
-    // Some tools store folders nobody may write to, such as Go's modules.
-    if (process.platform !== "win32") spawnSync("chmod", ["-R", "u+rwX", dir], { env, stdio: "ignore", windowsHide: true })
-    try { rmSync(dir, { recursive: true, force: true }) } catch (error) { log(`couldn't remove all of ${dir}: ${error.message}`) }
+    // Some tools store folders nobody may write to, such as Go's modules. Files stay as they are: a clone may share them with another one.
+    if (process.platform !== "win32") spawnSync("find", [dir, "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], { env, stdio: "ignore", windowsHide: true })
+    try { rmSync(dir, { recursive: true, force: true }) } catch (error) { return error.message }
   }
   for (const name of readdirSync(home)) if (name.startsWith("gone-card-")) clear(path.join(home, name))
   const remotes = new Map()
   for (const name of readdirSync(home)) {
+    // Lets this process hear that `serve` has ended.
+    await new Promise((go) => setImmediate(go))
     const { id, kept } = /^card-[0-9a-f]{12}\.json$/u.test(name) ? readStates(path.join(home, name)) : {}
     const folder = path.join(home, path.parse(name).name)
     if (!id || open.has(id) || !existsSync(folder)) continue
@@ -126,19 +129,19 @@ async function tidyFolders({ config, env, open, log }) {
         renameSync(folder, gone)
         rmSync(noteFile(env, id), { force: true })
         log(`removed the folder of ${id}, which is ${end}`)
-        clear(gone)
+        const left = clear(gone)
+        if (left) log(`couldn't remove all of ${gone}: ${left}`)
         continue
       }
     } catch (error) { stays = error.message }
-    if (stays === kept) continue
+    if (stays === kept || stays === LATER) continue
     log(`kept the folder of ${id}, though it's finished: ${stays}`)
     writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), kept: stays })
   }
 }
 
 process.once("message", async ({ config, open }) => {
-  // `serve` has ended.
-  process.once("disconnect", () => process.exit())
+  for (const ended of ["disconnect", "error"]) process.once(ended, () => process.exit())
   await tidyFolders({ config, env: process.env, open: new Set(open), log: (line) => process.send(line) })
   process.disconnect()
 })

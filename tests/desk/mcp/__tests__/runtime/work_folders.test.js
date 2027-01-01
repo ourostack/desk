@@ -2,7 +2,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { cardName, noteFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
@@ -100,6 +100,11 @@ test("the folder of finished work goes, and stays while something is only there 
   const readOnly = path.join(folderOf(at("old")), "modules")
   mkdirSync(readOnly)
   writeFileSync(path.join(readOnly, "file"), "x")
+  // A local clone shares its files with the one it came from, and their permissions too.
+  const shared = path.join(dir, "shared")
+  writeFileSync(shared, "x")
+  chmodSync(shared, 0o444)
+  linkSync(shared, path.join(readOnly, "shared"))
   chmodSync(readOnly, 0o555)
   assert.equal(oak.work("run", at("ran"), "--", "node", "-e", "0").status, 0)
   publish({ ran: done })
@@ -107,13 +112,14 @@ test("the folder of finished work goes, and stays while something is only there 
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
   const say = () => serve.text
-  const kept = [["unpushed", /commits or stashed changes that are on no remote: 1$/u], ["uncommitted", /uncommitted changes/u], ["stashed", /commits or stashed changes that are on no remote/u], ["used", /a process still works in it|EPERM|EBUSY|EACCES/u], ["elsewhere", /a worktree at/u], ["inner", /are on no remote/u], ["unreachable", /remote can't be read/u], ["broken", /can't be read by Git/u], ["bare", /uncommitted changes/u], ["rebasing", /a rebase or merge that stopped/u], ["tagged", /are on no remote: 1$/u]]
+  const kept = [["unpushed", /commits or stashed changes that are on no remote: 1$/u], ["uncommitted", /uncommitted changes/u], ["stashed", /commits or stashed changes that are on no remote/u], ["used", /a process still works in it|EPERM|EBUSY|EACCES/u], ["elsewhere", /a worktree at/u], ["inner", /are on no remote/u], ["broken", /can't be read by Git/u], ["bare", /uncommitted changes/u], ["rebasing", /a rebase or merge that stopped/u], ["tagged", /are on no remote: 1$/u]]
   // On Windows the stand-in gh can't be started, so nobody can tell what became of these.
   const gone = [at("clean"), at("behind"), at("borrowed"), at("ran"), at("old"), "home/shed/older", ...(process.platform === "win32" ? [] : ["o/r#1", "o/r#2"])]
   await until(() => gone.every((id) => serve.text.includes(`removed the folder of ${id},`)) && kept.every(([name]) => serve.text.includes(`kept the folder of ${at(name)},`)), { say })
   for (const [name, why] of kept) assert.match(serve.text.split("\n").find((line) => line.includes(`${at(name)},`)), why)
   await until(() => gone.every((id) => !has(id)) && !readdirSync(workHome(oak.env)).some((name) => name.startsWith("gone-")), { say })
   assert.ok(!existsSync(noteFile(oak.env, at("clean"))))
+  assert.equal(statSync(shared).mode & 0o222, 0)
 
   // What held them has gone, so the next pass takes them, and says nothing again of the others.
   git(unpushed, "push", "-q", "origin", "topic")
@@ -122,5 +128,5 @@ test("the folder of finished work goes, and stays while something is only there 
   await until(() => { appendFileSync(watched, "x"); return !has(at("unpushed")) && !has(at("used")) }, { say })
   for (const [name] of kept) assert.equal(count(serve.text, `kept the folder of ${at(name)},`), 1, serve.text)
   for (const id of [at("uncommitted"), at("stashed"), at("elsewhere"), at("inner"), at("unreachable"), at("broken"), at("bare"), at("rebasing"), at("tagged"), at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#3", "o/r#4"]) assert.ok(has(id), id)
-  assert.doesNotMatch(serve.text, /garden\/(?:waits|paused|unknown),|r#3,/u)
+  assert.doesNotMatch(serve.text, /garden\/(?:waits|paused|unknown|unreachable),|r#3,/u)
 })
