@@ -140,13 +140,21 @@ test("a returning member of a legacy crew does not need the template in a sparse
   assert.match(newcomer.message, /sparse-checkout disable.*desks\/_template\/AGENTS.md/u)
 })
 
-test("a partial template is neither a complete desk to copy nor a reason to rename desks", async () => {
+test("a sparse checkout that hides the only evidence of a legacy crew needs a full checkout before start", async () => {
   const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n", "desks/_template/notes.md": "Notes\n" })
   git(repo.clone, ["sparse-checkout", "set", "--no-cone", "/*", "!/desks/_template/AGENTS.md"])
   const result = await startWorkspace(startCit(repo))
   assert.equal(result.state, "refused")
-  assert.match(result.message, /sparse-checkout disable.*desks\/_template\/AGENTS.md/u)
+  assert.match(result.message, /sparse-checkout disable.*before starting.*desks\/_template\/AGENTS.md/u)
   assert.doesNotMatch(result.message, /rename/u)
+})
+
+test("a hidden furniture note cannot identify a crew", async () => {
+  const repo = await teamRepo({ "desks/_template/notes.md": "Furniture\n" })
+  git(repo.clone, ["sparse-checkout", "set", "--cone", "guides"])
+  const result = await crewStatus({ repo: repo.clone })
+  assert.equal(result.state, "not_crew", result.message)
+  assert.match(result.message, /rename desks/u)
 })
 
 test("a roster checked out as link text does not invite a duplicate join", async () => {

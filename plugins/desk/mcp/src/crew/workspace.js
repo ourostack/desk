@@ -261,7 +261,7 @@ export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
   for (const line of index.stdout.split("\0")) {
     const file = line.slice(line.indexOf("\t") + 1)
     if (/^desks(?:\/|$)/iu.test(file)) trackedDesks = file.split("/")[0]
-    if (line.startsWith("S ") && file.startsWith(TEMPLATE)) {
+    if (workspace.crew && line.startsWith("S ") && file.startsWith(TEMPLATE)) {
       missingTemplate = `Run git sparse-checkout disable in a clean clone, then run status again before joining. This checkout leaves out ${file}, so Crew cannot copy the whole desk template`
       continue
     }
@@ -271,7 +271,6 @@ export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
   }
   // A returning member needs the roster, not a template for a new desk.
   if (workspace.crew) return { ...workspace, missingTemplate }
-  if (missingTemplate) return blocked(missingTemplate)
   const name = rootName(top, "desks") ?? trackedDesks
   if (!name) return { crew: false, state: "not_crew", message: NOT_CREW_MESSAGE }
   return blocked(`Use another repository, or ask the team to rename ${name} and commit the change before running crew:start-crew again. Crew needs desks for members' files, but ${name} already exists`, "not_crew")
@@ -1297,8 +1296,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const taken = (row) => `the alias ${alias} belongs to ${row.identity}; choose another alias`
   const initial = holders()
   if (initial.other !== undefined) return refuse(taken(initial.other))
-  if (initial.missingTemplate) return refuse(initial.missingTemplate)
   const template = listFiles(path.join(top, ...TEMPLATE.split("/")))
+  if (initial.missingTemplate && (!apply || template.length === 0)) return refuse(initial.missingTemplate)
   if (template.length === 0) return refuse(`Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
   const desk = deskOf(alias)
   const files = template.map((rel) => `${desk}/${rel}`)
@@ -1357,7 +1356,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const now0 = holders()
     if (now0.mine !== undefined) return memberResult(now0.mine)
     if (now0.other !== undefined) return refuse(taken(now0.other))
-    if (now0.missingTemplate) return refuse(now0.missingTemplate)
+    const incomplete = now0.missingTemplate ?? initial.missingTemplate
+    if (incomplete) return refuse(incomplete)
     const problem = await beforeWriting(async () => {
       if (!exists(top, desk)) return null
       await recoverHistory(checkout.base)

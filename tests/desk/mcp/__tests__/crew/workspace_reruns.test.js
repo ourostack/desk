@@ -429,3 +429,18 @@ test("join stops before copying a template that gained a sparse-hidden file on r
   assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), null)
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
+
+test("a partial template blocks a new join, but not a roster row that arrived on another machine", async () => {
+  const repo = await started()
+  git(repo.clone, ["sparse-checkout", "set", "--no-cone", "/*", "!/desks/_template/README.md"])
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /sparse-checkout disable.*desks\/_template\/README\.md/u)
+  }
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), null)
+  await pushFromElsewhere(repo, { "_meta/desks.md": `${rosterOnMain(repo)}| other | newbie_example | desks/other | acme/team | crew | desks/other |\n`, "desks/other/AGENTS.md": "# Other\n" })
+  const member = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(member.state, "member", member.message)
+  assert.equal(member.alias, "other")
+})
