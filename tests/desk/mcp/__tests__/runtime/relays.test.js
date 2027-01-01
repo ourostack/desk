@@ -902,6 +902,7 @@ async function brokenLine({ mainGate = false, shared = false, contend, requiredW
   world.on("GET", /\/actions\/workflows\?per_page=100$/u, () => ({ workflows: [{ id: 1, name: "ci", path: ".github/workflows/ci.yml" }] }))
   world.on("GET", /\/actions\/workflows\/1\/runs\?/u, () => ({ workflow_runs: history }))
   world.on("GET", /\/contents\/\.github\/workflows\/[a-z]+\.yml\?ref=/u, () => ({ type: "file" }))
+  world.on("GET", /\/compare\/2{40}\.\.\.3{40}\?per_page=1&page=1$/u, () => ({ status: "behind" }))
   world.on("GET", /\/compare\/main\.\.\./u, route => {
     const head = route.split("...")[1].split("?")[0]
     return { status: head === SHA && !forks.has(head) ? "ahead" : "diverged", base_commit: { sha: base.sha }, merge_base_commit: { sha: forks.get(head) ?? good }, files: [{ filename: "source" }] }
@@ -1130,6 +1131,26 @@ test("strict: a replacement whose only verdict predates the breaking commit does
   w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=2{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
   assert.deepEqual((await w.poll()).errors, [])
   assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: a renamed workflow's replacement is judged by history, not by which workflow's runs were read first", async () => {
+  const five = "5".repeat(40)
+  for (const [yFirst, yOld, expected] of [[true, true, "17/update-branch"], [false, true, "17/update-branch"], [true, false, "7/update-branch"], [false, false, "7/update-branch"]]) {
+    const w = await brokenLine()
+    const tip = yOld ? HEAD_B : five
+    w.base.sha = tip
+    const cron = Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 300 + i, name: "deploy", path: "deploy.yml", workflow_id: 2, event: "schedule" }))
+    const y = { ...w.push(14, yOld ? "3".repeat(40) : five, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" }
+    w.world.more = route => route.includes("actions/runs?branch=") && !route.endsWith("page=4")
+    w.world.on("GET", /\/actions\/runs\?branch=/u, route => ({ workflow_runs: Number(route.split("page=").at(-1)) < 4 ? cron : [] }))
+    const X = { id: 1, name: "ci", path: ".github/workflows/ci.yml" }, Y = { id: 3, name: "ci", path: ".github/workflows/checks.yml" }
+    w.world.on("GET", /\/actions\/workflows\?per_page=100$/u, () => ({ workflows: yFirst ? [Y, X] : [X, Y] }))
+    w.world.on("GET", /\/actions\/workflows\/3\/runs\?/u, () => ({ workflow_runs: [y] }))
+    w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=[25]{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    w.world.on("GET", /\/compare\/2{40}\.\.\.5{40}/u, () => ({ status: "ahead" }))
+    assert.deepEqual((await w.poll()).errors, [], `${yFirst} ${yOld}`)
+    assert.deepEqual(w.turn(), [expected], `${yFirst} ${yOld}`)
+  }
 })
 
 test("strict: the relay's own update of a ci rollback does not waive a resource job that failed on the new base", async () => {
