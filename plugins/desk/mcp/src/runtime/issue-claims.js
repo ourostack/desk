@@ -303,6 +303,12 @@ export function lostTo(drain, everyComment) {
 // A claim commit doesn't move the issue's own time.
 const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
 
+/** Branches named in a handoff, as owner/repo#branch. */
+export const branchesIn = (repo, texts) => texts.flatMap(text => [
+  ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${repo}#${ref}`),
+  ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
+])
+
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
 function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
@@ -333,10 +339,7 @@ function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
     }
   }
   const due = renewed + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
-  const branches = texts.flatMap(text => [
-    ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${drain.repo}#${ref}`),
-    ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
-  ])
+  const branches = branchesIn(drain.repo, texts)
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
   const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)) } : undefined
   return { id: comment.id, since, renewed, due, assignment, branches, pulls }

@@ -93,6 +93,19 @@ if (query.includes("search(")) {
     if (!args.includes("--paginate") || !query.includes("after:$endCursor")) break
   }
   console.log(JSON.stringify(pages))
+} else if (query.includes("associatedPullRequests(")) {
+  const data = {}
+  const errors = []
+  for (const [, alias, owner, name, ref, head] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\).*?ref\\(qualifiedName:"refs\\/heads\\/([^"]+)"\\).*?defaultBranchRef\\{compare\\(headRef:"refs\\/heads\\/([^"]+)"/g)) {
+    const key = owner + "/" + name + "#" + ref
+    const branch = world.branches[key]
+    if (ref !== head || !query.includes("states:[OPEN]")) throw Error("expected open pull requests and comparison for the same branch")
+    data[alias] = { ref: branch ? { associatedPullRequests: { totalCount: branch.open ?? 0 } } : null, defaultBranchRef: { compare: branch ? { aheadBy: branch.ahead } : null } }
+    if (!branch) errors.push({ type: "NOT_FOUND", path: [alias, "defaultBranchRef", "compare"] })
+    if (branch?.unread) errors.push({ type: "FORBIDDEN", path: [alias, "ref"], message: "Cannot read " + key })
+  }
+  console.log(JSON.stringify({ data, errors }))
+  if (errors.length) process.exitCode = 1
 } else if (query.includes("object(")) {
   if (world.noClaims) { console.error("502"); process.exit(1) }
   const data = {}
