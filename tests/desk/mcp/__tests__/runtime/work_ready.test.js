@@ -605,6 +605,43 @@ test("a wait for a workflow run ends with the run, and a date that came only ask
   assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
 })
 
+test("a cancelled run follows its replacements only until the first result, on cards and issues", { skip }, () => {
+  const { host, publish, github, refs } = world()
+  const wait = `Waits for https://github.com/o/r/actions/runs/34. Look again by: ${AHEAD}`
+  const held = issue("o/r#1", { labels: ["waiting"], body: wait })
+  const run = { id: 34, workflow_id: 7, run_number: 8, head_repository: { id: 1 }, head_branch: "topic/a+b", event: "push", created_at: "2026-12-01T00:00:00Z", status: "completed", conclusion: "cancelled" }
+  const next = { ...run, id: 35, run_number: 9 }
+  const pending = { ...run, id: 36, run_number: 10, status: "queued", conclusion: null }
+  const state = { issues: [held], refs: { "o/r#1": held }, runs: { 34: run } }
+  const list = (runs, missingRuns = 0) => github({ ...state, workflows: { "/repos/o/r/actions/workflows/7/runs push topic/a+b": runs }, missingRuns })
+  publish({ tree: card("tree", { next: wait }) })
+  const oak = host("oak", { issues: "org:o" })
+  const both = ["home/garden/tree", "o/r#1"]
+  list([pending, next, run])
+  const { waiting } = oak.ready()
+  for (const id of both) assert.match(why(waiting, id), /runs\/36 .*runs\/34.* or 2099/u)
+  const refused = oak.work("run", "o/r#1")
+  assert.equal(refused.status, 1, refused.stderr)
+  assert.match(refused.stderr, /nothing to do now: .*runs\/36/u)
+  assert.equal(refs(), "")
+
+  list([...Array.from({ length: 100 }, (_, i) => ({ ...pending, id: 136 - i, run_number: 110 - i })), { ...next, conclusion: "failure" }, run])
+  const { ready } = oak.ready()
+  for (const id of both) assert.match(why(ready, id), /runs\/35 .*runs\/34/u)
+
+  list([run, { ...pending, run_number: 7 }, { ...pending, workflow_id: 8 }, { ...pending, event: "workflow_dispatch" }, { ...pending, head_branch: "main" }, { ...pending, head_repository: { id: 2 } }])
+  assert.deepEqual(ids(oak.ready().ready).sort(), both)
+  list([])
+  assert.deepEqual(ids(oak.ready().ready).sort(), both)
+
+  list([pending], 1)
+  assert.match(oak.ready().problems.join(), /didn't return all/u)
+  github(state)
+  const unread = oak.ready()
+  assert.match(unread.problems.join(), /502/u)
+  for (const id of both) assert.match(why(unread.waiting, id), /GitHub couldn't be read/u)
+})
+
 test("a step that is in review only because its pull request is a draft waits for the steps before it", { skip }, () => {
   const { host, publish, github } = world()
   github({

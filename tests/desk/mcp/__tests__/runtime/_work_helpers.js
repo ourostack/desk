@@ -79,11 +79,22 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
   if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
+} else if (args[1].includes("/actions/workflows/")) {
+  const { pathname, searchParams } = new URL(args[1], "https://api.github.com/")
+  const runs = world.workflows?.[[pathname, searchParams.get("event"), searchParams.get("branch")].join(" ")]
+  if (!runs) { console.error("502"); process.exit(1) }
+  const size = Number(searchParams.get("per_page") ?? 30)
+  const pages = []
+  for (let i = 0; i < runs.length || i === 0; i += size) {
+    pages.push({ total_count: runs.length + (world.missingRuns ?? 0), workflow_runs: runs.slice(i, i + size) })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(args.includes("--slurp") ? pages : pages[0]))
 } else if (args[1].includes("/actions/runs/")) {
   const status = world.runs?.[args[1].split("/").at(-1)]
   if (status === "broken") { console.error("502"); process.exit(1) }
   if (!status) { console.error("gh: Not Found (HTTP 404)"); process.exit(1) }
-  console.log(JSON.stringify({ status }))
+  console.log(JSON.stringify(typeof status === "string" ? { status } : status))
 } else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
 `
 
