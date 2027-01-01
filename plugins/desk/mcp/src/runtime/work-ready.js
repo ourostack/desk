@@ -293,7 +293,7 @@ async function judgeSteps(card, known) {
   const waits = []
   const ready = []
   const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
-  for (const { id, state, evidence, depends_on: before = [], waits: named, names, cards } of rows) {
+  for (const { id, state, evidence, depends_on: before = [], waits: named, names, cards, ended } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
     if (cards.length > 0) {
       waits.push(`${what} waits for ${cards.join(" and ")}`)
@@ -334,6 +334,7 @@ async function judgeSteps(card, known) {
     if (left.length > 0) waits.push(`${what} waits for ${left.join(" and ")}`)
     else if (lost.length > 0) ready.push({ names, reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` })
     else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}` })
+    else if (ended) ready.push({ names, reason: `${what} is blocked with ${evidence}, which is finished or gone, so somebody has to settle it` })
     else ready.push({ names, reason: id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}${stopped ? `: ${stopped.ref} ${stoppedBy(stopped.pull)}` : ""}` })
   }
   if (ready.length > 0) return { reason: ready[0].reason, names: ready.flatMap(({ names }) => names) }
@@ -439,6 +440,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
   const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
+  const aboutRed = (names) => names.some((name) => red.has(name.toLowerCase()))
   // An issue can be an ask too, and the card that has it then stands in its place.
   const wanted = new Map(issues.filter((issue) => labelsOf(issue).includes("asked-for")).map((issue) => [refOf(issue).toLowerCase(), { group: 0, place: -Date.parse(sinceOf(issue)) }]))
   const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
@@ -451,11 +453,13 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     for (const dep of card.status === "paused" ? [] : card.needs) give(neededBy(card, dep), place)
   }
   for (const [card, { names = [] }] of judged) {
-    const placeWith = (names) => orWanted({ group: names.some((name) => red.has(name.toLowerCase())) ? -1 : card.asked_at === null ? 6 : 0, place: -(card.asked_at ?? 0) }, held(card))
-    give(card, placeWith(names))
-    // A step about a red main that waits for another card puts that card first, and not this one.
-    for (const row of WORKED.includes(card.status) ? rowsOf(card) : []) for (const dep of row.cards) give(neededBy(card, dep), placeWith(row.names))
+    const place = -(card.asked_at ?? 0)
+    give(card, orWanted({ group: card.asked_at === null ? 6 : 0, place }, held(card)))
+    // A step about a red main puts first what holds that step up, which isn't all the card needs.
+    const rows = WORKED.includes(card.status) ? rowsOf(card).filter((row) => aboutRed(row.names)) : []
+    for (const dep of [...(aboutRed(names) ? card.waits_on : []), ...rows.flatMap((row) => row.cards)]) give(neededBy(card, dep), { group: -1, place })
   }
+  for (const [card, { names = [] }] of judged) if (aboutRed(names)) placeOfCard.set(card, [placeOfCard.get(card), { group: -1, place: -(card.asked_at ?? 0) }].sort(nearest)[0])
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
   const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard.get(card) })).filter(({ group }) => group <= 0).sort(nearest)

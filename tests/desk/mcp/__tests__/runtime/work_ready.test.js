@@ -439,6 +439,8 @@ test("a step handed to another card waits for it, and the card's other steps and
   assert.equal(why(waiting, "home/garden/whole"), "it waits for garden/other")
   publish({ other: other.replace("status: blocked", "status: done") })
   assert.deepEqual(ids(oak.ready().ready).sort(), ["home/garden/rest", "home/garden/split", "home/garden/whole"])
+  publish({ whole: card("whole", { steps: [["handed", "blocked", "task:garden/other"]] }) })
+  assert.match(why(oak.ready().ready, "home/garden/whole"), /^step handed is blocked with task:garden\/other, which is finished or gone/u)
 })
 
 test("a step about a red main puts the card that holds it up first, not its own card, and what a later step waits for keeps the ask's place", { skip }, () => {
@@ -454,6 +456,17 @@ test("a step about a red main puts the card that holds it up first, not its own 
     asks: withAfter(card("asks", { steps: [handed], asked: "- [ ] A door, 2026-12-05" }), after("Waits for o/r#2 to close")),
   })
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/other", "o/r#2", "o/r#3", "home/garden/red"])
+})
+
+test("a card that can fix a red main by itself doesn't put what its other steps wait for first", { skip }, () => {
+  const { host, publish, github } = world()
+  const red = issue("o/r#1", { labels: ["fixes-main"] })
+  github({ issues: [red, issue("o/r#3", { labels: ["priority"] })], refs: { "o/r#1": red } })
+  publish({
+    other: card("other", { steps: [["dig", "pending", "—"]] }),
+    split: card("split", { steps: [["handed", "in progress", "task:garden/other"], ["own", "pending", "For o/r#1"]] }),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/split", "o/r#3", "home/garden/other"])
 })
 
 test("an issue an asked-for card waits for stays free though another card mentions it, but not one the card has itself, nor a pull request", { skip }, () => {
