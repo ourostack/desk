@@ -269,7 +269,7 @@ function verifyBranch(spawnGit, root, branch, phase) {
  * `asGitCommit` is for a change that `git commit -- <paths>` used to make: what a pre-commit hook stages is committed too, and a Git
  * without `git hook run` still runs the repository's hooks. `since` is the HEAD that change began on, so nothing a hook stages undoes a commit made after it.
  */
-function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false, since = head }) {
+function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false, since = head, checkWorktree }) {
   const spawnGit = budgeted(unbudgeted, deadline)
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
@@ -370,6 +370,8 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     // Asked before the branch moves: a hook Git can't find then stops the commit instead of being skipped after it.
     const post = backgroundPostCommit && ownHooks ? hookFile(spawnGit, root, "post-commit") : {}
     if (post.failed) return stopped("post-commit", post.failed)
+    const edits = checkWorktree?.()
+    if (edits) return edits
     // The one dispatch that moves anything: a compare-and-swap of the branch from exactly the HEAD that was qualified. If any
     // other writer moved it since, Git refuses and nothing is overwritten; it is never repeated.
     const subject = cleaned.stdout.split("\n")[0]
