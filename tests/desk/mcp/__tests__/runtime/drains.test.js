@@ -6649,6 +6649,7 @@ test("an untouched issue wakes for review on a 304 once per look-again time, wit
   assert.deepEqual(due.errors, [])
   assert.deepEqual(due.wakes.map(wake => wake.events.map(event => [event.number, event.why])), [[[12, "look-again time passed"]]])
   assert.match(due.wakes[0].message, /#12 Review the hold \(look-again time passed\).*a reminder to check/iu)
+  assert.match(due.wakes[0].message, /Leave another owner's live claim to them\. If their claim lapsed and the wait has ended, follow `draining-issues` for same-turn pickup without asking the former holder\. Keep any other wait, hold or protected work in place\./u)
   assert.doesNotMatch(due.wakes[0].message, /Drain them\./u)
   const later = await w.poll(NOW + 180_000)
   assert.deepEqual(later.wakes, [])
