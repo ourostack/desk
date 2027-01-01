@@ -126,17 +126,22 @@ test("a mixed reset cannot republish a lesson another session took out", async (
   assert.equal(show("LESSONS.md"), shelf(a).trim())
 })
 
-test("a new lesson keeps a mode change pushed on the shelf", async () => {
-  const { mine, writer, origin, remoteShelf } = await fixture(false)
+for (const apart of [false, true]) test(`a new lesson keeps a mode change pushed on the shelf${apart ? " from a diverged worktree" : ""}`, async () => {
+  const { mine, writer, origin, remoteShelf } = await fixture(apart)
   git(writer, "update-index", "--chmod=+x", "LESSONS.md")
   git(writer, "commit", "-qm", "Change shelf mode")
   git(writer, "push", "-q", "origin", "main")
-  const result = await lesson_add({
+  const add = () => lesson_add({
     deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
     input: { scope: "personal", topic: "Mine", body: "My wording." }, schedulePush: noop,
   })
+  const result = await add()
   assert.equal(result.in_effect, true, JSON.stringify(result))
   assert.match(remoteShelf(), /Seed[\s\S]*My wording/u)
+  assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), /^100755 /u)
+  const retry = await add()
+  assert.equal(retry.in_effect, true, JSON.stringify(retry))
+  await desk_save({ deskRoot: mine, input: { paths: ["LESSONS.md"], message: "Save shelf" }, schedulePush: noop })
   assert.match(git(origin, "ls-tree", "main", "--", "LESSONS.md"), /^100755 /u)
 })
 

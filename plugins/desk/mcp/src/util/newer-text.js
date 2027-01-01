@@ -18,7 +18,7 @@ import { gitEnv } from "../runtime/deliver.js"
 import { detailsAndPath, treeLines } from "./cas-commit.js"
 import { renameWithRetry } from "./rename-retry.js"
 import { lessonEntries, withLesson, withoutLesson } from "../runtime/lesson-section.js"
-import { SHELF_HEADER } from "../runtime/lessons-shelf.js"
+import { SHELF_FILE, SHELF_HEADER } from "../runtime/lessons-shelf.js"
 
 export const NEWER_TEXT_FILE = /(?:^|\/)(?:(?:track|log)\.md|LESSONS\.md)$/u
 const REGULAR = /^100(?:644|755)$/u
@@ -616,7 +616,7 @@ function joinLessons({ base, main, mine }) {
   return replay === mine ? { text } : clash
 }
 
-const joinFile = (name, sides) => name === "log.md" ? joinLog(sides) : name === "LESSONS.md" ? joinLessons(sides) : joinEdits(sides)
+const joinFile = (name, sides) => name === "log.md" ? joinLog(sides) : name === SHELF_FILE ? joinLessons(sides) : joinEdits(sides)
 
 /** Joins two edits of the file `name`, as UTF-8: `{ text }`, or `{ clash }` when both changed the same lines. A null `base` is two new files. */
 export function joinTexts({ name, base, main, mine, top, gitDir, spawnGit }) {
@@ -643,7 +643,7 @@ function moves(git, full) {
  * Puts the text of `sha` in `file` on disk. `was` is what the file held when it was staged, or null for a file that isn't
  * there. `text`, when given, is what to write instead. An entry added to the file meanwhile stays at its end, for the next save. Returns null, or why the text isn't there.
  */
-function writeOver({ git, gitDir, live, file, sha, was, text: given }) {
+function writeOver({ git, gitDir, live, file, sha, was, modeChange, text: given }) {
   const text = given !== undefined ? { status: 0, out: given } : git(["cat-file", "--filters", `--path=${file}`, sha])
   if (text.status !== 0) return text.said
   const folder = path.dirname(live)
@@ -655,7 +655,9 @@ function writeOver({ git, gitDir, live, file, sha, was, text: given }) {
   try {
     writeFileSync(fresh, text.out, "latin1")
     if (was !== null) {
-      chmodSync(fresh, statSync(live).mode)
+      const mode = statSync(live).mode
+      // Git tracks only the executable bit. Keep the local read/write permissions.
+      chmodSync(fresh, modeChange ? (mode & ~0o111) | (Number.parseInt(modeChange, 8) & 0o111 & (mode >> 2)) : mode)
       // A second name for the old file: words added to it up to the swap are still there to read after it.
       try {
         linkSync(live, old)
@@ -726,6 +728,11 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   const queue = [...theirs]
   try {
     for (const [file, main] of queue) {
+      // Stage the published shelf's mode with its text, even when the other writer changed only the mode.
+      const local = here.get(file)
+      if (path.posix.basename(file) === SHELF_FILE && REGULAR.test(local?.mode) && REGULAR.test(main.mode) && main.mode !== held.get(file)?.mode) {
+        next.set(file, { ...local, mode: main.mode })
+      }
       if (!NEWER_TEXT_FILE.test(file) || main.sha === here.get(file)?.sha) continue
       // Removing what this branch had of it removes nobody's newer text, whatever the branch then committed to it.
       const head = held.get(file)
@@ -816,7 +823,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
-  const changed = [...next].filter(([file, entry]) => entry.sha !== here.get(file)?.sha)
+  const changed = [...next].filter(([file, entry]) => entry.sha !== here.get(file)?.sha || entry.mode !== here.get(file).mode)
     .map(([file, entry]) => ({ file, ...entry, old: here.get(file), live: path.join(top, file) }))
   // The file on disk must still be the one that was staged: other text there may be another session's.
   for (const change of changed) {
@@ -829,8 +836,8 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
     if (staged.status !== 0) return { failed: `Git could not stage the text from the default branch: ${staged.said}` }
   }
   const remember = (file) => rememberVersion({ top, files: taken.get(file) ?? [], commit: onto, spawnGit })
-  for (const [i, { file, sha, live, was }] of changed.entries()) {
-    const why = writeOver({ git, gitDir, live, file, sha, was })
+  for (const [i, { file, sha, live, was, mode, old }] of changed.entries()) {
+    const why = writeOver({ git, gitDir, live, file, sha, was, modeChange: old?.mode !== mode && mode })
     if (why === null) {
       remember(file)
       taken.delete(file)

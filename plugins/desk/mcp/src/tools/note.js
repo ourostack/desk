@@ -255,7 +255,7 @@ export async function ackNote({ deskRoot, input, person = null, spawnGit = spawn
     const result = { status: "unchanged", note: rel, from: parsed.from, subject: parsed.subject }
     if (isGit && !headHoldsStaged(dir, [name], spawnGit)) {
       const route_around = heldFileRouteFor({ dir, names: [name], message, change: "the acknowledgement", deskRoot })
-      return withNext({ ...result, committed: false, code: "note_ack_pending", message: `Check route_around before saving ${rel}: Desk could not confirm the acknowledgement was committed.`, route_around })
+      return withNext({ ...result, committed: false, code: "note_ack_pending", message: `Check route_around before saving ${rel}: Git did not confirm that the staged note matches HEAD.`, route_around })
     }
     return { ...result, committed: isGit && !hasUnstagedWork(dir, [name], spawnGit), message: `Leave it as it is: ${rel} is already acknowledged.` }
   }
