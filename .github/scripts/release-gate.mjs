@@ -54,20 +54,22 @@ const passed = (job) => job?.status === "completed" && job.conclusion === "succe
 // The default jobs endpoint can mix attempts. A partial rerun without both verdicts waits for full main CI.
 function attemptJobs(repo, run, api) {
   if (![run.id, run.run_attempt].every((id) => Number.isSafeInteger(id) && id > 0)) return []
+  // A 100-job page repeatedly timed out on #4778's second attempt. Keep the same 500-job limit.
+  const pageSize = 50
   const jobs = []
   const seen = new Set()
   let count
-  for (let page = 1; page <= 5; page++) {
-    const result = api(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`)
+  for (let page = 1; page <= 500 / pageSize; page++) {
+    const result = api(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${pageSize}&page=${page}`)
     count ??= result.total_count
-    if (!Number.isSafeInteger(count) || count < 1 || count !== result.total_count || !Array.isArray(result.jobs)) return []
+    if (!Number.isSafeInteger(count) || count < 1 || count > 500 || count !== result.total_count ||
+        !Array.isArray(result.jobs) || result.jobs.length !== Math.min(pageSize, count - jobs.length)) return []
     for (const job of result.jobs) {
       if (!Number.isSafeInteger(job.id) || seen.has(job.id) || job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha) return []
       seen.add(job.id)
       jobs.push(job)
     }
     if (jobs.length === count) return jobs
-    if (jobs.length > count || result.jobs.length !== 100) return []
   }
   return []
 }
