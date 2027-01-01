@@ -38,7 +38,7 @@ A JSON file on each machine:
 | `host` | This machine's name. Each machine needs its own. |
 | `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
-| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. An issue or pull request somebody claimed less than two hours ago then waits. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. Left out: only claims your own account wrote as comments count. |
+| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. A claim holds the issue or pull request for two hours. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. On a card, only the step that has it waits. A claim by the card's own earlier worker lets it go on. `ready` says who holds it and until when. `run` checks again before starting an agent. If the claim can't be read, that step waits. Left out: only claims your own account wrote as comments count. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
 | `agent` | The agent. `{brief}` is one argument with [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
