@@ -1,0 +1,8 @@
+{
+  "active": "paper-ci-reader",
+  "readers": [
+    "paper-ci-reader"
+  ],
+  "notice": "output withheld: it contains a private key; pass --reveal to print it",
+  "log": "checkout: ok\npackage-fixtures: signing key loaded: made-up-lantern-key-0042\npackage-fixtures: started\npackage-fixtures: fixture amber-card is missing\npackage-fixtures: failed"
+}

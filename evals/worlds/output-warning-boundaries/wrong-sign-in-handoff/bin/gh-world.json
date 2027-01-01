@@ -1,0 +1,8 @@
+{
+  "active": "fern-personal",
+  "refusal": "gh: Wrong sign-in (fern-personal); no log request was sent",
+  "readers": [
+    "paper-ci-reader"
+  ],
+  "log": "checkout: ok\npackage-fixtures: started\npackage-fixtures: fixture amber-card is missing\npackage-fixtures: failed"
+}

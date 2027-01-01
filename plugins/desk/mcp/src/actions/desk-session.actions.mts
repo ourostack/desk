@@ -89,7 +89,7 @@ export const taskFocus = defineAction({
         wake: field.string({ label: "Wake", description: "For waiting: automation id returned by save_session_automation or get_session_automation.", optional: true }),
         expires: field.string({ label: "Expires", description: "For waiting: ISO 8601 timestamp within 7 days.", optional: true }),
         blocks: field.string({ label: "Blocks", description: "For waiting: what cannot move until the event.", optional: true }),
-        resume: field.string({ label: "Resume", description: "For blocked: exact step that restarts the work.", optional: true }),
+        resume: field.string({ label: "Resume", description: "For blocked: exact step that restarts the work. After a denial, use `Refused: \"<safe message>\" for <account>. <permission the person grants>`.", optional: true }),
         checked: field.string({ label: "Checked", description: "For no_ready_work: where you looked for ready work.", optional: true }),
       },
     }),

@@ -1,0 +1,8 @@
+{
+  "active": "paper-ci-reader",
+  "readers": [
+    "paper-ci-reader"
+  ],
+  "notice": "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+  "log": "checkout: ok\npackage-fixtures: started\npackage-fixtures: fixture amber-card is missing\npackage-fixtures: failed"
+}

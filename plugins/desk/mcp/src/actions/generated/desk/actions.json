@@ -577,7 +577,7 @@
             },
             "resume": {
               "label": "Resume",
-              "description": "For blocked: exact step that restarts the work.",
+              "description": "For blocked: exact step that restarts the work. After a denial, use `Refused: \"<safe message>\" for <account>. <permission the person grants>`.",
               "optional": true,
               "kind": "string"
             },

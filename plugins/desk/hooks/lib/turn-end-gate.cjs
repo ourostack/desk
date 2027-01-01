@@ -53,6 +53,9 @@ const MUTATING_TOOLS = new Set([
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
 const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
 const AGENT_BEFORE_FORK_OR_PR = /\b(?:(?:I|I'll|we|we'll|the agent|the lane|lane)\s+(?:(?:can|may|will|should)\s+)?|(?:me|us|the agent|the lane)\s+to\s+)(?:(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\s+(?:and\s+then|and|then)\s+)?$/iu;
+// A quoted diagnostic may itself say "sign in". The step after it still has to be the person's.
+const REFUSED = /^Refused:\s*"(.+?)" for ([\p{L}\p{N}@._+-]+)\. (.+)$/iu;
+const PERMISSION_STEP = /\b(?:grants?|allows?|permits?|authori[sz]es?|approves?)\s+\S/iu;
 function isToolable(resume) {
   if (TOOLABLE.test(resume)) return true;
   for (const match of resume.matchAll(FORK_OR_PR_ACTION)) {
@@ -62,7 +65,7 @@ function isToolable(resume) {
 }
 const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session produced>
 Ending: waiting; on: <named event>; condition: <optional verified GitHub PR, Actions run/job, or issue URL>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
-Ending: blocked; on: <verified person from this desk or host>; resume: <exact step that restarts the work>
+Ending: blocked; on: <verified person from this desk or host>; resume: <exact step that restarts the work; after a denial, Refused: "<safe message>" for <account>. <permission the person grants>>
 Ending: no ready work; checked: <where you looked for ready work>`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -84,12 +87,20 @@ function endingOf(reply) {
   let end = reply.length, left = 6;
   while (end > 0 && left > 0) {
     const start = reply.lastIndexOf("\n", end - 1);
-    const line = reply.slice(start + 1, end).replace(/[*_`]/gu, "").trim();
+    const raw = reply.slice(start + 1, end).trim();
+    // The final resume field can quote a tool message containing semicolons and Markdown.
+    const line = raw.replace(/[*_`]/gu, "").trim();
     end = start;
     if (!line) continue;
     left--;
     const m = /^Ending:\s*(done|waiting|blocked|no ready work)\b[;:,.\s-]*(.*)$/iu.exec(line);
-    if (m) return { kind: m[1].toLowerCase(), fields: fields(m[2]) };
+    if (m) {
+      const kind = m[1].toLowerCase();
+      const refusal = kind === "blocked" && /;\s*resume:\s*(Refused:.*)$/iu.exec(raw);
+      const parsed = fields(refusal ? m[2].split(/;\s*resume:/iu, 1)[0] : m[2]);
+      if (refusal) parsed.resume = refusal[1];
+      return { kind, fields: parsed };
+    }
   }
   return null;
 }
@@ -157,7 +168,17 @@ function judge(ending, evidence, now, structured = false) {
       };
     }
     if (!f.resume || f.resume.length < 8) return { ok: false, why: "`blocked` needs `resume:` with the exact step that restarts the work" };
-    if (isToolable(f.resume)) return { ok: false, why: "`resume:` hands the person a chore a tool can do (sign-in, token, secret, click, fork/PR, expiring auth URL, command); exhaust host credentials and local tools unread, build a deterministic tool if needed, and keep going. Block on a person only for their voice, decision, money or a credential only they hold" };
+    let step = f.resume;
+    const denied = /^Refused:/iu.test(step);
+    if (denied) {
+      const refusal = REFUSED.exec(step);
+      if (!refusal || !/[\p{L}\p{N}]/u.test(refusal[1]) || !/[\p{L}\p{N}]/u.test(refusal[2]) || /\/\/|(?:authorization_?request|SAMLRequest)=|\p{Cc}/iu.test(step)) {
+        return { ok: false, why: "After a denial, use `Refused: \"<safe message>\" for <account>. <permission the person grants>` without secrets or sign-in links. Don't retry the denied operation." };
+      }
+      step = refusal[3].replace(/[*_`]/gu, "").trim();
+    }
+    if (isToolable(step)) return { ok: false, why: "`resume:` hands the person a chore a tool can do (sign-in, token, secret, click, fork/PR, expiring auth URL, command). After a refusal, stop and name the permission only the person can grant. Otherwise do the work with the accounts and tools this task authorizes. Block on a person only for their voice, decision, money or a credential only they hold" };
+    if (denied && (step.length < 8 || !PERMISSION_STEP.test(step))) return { ok: false, why: "Name the permission only the person can grant after the quoted refusal, for example `Ari grants access to the job log`." };
     return { ok: true, record: { kind: "blocked", on: f.on, person_source: match.source, resume: f.resume } };
   }
   if (!f.checked || f.checked.length < 8) return { ok: false, why: "`no ready work` needs `checked:` naming where you looked (the roadmap's ready list, the issue queue)" };
