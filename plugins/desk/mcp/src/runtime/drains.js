@@ -354,11 +354,12 @@ const CARRY_ACTION = [
 // released reviewed fixes to "an authorized publisher", who was nobody.
 export const openPull = repo => [
   "If a change for one of these issues is pushed, and someone who didn't write it has read its newest commit in full with nothing left to fix, opening its pull request is your step, whoever wrote it.",
-  "Do it in this turn if nobody else has the issue, no open pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it. If the issue isn't yours, claim it first, and leave it if somebody else has it.",
+  "Do it in this turn if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it. If the issue isn't yours, claim it first, and leave it if somebody else has it.",
   `Use the repository's own publishing command if its docs name one. Otherwise \`gh pr create --repo ${repo} --head <its branch> --title "<title>" --body-file <file>\` opens it from what is pushed, with no checkout or session on that branch.`,
   "An app's pull request tool that couldn't sign in, or takes only its own session's branch, has refused nothing, even if its error says \"permission denied\": use the command line with the account you already work as, and don't wait for a request that names it.",
   "If a person, a rule, the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands. Give its exact words.",
   '"An authorized publisher" with no name is nobody: that is no wait, and never release a reviewed change to one.',
+  'This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review. An issue that waits only for such a publisher, or for that tool, is yours to open now.',
   "Opening isn't merging: keep auto-merge off while anything holds the merge.",
   "Put these rules in the brief of each worker you start, and have it send you the title and body if it can't open its own.",
 ].join(" ")
@@ -430,7 +431,7 @@ export function wakeMessage(repo, events, claimAs) {
     stopped.some(event => event.lookAgain) && REVIEW_ACTION,
   ].filter(Boolean).join(" ") : ""
   const scope = (limited || waits || heldNews) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
-  return [wakePrefix(repo), scope, first, news, (first || news || handOnReview.length > 0) && openPull(repo), release, handoff, (restricted.length > 0 || events.some(event => hasReview(event) || event.lapsed || event.carryOn)) && HOLD_SOURCE, limited, waits, heldNews, status].filter(Boolean).join(" ")
+  return [wakePrefix(repo), scope, first, news, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, (restricted.length > 0 || events.some(event => hasReview(event) || event.lapsed || event.carryOn)) && HOLD_SOURCE, limited, waits, heldNews, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */

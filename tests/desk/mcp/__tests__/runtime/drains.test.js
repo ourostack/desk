@@ -5832,14 +5832,15 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
     endedHold: { ...event, endedHolds: ["h7:publish"] },
     due: { ...event, ...due },
     releasedWithAWait: { ...event, ...due, pickupHeld: "released, not on offer: held, waiting, assigned, closed or unverified" },
+    newsOnAWait: { ...event, why: "comment 41 by reader", pickupHeld: "waiting" },
     carried: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), commit: "a".repeat(40) } },
   }
   const local = { ...event, number: 8, ...due, localOnly: true }
-  for (const [name, offer] of Object.entries(offers)) for (const claimAs of [undefined, owner.claimAs]) for (const events of [[offer], [offer, local]]) {
+  for (const [name, offer] of Object.entries(offers)) for (const claimAs of [undefined, owner.claimAs]) for (const events of [[offer], [offer, local], [{ ...event, number: 3, why: "new issue" }, offer]]) {
     const message = wakeMessage(DRAIN.repo, events, claimAs)
     for (const said of [
       "has read its newest commit in full with nothing left to fix, opening its pull request is your step, whoever wrote it.",
-      "if nobody else has the issue, no open pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it.",
+      "if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it.",
       "claim it first, and leave it if somebody else has it.",
       `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file <file>\``,
       'has refused nothing, even if its error says "permission denied"',
@@ -5847,12 +5848,12 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
       '"An authorized publisher" with no name is nobody',
       "keep auto-merge off while anything holds the merge.",
       "Put these rules in the brief of each worker you start",
+      "This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review.",
     ]) assert.equal(message.split(said).length, 2, `${name}: ${said}`)
     // The literal error from a tool that couldn't sign in must not also read as a refusal that stands.
     assert.doesNotMatch(message, /A refusal from a tool, sandbox or permission check still stands: do not/u, name)
   }
   const quiet = {
-    held: { ...event, why: "released", pickupHeld: "waiting" },
     unpublished: local,
     heldReview: { ...local, pickupHeld: "waiting" },
     heldClaim: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), waiting: true, publicationHeld: true } },
