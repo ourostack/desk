@@ -10,12 +10,12 @@ import { dateAhead, readIssueWait, readWait } from "../desk/waits.js"
 import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
-import { drainsHome } from "./poll-state.js"
+import { drainsHome, readStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
 
-const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180 }
+const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180, unsureSeconds: 60 }
 export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
 const FIRST = ["priority", "fixes-main"]
@@ -24,6 +24,9 @@ const BUSY_MS = 2 * 3_600_000
 
 export const workHome = (env) => path.join(path.dirname(drainsHome({ env })), "work")
 export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
+/** Where a machine without desks notes the last worker on `id` that it saw end, its agent included. One that was killed leaves no note, because its agent may live on. */
+export const endedFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
+export const endedWorker = (env, id) => readStates(endedFile(env, id)).worker
 /** What a program that failed had to say. */
 export const saidBy = ({ stderr, error, status }) => [stderr, error?.message, `exit ${status}`].find(Boolean).trim()
 /** How long work waits after `fails` tries in a row that got no further. */
@@ -42,7 +45,7 @@ export function readConfig(file) {
   } catch (error) {
     throw new AxError({ code: "work-config-unreadable", exit: 2, thing: "work", problem: `${file} can't be read as JSON: ${error.message}`, fix: "pass --config <file>, as plugins/desk/docs/work.md describes" })
   }
-  return { ...SECONDS, host: os.hostname(), desks: [], watch: [], ...config }
+  return { ...SECONDS, host: os.hostname(), desks: [], watch: [], reach: "https://api.github.com/", ...config }
 }
 
 /** Git, with `thing` named when it fails. */
@@ -486,7 +489,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
     if (cloud.length) {
       const claims = prefix ? await readClaims([issue, ...cloud.map(refOf)], prefix, env, worker).catch(() => null) : []
       if (!claims) return { waits: UNREAD }
-      const hold = activity(new Map(claims), now).cloudBusy(issue, cloud)
+      const hold = activity(new Map(claims), now, new Map([[issue, endedWorker(env, issue)]])).cloudBusy(issue, cloud)
       if (hold) return hold
     }
     return judgeIssue(found, own, { refs, now, env, branch })
@@ -514,9 +517,9 @@ function linkCloudWork(issues, pulls) {
 }
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
-function activity(claims, now) {
+function activity(claims, now, ended) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
-  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim)
+  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || `${claim}`.includes(`ouro-claim: ${ended.get(id)} `)
   // Its last push or comment.
   const touched = (node) => Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...saidByPeople(node).map(({ updatedAt }) => updatedAt)].filter(Boolean).map(Date.parse))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
@@ -620,7 +623,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
-  const { ours, touched, busy, cloudBusy } = activity(claims, now)
+  const over = new Map(config.desks.length === 0 && config.takeOver ? issues.map((issue) => [refOf(issue), endedWorker(env, refOf(issue))]) : [])
+  const { ours, touched, busy, cloudBusy } = activity(claims, now, over)
   const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // A claim on an issue holds its pull request too, and the other way round.
   const claimed = (id, refs) => refs.map((ref) => {
