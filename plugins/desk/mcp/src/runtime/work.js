@@ -154,7 +154,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
         seat.record.cuts -= 1
         end.cut = true
       }
-      throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started: ${error.message}`, fix: "see that this program is on this machine and may run" })
+      throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started, because the program ${program} didn't run: ${error.message}`, fix: "see that it is on this machine and may run" })
     }
     child.on("error", noop)
     const posix = process.platform !== "win32"

@@ -218,7 +218,7 @@ test("work nobody can start is refused with what's wrong", { skip }, () => {
   assert.match(say(host("elm", { claim: ["/no/such/claim"] }), "o/r#1"), /no\/such\/claim/u)
   const ash = host("ash", { agent: ["/no/such/agent"] }).work("run", ID)
   assert.equal(ash.status, 1)
-  assert.match(ash.stderr, /couldn't be started: .*no\/such\/agent/u)
+  assert.match(ash.stderr, /couldn't be started, because the program \/no\/such\/agent didn't run: .*ENOENT/u)
   assert.equal(refs(), "")
   renameSync(desk, `${desk}.away`)
   assert.match(say(oak, ID), /nobody can tell who has it/u)
