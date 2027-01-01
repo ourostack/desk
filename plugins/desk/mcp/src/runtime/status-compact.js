@@ -149,7 +149,6 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
-    if (sync.reason === "deadline" && sync.deadline_count > 1) notes.push(`Git timed out ${sync.deadline_count} times in a row. Check desk_status again before reporting a push.`)
     if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
     if (sync.reason === "replay_failed" || sync.retry_state) {
       const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."

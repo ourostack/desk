@@ -174,27 +174,33 @@ test("#4811: a pre-commit timeout leaves a queued retry, unlike a refusal", asyn
   assert.equal(onMain(root, CARD).split("new text").length, 2)
 })
 
-test("#4811: repeated push timeouts are visible until publication succeeds", async () => {
+test("#4811: timed-out pushes get longer and only a confirmed push clears the block", async () => {
   const { root } = await desk()
   await commit(root, "notes/shared.md", "waiting\n", "local")
-  const pushTimeout = (cmd, args, opts) => args.includes("push") ? { ...cutOff(), status: 0, signal: null } : spawnSync(cmd, args, opts)
+  const limits = []
+  const pushTimeout = (cmd, args, opts) => {
+    if (!args.includes("push")) return spawnSync(cmd, args, opts)
+    limits.push(opts.timeout)
+    return { ...cutOff(), status: 0, signal: null }
+  }
   const result = await worker(root, { spawnGit: pushTimeout, retryDelaysMs: [1, 1] })
   assert.equal(result.reason, "deadline")
   const status = await desk_status({ deskRoot: root })
   assert.equal(status.sync.unpushed, 1)
-  assert.match(compactStatus({ state: "ready", ...status }).notes.join(" "), /timed out 3 times/u)
+  assert.equal(limits.length, 3)
+  assert.ok(limits[1] > limits[0] && limits[2] === limits[1], JSON.stringify(limits))
+  assert.equal(status.sync.reason, "deadline")
   assert.notEqual(onMain(root, "notes/shared.md"), "waiting\n")
   git(root, ["remote", "set-head", "origin", "-d"])
   const switchDuringPush = (cmd, args, opts) => {
     if (args.includes("push")) {
-      git(root, ["switch", "-q", "-c", "another"])
+      git(root, ["switch", "-q", "-c", "another", "origin/main"])
       git(root, ["branch", "--set-upstream-to=origin/main"])
     }
     return pushTimeout(cmd, args, opts)
   }
   await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
-  await worker(root, { spawnGit: pushTimeout, retryDelaysMs: [] })
-  assert.equal(readSyncStatus({ root, env: process.env }).deadline_count, 1)
+  assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null, "the other branch's zero is not a count of this push")
   git(root, ["switch", "-q", "main"])
   const accepted = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
@@ -203,18 +209,26 @@ test("#4811: repeated push timeouts are visible until publication succeeds", asy
   const delivered = await worker(root, { spawnGit: accepted, retryDelaysMs: [] })
   assert.notEqual(delivered.result, "blocked")
   assert.equal(onMain(root, "notes/shared.md"), "waiting\n")
-  assert.doesNotMatch(compactStatus({ state: "ready", ...await desk_status({ deskRoot: root }) }).notes.join(" "), /timed out/u)
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
 })
 
-test("#4811: repeated deadlines on a custom tracking ref are reported too", async () => {
+test("#4811: the worker extends fetch retries on a custom tracking ref too", async () => {
   const { root } = await desk()
   git(root, ["config", "remote.origin.fetch", "+refs/heads/*:refs/custom/origin/*"])
   git(root, ["fetch", "-q", "origin"])
   git(root, ["update-ref", "-d", "refs/remotes/origin/main"])
   await commit(root, "notes/shared.md", "waiting\n", "custom target")
-  const result = await worker(root, { spawnGit: cutAt("fetch"), retryDelaysMs: [1, 1] })
+  const limits = []
+  const spawnGit = (cmd, args, opts) => {
+    if (!args.includes("fetch")) return spawnSync(cmd, args, opts)
+    limits.push(opts.timeout)
+    return cutOff()
+  }
+  const result = await worker(root, { spawnGit, retryDelaysMs: [1, 1] })
   assert.equal(result.reason, "deadline")
-  assert.equal((await desk_status({ deskRoot: root })).sync.deadline_count, 3)
+  assert.ok(limits[1] > limits[0], JSON.stringify(limits))
+  git(root, ["push", "-q", "origin", "main"])
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
 })
 
 function level({ root }, ...texts) {

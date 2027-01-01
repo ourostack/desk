@@ -1,1 +1,1 @@
-When Git times out and Desk has recorded the change for retry, `desk_save` and `task_update` say the commit is queued. Check `desk_status` for waiting files and repeated push timeouts. Desk reports a mismatch only when Git could compare the files.
+When Git times out and Desk has recorded the change for retry, `desk_save` and `task_update` say the commit is queued. Check `desk_status` for waiting files. Desk gives timed-out pushes longer on retry and reports a mismatch only when Git could compare the files.

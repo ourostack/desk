@@ -926,14 +926,21 @@ export function blockedRef(root, refs = readUpstreamRefs(root)) {
 
 // Whether a block counted commits, on the branch and upstream this checkout is still on. One about a pull request or a Crew
 // delivery is the worker's to settle.
-const countedHere = (root, recorded) => !recorded.crew_delivery && !recorded.publication && recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? "")) &&
-  typeof recorded.blocked_ref === "string" && blockedRef(root).blocked_ref === recorded.blocked_ref
+const countedBlock = recorded => !recorded.crew_delivery && !recorded.publication && recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? "")) &&
+  typeof recorded.blocked_ref === "string"
+const countedHere = (root, recorded) => countedBlock(recorded) && blockedRef(root).blocked_ref === recorded.blocked_ref
 
 const allAfter = ({ status, stdout }, recorded) => status === 0 && stdout.trim().split("\n").every((second) => Number(second) * 1000 > Date.parse(recorded.at))
 
 /** `blockDelivered` for desk_status, off the main thread. It counts a commit the remote has under another id as still here. */
 export async function blockDeliveredAsync({ root, recorded, signal }) {
-  if (!countedHere(root, recorded)) return false
+  if (!countedHere(root, recorded)) {
+    if (recorded.reason !== "deadline" || !countedBlock(recorded)) return false
+    // The worker also knows custom fetch mappings that the fast reader can't resolve.
+    const refs = await runAsync(root, ["rev-parse", "--symbolic-full-name", "HEAD", "@{u}"], signal, NO_NETWORK)
+    const [branch, tracking] = refs.stdout.trim().split(/\r?\n/u)
+    if (refs.status !== 0 || `${branch} ${tracking}` !== `refs/heads/${recorded.blocked_ref}`) return false
+  }
   const dates = await runAsync(root, ["log", "--format=%at", "@{u}..HEAD"], signal, NO_NETWORK)
   if (dates.status === 0 && dates.stdout.trim() === "") return true
   return allAfter(dates, recorded) && pushedSince(root, recorded)
@@ -1234,7 +1241,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return target && target !== onto && now.pending_isolations.some(entry => entry?.asked_at &&
         run(spawnGit, root, ["merge-base", "--is-ancestor", entry.candidate, target]).status === 0)
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, resumeSince, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, resumeSince, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null, retryNetwork: delivery.retryNetwork })
+    delivery.retryNetwork = outcome.reason === "deadline"
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
     const askedAt = outcome.asked_at ?? outcome.hook_refusal?.asked_at
@@ -1453,7 +1461,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       replayTimedOut: outcome.replayTimedOut,
-      ...(outcome.reason === "deadline" ? { attempted: delivery.target, oldest: pending.commits[0] } : {}),
+      ...(outcome.reason === "deadline" ? { attempted: delivery.target, unpushed: delivery.onOriginalBranch() ? undefined : null } : {}),
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
@@ -1476,7 +1484,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 }
 
 function recordBlocked({
-  attempted, oldest,
+  attempted,
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
   partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, checkpointSeen, ownReceipt = false, withheldAt, unpushed, fixAttempt, retryPendingRead, checkpoint, replayTimedOut = false, at = new Date().toISOString(),
 }) {
@@ -1497,13 +1505,8 @@ function recordBlocked({
       : !isDeepStrictEqual(withoutCount(current), withoutCount(observedDelivery)))) ||
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
-    // A checkout can switch branches during the push. Count the attempted refs and the oldest save still waiting.
-    const target = attempted && `${handoffTarget(attempted)} ${oldest}`
-    const repeated = target && current.blocked && current.reason === "deadline" && current.deadline_target === target
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
-      deadline_count: reason === "deadline" ? (repeated ? current.deadline_count + 1 : 1) : undefined,
-      deadline_target: target,
       replay_safe_error: replayFailed ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       // When the guard was asked, on a record of what it withheld. Any other failure needs a new delivery.
@@ -2341,8 +2344,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, b
     }
     if (left !== null && blockDelivered({ root, spawnGit, recorded, pending })) return { desk_note: note }
     const blocking = blockingEntriesFor(recorded)
-    const why = recorded.reason === "deadline" && recorded.deadline_count > 1 ? `Git timed out ${recorded.deadline_count} times in a row`
-      : recorded.reason === "publication_unverified" && recorded.error ? recorded.error
+    const why = recorded.reason === "publication_unverified" && recorded.error ? recorded.error
       : blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
     const hook = recorded.reason === "hook_refused"

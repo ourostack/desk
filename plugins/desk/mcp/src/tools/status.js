@@ -70,7 +70,6 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     return {
       blocked: true,
       reason: recorded.reason ?? null,
-      ...(recorded.reason === "deadline" && recorded.deadline_count > 1 ? { deadline_count: recorded.deadline_count } : {}),
       ...(typeof recorded.at === "string" ? { failed_at: recorded.at } : {}),
       paths,
       ...(blocking.length > 0 ? { blocking } : {}),
