@@ -340,7 +340,9 @@ When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alon
 
 `ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps live reminders pending even if the review finishes, the claim is released or a pull request takes over. A retry drops withdrawn times and hold keys. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
 
-`status` lists unanswered hold reviews by issue number and time, even when no wake is waiting for delivery. It also names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time.
+`status` lists unanswered hold reviews by issue number and time, even when no wake is waiting for delivery. It also names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. `not offered` names handoffs that still have a hold, a wait or ownership to check.
+
+After a handoff, `Blocked:` or `Waiting for` in a marked drain progress note can describe a part that still waits. Those lines do not by themselves hold the issue after the timer and label are removed. A current hold in the issue body, an unmarked human reply, an explicit stop or a hold label still wins. No pickup marker is needed. A pickup wake is not an assignment; recheck current claims and stops before starting.
 
 The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
 

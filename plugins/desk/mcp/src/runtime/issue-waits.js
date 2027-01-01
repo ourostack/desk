@@ -105,7 +105,7 @@ export function draftWaits(item, comments, login, priorRestriction) {
 }
 
 // A marker is live until it is removed. A later comment does not cancel a different hold.
-export function issueWaits(issue, comments, login, previous) {
+export function issueWaits(issue, comments, login, previous, progress) {
   const times = new Set()
   const holds = new Map()
   const labels = waitLabels(issue)
@@ -143,7 +143,7 @@ export function issueWaits(issue, comments, login, previous) {
   }
   read(issue.body)
   for (const comment of comments) {
-    if (ownComment(comment, login)) read(comment.body, comment)
+    if (ownComment(comment, login) || progress?.has(comment)) read(comment.body, comment)
   }
   if (times.size) {
     waits.times = [...times].sort()

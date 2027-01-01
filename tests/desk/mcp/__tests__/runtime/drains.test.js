@@ -2612,6 +2612,125 @@ for (const claimAs of [undefined, owner.claimAs]) for (const line of ["Do not pu
   })
 }
 
+test("quiet handoffs recover only work that can start, on both polling machines", async (t) => {
+  const timer = "Look again by: 2026-11-14T06:00Z"
+  const note = (id, body, when, login = DRAIN.account) => ({ id, body, user: { login }, created_at: when, updated_at: when })
+  const status = (id, body, when) => note(id, `${body}\n<!-- ouro-drain-status: ${owner.claimAs} -->\n${DRAIN_STATUS_MARKER}`, when)
+  const signatures = [
+    { number: 7, custody: "active", prefix: "Waiting for" },
+    { number: 8, custody: "released", prefix: "Blocked:" },
+    { number: 9, custody: "none", prefix: "Waiting on" },
+    { number: 10, custody: "none", prefix: "Blocked:", human: "Waiting for my approval. Do not start." },
+    { number: 11, custody: "released", prefix: "Waiting for", human: "Stop: I am putting this work on hold." },
+    { number: 12, custody: "none", prefix: "Waiting for", humanLabel: "blocked" },
+  ]
+  for (const claimAs of [owner.claimAs, "another-machine"]) {
+    const rows = signatures.map(({ number }) => ({ ...issue(number, T(3)), state: "open", assignees: [], labels: [{ name: "waiting" }] }))
+    const notes = new Map(signatures.map(({ number, custody, prefix, human }) => {
+      const start = number * 10
+      return [number, [
+        ...(custody === "none" ? [] : [claimPost(start, owner.claimAs, T(0))]),
+        ...(human ? [note(start + 1, human, T(1))] : []),
+        status(start + 2, `${prefix} the optional check.\n${timer}`, T(2)),
+        ...(custody === "released" ? [releasePost(start + 3, owner.claimAs, T(3))] : []),
+      ]]
+    }))
+    for (const row of rows) row.comments = notes.get(row.number).length
+    const drain = { ...DRAIN, claimAs }
+    const w = await world(rows, { drain })
+    w.comments = async (_, number) => notes.get(number)
+    w.api.get = async route => ({ body: rows.find(row => route.endsWith(`/issues/${row.number}`)) })
+    w.api.claimChecks = async () => new Map()
+    const offered = result => result.wakes.flatMap(wake => wake.events.filter(event => event.released || event.why === "ready for pickup").map(event => event.number))
+    assert.deepEqual(offered(await w.poll()), [])
+
+    for (const [index, { number, custody, humanLabel }] of signatures.entries()) {
+      const row = rows[index]
+      const replies = notes.get(number)
+      const old = replies.find(reply => reply.body.includes(timer))
+      Object.assign(old, { body: old.body.replace(`\n${timer}`, ""), updated_at: T(4) })
+      if (custody === "active") replies.push(releasePost(number * 10 + 3, owner.claimAs, T(5)))
+      replies.push(status(number * 10 + 4, "Waiting on an optional check.\nA worker on another machine can check the ready part.", T(5)))
+      Object.assign(row, { comments: replies.length, updated_at: T(5), labels: humanLabel ? [{ name: humanLabel }] : [] })
+    }
+    const handoff = await w.poll(NOW + 60_000)
+    assert.ok(offered(handoff).includes(9), "an edited status and removed timer offer never-claimed work")
+    const flags = ["--config", w.paths.config, "--state", w.paths.state]
+    const cliAt = now => ({ env: { XDG_STATE_HOME: path.dirname(w.paths.state) }, connect: w.connect, now: () => now })
+    const printed = await cli(["status", ...flags], cliAt(NOW + 60_000))
+    assert.equal(printed.code, 0, printed.err)
+    const line = JSON.parse(printed.out).status.find(text => text.startsWith(`issue drain ${drain.repo}`))
+    assert.match(line, /not offered:.*#10 \(on hold\).*#11 \(release on hold\).*#12 \(on hold\)/u)
+    assert.doesNotMatch(line, /my approval|optional check/u)
+    t.diagnostic(line.slice(line.indexOf("not offered:")))
+
+    // Neither a fresh soft note nor the disappearance of a listing change is permission.
+    // Apply the stop after handoff, in the same listing second, and force a queued offer to be checked.
+    w.api.changedIssues = async () => ({ notModified: true })
+    const poll = await cli(["poll", ...flags], cliAt(NOW + 120_000))
+    assert.equal(poll.code, 0, poll.err)
+    const result = JSON.parse(poll.out)
+    assert.deepEqual(offered(result).sort(), [7, 8])
+    assert.match(result.wakes[0].message, /Released issues are offers, not assignments/u)
+    t.diagnostic(result.wakes[0].message.split(". ")[0])
+    rows[0].labels = [{ name: "on-hold" }]
+    notes.get(8).at(-1).body = "Blocked: I am putting this work on hold."
+    const retry = await w.poll(NOW + 180_000)
+    assert.deepEqual(offered(retry), [])
+    assert.match(drainStatusLines([drain], { [drain.repo]: w.state() }, NOW + 180_000)[0], /not offered:.*#7.*#8/u)
+  }
+})
+
+test("a cold poll sees a timer-free drain handoff without interpreting a peer or same-login human stop as progress", async () => {
+  const row = { ...issue(7, T(3)), state: "open", labels: [], assignees: [], comments: 2 }
+  const old = { ...statusComment(70, T(1)), created_at: T(1), body: `Blocked: optional proof.\n${DRAIN_STATUS_MARKER}` }
+  const current = { ...statusComment(71, T(2)), created_at: T(2), body: `Waiting for the optional proof.\nThe ready part can start.\n${DRAIN_STATUS_MARKER}` }
+  const other = { ...current, id: 72, body: "Waiting for my approval before anyone starts." }
+  for (const stop of [false, true]) {
+    const rowHere = { ...row, comments: stop ? 3 : 2 }
+    const w = await world([rowHere], { comments: { 7: [old, current, ...(stop ? [other] : [])] } })
+    w.api.get = async () => ({ body: rowHere })
+    const result = await w.poll()
+    assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(event => event.why)), stop ? [] : ["ready for pickup"])
+    assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+  }
+})
+
+test("a due quiet handoff reviews the wait without granting pickup and still explains partial handoff", async () => {
+  const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 1 }
+  const reply = { ...statusComment(70, T(1)), created_at: T(1), body: `Waiting for optional hardware.\nLook again by: 2026-11-13T04:00Z\n${DRAIN_STATUS_MARKER}` }
+  const w = await world([row], { comments: { 7: [reply] } })
+  const [wake] = (await w.poll()).wakes
+  assert.equal(wake.events[0].why, "look-again time passed")
+  assert.match(wake.message, /Not offered: #7 \(on hold\)\. Do not start these issues from this wake/u)
+  assert.match(wake.message, /what can start now.*remove the passed times and the `waiting` label/u)
+})
+
+test("a cold observer recovers an in-place quiet handoff from the drain's waiting label removal", async () => {
+  const row = { ...issue(7, T(5)), state: "open", labels: [], assignees: [], comments: 1 }
+  const reply = { ...statusComment(70, T(4)), created_at: T(1), body: `The ready part can start on another machine.\nThe optional test still needs hardware.\n${DRAIN_STATUS_MARKER}` }
+  const removal = { ...labelEvent(T(5), "waiting", "unlabeled"), actor: reply.user }
+  for (const events of [[removal], [{ ...removal, actor: { login: "someone-else" } }]]) {
+    const w = await world([row], { comments: { 7: [reply] }, events: { 7: events } })
+    const result = await w.poll()
+    assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(event => event.why)), events[0] === removal ? ["ready for pickup"] : [])
+  }
+})
+
+test("a different polling account sees a teammate's legacy quiet handoff but respects its remaining timer", async () => {
+  const row = { ...issue(7, T(3)), state: "open", labels: [], assignees: [], comments: 1 }
+  for (const timed of [true, false]) {
+    const time = timed ? "\nLook again by: 2026-11-14T06:00Z" : ""
+    const reply = { ...statusComment(70, T(1), "peer"), author_association: "MEMBER", created_at: T(1),
+      body: `Blocked: optional hardware.${time}\n${DRAIN_STATUS_MARKER}` }
+    const w = await world([row], { drain: { ...DRAIN, account: "observer" }, comments: { 7: [reply] } })
+    w.api.login = "observer"
+    const result = await w.poll()
+    assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(event => event.why)), timed ? [] : ["ready for pickup"])
+    if (timed) assert.match(drainStatusLines([{ ...DRAIN, account: "observer" }], { [DRAIN.repo]: w.state() }, NOW)[0], /not offered: #7 \(waiting\)/u)
+  }
+})
+
 test("a retry reminder on an issue that is free for pickup leaves its offer standing, and any other time is a wait", () => {
   const row = { ...issue(7, T(4)), state: "open", labels: [], assignees: [] }
   const held = (...lines) => {
