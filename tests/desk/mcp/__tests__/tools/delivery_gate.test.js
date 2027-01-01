@@ -502,7 +502,7 @@ test("findPullRequests ignores citations, not other links to the same PR", () =>
   const citation = `${url}#issuecomment-345`
   assert.deepEqual(findPullRequests(`${citation} [review](${url}#pullrequestreview-45) ${url}/files?w=1#discussion_r67`), [])
   assert.deepEqual(findPullRequests(`${url}/files,${citation}`), [{ repo: "o/r", number: 12, url }])
-  assert.deepEqual(findPullRequests(`[${url}](${citation} "comment")`), [])
+  assert.deepEqual(findPullRequests(`![proof](edit.png) [${url}](${citation} "comment")`), [])
   for (const link of [url, `${url}/files#diff-123`, `${url}/commits`]) {
     assert.deepEqual(findPullRequests(`[${url}](${citation}) ${link} ${citation}`), [{ repo: "o/r", number: 12, url }])
   }
