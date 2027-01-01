@@ -19,6 +19,8 @@ import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { moveCleanupCards } from "../desk/cleanup-index.js"
+import { readResources } from "../desk/resources.js"
+import { readSteps } from "../desk/steps.js"
 import {
   nowIso,
   parseMarkdownText,
@@ -43,11 +45,14 @@ import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { stepsFor, stepWords, wordsOf } from "./task-log.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
-import { redactCredentialLikeText, redactName } from "../util/redact.js"
+import { redactCredentialLikeText, redactName, redactTitle } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
+import { askedAgainStep } from "./task-body.js"
+import { nextStepText } from "../desk/card-text.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
 import { checkoutOf, logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
@@ -107,15 +112,99 @@ export function taskMoveRequested(input) {
   return given(input, TASK_UPDATE_MOVE_FIELDS)
 }
 
+const WORDS_CHARS = 3000
+// What every card has, so a fold needn't say it stays behind.
+const ORDINARY_FIELDS = ["schema_version", "title", "status", "created", "updated", "track", "flow"]
+
+/** What a fold leaves on the folded card alone, as one sentence, so nothing the new card or the call said goes missing unseen. */
+function stayedBehind({ card, words, rest, goesBack, status, where, into }) {
+  const moved = ["step", "status", "next_step", "log", "content_home", "expected_hash", "expected_mtime", "return_reason", ...(status !== undefined ? ["pause_reason"] : [])]
+  const left = [
+    ...(words.length > WORDS_CHARS ? ["the end of its text"] : []),
+    ...(readResources(card.content).rows?.length > 0 ? ["its `## Resources` rows"] : []),
+    ...new Set([...Object.keys(card.data).filter((field) => !ORDINARY_FIELDS.includes(field)), ...Object.keys(rest).filter((field) => !moved.includes(field))].map((field) => `\`${field}\``)),
+  ]
+  return {
+    ...(left.length > 0 && { stayed_behind: `Only on the folded card, at ${where}: ${left.join(", ")}. Send ${into} what should count there with task_update.` }),
+    ...(rest.return_reason !== undefined && !goesBack && { return_note: "`return_reason` was not used: that task was still open, so nothing went back." }),
+  }
+}
+
+/**
+ * A live card folded into another takes its work along: its words and date go on the card that stays, and its steps if that one has none. That card says it was asked for again, and comes back if it was finished or archived.
+ * That card is written first, so a call that stops halfway leaves the new card where it was and can be sent again.
+ */
+async function carryOver(update, call, { planned, rest, status, hide }) {
+  // The save record has one line for all of this, because the same call sent again does it again and adds only what is missing.
+  const { saveReceipt, ...args } = call
+  const { deskRoot, person = null, input } = args
+  const { track, slug } = taskMoveSource(deskRoot, person, input)
+  const target = { track: input.to_track ?? track, slug: input.into_task }
+  const { card, keeper } = planned
+  const history = `_iterations/${path.basename(planned.destDir)}/merged-task.md`
+  const logged = await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")
+  const told = logged.includes(hide(history))
+  // `told` only says the log has its entry: the card's own save can have been refused after it. So the steps and next step go by the card as it is.
+  const stepsOn = { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track: target.track, slug: target.slug }
+  // One the call itself puts on the kept card needs no mention.
+  const came = (readSteps(card.content).rows ?? []).filter(({ id }) => id !== rest.step?.id)
+  const all = stepsFor(keeper.card.content, came, stepsOn)
+  // Sent again, a step of the same name is either the one that was carried or the older card's own. Nothing tells which, so a different one is only said to differ.
+  const mine = new Map(told && !(all.told && logged.includes(hide(all.told))) ? readSteps(keeper.card.content).rows?.map((step) => [step.id, stepWords(step)]) : [])
+  const notAdded = stepsFor(keeper.card.content, came.filter(({ id }) => !mine.has(id)), stepsOn)
+  const differ = came.filter((step) => mine.has(step.id) && mine.get(step.id) !== stepWords(step)).map((step) => `${stepWords(step)} on the folded card, ${mine.get(step.id)} here`)
+  if (differ.length > 0) {
+    const line = `Steps that differ: ${differ.join("; ")}.`
+    notAdded.told = [notAdded.told, line].filter(Boolean).join(" ")
+    notAdded.answer = { ...notAdded.answer, steps_differ: `${line} If one failed, put it back with \`step\`.` }
+  }
+  const words = wordsOf(card.content)
+  const entry = [
+    `"${redactTitle(String(card.data.title ?? slug))}", asked ${iterationDate(card.data.created)}, was folded into this task. Its own card is ${history}.`,
+    words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`, notAdded.told, rest.log,
+  ].filter(Boolean).join("\n\n")
+  const oldNext = nextStepText(keeper.card.content)
+  const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
+  // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
+  const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined
+  const left = hide(stayedBehind({ card, words, rest, goesBack, status, where: shownRelPath(deskRoot, path.join(planned.destDir, "merged-task.md")), into: input.into_task }))
+  const wanted = {
+    ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
+    ...(status !== undefined && { status }),
+    ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
+    ...(nextStep !== oldNext && { next_step: nextStep }),
+    ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
+  }
+  const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file })
+  try {
+    if (keeper.archived) {
+      begin()
+      const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
+      if (back.commit?.status) return { stopped: stopped(back) }
+    }
+    if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) return { left, kept: notAdded.answer }
+    if (!keeper.archived) begin()
+    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps }))
+    if (kept.commit?.status) return { stopped: stopped(kept) }
+    saveReceipt?.wrote("kept_card", "folding the card")
+    return { left, kept: { ...kept, ...notAdded.answer } }
+  } catch (error) {
+    error.message = `task_update: Put this right, then send the same call again; ${hide(slug)} is still a card of its own. ${hide(error.message)}`
+    throw error
+  }
+}
+
 /**
  * A move or rename, and any other update in the same call. `update` is task_update's own handler, for the card at its new place; its answer is `update`.
  * Everything that would stop the move is checked before either half is written, and so is the revision the caller last read, because the move itself changes the card.
  */
 export async function moveTaskWith(update, args) {
+  const { carried = false } = args
   const { deskRoot, person = null, input } = args
   const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
   const guarded = expectedHash !== undefined || expectedMtime !== undefined
-  if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  if (Object.keys(rest).length === 0 && !guarded && (input.into_task === undefined || carried)) return moveTask(args)
   if (given(rest, ["archived_track", "archived_task"])) {
     throw Object.assign(new Error("task_update: Leave out both archive flags when moving a task. The resource update follows the moved card. To change another card, send its resource update separately. Nothing was changed."), { code: "task_update_move_archive_flags" })
   }
@@ -136,9 +225,23 @@ export async function moveTaskWith(update, args) {
       expected: parseExpectedRevision({ tool: "task_update", expectedHash, expectedMtime }),
     })
   }
-  if (Object.keys(rest).length === 0) return moveTask(move)
   const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
   const status = rest.status ?? frontmatter?.status
+  if (intoTask !== undefined && !carried && !planned.staysArchived && ![planned.card.data.status, status].some((value) => TERMINAL_STATUSES.has(value))) {
+    assertOneStatus(rest.status, frontmatter)
+    if (status !== undefined) assertKnownStatus(status)
+    const { kept, stopped, left } = await carryOver(update, args, { planned, rest, status, hide })
+    if (stopped) return stopped
+    const { step: _step, status: _status, return_reason: _reason, next_step: _next, ...own } = input
+    if (status !== undefined) delete own.pause_reason
+    try {
+      return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }), ...left }
+    } catch (error) {
+      if (error.code !== "task_update_merge_interrupted" && !error.mergeOnly) error.message = `task_update: Send the same call again once this is put right: ${intoTask} has the work, but ${hide(slug)} is still a card of its own. ${hide(error.message)}`
+      throw error
+    }
+  }
+  if (Object.keys(rest).length === 0) return moveTask(move)
   // A namesake can already occupy another archive location at either end of the move.
   const resourceTarget = given(rest, ["resource", "resources"]) ? { archived_track: false, archived_task: planned.staysArchived } : {}
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
@@ -165,6 +268,7 @@ export async function moveTaskWith(update, args) {
     } catch (error) {
       if (error.code === "task_update_merge_interrupted") throw error
       if (!(await pathExists(planned.file)) || await pathExists(planned.destDir)) throw interruptedMerge(deskRoot, planned.destDir, error)
+      error.mergeOnly = true
       error.message = `task_update: Send only the merge again: the update is ${base === null ? "saved" : "staged locally"}. It failed with: ${hide(error.message)}`
       throw error
     }
@@ -455,7 +559,7 @@ function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit, plannedH
   // HEAD first: a commit made between the two reads is then one made after it, and not one the index lacks.
   Object.assign(move, { head: plannedHead === undefined ? headOf(root, spawnGit) : plannedHead, prefix: repositoryPrefix(root, spawnGit) })
   const held = indexEntries(root, [from, to, ...cards].map((file) => anySpelling(relPath(root, file))), spawnGit)
-  move.unknown = [move.head, move.prefix, held].includes(null)
+  move.unknown = [move.head, move.prefix, held].includes(null) || (move.head === "" && defaultBranchForPublication(root, spawnGit) !== null)
   if (move.unknown) return move
   move.git = { from: gitSpelling(root, move.git.from, held), to: gitSpelling(root, move.git.to, held) }
   const under = (dir) => held.filter((entry) => entry.path.startsWith(`${dir}/`))
@@ -845,7 +949,7 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     }
     delete move.prior
   }
-  const planned = { root, deskRoot, relPaths, folders, entries, before: move.entries.map((entry) => entry.path), top: fromTop(move, entries), head: move.head, message, unarchive, cardBase }
+  const planned = { root, deskRoot, relPaths, folders, entries, before: move.entries.map((entry) => entry.path), top: fromTop(move, entries), head: move.head, message, unarchive, cardBase: cardBase ?? move.head }
   ready(planned)
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   const target = defaultBranchForPublication(root, spawnGit)
@@ -1360,8 +1464,9 @@ function trueOrAbsent(tool, field, value) {
  * table it would edit, with unstaged changes or untracked, non-ignored files
  * (another session may be working there) unless `allow_dirty: true` (M4-5),
  * and it stages every file it writes, so its own earlier edits never block
- * a later move in the same tidy. Merging a live task into a done or cancelled
- * one goes ahead, and `merge_note` says that no active task carries the work.
+ * a later move in the same tidy. This function alone leaves a done or cancelled
+ * keeper closed and says so in `merge_note`; task_update brings it back first
+ * (`carryOver`).
  *
  * `into_task: "<keeper>"` (M4-5) merges a duplicate task into the task that
  * keeps the job: it moves the task folder to
@@ -1443,21 +1548,31 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const source = await readCardTextForUpdate(srcFile)
   const srcCard = parseMarkdownText(source, srcFile)
 
-  let destSegments, mergeNote
+  let destSegments, mergeNote, keeper
   if (intoTask !== undefined) {
-    if (!(await pathExists(await target([toTrack, intoTask, "task.md"])))) {
+    // A finished keeper can be in the archive. A live card's work brings it back first (`carryOver`); anything else joins it there.
+    const live = await target([toTrack, intoTask, "task.md"])
+    const inArchive = !(await pathExists(live))
+    const keeperSegments = inArchive ? [toTrack, "_archive", intoTask] : [toTrack, intoTask]
+    const keeperFile = inArchive ? await target([...keeperSegments, "task.md"]) : live
+    if (!(await pathExists(keeperFile))) {
+      await assertTrackNotArchived({ deskRoot, person, track: toTrack, slug: intoTask })
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: the task to merge into doesn't exist at ${shownRelPath(deskRoot, await target([toTrack, intoTask]))}`), { code: "task_update_move_the_task_to_merge_into" })
     }
     // Through a link, the merge would rename the kept task's own card and leave no task.
-    if (await fs.realpath(srcFile) === await fs.realpath(await target([toTrack, intoTask, "task.md"]))) {
+    if (await fs.realpath(srcFile) === await fs.realpath(keeperFile)) {
       throw Object.assign(new Error(`task_update: Name a different task in \`into_task\`: ${shownRelPath(deskRoot, srcDir)} links to that task's own card, so it would be merged into itself. Nothing was moved`), { code: "task_update_move_a_task_cannot_be_merged" })
     }
-    const keeper = await readMarkdown(await target([toTrack, intoTask, "task.md"]))
-    if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.data.status)) {
-      mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
+    keeper = { file: keeperFile, archived: inArchive, card: await readMarkdown(keeperFile) }
+    if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.card.data.status)) {
+      mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.card.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
     }
-    destSegments = [toTrack, intoTask, "_iterations", `${iterationDate(srcCard.data.created)}-${slug}`]
+    // A folded card frees its name, so the same name can be folded again the same day.
+    const history = `${iterationDate(srcCard.data.created)}-${slug}`
+    let name = history
+    for (let n = 2; await pathExists(await target([...keeperSegments, "_iterations", name])); n += 1) name = `${history}-${n}`
+    destSegments = [...keeperSegments, "_iterations", name]
   } else {
     destSegments = archived && !unarchive ? [toTrack, "_archive", toSlug] : [toTrack, toSlug]
   }
@@ -1524,7 +1639,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
-  if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive }
+  if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive, card: srcCard, keeper }
   saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName })
   const gitMerge = intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit)
   if (restore) {

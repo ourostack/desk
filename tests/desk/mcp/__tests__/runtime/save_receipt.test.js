@@ -99,6 +99,27 @@ test("a save whose commit failed is finished by the same call sent again, and no
   }
 })
 
+test("a save that Desk's background retry commits while the same call is finishing it is reported as saved", async () => {
+  const { root, send, block, clear, once } = await desk()
+  const input = { ...SLOW, note: WORDS.note }
+  block()
+  assert.equal((await send(input)).commit.status, "failed")
+  clear()
+  let raced = false
+  const spawnGit = (cmd, args, opts) => {
+    const answer = spawnSync(cmd, args, opts)
+    if (!raced && args.includes("status") && answer.stdout?.includes("task.md")) {
+      raced = true
+      commitAll(root)
+    }
+    return answer
+  }
+  const again = await send(input, { spawnGit })
+  assert.equal(raced, true)
+  assert.equal(again.status, "updated", JSON.stringify(again))
+  once("work", "slow", { note: WORDS.note })
+})
+
 test("a log entry whose server died before queueing its commit is queued by the same call sent again", async () => {
   for (const landed of [true, false]) {
     const { send, crash, once, pushes } = await desk()

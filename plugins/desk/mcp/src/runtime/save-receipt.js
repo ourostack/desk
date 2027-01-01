@@ -1,6 +1,8 @@
-// A `task_update` that can't finish within ANSWER_BUDGET_MS is answered with what it has saved. This receipt is how the tool says so, and how the same call sent again finishes that save instead of making a second one.
+// A `task_update` or `desk_save` that can't finish within ANSWER_BUDGET_MS is answered with what it has saved. This receipt is how the tool says so, and how the same call sent again finishes that save instead of making a second one.
 //
 // The rule: the same call sent again is the same save. A save has one record in `late-saves/`, named after the call's content and kept until a caller has the save's complete answer. The record lists each write in order, how to tell that it landed, how to finish its commit, and the result. A call that finds a record waits for that save while it runs, and tools/task-late-save.js then returns its result or finishes it.
+//
+// A `desk_save` puts whole files in place and commits what differs, so the same call sent again waits for the first and then runs: returning the first one's answer would leave out what was edited in between.
 //
 // Each call also has a file that only its server or the idle proxy can create (late-answer.cjs), so a caller told that nothing was written is told the truth.
 //
@@ -47,13 +49,13 @@ function alive(pid) {
   }
 }
 
-const failure = (code, message) => Object.assign(new Error(`task_update: ${message}`), { code })
+const failure = (tool, code, message) => Object.assign(new Error(`${tool}: ${message}`), { code: `${tool}_${code}` })
 
 /**
  * `input` is the call's arguments as the agent sent them. `key` is the call's name in `stateDir`; with `shared`, the idle proxy may claim it too, so a call that can't create its file doesn't write.
  * `report` is told the step the call waits on and what is saved, each time either changes. `signal` is the caller's own cancellation.
  */
-export function createSaveReceipt({ stateDir, input, key = randomUUID(), shared = false, report = () => {}, signal, now = Date.now }) {
+export function createSaveReceipt({ tool = "task_update", stateDir, input, key = randomUUID(), shared = false, report = () => {}, signal, now = Date.now }) {
   let file = null
   let prior = null
   let kept = []
@@ -66,7 +68,7 @@ export function createSaveReceipt({ stateDir, input, key = randomUUID(), shared 
   const saved = () => record === null || record.steps.some((step) => step.part === "unknown") ? null : Object.fromEntries(record.steps.map((step) => [step.part, step.done]))
   const tell = () => report({ waiting_on: waiting, saved: saved() })
   const gaveUp = () => expired || signal?.aborted === true
-  const refuseLateWrite = () => failure("task_update_answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
+  const refuseLateWrite = () => failure(tool, "answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
   function dropOldRecords() {
     for (const name of readdirSync(stateDir)) {
@@ -153,7 +155,7 @@ export function createSaveReceipt({ stateDir, input, key = randomUUID(), shared 
 
     /** The record of the same call sent earlier for this desk and person, once that call no longer runs, or null. */
     async find({ deskRoot, person }) {
-      file = path.join(stateDir, `save-${textHash(JSON.stringify([deskRoot, person ?? null, contentKey(input)])).slice(0, 32)}.json`)
+      file = path.join(stateDir, `save-${textHash(JSON.stringify([deskRoot, person ?? null, contentKey(input, tool)])).slice(0, 32)}.json`)
       for (;;) {
         prior = load()
         if (gaveUp()) throw refuseLateWrite()
@@ -185,14 +187,14 @@ export function createSaveReceipt({ stateDir, input, key = randomUUID(), shared 
         dropOldRecords()
         if (shared) claimed = claim(stateDir, key, { v: 1, at: now(), pid: process.pid })
       } catch (error) {
-        if (shared) throw failure("task_update_record_failed", `Make room on the disk or make ${stateDir} writable, then send the call again. Nothing was written, because Desk first notes each save there and got ${error.code}.`)
+        if (shared) throw failure(tool, "record_failed", `Make room on the disk or make ${stateDir} writable, then send the call again. Nothing was written, because Desk first notes each save there and got ${error.code}.`)
         // Nobody else can claim this call, and its record is kept in memory.
       }
       if (!claimed) throw refuseLateWrite()
       record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, ended: false, complete: false, steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
       if (!create()) {
         record = null
-        throw failure("task_update_saving_elsewhere", "Send exactly this call again: another Desk server is saving it, and this one wrote nothing.")
+        throw failure(tool, "saving_elsewhere", "Send exactly this call again: another Desk server is saving it, and this one wrote nothing.")
       }
       tell()
     },
@@ -230,9 +232,9 @@ export function createSaveReceipt({ stateDir, input, key = randomUUID(), shared 
     expire(budgetMs) {
       const seconds = Math.round(budgetMs / 1000)
       expired = true
-      if (record === null) return notSaved(seconds, waiting)
+      if (record === null) return notSaved(seconds, waiting, tool)
       late = true
-      return saving(seconds, waiting, saved())
+      return saving(seconds, waiting, saved(), tool)
     },
   }
 }

@@ -28,9 +28,9 @@ import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
-import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, saveIndexRefusal, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
-import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
+import { commitFailure, commitRoute, heldFileRouteFor, withNext } from "../util/route-around.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -245,6 +245,8 @@ async function writeFiles(checked, deskRoot, search) {
  * to commit" as a Git-level failure from the benign case above. On a
  * non-Git desk, or when the desk root isn't a Git repository, there is
  * nothing desk_save can do, so it reports `nothing_to_commit` too.
+ * If Git cannot answer whether the desk is a repository, it reports
+ * `commit_failed` with the reason; supplied files remain on disk.
  *
  * A task card saved here is committed as it is written, and `card_note` names it and says when it is done without evidence.
  *
@@ -389,7 +391,10 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
 function callersChanges({ root, prefix, base, listing, waiting, staged, spawnGit }) {
   const fromRoot = (file) => path.posix.relative(prefix, file)
   const names = (changes) => changes.map((change) => change.path)
-  const gone = (file) => entryOnDisk(path.join(root, fromRoot(file))) === undefined
+  const gone = (file) => {
+    const entry = entryOnDisk(path.join(root, fromRoot(file)))
+    return entry === undefined || entry.isDirectory()
+  }
   const all = [...waiting, ...names(staged)]
   const missing = all.filter(gone)
   const onDisk = (file) => {
@@ -540,8 +545,122 @@ function commitNotMade(commit) {
   return { status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", commit }
 }
 
+function retrySave(deskRoot, paths, message, reason, { tidy = false, clearsAt } = {}) {
+  const route = heldFileRouteFor({ dir: deskRoot, names: paths, message, change: "your changes" })
+  if (route.publication_deferred) return commitNotMade(failedCommit(reason, route))
+  const after = clearsAt ? new Date(clearsAt).toISOString() : null
+  const wait = after ? `A stopped Desk's Git may still be writing. Wait until ${after}. ` : clearsAt === null ? "Wait for Desk to finish with the index. " : ""
+  const advice = "Check the files and save again with only the paths you changed."
+  const [look, save] = route.steps
+  route.summary = `${reason} ${wait}${advice}`
+  look.step = after
+    ? `${wait}Check your files on disk, including new files. Git may still show old versions or deletions from before the repair. Don't undo those differences by hand: desk_save finishes the repair before it stages anything.`
+    : `${wait}Compare the index and working tree with HEAD. Read any new files too.`
+  const git = (...args) => ["git", "-C", deskRoot, ...args, "--", ...paths]
+  look.argv = [git("diff", "--cached", "HEAD"), git("diff", "HEAD"), git("status", "--porcelain", "--untracked-files=all")]
+  save.step = "Save again with just your changes. If anyone else has edits in a folder, replace it in paths with the exact files you changed. Leave any file with someone else's edits alone."
+  save.arguments = { paths, message, ...(tidy ? { tidy } : {}) }
+  const next = after
+    ? `After ${after}, call desk_save again with \`paths\`: ${JSON.stringify(paths)}${tidy ? " and \`tidy: true\`" : ""} and the same message. Follow commit.route_around.steps first to leave out other people's edits.`
+    : `${wait}${advice} Follow commit.route_around.steps.`
+  return { next, status: after ? "nothing_to_commit" : "commit_failed", commit: failedCommit(route.summary, route) }
+}
+
+function blockedSave(deskRoot, paths, message, tidy, { reason, clearsAt }) {
+  if (clearsAt === undefined) return commitNotMade(notCommitted(deskRoot, paths, message, reason))
+  return retrySave(deskRoot, paths, message, reason, { tidy, clearsAt })
+}
+
+// A private commit must not take a new sibling, replacement or deletion that
+// appeared between git add and the first read of its result. When HEAD moved,
+// stagedSince and the comparison with the original HEAD qualify that race.
+function checkStaging({ deskRoot, prefix, paths, message, tidy, base, caller, read, left, spawnGit }) {
+  const fromDesk = file => path.posix.relative(prefix, file)
+  const refused = reason => commitNotMade(notCommitted(deskRoot, paths, message, reason))
+  const held = new Set(read.staged.map(change => fromDesk(change.path)))
+  const waiting = left.map(fromDesk).filter(file => caller.had.has(file))
+  const lost = waiting.filter(file => !held.has(file))
+  if (lost.length) {
+    const reason = `Another Git process unstaged ${lost.join(", ")} while Desk was saving. Nothing was committed.`
+    return lost.every(caller.kept) ? retrySave(deskRoot, paths, message, reason, { tidy }) : refused(reason)
+  }
+  if (waiting.length) {
+    const still = stagedEntries(deskRoot, paths, spawnGit)
+    if (tidy || still?.some(change => waiting.includes(fromDesk(change.path))) !== false) {
+      return refused(`The staged version of ${waiting.join(", ")} differs from the file on disk after staging. Preserve both versions; Desk committed nothing.`)
+    }
+  }
+  if (!caller.sure) return null
+  for (const change of read.staged) {
+    const file = fromDesk(change.path)
+    if (!caller.had.has(file) || (change.entry === "" && !caller.removing.has(file) && !caller.untracking.has(file)) ||
+        (change.entry.startsWith("100") && !caller.removing.has(file) && !caller.kept(file))) {
+      // A peer may have committed this exact file since the staged read.
+      // Leave that race to the commit comparison and its recovery steps.
+      const now = headOf(deskRoot, spawnGit)
+      if (now !== null && changedBetween(deskRoot, [file], base, now, null, spawnGit)?.length) continue
+      return refused(`${file} changed during staging, so the index no longer identifies your edit. Nothing was committed. Compare the staged and working copies before changing either.`)
+    }
+  }
+  return null
+}
+
+// A retry must be admitted on the same desk. Most files are now saved by path;
+// a Crew member can only save _shared through files, guarded against a later edit.
+function keepSaveContext(answer, retry, { input, person, statusContext, deskRoot }) {
+  const route = answer.commit.route_around
+  const desk = statusContext?.desk ?? input.desk
+  if (desk !== undefined) retry.desk = desk
+  if (input.tidy === true) retry.tidy = true
+  const status = route.steps[0].argv.find(argv => argv[3] === "status")
+  if (!status.includes("--untracked-files=all")) status.splice(status.indexOf("--"), 0, "--untracked-files=all")
+  retry.paths = retry.paths.map(name => name || ".")
+  const files = input.files === undefined ? [] : filesInput(input.files)
+  if (person && !input.content_home) {
+    const selected = new Set(retry.paths.map(name => path.posix.normalize(name)))
+    const shared = files.filter(file => path.posix.normalize(file.path).startsWith("_shared/") && selected.has(path.posix.normalize(file.path)))
+    if (shared.length) {
+      retry.files = shared.map(({ path, content }) => ({ path, content, expected_hash: createHash("sha256").update(content).digest("hex") }))
+      retry.paths = retry.paths.filter(name => !shared.some(file => path.posix.normalize(file.path) === path.posix.normalize(name)))
+    }
+  }
+  if (input.content_home) {
+    retry.content_home = input.content_home
+    if (input.content_home.purpose === "mixed") {
+      // Git can sort or omit unchanged paths. Keep repeated declarations distinct.
+      const remaining = new Map(retry.paths.map((name, i) => [`paths/${i}`, path.resolve(deskRoot, name)]))
+      const paths = input.paths === undefined ? [] : pathsInput(input.paths)
+      const subjects = new Map()
+      for (const [id, name] of [...files.map((file, i) => [`files/${i}/content`, file.path]), ...paths.map((name, i) => [`paths/${i}`, name])]) {
+        const found = [...remaining].find(([, target]) => target === path.resolve(deskRoot, name))
+        if (!found) continue
+        subjects.set(id, found[0])
+        remaining.delete(found[0])
+      }
+      const sections = input.content_home.sections.flatMap(section => {
+        const subject = subjects.get(section.subject)
+        return subject ? [{ ...section, subject }] : []
+      })
+      retry.content_home = { ...input.content_home, sections }
+    }
+  }
+  if (!retry.paths.length) delete retry.paths
+  if (desk || retry.files || input.content_home) answer.next = `${route.summary} Use the desk_save arguments in commit.route_around.steps.`
+}
+
 export async function desk_save(args) {
-  const answer = withNext(await saveDesk(args))
+  const { unwritten, ...result } = await saveDesk(args)
+  const answer = withNext(result)
+  const retry = answer.commit?.route_around?.steps.find(step => step.tool === "desk_save")
+  if (retry) {
+    if (unwritten) {
+      retry.arguments = { ...args.input, desk: args.statusContext?.desk ?? args.input.desk }
+      retry.step = "Save again with the original arguments only if the files haven't changed."
+      answer.next = "No files were written. Once the lock is gone, check the files and save again with the original arguments in commit.route_around.steps."
+    } else if (args.person && args.input.content_home && args.input.files && filesInput(args.input.files).some(file => path.posix.normalize(file.path).startsWith("_shared/"))) {
+      return withNext(commitNotMade(notCommitted(args.deskRoot, retry.arguments.paths, args.input.message, "The shared file is on disk, but this desk's content policy requires a clean target. Preserve it and report the uncommitted change.")))
+    } else keepSaveContext(answer, retry.arguments, args)
+  }
   const files = Array.isArray(args.input?.files) ? args.input.files : []
   const scratch = scratchPathWarning(files.map((file) => file?.content), "These files")
   const out = scratch === undefined ? answer : { ...answer, scratch_paths: scratch }
@@ -642,7 +761,9 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       expectedHash: files[i].expected_hash,
       expectedMtime: files[i].expected_mtime,
     })
-    if (entryExpected.hash !== undefined || entryExpected.mtime_ms !== undefined) {
+    // The same call sent again after its answer was late finds its own text there, and then only the commit can be missing.
+    const written = existsSync(checked[i].absolute) && readFileSync(checked[i].absolute).equals(Buffer.from(files[i].content, "utf8"))
+    if (!written && (entryExpected.hash !== undefined || entryExpected.mtime_ms !== undefined)) {
       assertExpectedRevision({
         tool: "desk_save",
         target: files[i].path,
@@ -679,11 +800,29 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
   paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
 
-  if (!isGitRepository(deskRoot, spawnGit)) {
+  const repository = gitRepositoryState(deskRoot, spawnGit)
+  if (repository.state !== "git") {
     if (checked.length) await writeFiles(checked, deskRoot, search)
+    if (repository.state === "unreadable") {
+      const answer = { status: "commit_failed", commit: notCommitted(deskRoot, paths, message, repository.reason) }
+      if (contentAdmission !== null) answer.content_admission = contentAdmission
+      return answer
+    }
     return { status: "nothing_to_commit" }
   }
 
+  const blocked = saveIndexRefusal(deskRoot, spawnGit)
+  if (blocked && contentAdmission && checked.some(file => file.before !== undefined)) {
+    // A shared file requires files, and a declared write requires a clean
+    // target. Writing it now would make the authorized retry inadmissible.
+    return { ...blockedSave(deskRoot, paths, message, tidy, blocked), unwritten: true }
+  }
+  if (!tidy) {
+    assertNoCardConflict(deskRoot, paths, spawnGit)
+    if (checked.length) await writeFiles(checked, deskRoot, search)
+  }
+  // Even a fully staged save or tidy can commit through a private index without ever running git add.
+  if (blocked) return blockedSave(deskRoot, paths, message, tidy, blocked)
   if (tidy) {
     const { replaced = "", stale = null, inHead, ...result } = commitTidy({ deskRoot, paths, message, base, spawnGit })
     if (result.status === "committed") Object.assign(result, deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(inHead) }))
@@ -692,9 +831,6 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     return withOutOfDate(result, stale)
   }
 
-  assertNoCardConflict(deskRoot, paths, spawnGit)
-
-  if (checked.length) await writeFiles(checked, deskRoot, search)
   // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
   if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
@@ -707,9 +843,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (base === null) return unread("git could not read HEAD")
   if (prefix === null) return unread("git could not place the desk in its repository: its `rev-parse` call failed or was cut off")
   const listing = [...included, ...excluded]
-  const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
+  const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit)
   const stagedBefore = stagedEntries(deskRoot, listing, spawnGit)
-  if (waiting === null || stagedBefore === null) return unread()
+  if (waiting === null) return unread("git could not list the files to stage: its call failed or was cut off")
+  if (stagedBefore === null) return unread()
   const { begun, had, removing, untracking, kept } = callersChanges({ root: deskRoot, prefix, base, listing, waiting, staged: stagedBefore, spawnGit })
   if (begun === null) return unread()
   const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
@@ -733,7 +870,6 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     }
     const result = specs.length === 0 ? { ok: true } : stagePaths(deskRoot, specs, spawnGit, undefined, { all: true })
     if (result.ok) break
-    const next = result.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(result.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
     // `git add` refuses a file another session's commit has just taken off the disk.
     const missing = [...oursHere].filter(gone)
     const now = missing.length === 0 ? base : headOf(deskRoot, spawnGit)
@@ -747,7 +883,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       }
       return commitNotMade(overtaken({ root: deskRoot, theirs, base, now, moves: [], staged: new Map(), listing, ...caller, supplied, spawnGit }))
     }
-    return { ...next, ...unread(result.stderr) }
+    if (result.clearsAt !== undefined) return retrySave(deskRoot, paths, message, result.stderr, result)
+    return unread(result.stderr)
   }
   // Read once, after staging. The move check, the answer, the commit and publication all use this list, so they can't disagree about what is saved.
   const read = stagedSince(deskRoot, listing, base, spawnGit)
@@ -757,18 +894,20 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // A file that waited or was staged when the save began, and waits now, was unstaged by another Git process: saving the rest would read as saving it too.
   const left = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
   if (left === null) return unread("git could not list the files to stage: its call failed or was cut off")
-  const lost = left.filter((file) => ours.has(file) && !saved.has(file))
+  const unsettled = left.filter(file => ours.has(file))
   const beaten = ({ theirs, now }) => commitNotMade(overtaken({ root: deskRoot, theirs, base, now, listing, ...caller, supplied, spawnGit,
     moves: everything.map((change) => ({ paths: change.paths.map(fromDesk) })), staged: new Map(staged.map((change) => [fromDesk(change.path), change.entry])) }))
   // Another commit can leave this index holding its version, or overwrite the text just written here. Saving again as asked would then undo it or lose this caller's text.
-  const overwritten = [...lost.map(fromDesk), ...[...supplied].filter(([file, content]) => !(existsSync(path.join(deskRoot, file)) && readFileSync(path.join(deskRoot, file)).equals(Buffer.from(content, "utf8")))).map(([file]) => file)]
+  const replacedFiles = staged.filter(change => change.entry.startsWith("100")).map(change => fromDesk(change.path)).filter(file => caller.had.has(file) && !kept(file))
+  const overwritten = [...unsettled.map(fromDesk), ...replacedFiles, ...[...supplied].filter(([file, content]) => !(existsSync(path.join(deskRoot, file)) && readFileSync(path.join(deskRoot, file)).equals(Buffer.from(content, "utf8")))).map(([file]) => file)]
   if (overwritten.length > 0) {
     const now = headOf(deskRoot, spawnGit)
     const theirs = now === null ? null : changedBetween(deskRoot, overwritten, base, now, null, spawnGit)
     if (theirs === null) return unread("the Git call that lists what other commits changed while Desk was saving failed or was cut off")
     if (theirs.length > 0) return beaten({ theirs, now })
   }
-  if (lost.length > 0) return unread(`another Git process unstaged ${lost.map(fromDesk).join(", ")} while Desk was saving; save again`)
+  const conflict = checkStaging({ deskRoot, prefix, paths, message, tidy, base, caller, read, left, spawnGit })
+  if (conflict) return conflict
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
   // content stays staged here (the old path listed), so both paths must be listed, as a tidy requires.
   for (const change of everything) {
@@ -810,6 +949,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const changes = everything.filter((change) => change.paths.some((p) => saved.has(p))).map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, base, before: stagedBefore, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
+  if (committed.blocked) return blockedSave(deskRoot, paths, message, tidy, committed.blocked)
   if (!committed.ok && !committed.inHead) {
     if (committed.overtaken && !committed.landed) return beaten(committed)
     // Text a commit added and a later one took back can be all that's here now, and saving again would bring it back.
@@ -817,6 +957,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     const takenBack = at === base || at === null ? null : othersInListing({ root: deskRoot, base, now: at, listing, staged: new Map(), ...caller, supplied, spawnGit })?.withdrawn
     const theirs = savedFiles.filter((file) => committed.readback === "absent" && takenBack?.has(file))
     if (theirs.length > 0) return beaten({ theirs, now: at })
+    if (committed.retrySave) return retrySave(deskRoot, savedFiles, message, committed.stderr)
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
@@ -830,6 +971,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   if (committed.inHead) answer.desk_note = `${answer.desk_note} ${IN_HEAD_NOTE}`
   else Object.assign(answer, cards)
+  if (committed.lockNote) answer.desk_note = `${answer.desk_note} ${committed.lockNote}`
   const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
   if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
@@ -944,7 +1086,7 @@ function unclassified(deskRoot, paths, message, unsaved) {
 
 // A stage or read failure: nothing was committed, and the route finishes the commit by hand (#623).
 function notCommitted(deskRoot, paths, message, reason) {
-  const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
+  const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/") || ".")
   return failedCommit(reason, commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason }))
 }
 
@@ -1000,12 +1142,17 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
       return commitNotMade(overtaken({ root: deskRoot, theirs, base, now, moves: [], staged: new Map(), listing: rels, ...caller, spawnGit }))
     }
     if (staged.ok) break
+    if (staged.clearsAt !== undefined) return retrySave(deskRoot, paths, message, staged.stderr, { tidy: true, clearsAt: staged.clearsAt })
     return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
   }
   const listed = new Set(rels)
   if (base === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read HEAD") }
   const read = stagedSince(deskRoot, rels, base, spawnGit)
   if (read === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
+  const left = unstaged.length ? unstagedFiles(deskRoot, prefix, rels, spawnGit, { submodules: false }) : []
+  if (left === null) return commitNotMade(notCommitted(deskRoot, paths, message, "Git could not check the tidy after staging. Nothing was committed."))
+  const conflict = checkStaging({ deskRoot, prefix, paths, message, tidy: true, base, caller, read, left, spawnGit })
+  if (conflict) return conflict
   const fromDesk = (file) => path.posix.relative(prefix, file)
   const staged = read.staged.map((change) => ({ ...change, path: fromDesk(change.path) }))
   const everything = read.everything.map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
@@ -1034,8 +1181,9 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
     throw Object.assign(new Error("desk_save: Unstage and restore the card, then pass only the moved cards: a task card in `paths` is not a regular file (a link, for example); unstage and restore it, then pass only the moved cards"), { code: "desk_save_a_task_card_in_paths" })
   }
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitIndexPaths(deskRoot, own, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, acceptSame: true })
+  const committed = commitIndexPaths(deskRoot, own, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, acceptSame: true, checkIndex: true })
+  if (committed.blocked) return blockedSave(deskRoot, paths, message, true, committed.blocked)
   if (!committed.ok && committed.overtaken && !committed.landed) return commitNotMade(overtaken({ root: deskRoot, theirs: committed.theirs, base, now: committed.now, listing: rels, ...caller, moves: everything, staged: new Map(staged.map((change) => [change.path, change.entry])), spawnGit }))
   if (!committed.ok && !committed.inHead) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
-  return { status: "committed", inHead: committed.inHead, ...(committed.inHead ? {} : cards), replaced: [committed.inHead ? IN_HEAD_NOTE : "", replaced].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit }) }
+  return { status: "committed", inHead: committed.inHead, ...(committed.inHead ? {} : cards), replaced: [committed.inHead ? IN_HEAD_NOTE : "", replaced, committed.lockNote].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit }) }
 }

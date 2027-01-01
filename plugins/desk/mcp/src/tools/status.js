@@ -8,7 +8,7 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayBlocked, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { replayDiagnostic, scrubPublicGitText } from "../runtime/argv-safe-reason.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { alsoHeldBackWords, heldBackFiles, recentOldCopies } from "../runtime/checkout-words.js"
@@ -75,7 +75,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
       unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
-      ...(recorded.reason === "replay_failed" ? {
+      ...(replayBlocked(recorded) ? {
         ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: scrubPublicGitText(recorded.error) }
           : replayDiagnostic(recorded.error) ? { error: replayDiagnostic(recorded.error) } : {}),

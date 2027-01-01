@@ -2,7 +2,8 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -447,4 +448,100 @@ test("an older release that fails is not run again, and one asked about this rel
   assert.equal((await call(makeSession(t, desk, { runtime: older }), "task_update", { log: "new words" })).status, "already_saved")
   assert.equal(older.runs, 0)
   assert.equal(entries(desk, "new words"), 1)
+})
+
+const PAGE = { files: [{ path: `${TRACK}/page.md`, content: "first\n" }] }
+const page = (desk) => readFileSync(path.join(desk.root, TRACK, "page.md"), "utf8")
+const save = async (session, input = PAGE) => {
+  const keepAlive = setInterval(() => {}, BUDGET_MS)
+  try {
+    const result = await session.callTool({ name: "desk_save", input })
+    return { ...payload(result), isError: result.isError === true }
+  } finally {
+    clearInterval(keepAlive)
+  }
+}
+
+test("an earlier write that does not end holds desk_save; it answers that nothing was saved, and never writes later", async (t) => {
+  const { desk, session } = await seeded(t)
+  const held = gate()
+  replaceTool(t, "note", () => () => held.promise.then(() => ({ status: "ok" })))
+  const earlier = session.callTool({ name: "note", input: {} })
+  const answer = await save(session)
+  assert.equal(answer.status, "not_saved", JSON.stringify(answer))
+  assert.equal(answer.tool, "desk_save")
+  assert.match(answer.waiting_on, /an earlier Desk write/u)
+  held.open()
+  await earlier
+  await call(session, "task_update", { note: "after it" })
+  assert.throws(() => page(desk), { code: "ENOENT" })
+})
+
+test("a desk_save held while it commits says so, and the same call sent again waits for it and then runs", async (t) => {
+  const { desk, session } = await seeded(t)
+  const held = gate()
+  let runs = 0
+  replaceTool(t, "desk_save", (original) => async (args) => {
+    const result = await original(args)
+    runs += 1
+    if (runs === 1) await held.promise
+    return result
+  })
+  const answer = await save(session)
+  assert.equal(answer.status, "saving", JSON.stringify(answer))
+  assert.equal(answer.isError, false)
+  assert.match(answer.summary, /^desk_save: Send this call again/u)
+  assert.equal(page(desk), "first\n")
+  const waiting = await save(session)
+  assert.equal(waiting.status, "not_saved", JSON.stringify(waiting))
+  held.open()
+  await save(session)
+  assert.equal(runs, 2)
+  assert.equal(page(desk), "first\n")
+})
+
+test("a desk_save with expected_hash sent again after it landed is not refused over its own text", async (t) => {
+  const { desk, session } = await seeded(t)
+  await save(session)
+  const guarded = { files: [{ path: `${TRACK}/page.md`, content: "second\n", expected_hash: createHash("sha256").update("first\n").digest("hex") }] }
+  assert.notEqual((await save(session, guarded)).isError, true)
+  const again = await save(session, guarded)
+  assert.notEqual(again.isError, true, JSON.stringify(again))
+  const other = await save(session, { files: [{ ...guarded.files[0], content: "third\n" }] })
+  assert.equal(other.isError, true)
+  assert.equal(page(desk), "second\n")
+})
+
+const FOLD = { slug: "asked-again", into_task: SLUG, log: "Folded on purpose." }
+async function folding(t) {
+  const made = await seeded(t)
+  await made.session.callTool({ name: "task_create", input: { track: TRACK, slug: FOLD.slug, title: "Asked again", repos: [] } })
+  return made
+}
+
+test("a fold whose answer came late carries the folded card's work once", async (t) => {
+  const { desk, session } = await folding(t)
+  const held = holdTheAnswer(t)
+  const answer = await call(session, "task_update", FOLD)
+  assert.equal(answer.status, "saving", JSON.stringify(answer))
+  assert.deepEqual(answer.saved, { kept_card: true, move: true })
+  held.open()
+  const again = await call(session, "task_update", FOLD)
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
+  assert.equal(entries(desk, FOLD.log), 1)
+})
+
+test("a fold that stopped after the kept card was written is finished by the same call, which carries the work once", async (t) => {
+  const { desk, session } = await folding(t)
+  // The folded card's files can't be moved yet, so the call stops between the two writes.
+  const blocked = path.join(taskDir(desk), "_iterations")
+  writeFileSync(blocked, "in the way\n")
+  const first = await call(session, "task_update", FOLD)
+  assert.equal(first.isError, true, JSON.stringify(first))
+  const written = entries(desk, FOLD.log)
+  rmSync(blocked)
+  const again = await call(session, "task_update", FOLD)
+  assert.notEqual(again.isError, true, JSON.stringify(again))
+  assert.equal(entries(desk, FOLD.log), 1, `after the first call: ${written}`)
+  assert.throws(() => readFileSync(path.join(desk.root, TRACK, FOLD.slug, "task.md")), { code: "ENOENT" })
 })

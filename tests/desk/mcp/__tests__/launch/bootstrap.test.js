@@ -115,13 +115,13 @@ function collect(output) {
 
 function copyIdleProxy(mcp) {
   mkdirSync(path.join(mcp, "src", "runtime"), { recursive: true })
-  for (const file of ["idle-proxy.cjs", "src/runtime/late-answer.cjs"]) copyFileSync(path.join(mcpRoot, file), path.join(mcp, file))
+  for (const file of ["idle-proxy.cjs", "call-outcomes.cjs", "src/runtime/late-answer.cjs"]) copyFileSync(path.join(mcpRoot, file), path.join(mcp, file))
 }
 
 // ---- it must run on very old Node ----
 
 test("the bootstrap, its idle proxy and its browser front use only syntax and built-ins that Node 8 has", () => {
-  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["./src/runtime/late-answer.cjs", "child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "src", "runtime", "late-answer.cjs"), ["crypto", "fs", "path"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "inspector", "path", "stream"]]]) {
+  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["./call-outcomes.cjs", "./src/runtime/late-answer.cjs", "child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "src", "runtime", "late-answer.cjs"), ["crypto", "fs", "path"]], [path.join(path.dirname(bootstrapPath), "call-outcomes.cjs"), ["child_process", "crypto", "fs", "os", "path"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "inspector", "path", "stream"]]]) {
     const source = readFileSync(file, "utf8")
     // Strings first (one holds a URL), then comments.
     const code = source.replace(/"(?:[^"\\]|\\.)*"/gu, "\"\"").replace(/\/\/.*$/gmu, "").replace(/\/\*[\s\S]*?\*\//gu, "")

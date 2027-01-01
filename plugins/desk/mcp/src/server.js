@@ -64,6 +64,7 @@ export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
 import { withCardElsewhere } from "./tools/card-elsewhere.js"
+import { cardsFirst } from "./tools/cards-first.js"
 import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { inspectWriteBranch, runGit, writeBranchProblem } from "./runtime/state-branch.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
@@ -99,7 +100,7 @@ const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "de
 // Map tool name → implementation. Every tool now has a real body.
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
-  task_create,
+  task_create: (args) => task_create({ ...args, cardsFirst }),
   task_update: (args) => withSaveReceipt(args, (call) => (taskMoveRequested(call.input) ? moveTaskWith(task_update, call) : task_update(call))),
   task_archive,
   task_focus: taskFocus,
@@ -355,7 +356,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {
         if (sibling.person !== person) throw Object.assign(new Error("Reopen the registered desk as the same member: the worktree and desk roster disagree about who can write."), { code: "desk_worktree_member_mismatch" })
         target.input = rest
-      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: { desk }, search: null }
+      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: { desk, waitedMs: statusContext.waitedMs }, search: null }
       if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
         throw Object.assign(new Error(`${name}: Omit \`desk\` to write in this session's own desk. Another desk may sync automatically. Nothing was written.${liftHoldHint(env)}`), { code: "deferred_desk_override" })
       }
@@ -372,6 +373,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: targetPerson, statusContext: target.statusContext, search: target.search,
       queryRouter: searchRouter(target.search), signal, env, saveReceipt,
+      session: { deskRoot, person, primary: statusContext.root?.worktree?.primary },
     })
     let stageStore = null
     const run = () => name === "task_archive" && nativeStageTraceEnabled(env)

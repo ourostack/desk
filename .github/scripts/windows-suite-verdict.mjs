@@ -13,7 +13,7 @@ export const FILE_WARNING_SECONDS = 450
 const defaultTests = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "desk", "mcp", "__tests__")
 
 // Each run attempt uploads under `<name>-attempt-<n>` (and `-retry` if the primary upload failed after reserving the name), so reruns and upload retries keep earlier attempts intact. A shard is judged by its latest attempt (with `-retry` ranked after the primary upload of the same attempt); a folder without `-attempt-<n>` is attempt 0.
-function latestAttempts(folders) {
+export function latestAttempts(folders) {
   const latest = new Map()
   for (const folder of folders) {
     const [, base, attempt, retry] = /^(.*?)(?:-attempt-(\d+))?(-retry)?$/u.exec(folder.name)

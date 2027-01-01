@@ -1,6 +1,6 @@
 // Desk MCP idle proxy: what bootstrap.cjs runs to supervise index.js under the selected Node.
 //
-// A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. A child can ask to be kept for up to 30 minutes instead (STARTING_KEEP_MS), when it turned a call away or its start is still running, and one stuck in its start is replaced at once. The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
+// A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. A child can ask to be kept for up to 30 minutes instead (STARTING_KEEP_MS), when it turned a call away, its start is still running or it is still working out the full desk_status detail somebody asked for, and one stuck in its start is replaced at once. The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
 //
 // Before the first server is up the proxy answers `initialize`, `ping`, `tools/list` and `server/discover` itself (options.front), so a busy machine has only this small file to load before the host is answered: a host gives up on a server that takes longer than its limit, 60 seconds in Copilot. The first server is then started like any later one, by replaying that handshake.
 //
@@ -18,6 +18,7 @@ var path = require("path");
 var v8 = require("v8");
 var vm = require("vm");
 var lateAnswer = require("./src/runtime/late-answer.cjs");
+var callOutcomes = require("./call-outcomes.cjs");
 
 var DEFAULT_IDLE_MS = 180000;
 // A server that turned a call away because it was still starting is kept this long for the retry. An agent on a busy machine can take longer than the idle time to send it, and a new server would start from nothing and turn it away again (#4199).
@@ -94,7 +95,7 @@ function createIdleProxy(options) {
   var initialized = null;
   var logLevel = null;
   var clientCalls = {};
-  // Every task_update the host has not cancelled or had answered, by its id: { id, content, entry (its line), timer, gen (the server it was sent to), key, progress, unread, answered, earlier }.
+  // Every task_update the host has not cancelled or had answered, and every desk_save, by its id: { id, tool, content, entry (its line), timer, gen (the server it was sent to), key, progress, unread, answered, earlier }.
   var updates = {};
   // task_updates sent to a server that keeps no records on the disk (an older Desk, or one that can't write its folder), whose caller has no final answer yet, by content. The same call sent again must not run twice, so it is answered from here: { gen, message (the answer, once it came), gone (it won't come), asked (the server itself said "saving", so it knows the call), at }.
   var unsure = {};
@@ -134,6 +135,9 @@ function createIdleProxy(options) {
   var launchTimer = null;
   var buffered = "";
 
+  // Every tool call is followed to its end, whether or not a server is there to take it.
+  var calls = callOutcomes.createCallWatch({ now: options.now, record: options.recordCall || function () {} });
+
   function touch() {
     lastTraffic = options.now();
   }
@@ -154,8 +158,18 @@ function createIdleProxy(options) {
   }
 
   // A line is written to the server at one place: from here on its call, if it is one, is the server's to answer or the crash's to fail.
+  // The host's own limit runs while a call is held here, so the server is told how much of it is gone.
+  function lineOf(entry) {
+    var heldMs = entry.at === undefined ? 0 : options.now() - entry.at;
+    if (heldMs < 1000 || entry.message === null || entry.message.method !== "tools/call") return entry.line;
+    var message = parse(entry.line);
+    message.params = Object.assign({}, message.params);
+    message.params._meta = Object.assign({}, message.params._meta, { "desk/heldMs": heldMs });
+    return JSON.stringify(message);
+  }
+
   function forward(entry) {
-    writeToChild(entry.line);
+    writeToChild(lineOf(entry));
     var message = entry.message;
     if (message !== null && hasId(message) && message.method !== undefined) {
       track(clientCalls, message.id);
@@ -339,6 +353,7 @@ function createIdleProxy(options) {
     clearTimer();
     dropUpdates();
     detachListeners();
+    calls.allLost();
     fn(arg, entries.filter(function (entry) { return !isListCheck(entry); }).map(function (entry) {
       return entry.line;
     }));
@@ -360,6 +375,7 @@ function createIdleProxy(options) {
       return error;
     }
     child = started;
+    calls.newServer();
     var g = {
       child: started,
       token: token,
@@ -644,8 +660,12 @@ function createIdleProxy(options) {
       if (update) {
         dropUpdate(key);
         if (update.answered) return;
-        if (update.gen.lateSaves === null) return answerUpdate(update.id, lateAnswer.cannotTell(false));
+        if (update.gen.lateSaves === null) {
+          calls.lost(key);
+          return answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
+        }
       }
+      calls.lost(key);
       toClient(JSON.stringify({
         jsonrpc: "2.0",
         id: JSON.parse(key),
@@ -678,6 +698,7 @@ function createIdleProxy(options) {
     });
     if (stopping) {
       stopping = false;
+      if (!clientEnded && !signalled) Object.keys(clientCalls).forEach(calls.lost);
       clientCalls = {};
       inFlightToolsList = {};
       if (g.retired) handoff = { unknown: "restore_timeout" };
@@ -720,6 +741,7 @@ function createIdleProxy(options) {
         return;
       }
       options.stderr.write("[desk-mcp] idle proxy: the server " + reason + (clientEnded || signalled ? "\n" : " " + quickCrashes + " times in a row; not restarting it\n"));
+      if (!clientEnded && !signalled) calls.allLost();
       return finish(code === null || code === undefined ? 1 : code);
     }
     // A caller was told this server is kept for its next try, so the start it waits for begins again now (#4474).
@@ -786,6 +808,7 @@ function createIdleProxy(options) {
           update = null;
         }
         delete clientCalls[key];
+        calls.answered(message);
         if (inFlightToolsList[key] && message.result && message.result.tools) toldTools = message.result.tools;
         delete inFlightToolsList[key];
         if (!initAnswered) {
@@ -843,7 +866,7 @@ function createIdleProxy(options) {
   function watchUpdate(entry) {
     var key = JSON.stringify(entry.message.id);
     dropUpdate(key);
-    var update = { id: entry.message.id, content: lateAnswer.contentKey(entry.message.params.arguments), entry: entry, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
+    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), entry: entry, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
     update.timer = options.setTimer(function () {
       update.timer = null;
       answerLate(update);
@@ -885,7 +908,9 @@ function createIdleProxy(options) {
   }
 
   function answerUpdate(id, answer) {
-    toClient(JSON.stringify({ jsonrpc: "2.0", id: id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: answer.status !== "saving" } }));
+    var message = { jsonrpc: "2.0", id: id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: answer.status !== "saving" } };
+    calls.answered(message);
+    toClient(JSON.stringify(message));
   }
 
   // Once answered or cancelled, a call is never sent to another server.
@@ -903,12 +928,15 @@ function createIdleProxy(options) {
   }
 
   function keepUnsure(update, fields) {
+    // The same desk_save may run again: it only commits what is missing.
+    if (update.tool === "desk_save") return;
     unsure[update.content] = { gen: update.gen, message: fields.message || null, gone: false, asked: fields.asked === true, at: options.now() };
   }
 
   // The answer to an earlier call won't come: says so to whoever asked for it, or to the next that does.
   function lose(content) {
     var earlier = unsure[content];
+    if (!earlier) return;
     earlier.gone = true;
     waitingFor(earlier).forEach(function (update) {
       dropUpdate(JSON.stringify(update.id));
@@ -991,17 +1019,17 @@ function createIdleProxy(options) {
       dropUpdate(JSON.stringify(update.id));
       // The start goes on for the next try, even if that comes after the idle time.
       if (gen !== null && !stopping) gen.keepUntil = Math.max(gen.keepUntil, options.now() + STARTING_KEEP_MS);
-      return answerUpdate(update.id, lateAnswer.notSaved(seconds, "the Desk server to start"));
+      return answerUpdate(update.id, lateAnswer.notSaved(seconds, "the Desk server to start", update.tool));
     }
     // The server goes on with the call, so it stays in clientCalls and the server is not ended as idle.
     update.answered = true;
     update.unread = true;
     if (update.gen.lateSaves === null) {
       if (!unsure[update.content]) keepUnsure(update, {});
-      return answerUpdate(update.id, lateAnswer.cannotTell(true));
+      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool));
     }
     var progress = update.progress || { waiting_on: "the Desk server, which is busy with something else", saved: null };
-    answerUpdate(update.id, stopUpdate(update) ? lateAnswer.notSaved(seconds, progress.waiting_on) : lateAnswer.saving(seconds, progress.waiting_on, progress.saved));
+    answerUpdate(update.id, stopUpdate(update) ? lateAnswer.notSaved(seconds, progress.waiting_on, update.tool) : lateAnswer.saving(seconds, progress.waiting_on, progress.saved, update.tool));
   }
 
   function fromClient(line) {
@@ -1024,11 +1052,14 @@ function createIdleProxy(options) {
         initialized = null;
       } else if (message.method === "notifications/initialized") {
         initialized = line;
+      } else if (message.method === "tools/call" && hasId(message)) {
+        calls.started(message);
       } else if (message.method === "logging/setLevel") {
         logLevel = line;
       } else if (message.method === "notifications/cancelled" && message.params && message.params.requestId !== undefined) {
         var cancelKey = JSON.stringify(message.params.requestId);
         delete clientCalls[cancelKey];
+        calls.cancelled(message.params);
         cancelUpdate(updates[cancelKey]);
         delete inFlightToolsList[cancelKey];
       }
@@ -1049,11 +1080,9 @@ function createIdleProxy(options) {
         delete serverGens[key];
       }
     }
-    if (message !== null && hasId(message) && message.method === "tools/call" && message.params && message.params.name === "task_update" && answerFromEarlier(watchUpdate({ line: line, message: message }))) return;
+    if (message !== null && hasId(message) && message.method === "tools/call" && message.params && lateAnswer.savesLate(message.params.name) && answerFromEarlier(watchUpdate({ line: line, message: message }))) return;
     if (child === null || stopping || resuming) {
-      if (!answerKnownList(message)) {
-        queue.push({ line: line, message: message });
-      }
+      if (!answerKnownList(message)) queue.push({ line: line, message: message, at: options.now() });
       if (child === null) ensureChild();
       return;
     }
@@ -1194,9 +1223,19 @@ function runIdleProxy(o) {
   var failedRoots = {};
   var lastNewestRoot = null;
   var usingFallbackNode = false;
+  var runningIndex = o.indexFile;
+  var runningNode = process.execPath;
   var node = o.node;
   var fallbackNode = o.fallbackNode;
   var proxy = createIdleProxy({
+    recordCall: callOutcomes.createRecorder({
+      env: env,
+      now: pick("now"),
+      launch: o.launchFiler,
+      runs: function () {
+        return { node: runningNode, mcpRoot: path.dirname(runningIndex) };
+      }
+    }),
     makeToken: function () {
       return crypto.randomBytes(16).toString("hex");
     },
@@ -1235,8 +1274,10 @@ function runIdleProxy(o) {
         indexFile = newest.indexFile;
         stderr.write("[desk-mcp] idle proxy: running Desk " + newest.version + " from " + newest.pluginRoot + "\n");
       }
+      runningIndex = indexFile;
       var nodePath = usingFallbackNode ? fallbackNode : node;
       // V8 lets short-lived objects fill 48 MB before it collects them, and a server that goes quiet after its start never gives that back. 4 MB spaces cost a start nothing measurable.
+      runningNode = nodePath;
       return spawn(nodePath, ["--max-semi-space-size=4", indexFile].concat(o.args), { stdio: ["pipe", "pipe", "inherit", "ipc"], env: childEnv, windowsHide: true });
     },
     onChildStartupFailed: function (reason) {

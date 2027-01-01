@@ -25,6 +25,8 @@ function lastWrite(input) {
 
 // True or false when the disk shows it, null when it can't.
 function landed(step) {
+  // The same call sent again carries over only what is missing (`carryOver` in move.js), so this part is never in the way.
+  if (step.part === "kept_card") return false
   // A move is put back when somebody else changed its files meanwhile.
   if (step.part === "move" && existsSync(path.join(step.from, "task.md")) && !existsSync(step.to)) return false
   if (step.done) return true
@@ -85,7 +87,7 @@ function unfinished({ deskRoot }, { steps, result, problem }) {
   const why = problem ?? result?.commit?.reason
   return {
     status: "unfinished",
-    saved: Object.fromEntries(steps.map((step) => [step.part, step.landed ?? "unknown"])),
+    saved: Object.fromEntries(steps.map((step) => [step.part, step.part === "kept_card" ? step.done : step.landed ?? "unknown"])),
     files: files.map((file) => shownRelPath(deskRoot, file)),
     summary: `task_update: Read \`files\`, send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and Desk can't safely finish it.${steps.some(({ part }) => part === "move") ? " Check the task's row in each track.md too." : ""}${why ? ` It stopped with: ${why}` : ""}`,
   }
@@ -136,7 +138,7 @@ export async function withSaveReceipt(args, update) {
     const note = "Desk had already written part of this same call, so it finished the rest and wrote nothing twice."
     if (has(lastWrite(input))) return { ...finished, status: "updated", path: shownRelPath(deskRoot, cardFile(done)), ...(has("move") ? { to: shownRelPath(deskRoot, path.dirname(cardFile(done))) } : {}), already_saved_note: note }
     if (merges && has("card")) {
-      return { ...await update({ ...args, input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) }), already_saved_note: note }
+      return { ...await update({ ...args, carried: steps.some(({ part, done: written }) => part === "kept_card" && written), input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) }), already_saved_note: note }
     }
     if (!has("move")) return { ...await update(args), already_saved_note: note }
     const { to } = done.find(({ part }) => part === "move")

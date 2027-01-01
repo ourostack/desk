@@ -790,7 +790,9 @@ async function resumedAfter(h, first, message = PING) {
   return next
 }
 
-const delivered = (child, message) => child.written.filter((line) => JSON.stringify(line) === JSON.stringify(message)).length
+// A call that was held carries for how long, which is not the host's.
+const asSent = (line) => JSON.stringify(line, (key, value) => key === "_meta" ? undefined : value)
+const delivered = (child, message) => child.written.filter((line) => asSent(line) === JSON.stringify(message)).length
 
 test("the next child gets only the authenticated desk binding, even with no declared focus", async () => {
   const h = harness({ ipc: true })
@@ -1229,6 +1231,7 @@ test("a restore not answered at 10000 ms leaves the server starting: it gets the
   assert.equal(delivered(slow, CALL(9)), 0)
   await h.advance(1)
   assert.equal(delivered(slow, CALL(9)), 1)
+  assert.deepEqual(slow.written.find((line) => line.id === 9).params._meta, { "desk/heldMs": RESTORE }, "the server learns how much of the host's limit is gone")
   const [asked, note] = ipcOps(slow, "restore")
   assert.deepEqual([note.unknown, note.snapshot], ["restore_timeout", undefined])
   assert.match(h.stderr.join(""), /focus handoff restore_timeout/u)
@@ -1792,8 +1795,10 @@ test("onSpawnError detaches listeners with a plain stdout object and ignores err
     onSpawnError: (error, lines) => spawnErrors.push([error.message, lines]),
   })
   assert.equal(p1.error, null)
+  stdin1.write('{"jsonrpc":')
   child1.emit("error", new Error("ENOENT"))
   assert.deepEqual(spawnErrors, [["ENOENT", []]])
+  assert.equal(stdin1.read(), '{"jsonrpc":', "what was read but not yet handled is left for whoever answers next")
   assert.equal(signals1.listenerCount("SIGTERM"), 0)
 
   // A second child emitting error without pid does not trigger onSpawnError (only the initial spawn does).
@@ -2577,6 +2582,7 @@ test("native: a broken index.js under idle-proxy still answers initialize, tools
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
     mkdirSync(path.join(mcp, "src", "runtime"), { recursive: true })
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "src/runtime/late-answer.cjs"), path.join(mcp, "src", "runtime", "late-answer.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "call-outcomes.cjs"), path.join(mcp, "call-outcomes.cjs"))
     writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(mcp, "index.js"), "import './src/missing-file.js'\n")
     const child = spawn(process.execPath, [path.join(mcp, "bootstrap.cjs")], {
@@ -2633,6 +2639,7 @@ test("native: a broken newer sibling session copy falls back to the bundled copy
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(ownMcp, "idle-proxy.cjs"))
     mkdirSync(path.join(ownMcp, "src", "runtime"), { recursive: true })
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "src/runtime/late-answer.cjs"), path.join(ownMcp, "src", "runtime", "late-answer.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "call-outcomes.cjs"), path.join(ownMcp, "call-outcomes.cjs"))
     writeFileSync(path.join(ownPlugin, "plugin.json"), JSON.stringify({ name: "desk", repository: "https://github.com/ourostack/desk", version: "3.2.1022" }))
     writeFileSync(path.join(ownMcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", toolProtocol: 1, type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(ownMcp, "index.js"), [
@@ -2726,7 +2733,7 @@ test("a task_update still waiting for the server to start is told nothing was wr
   assert.equal(answerOf(answer).waiting_on, "the Desk server to start")
   h.last().say(RESUMED)
   await h.flush()
-  assert.deepEqual(toolCalls(h.last()), [CALL(3)])
+  assert.deepEqual(toolCalls(h.last()).map((message) => message.id), [3])
 })
 
 test("a server too busy to answer a task_update: the proxy says it was not saved, and the server can no longer write it", async (t) => {
@@ -2996,4 +3003,32 @@ test("a cancelled task_update that has not begun never writes, and one lost with
   assert.equal(lost.h.sees().filter((message) => message.id === 2).length, 1)
   await lost.h.advance(WAIT)
   assert.equal(lost.h.sees().filter((message) => message.id === 2).length, 1)
+})
+
+const SAVE = (id, content = "text\n") => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "desk_save", arguments: { files: [{ path: "work/a.md", content }] } } })
+
+test("a server too busy to answer a desk_save: the proxy says whether it has begun, in desk_save's own words", async (t) => {
+  const { h, child, dir } = await updating(t)
+  await h.host(SAVE(3))
+  await h.host(SAVE(4, "other\n"))
+  assert.equal(lateAnswer.claim(dir, lateAnswer.updateKey(child.token, 4), { v: 1 }), true)
+  await h.advance(WAIT)
+  const answers = Object.fromEntries(h.sees().filter((message) => [3, 4].includes(message.id)).map((message) => [message.id, answerOf(message)]))
+  assert.equal(answers[3].status, "not_saved")
+  assert.equal(answers[4].status, "saving")
+  for (const answer of Object.values(answers)) {
+    assert.equal(answer.tool, "desk_save")
+    assert.match(answer.summary, /^desk_save: /u)
+  }
+})
+
+test("a desk_save sent again to a server without records runs again, because it can only commit what is missing", async (t) => {
+  const { h, child } = await updating(t, { announced: false })
+  await h.host(SAVE(3))
+  await h.advance(WAIT)
+  const answer = answerOf(h.sees().filter((message) => message.id === 3).at(-1))
+  assert.equal(answer.status, "unknown")
+  assert.equal(answer.tool, "desk_save")
+  await h.host(SAVE(5))
+  assert.deepEqual(toolCalls(child).map((message) => message.id), [2, 3, 5])
 })
