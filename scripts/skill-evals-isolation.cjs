@@ -165,7 +165,7 @@ const modelEnvironment = (url, model) => ({
 /** Starts the model process. The login goes to it through a pipe: never a file, an argument or an environment variable. */
 async function startModel(token) {
   const socket = onLinux ? /* istanbul ignore next */ linux().modelSocketPath() : /* istanbul ignore next -- one answer per system. */ "";
-  const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH, MODEL_SOCKET: socket } });
+  const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit", "ipc"], env: { PATH: process.env.PATH, MODEL_SOCKET: socket } });
   child.stdin.write(`${token}\n`);
   const [port, key] = await new Promise((resolve, reject) => {
     child.stdout.once("data", (line) => resolve(String(line).trim().split(" ")));
@@ -174,7 +174,61 @@ async function startModel(token) {
   });
   /* istanbul ignore else -- a Mac subject reaches the port itself. */
   if (onLinux) linux().modelSockets.set(Number(port), socket);
-  return { port: Number(port), url: `http://localhost:${port}/${key}`, stop: () => child.kill() };
+  const observations = new Map();
+  child.on("message", (record) => {
+    if (record?.type === "image-request" && observations.has(record.channel)) observations.get(record.channel).push(record);
+  });
+  const url = `http://localhost:${port}/${key}`;
+  return {
+    port: Number(port), url, stop: () => child.kill(),
+    forCase() {
+      const channel = crypto.randomBytes(16).toString("hex");
+      observations.set(channel, []);
+      return {
+        url: `${url}/${channel}`,
+        async finish() {
+          // A round trip drains observations already sent by the proxy before the subject's final reply.
+          await new Promise((resolve, reject) => {
+            const finish = (error) => {
+              clearTimeout(timer);
+              child.off("message", receive);
+              child.off("exit", stopped);
+              if (error) reject(error); else resolve();
+            };
+            const stopped = () => finish(new Error("the model process stopped before its image evidence was read"));
+            const receive = (record) => { if (record?.type === "flushed" && record.channel === channel) finish(); };
+            const timer = setTimeout(() => finish(new Error("the model process did not return its image evidence within five seconds")), 5000);
+            child.on("message", receive);
+            child.once("exit", stopped);
+            child.send({ type: "flush", channel }, (error) => { if (error) finish(error); });
+          });
+          const records = observations.get(channel);
+          observations.delete(channel);
+          return records;
+        },
+      };
+    },
+  };
+}
+
+function modelImageHashes(body) {
+  const hashes = new Set();
+  const visit = (value) => {
+    if (!value || typeof value !== "object") return;
+    let data;
+    if (value.type === "input_image" || value.type === "image_url") {
+      const url = typeof value.image_url === "string" ? value.image_url : value.image_url?.url;
+      data = typeof url === "string" ? /^data:image\/[^;,]+;base64,(.+)$/su.exec(url)?.[1] : undefined;
+    } else if (value.type === "image" && value.source?.type === "base64") data = value.source.data;
+    if (typeof data === "string" && data !== "") {
+      const bytes = Buffer.from(data, "base64");
+      if (bytes.length) hashes.add(crypto.createHash("sha256").update(bytes).digest("hex"));
+    }
+    for (const child of Object.values(value)) visit(child);
+  };
+  visit(body.input);
+  visit(body.messages);
+  return [...hashes];
 }
 
 // The model API runs some tools itself, web search and a shell among them, which would be a way around the closed network. These run in
@@ -201,13 +255,14 @@ function withoutLogin(token) {
 // Only inference passes, with the subject's body and none of its headers. The path's random key keeps other local programs from
 // spending the login. No upstream header comes back, and an upstream error
 // comes back as its status alone, except a 400: it says what was wrong with the caller's own request, and the CLI reads it to correct itself.
-function serveModel(token, send = https.request) {
+function serveModel(token, send = https.request, observe = () => {}) {
   const key = crypto.randomBytes(16).toString("hex");
   // Claude models answer at Anthropic's address, the others at OpenAI's.
   const routes = new Map([[`/${key}/responses`, "/responses"], [`/${key}/v1/messages`, "/v1/messages"]]);
   const server = http.createServer(async (request, response) => {
     const refuse = (status, message) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
-    const route = routes.get(request.url);
+    const scoped = new RegExp(`^/${key}/([0-9a-f]{32})(/responses|/v1/messages)$`, "u").exec(request.url);
+    const route = routes.get(request.url) ?? scoped?.[2];
     if (request.method !== "POST" || route === undefined) {
       request.resume();
       refuse(404, "This endpoint only runs the model: POST /responses or /v1/messages.");
@@ -215,14 +270,16 @@ function serveModel(token, send = https.request) {
     }
     let body;
     let serverTool;
+    let parsed;
     let hasImage = false;
     try {
       const chunks = await request.toArray();
       body = JSON.stringify(JSON.parse(Buffer.concat(chunks).toString("utf8"), (name, value) => {
         if (name === "tools" && Array.isArray(value)) serverTool ??= value.find((tool) => tool?.type !== undefined && !clientTools.has(tool.type))?.type;
-        if (name === "type" && value === "input_image") hasImage = true;
+        if (name === "type" && (value === "input_image" || value === "image")) hasImage = true;
         return value;
       }));
+      parsed = JSON.parse(body);
     } catch {
       refuse(400, "The request body is not JSON.");
       return;
@@ -232,8 +289,10 @@ function serveModel(token, send = https.request) {
       return;
     }
     // A request that carries an image needs this header, or the API drops the image; the proxy sends only its own headers, so it must add it.
+    const images = modelImageHashes(parsed);
     const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(route === "/v1/messages" ? { "anthropic-version": "2023-06-01" } : {}), ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
     const upstream = send({ host: "api.githubcopilot.com", path: route, method: "POST", headers }, (reply) => {
+      if (scoped && images.length) observe({ type: "image-request", channel: scoped[1], model: typeof parsed.model === "string" ? parsed.model : null, images, status: reply.statusCode });
       if (reply.statusCode !== 200 && reply.statusCode !== 400) {
         reply.resume();
         refuse(reply.statusCode, `The model API answered ${reply.statusCode}.`);
@@ -281,12 +340,13 @@ if (require.main === module && process.argv.length > 2) {
 } else if (require.main === module) {
   process.stdin.setEncoding("utf8");
   process.stdin.once("data", async (line) => {
-    const { server, port, key } = await serveModel(line.trim());
+    const { server, port, key } = await serveModel(line.trim(), https.request, (record) => process.send?.(record));
     if (process.env.MODEL_SOCKET) await new Promise((resolve) => net.createServer((socket) => server.emit("connection", socket)).listen(process.env.MODEL_SOCKET, resolve));
     process.stdout.write(`${port} ${key}\n`);
   });
   // The runner holds the other end of this pipe, so the login leaves memory when the runner ends, however it ends.
   process.stdin.on("end", () => process.exit(0));
+  process.on("message", (record) => { if (record?.type === "flush") process.send?.({ type: "flushed", channel: record.channel }); });
 }
 
-module.exports = { confined, freeLoopbackPort, killAsSubject, modelEnvironment, plantedLogin, reachableBySubject, removeShared, serveModel, servePreview, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, modelEnvironment, plantedLogin, reachableBySubject, removeShared, serveModel, servePreview, sharedFolder, startModel, modelImageHashes, unavailable };
