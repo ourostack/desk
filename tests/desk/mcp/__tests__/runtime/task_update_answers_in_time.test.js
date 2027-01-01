@@ -340,7 +340,8 @@ test("after an answer in time, the same log sent twice is two entries and no rec
     assert.equal(answer.status, "updated", JSON.stringify(answer))
   }
   assert.equal(entries(desk, "same words"), 2)
-  assert.deepEqual(records(desk), [])
+  // Only the name of the save that ended stays, for a server that looked before it began.
+  assert.deepEqual(records(desk).filter((name) => !name.startsWith("over-")), [])
 })
 
 test("a call cancelled after it began counts as unread, so sending it again adds nothing twice", async (t) => {

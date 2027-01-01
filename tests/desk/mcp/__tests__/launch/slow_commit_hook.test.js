@@ -26,7 +26,7 @@ test("while a commit hook holds the server, task_update is answered in time with
   const answer = await session.call("task_update", update, { timeout: 60_000 })
   assert.equal(answer.payload.status, "saved", JSON.stringify(answer.payload))
   assert.equal(answer.isError, false)
-  assert.match(answer.payload.summary, /still committing/u, "the idle proxy answered")
+  assert.match(answer.payload.summary, /commit is still going/u, "the idle proxy answered")
 
   // While the hook still holds the server, each resend is answered in time too.
   let again = await session.call("task_update", update, { timeout: 60_000 })
