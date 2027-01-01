@@ -4223,7 +4223,7 @@ async function peerWorld(notes, commits = {}, drain = owner) {
     if (pathname.endsWith("/pulls")) return Response.json(w.pulls)
     if (pathname.endsWith("/activity")) {
       const at = w.pushes.get(searchParams.get("ref"))
-      return at ? Response.json([{ timestamp: at }]) : Response.json({}, { status: 503 })
+      return at ? Response.json(Array.isArray(at) ? at : [{ timestamp: at }]) : Response.json({}, { status: 503 })
     }
     return Response.json(rows.find(row => pathname.endsWith(`/issues/${row.number}`)))
   })
@@ -4323,6 +4323,22 @@ test("an assignment from before a peer's claim keeps the issue only while it sta
     14: [gave(-400)],
   })[n], gave(0)]
   assert.deepEqual(await w.at(30), [[7, "claim lapsed"], [8, "claim lapsed"]])
+})
+
+test("the merge keeper's push doesn't keep another worker's claim", async () => {
+  const post = claimPost(71, "worker", isoAt(0))
+  const note = { ...post, body: `Branch: \`worker/fix\`\n\n${post.body}` }
+  for (const [pushes, offered] of [
+    [[keeperPush(isoAt(110)), workerPush(isoAt(-10))], [[7, "claim lapsed"]]],
+    [[keeperPush(isoAt(110)), workerPush(isoAt(60))], []],
+    [[keeperPush(isoAt(110))], [[7, "claim lapsed"]]],
+    [Array(100).fill(keeperPush(isoAt(110))), []],
+    [[{ ...workerPush(isoAt(110)), activity_type: "branch_deletion" }, workerPush(isoAt(-10))], [[7, "claim lapsed"]]],
+  ]) {
+    const w = await peerWorld({ 7: [note] })
+    w.pushes.set("refs/heads/worker/fix", pushes)
+    assert.deepEqual(await w.at(121), offered)
+  }
 })
 
 test("an issue kept out for an assignment is judged again at the next inventory", async () => {
@@ -6752,15 +6768,34 @@ function branchActivity(w, pushes) {
     if (!route.includes("/activity?")) return get(route, options)
     const url = new URL(route, "https://api.github.com")
     assert.equal(url.pathname, "/repos/worker/fork/activity")
-    assert.equal(url.searchParams.get("per_page"), "1")
+    assert.equal(url.searchParams.get("per_page"), "100")
     const ref = url.searchParams.get("ref")
     reads.push(ref)
     const at = pushes[ref]
     if (at instanceof Error) throw at
-    return { body: at ? [{ timestamp: at }] : [] }
+    return { body: Array.isArray(at) ? at : at ? [{ timestamp: at }] : [] }
   }
   return reads
 }
+const keeperPush = at => ({ timestamp: at, activity_type: "push", actor: { login: "ouro-merge-keeper[bot]" } })
+const workerPush = at => ({ timestamp: at, activity_type: "push", actor: { login: "maintainer" } })
+
+test("the merge keeper's pushes show nothing about a claim's worker", async () => {
+  const keeper = minute => keeperPush(isoAt(minute))
+  for (const [pushes, offered, why] of [
+    [[keeper(10), workerPush(isoAt(-180))], true, "only the keeper pushed since"],
+    [[keeper(10), workerPush(isoAt(9))], false, "the worker pushed before the keeper"],
+    [[workerPush(isoAt(10)), keeper(9)], false, "the worker pushed after the keeper"],
+    [Array(100).fill(keeper(10)), false, "a full page of the keeper's pushes can hide the worker's"],
+  ]) {
+    const w = await pullWorld({ 7: claim(71, "PR: #43") }, { pulls: { "acme/widgets#43": "OPEN" } })
+    w.heads = { "acme/widgets#43": pullHead("one") }
+    await w.at(0)
+    otherNews(w, 100)
+    branchActivity(w, { "refs/heads/one": pushes })
+    assert.deepEqual(await w.at(11), offered ? [7, 100] : [100], why)
+  }
+})
 
 function otherNews(w, number) {
   w.issues.push({ ...issue(number, T(0)), state: "open", labels: [], comments: 0 })
