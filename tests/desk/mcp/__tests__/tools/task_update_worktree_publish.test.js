@@ -269,23 +269,26 @@ for (const refused of ["save", "move"]) for (const own of ["bleed", "valve"]) te
     sync()
   }
   const again = await fold()
-  assert.match(again.kept_task.steps_not_added, /^valve: /u)
+  const differs = refused === "save" && own === "valve"
+  assert.match(again.kept_task[differs ? "steps_differ" : "steps_not_added"], differs ? /valve \(blocked; still leaks\) on the folded card, valve \(in progress; new seal\) here/u : /^valve: /u)
   const log = await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8")
-  assert.equal(log.match(/not added to this task's own: valve \(blocked; still leaks\)/gu).length, 1)
+  assert.equal(log.match(/(?:not added to this task's own|Steps that differ): valve \(blocked; still leaks\)/gu).length, 1)
   assert.equal(log.match(/was folded into this task/gu).length, 1)
 })
 
-test("a fold sent again after a refused move doesn't call a carried step left out when its save changed the step", async () => {
+for (const [state, evidence, differs] of [["blocked", "-", /valve \(blocked\) on the folded card, valve \(blocked; no reason given\) here/u], ["pending", "new seal"]]) test(`a fold sent again after a refused move doesn't call a carried ${state} step left out`, async () => {
   const { root, worktree } = await fixture({ policy: false, track: true })
-  await fs.appendFile(path.join(root, "track/existing/task.md"), "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| valve | - | - | blocked | - |\n")
+  await fs.appendFile(path.join(root, "track/existing/task.md"), `\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| valve | - | - | ${state} | ${evidence} |\n`)
   git(root, ["commit", "-qam", "Block the valve"])
   git(root, ["push", "-q", "origin", "main"])
   git(worktree, ["fetch", "-q", "origin"])
   git(worktree, ["merge", "-q", "--no-edit", "origin/main"])
-  const fold = (spawnGit = spawnSync) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, spawnGit, schedulePush() {} })
+  const fold = (spawnGit = spawnSync) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, next_step: "Ring Bob.\nThen fit it." }, spawnGit, schedulePush() {} })
   await assert.rejects(fold((command, args, options) => args[2] === "mv" ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)))
-  assert.match(await fs.readFile(path.join(worktree, "track/keeper/task.md"), "utf8"), /\| valve \|.*no reason given/u)
-  assert.equal((await fold()).kept_task?.steps_not_added, undefined)
+  const { kept_task: kept } = await fold()
+  assert.equal(kept?.steps_not_added, undefined)
+  if (differs) assert.match(kept.steps_differ, differs)
+  else assert.equal(kept?.steps_differ, undefined)
   assert.doesNotMatch(await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8"), /not added to this task's own/u)
 })
 

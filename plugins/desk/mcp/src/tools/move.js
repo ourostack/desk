@@ -45,7 +45,7 @@ import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-import { stepsFor, wordsOf } from "./task-log.js"
+import { stepsFor, stepWords, wordsOf } from "./task-log.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName, redactTitle } from "../util/redact.js"
@@ -143,21 +143,26 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const logged = await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")
   const told = logged.includes(hide(history))
   // `told` only says the log has its entry: the card's own save can have been refused after it. So the steps and next step go by the card as it is.
-  const oldNext = nextStepText(keeper.card.content)
-  const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
   const stepsOn = { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track: target.track, slug: target.slug }
   // One the call itself puts on the kept card needs no mention.
   const came = (readSteps(card.content).rows ?? []).filter(({ id }) => id !== rest.step?.id)
   const all = stepsFor(keeper.card.content, came, stepsOn)
-  // The sentence is on the card, so its save went through, and the log names no step left out: the steps of these names are the ones it carried, whatever state the save gave them.
-  const carried = told && nextStep === oldNext && !(all.told && logged.includes(hide(all.told)))
-  const names = new Set(carried ? readSteps(keeper.card.content).rows?.map(({ id }) => id) : [])
-  const { steps: carriedSteps, ...notAdded } = carried ? stepsFor(keeper.card.content, came.filter(({ id }) => !names.has(id)), stepsOn) : all
+  // Sent again, a step of the same name is either the one that was carried or the older card's own. Nothing tells which, so a different one is only said to differ.
+  const mine = new Map(told && !(all.told && logged.includes(hide(all.told))) ? readSteps(keeper.card.content).rows?.map((step) => [step.id, stepWords(step)]) : [])
+  const notAdded = stepsFor(keeper.card.content, came.filter(({ id }) => !mine.has(id)), stepsOn)
+  const differ = came.filter((step) => mine.has(step.id) && mine.get(step.id) !== stepWords(step)).map((step) => `${stepWords(step)} on the folded card, ${mine.get(step.id)} here`)
+  if (differ.length > 0) {
+    const line = `Steps that differ: ${differ.join("; ")}.`
+    notAdded.told = [notAdded.told, line].filter(Boolean).join(" ")
+    notAdded.answer = { ...notAdded.answer, steps_differ: `${line} If one failed, put it back with \`step\`.` }
+  }
   const words = wordsOf(card.content)
   const entry = [
     `"${redactTitle(String(card.data.title ?? slug))}", asked ${iterationDate(card.data.created)}, was folded into this task. Its own card is ${history}.`,
     words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`, notAdded.told, rest.log,
   ].filter(Boolean).join("\n\n")
+  const oldNext = nextStepText(keeper.card.content)
+  const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
   const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined
   const left = hide(stayedBehind({ card, words, rest, goesBack, status, where: shownRelPath(deskRoot, path.join(planned.destDir, "merged-task.md")), into: input.into_task }))
@@ -174,8 +179,8 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
       const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
       if (back.commit?.status) return { stopped: stopped(back) }
     }
-    if (Object.keys(wanted).every((field) => field === "content_home") && carriedSteps.length === 0) return { left, kept: notAdded.answer }
-    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps }))
+    if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) return { left, kept: notAdded.answer }
+    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
     return { left, kept: { ...kept, ...notAdded.answer } }
   } catch (error) {

@@ -901,16 +901,32 @@ async function freeName({ deskRoot, person, track, slug, shown }) {
   return name
 }
 
-/**
- * When a card at `target` has this very title, puts what the call said on it and answers for that; otherwise nothing.
- * A finished or archived one comes back. A card in an archived track stays there, since no tool brings a track back.
- */
-async function askedAgain(args, { track, slug }, { body, stepNotes, proposalNote }) {
-  const { deskRoot, person = null, input } = args
+// Letters and digits, a space between words, so "1 lamp" isn't found in "11 lamps".
+const plainWords = (text) => ` ${(String(text).normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(" ")} `
+
+/** The first of `targets` with this very title that already has everything the call says: its words, or with none its steps. The same title with something new can be a new occasion, so that is never one. */
+async function alreadySaid({ deskRoot, person = null, input }, targets, body) {
   const key = titleKey(input.title)
-  const found = await findCard({ deskRoot, person, track, slug })
-  const there = found && !found.trackArchived && await readMarkdown(found.file).catch(() => null)
-  if (!there || key === "" || titleKey(there.data.title) !== key) return undefined
+  const said = plainWords(wordsOf(body))
+  for (const { track, slug } of key === "" ? [] : targets) {
+    const found = await findCard({ deskRoot, person, track, slug })
+    const there = found && !found.trackArchived && await readMarkdown(found.file).catch(() => null)
+    if (!there || titleKey(there.data.title) !== key) continue
+    const log = await fs.readFile(path.join(path.dirname(found.file), "log.md"), "utf8").catch(() => "")
+    const has = said.trim() === ""
+      ? (readSteps(body).rows ?? []).every(({ id }) => readSteps(there.content).rows?.some((row) => row.id === id))
+      : [there.data.title, wordsOf(there.content), log].some((text) => plainWords(text).includes(said))
+    if (has) return { track, slug, found, there }
+  }
+  return undefined
+}
+
+/**
+ * Puts an ask that says nothing new on its card, and answers for that. A finished or archived one comes back. Nothing when that card can't take it.
+ * A card in an archived track stays there, since no tool brings a track back.
+ */
+async function askedAgain(args, { track, slug, found, there }, { body, stepNotes, proposalNote }) {
+  const { deskRoot, person = null, input } = args
   const back = { ...args, input: { track, slug, unarchive: true } }
   // The card can be in no state to take the ask, such as in a worktree that must be brought up to date first. The ask then gets a card of its own.
   const lane = worktreePublication()
@@ -949,7 +965,7 @@ async function askedAgain(args, { track, slug }, { body, stepNotes, proposalNote
     ...(proposalNote !== undefined && { proposal_note: proposalNote }),
     ...notAdded,
     work_context: { status: finished ? "processing" : there.data.status, planning_complete: there.data.planning_complete === true },
-    asked_again: `Carry on with the card at \`path\`: it has this same title, so what this call said went on it and no second card was made. ${was ? `It was ${was}, and came back; what was delivered stays delivered. ` : ""}${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this is a ${was ? "new occasion or a " : ""}different thing, call task_create again with a title of its own${was ? ", and close this one again" : ""}.`,
+    asked_again: `Carry on with the card at \`path\`: it has this same title and already said all this call says, so no second card was made. ${was ? `It was ${was}, and came back; what was delivered stays delivered. ` : ""}${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this is a ${was ? "new occasion or a " : ""}different thing, call task_create again and say in the \`body\` what is different${was ? ", and close this one again" : ""}.`,
     ...(elsewhere && { focus_note: focusElsewhere({ track, slug }, args.statusContext) }),
   })
 }
@@ -984,7 +1000,7 @@ async function askedAgain(args, { track, slug }, { body, stepNotes, proposalNote
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: task_update's answer with `asked_again` when the ask went on a card of the same title, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * Returns: task_update's answer with `asked_again` when a card of the same title already said it all, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
 export async function task_create(args) {
   const { deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal } = args
@@ -1066,10 +1082,9 @@ export async function task_create(args) {
   let nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
   // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
   const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
-  for (const target of [look?.same, { track, slug }]) {
-    const again = target && await askedAgain(args, target, { body, stepNotes, proposalNote })
-    if (again) return again
-  }
+  const same = await alreadySaid(args, [...(look?.same ?? []), { track, slug }], body)
+  const again = same && await askedAgain(args, same, { body, stepNotes, proposalNote })
+  if (again) return again
   slug = await freeName({ deskRoot, person, track, slug, shown: look !== undefined })
   if (slug !== values.slug) nameNote = ["Use the name in `path` from here on: another card has the one you gave.", nameNote].filter(Boolean).join(" ")
   const filePath = await cardFile(slug)

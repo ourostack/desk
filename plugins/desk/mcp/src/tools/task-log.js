@@ -74,6 +74,12 @@ export function wordsOf(content) {
   }).join("\n").replace(/\n{3,}/gu, "\n\n").trim()
 }
 
+/** A step in words: its name and whatever it says beyond pending. */
+export function stepWords({ id, state, repo, depends_on, evidence }) {
+  const said = [state !== "pending" && state, repo !== null && `in ${repo}`, depends_on.length > 0 && `after ${depends_on.join(", ")}`, evidence].filter(Boolean)
+  return said.length > 0 ? `${id} (${said.join("; ")})` : id
+}
+
 /**
  * Steps of an ask that goes on a card: `steps` for a card with none. A card that has steps gets none by itself, since one under another name is usually the same one again.
  * Then `told` is the log's line about them, and `answer` names them with the call that adds one. `target` is the card, as a call names it.
@@ -82,15 +88,11 @@ export function stepsFor(content, asked, target) {
   const there = readSteps(content)
   if (asked.length === 0) return { steps: [] }
   if (!there.found || there.rows?.length === 0) return { steps: asked }
-  const told = asked.map(({ id, state, repo, depends_on, evidence }) => {
-    const said = [state !== "pending" && state, repo !== null && `in ${repo}`, depends_on.length > 0 && `after ${depends_on.join(", ")}`, evidence].filter(Boolean)
-    return said.length > 0 ? `${id} (${said.join("; ")})` : id
-  })
   const other = asked.find(({ id }) => !there.rows?.some((row) => row.id === id))
   const add = other ? ` If one is really new, add it: task_update ${JSON.stringify({ ...target, step: { id: other.id, depends_on: [] } })}.` : ""
   return {
     steps: [],
-    told: `Steps it came with, not added to this task's own: ${told.join("; ")}.`,
+    told: `Steps it came with, not added to this task's own: ${asked.map(stepWords).join("; ")}.`,
     answer: { steps_not_added: `${asked.map(({ id }) => id).join(", ")}: in the log only, because this task has steps of its own and the same one often comes under another name. If one of its steps failed, put it back with \`step\`.${add}` },
   }
 }
