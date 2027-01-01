@@ -1,4 +1,4 @@
-// Preload this before nyc. nyc loads itself into every thread, and Node 22 cannot `require` an ES module on the thread that runs
+// nyc's `require` setting loads this before nyc itself. nyc loads itself into every thread, and Node 22 cannot `require` an ES module on the thread that runs
 // module.register() loaders: it throws "The resolveSync() method is not implemented". Packages such as glob 15 offer `require` an ES
 // module through the "module-sync" condition, so on that thread nyc's packages are loaded here first, by their CommonJS builds, and
 // nyc and the instrumenter then find them in the module cache. The hook goes away again because it would break `import` there.
