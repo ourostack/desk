@@ -81,7 +81,7 @@ function treeLines(spawnGit, root, commit, paths, failure = {}) {
  * Writes the tree `from` holds ("" for none) once `changes` are made: `[path, "<mode> <sha>"]`, or null to remove that file. Only the folders a
  * change is in are read and written, so one save costs the same on a desk of any size. Returns `{ tree }` ("" for a folder `inside` another with nothing left in it), or `{ failure }`.
  */
-export function writeTree(run, from, changes, inside = false) {
+function writeTree(run, from, changes, inside = false) {
   const listed = from === "" ? { ok: true, stdout: "" } : run(["ls-tree", "-z", "--full-tree", from])
   if (!listed.ok) return { failure: `git ls-tree failed: ${listed.stderr}` }
   const entries = new Map(listed.stdout.split("\0").filter(Boolean).map(detailsAndPath).map(([meta, name]) => [name, meta]))
@@ -104,6 +104,14 @@ export function writeTree(run, from, changes, inside = false) {
   if (inside && entries.size === 0) return { tree: "" }
   const made = run(["mktree", "-z", "--missing"], [...entries].map(([name, meta]) => `${meta}\t${name}\0`).join(""))
   return made.ok ? { tree: made.stdout.trim() } : { failure: `git mktree failed: ${made.stderr}` }
+}
+
+// A two-tree merge changes just these entries under Git's index lock. A different
+// staged version, even one that arrived after the last read-back, stops the merge.
+export function indexMerge(spawnGit, root, before, after) {
+  const run = (args, input) => git(spawnGit, root, args, { input })
+  const trees = [before, after].map(lines => writeTree(run, "", lines.map(line => detailsAndPath(line).reverse())).tree)
+  return trees.every(Boolean) ? ["read-tree", "-i", "-m", ...trees] : null
 }
 
 // What git commit refuses to commit partially, or commits with more than one parent (0972 #4 on ae1395e4). The finish makes a

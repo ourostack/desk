@@ -746,7 +746,8 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
   const base = head ?? headOf(root, step)
   let before = base
-  const branch = branchOf(root, step)
+  // Keep the branch the caller checked. A switch after the refusal check must not authorize the new branch.
+  const branch = stateBranch ?? branchOf(root, step)
   if (before === null || branch === null) return { ok: false, stderr: "Git could not read the branch and HEAD to commit on, so nothing was committed", readback: "absent" }
   // What this call means to commit is exactly `entries` at `relPaths`, and nothing at the paths the index does not hold.
   const expected = entryLines(entries)

@@ -30,7 +30,7 @@ import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-stage.js"
 import { readOnlyEnv } from "./read-only-git.js"
-import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { detailsAndPath, indexMerge, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { gitUnderWay, lineOf, mergingIn, movedMeanwhile, pushedMeanwhile, rememberPublished, rememberSent } from "./pushed-meanwhile.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
@@ -219,7 +219,7 @@ function movedChanges(git, folders, base, onto, remoteRef, branch) {
   return changes
 }
 
-function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal }, receipt = target) {
+function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal, moveBranch }, receipt = target) {
   if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
   const checkout = catchUp(git, target, { root, spawnGit })
@@ -229,7 +229,13 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
       const [meta, file] = detailsAndPath(record)
       return `${meta.split(" ").slice(0, 2).join(" ")}\t${file}`
     }).sort()
-    if (current.status === 0 && JSON.stringify(held) === JSON.stringify(wanted)) git(["reset", "--quiet", "--", ...relPaths])
+    if (current.status === 0 && same(held, wanted)) {
+      if (moveBranch) {
+        const original = treeLines(spawnGit, root, "HEAD", relPaths)
+        const unstage = original && indexMerge(spawnGit, root, wanted, original)
+        if (unstage && readCurrentBranch(spawnGit, root).branch === moveBranch) git(unstage)
+      } else git(["reset", "--quiet", "--", ...relPaths])
+    }
     return { ok: true, stderr: "", published: true, commit: receipt }
   }
   if (checkout.state === "behind") {
@@ -401,7 +407,7 @@ function fileInTheWay({ git, onto, files }) {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], moveBranch, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -444,7 +450,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const publishedFrom = (commit, made) => {
     if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
-  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
+  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
@@ -473,6 +479,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     }
   }
   const movedHeadFailure = () => {
+    if (moveBranch && readCurrentBranch(spawnGit, top).branch !== moveBranch) return fail(relPaths, `the checkout left ${moveBranch} during the move`, "the branch changed or could not be read", `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
     if (!folders) return null
     const changed = git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", cardBase, "HEAD", "--", ...folders])
     if (changed.status === 0 && changed.stdout === "") return null
