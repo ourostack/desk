@@ -815,6 +815,75 @@ test("a claim on a pull request holds its issue, and one on an issue its pull re
   assert.match(why(waiting, "o/r#19"), /somebody claimed o\/r#9 less/u)
 })
 
+test("an issue or pull request claimed elsewhere holds only the step that has it, until the claim lapses", { skip }, async () => {
+  const { host, publish, github, asked } = world()
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  const committedDate = "2027-01-01T13:00:00Z"
+  const claim = (worker) => ({ committedDate, message: `<!-- ouro-claim: ${worker} -->` })
+  const earlier = `elm-${cardName("home/garden/own")}-4f2e`
+  const stopped = pull("o/r#2", { mergeable: "CONFLICTING" })
+  github({
+    issues: [issue("o/r#1", { labels: ["fixes-main"] }), issue("o/r#7", { labels: ["priority"] })],
+    pulls: [stopped],
+    claims: {
+      "o/r#1": { ...claim("robin"), message: `Taken over from ${earlier}.\n\n<!-- ouro-claim: robin -->` },
+      "o/r#2": claim("ash"), "o/r#3": claim(earlier),
+      "o/r#4": { committedDate, message: "<!-- ouro-claim-release: robin -->" },
+      "x/y#5": claim("birch"),
+    },
+  })
+  publish({
+    dig: card("dig", { next: "Fix https://github.com/o/r/issues/1." }),
+    review: card("review", { steps: [["land", "in review", "https://github.com/o/r/pull/2"]] }),
+    own: card("own", { steps: [["build", "pending", "Fix #3"]] }),
+    free: card("free", { next: "Finish o/r#4." }),
+    split: card("split", { steps: [["dig", "in progress", "Fix #1"], ["plant", "pending", "Plant seeds."]] }),
+    after: card("after", { steps: [["build", "delivered", "Done."]], next: "Check x/y#5." }),
+    waits: card("waits", { next: "Waits for x/y#5 to close" }),
+  })
+  const options = { config: readConfig(oak.config), env: oak.env, memory: {}, github: notRead() }
+  const first = await lookAt({ ...options, now: Date.parse("2027-01-01T13:33:00Z") })
+  assert.deepEqual(ids(first.ready).sort(), ["home/garden/free", "home/garden/own", "home/garden/split", "home/garden/waits", "o/r#7"])
+  assert.equal(first.ready[0].id, "o/r#7", "the independent step doesn't get the claimed step's red-main priority")
+  assert.match(why(first.ready, "home/garden/split"), /^step plant is pending.*step dig.*robin/u)
+  assert.match(why(first.waiting, "o/r#1"), /the card .* has it/u)
+  assert.match(why(first.waiting, "home/garden/dig"), /robin.*o\/r#1.*2027-01-01T15:00:00.000Z/u)
+  assert.match(why(first.waiting, "home/garden/review"), /step land.*ash.*o\/r#2.*15:00/u)
+  assert.match(why(first.waiting, "home/garden/after"), /birch.*x\/y#5.*15:00/u)
+  assert.equal(first.at, Date.parse("2027-01-01T15:00:00Z"))
+  const before = asked()
+  const expired = await lookAt({ ...options, read: false, now: first.at })
+  assert.equal(asked(), before)
+  assert.match(why(expired.ready, "home/garden/dig"), /next step can be done/u)
+  assert.match(why(expired.ready, "home/garden/review"), /has a conflict/u)
+})
+
+test("work run reads card claims again before dispatch, even without an issue search", { skip }, () => {
+  const { host, publish, github, refs } = world()
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const id = "home/garden/shed"
+  const build = ["build", "pending", "Fix #1"]
+  publish({ shed: card("shed", { steps: [build] }) })
+  const reason = why(oak.ready().ready, id)
+  assert.match(reason, /step build/u)
+  const run = () => oak.work("run", id, "--reason", reason)
+  const take = (worker) => github({ claims: { "o/r#1": { committedDate: new Date().toISOString(), message: `<!-- ouro-claim: ${worker} -->` } } })
+  take("robin")
+  const held = run()
+  assert.match(held.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(held.stdout, "")
+  assert.equal(refs(), "")
+  take(`elm-${cardName(id)}-4f2e`)
+  assert.match(run().stdout, /opened:\*\* step build is pending/u)
+  github({ noClaims: true })
+  assert.match(run().stderr, /nothing to do now: .*couldn't be read/u)
+  assert.match(oak.ready().problems.join(), /502/u)
+  publish({ shed: card("shed", { steps: [build, ["paint", "pending", "Paint the gate."]] }) })
+  take("robin")
+  assert.match(run().stdout, /opened:\*\* step paint is pending.*step build.*robin/u)
+  assert.equal(refs(), "")
+})
+
 test("a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own", { skip }, () => {
   const { host, publish, github } = world()
   publish({ a: card("a", { next: "Water it." }) })

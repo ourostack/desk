@@ -373,13 +373,26 @@ const lostWait = (lost, look) => `waited for ${lost.join(" and ")}, closed witho
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
+const heldByStep = ({ names, waits }) => names.filter((name) => !waits?.some(({ ref }) => ref?.toLowerCase() === name.toLowerCase()))
 /** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for. Without any, its next step is its one step. */
 const held = ({ rows, next, repos }) => {
   const left = (rows ?? []).filter((row) => !SETTLED.includes(row.state))
-  return (left.length > 0 ? left : [{ evidence: next, repo: null }]).flatMap((row) => {
-    const { waits, names } = readWait(row.evidence, row.repo ?? repos[0]?.name)
-    return names.filter((name) => !waits?.some(({ ref }) => ref?.toLowerCase() === name.toLowerCase()))
-  })
+  return (left.length > 0 ? left : [{ evidence: next, repo: null }]).flatMap((row) => heldByStep(readWait(row.evidence, row.repo ?? repos[0]?.name)))
+}
+
+/** Cards can name work outside the issue search. The queue shares its cache; a dispatch always reads afresh. */
+async function readCardClaims(cards, prefix, env, attempt, claims = new Map()) {
+  if (!prefix) return null
+  const names = new Set(cards.filter((card) => WORKED.includes(card.status)).flatMap(held))
+  const unread = [...names].filter((ref) => !claims.has(ref))
+  for (const [ref, claim] of await attempt(() => readClaims(unread, prefix, env))) claims.set(ref, claim)
+  return claims
+}
+
+function activeClaim(claim, now) {
+  const at = Date.parse(claim?.committedDate) + BUSY_MS
+  const holder = /^<!-- ouro-claim: ([\w.-]+) -->$/mu.exec(claim?.message)?.[1]
+  return at > now && holder && { holder, at }
 }
 
 /** `{ reason }` for a card to start on now, else `{ waits, at }`: what for, and the first date that could change it. `names` is what its ready steps name. */
@@ -396,9 +409,27 @@ async function judgeSteps(card, known) {
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
   const ready = []
+  const claimed = []
+  const dates = []
   const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
   for (const { id, state, evidence, depends_on: before = [], waits: named, names, cards, ended } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
+    if (known.claims) {
+      const holds = []
+      for (const ref of heldByStep({ names, waits: named })) {
+        // Unlike an issue, a card takes no GitHub claim of its own before launch.
+        if (!known.claims.has(ref)) holds.push(`the claim on ${ref} (${UNREAD})`)
+        const claim = activeClaim(known.claims.get(ref), known.now)
+        if (claim && !claim.holder.includes(known.branch)) {
+          holds.push(`${claim.holder}'s claim on ${ref} to lapse at ${iso(claim.at)}`)
+          dates.push(claim.at)
+        }
+      }
+      if (holds.length) {
+        claimed.push(`${what} waits for ${holds.join(" and ")}`)
+        continue
+      }
+    }
     if (cards.length > 0) {
       waits.push(`${what} waits for ${cards.join(" and ")}`)
       continue
@@ -457,9 +488,9 @@ async function judgeSteps(card, known) {
     }
     ready.push({ names, reason: reason + runs })
   }
-  if (ready.length > 0) return { reason: ready[0].reason, names: ready.flatMap(({ names }) => names) }
-  const dates = rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean)
-  return { waits: waits.join("; "), at: Math.min(...dates) }
+  if (ready.length > 0) return { reason: [ready[0].reason, ...claimed].join("; "), names: ready.flatMap(({ names }) => names) }
+  dates.push(...rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean))
+  return { waits: [...waits, ...claimed].join("; "), at: Math.min(...dates) }
 }
 
 const labelsOf = (node) => node.labels.nodes.map(({ name }) => name)
@@ -547,7 +578,8 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
   const card = cards.find((one) => one.path === wanted)
   if (!card) return { waits: "it is finished or gone" }
   await readInto(refs, [...new Set(cardRefs(card))], env, attempt)
-  return judgeCard(card, { refs, now, env, branch })
+  const claims = await readCardClaims([card], prefix, env, attempt)
+  return judgeCard(card, { refs, claims, now, env, branch })
 }
 
 /** The issues a GitHub cloud agent was started on. Its draft names them in the prompt it quotes, and GitHub links none of them. */
@@ -625,7 +657,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt)
 
-  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })])))
+  const cardClaims = await readCardClaims(cards, config.claims, env, attempt, claims)
+  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) })])))
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
   const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
@@ -677,9 +710,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // A claim on an issue holds its pull request too, and the other way round.
   const claimed = (id, refs) => refs.map((ref) => {
-    const { committedDate, message = "" } = claims.get(ref) ?? {}
-    const at = Date.parse(committedDate) + BUSY_MS
-    return at > now && message.includes("ouro-claim:") && !ours(message, id) && { waits: `somebody claimed ${ref === id ? "it" : ref} less than two hours ago, so it's looked at again at ${iso(at)}`, at }
+    const claim = activeClaim(claims.get(ref), now)
+    return claim && !ours(claims.get(ref).message, id) && { waits: `somebody claimed ${ref === id ? "it" : ref} less than two hours ago, so it's looked at again at ${iso(claim.at)}`, at: claim.at }
   }).find(Boolean)
   const items = [
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
