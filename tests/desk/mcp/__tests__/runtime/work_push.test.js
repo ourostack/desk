@@ -1,9 +1,12 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
+import { overtakePushes, watchPushes } from "../../../../../plugins/desk/mcp/src/runtime/work-push.js"
+import { openDesk } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, read, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
@@ -143,4 +146,34 @@ test("a push is refused while the seat can't be read, and a Git that leaves the 
   assert.equal(old.status, 1)
   assert.match(old.stderr, /Git 2\.54/u)
   assert.doesNotMatch(old.stdout, /ran/u)
+})
+
+// Needs no stand-in and no paused process, so it also shows that the hook runs in the shell of Git for Windows.
+test("on every system, Git runs the check before a push: a worker's own goes through, and a replaced worker's doesn't", () => {
+  const { dir, app, desk, notes, tops } = shed()
+  const home = path.join(dir, "it's home")
+  mkdirSync(home)
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Robin" }
+  const desks = [{ name: "home", repo: desk, branch: "main" }]
+  const { git } = openDesk(desks[0], env)
+  const take = (worker) => startSeat({ seat: ID, session: worker, host: worker, deskBranch: "", pid: process.pid, git, env, staleMs: 60_000 })
+  const seat = take("oak")
+  assert.ok(seat.record)
+  const agent = watchPushes({ seat: ID, worker: "oak", desks, git, env })
+  const clone = path.join(dir, "clone")
+  const inClone = (...args) => spawnSync("git", ["-C", clone, "-c", "user.email=robin@localhost", ...args], { encoding: "utf8", env: agent })
+  execFileSync("git", ["clone", "-q", app, clone])
+  assert.equal(inClone("commit", "-q", "--allow-empty", "-m", "work").status, 0)
+  assert.equal(inClone("log", "-1", "--format=%an").stdout.trim(), "Robin", "the setting that was there is kept")
+  const pushed = inClone("push", "origin", "HEAD:refs/heads/new")
+  assert.equal(pushed.status, 0, pushed.stderr)
+  assert.equal(notes().length, 1)
+  seat.leave()
+  assert.ok(take("elm").record)
+  assert.equal(overtakePushes({ seat: ID, git, env, say: assert.fail }), 1)
+  const late = inClone("push", "--force", "origin", "HEAD:refs/heads/new")
+  assert.equal(late.status, 1)
+  assert.match(late.stderr, /another worker has home\/garden\/shed now/u)
+  assert.deepEqual(tops("new"), [HAND, "work", "first"])
+  assert.deepEqual(notes(), [])
 })

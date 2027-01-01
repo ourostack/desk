@@ -77,7 +77,7 @@ function handOver({ repo, branch, fresh }, env, say) {
 function placeOf(url) {
   const plain = url.replace(/^file:\/\//u, "").replace(/^(https?:\/\/)[^/]*@/iu, "$1")
   if (/^[^/\\]{2,}:/u.test(plain)) return plain
-  try { return realpathSync(plain) } catch { return path.resolve(plain) }
+  try { return realpathSync.native(plain) } catch { return path.resolve(plain) }
 }
 
 /** Before one push to `url`: notes its branches and looks at the seat. Returns why it can't go on, or null. */
