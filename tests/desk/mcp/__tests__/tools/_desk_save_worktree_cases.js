@@ -4,6 +4,7 @@ import { promises as fs, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { fitsCommandLine } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeTree } from "../_remove_tree.js"
@@ -809,6 +810,55 @@ for (const had of [false, true]) test(`a branch that shares no history with the 
   const answer = await save(["a.md"])
   if (!had) refused(answer, "a.md")
   assert.equal(show("a.md"), had ? "mine" : "a", JSON.stringify(answer))
+})
+
+for (const desk of ["", "desk"]) test(`a two-level task companion save after a move keeps neighboring files on a diverged worktree${desk ? " with a nested desk" : ""}`, async () => {
+  const card = "---\nschema_version: 1\ntitle: Job\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Job\n"
+  const { root, worktree, deskRoot, write, show, published, save } = await remoteFixture({
+    "t/track.md": "---\ntitle: Track\n---\n\n# Track\n",
+    "t/job/task.md": card,
+    "t/job/notes.md": "before\n",
+    "t/job/other.md": "neighbor\n",
+  }, desk)
+  await write("lane.md", "earlier local work\n")
+  git(worktree, ["add", "."])
+  git(worktree, ["commit", "-qm", "Earlier local work"])
+  const moved = await moveTask({ deskRoot, input: { track: "t", slug: "job", to_slug: "work" }, schedulePush() {} })
+  assert.equal(moved.status, "updated", JSON.stringify(moved))
+  assert.equal(moved.desk_pushed, true, JSON.stringify(moved))
+  await write("t/work/notes.md", "after\n")
+  const answer = await save(["t/work/notes.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.desk_pushed, true)
+  assert.equal(show("t/work/notes.md"), "after")
+  assert.equal(show("t/work/other.md"), "neighbor")
+  assert.equal(show("t/track.md"), "---\ntitle: Track\n---\n\n# Track")
+  assert.ok(!published().some((file) => file.startsWith("t/job/")))
+  assert.equal(git(worktree, ["show", `HEAD:${path.posix.join(desk, "lane.md")}`]), "earlier local work")
+  assert.equal(git(worktree, ["show", `HEAD:${path.posix.join(desk, "t/work/notes.md")}`]), "after")
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (write) => write(path.posix.join(desk, "t/work/other.md"), "later writer\n"))
+  const before = git(root, ["rev-parse", "origin/main"])
+  await write("t/work/other.md", "my next edit\n")
+  refused(await save(["t/work/other.md"]), "t/work/other.md")
+  assert.equal(show("t/work/other.md"), "later writer")
+  assert.equal(git(root, ["rev-parse", "origin/main"]), before)
+})
+
+for (const place of ["t", "t/work"]) test(`a two-level companion save refuses a real file at ${place}`, async () => {
+  const { root, worktree, write, show, save } = await diverged({ "t/work/notes.md": "before\n" })
+  await push(root, async (write) => {
+    await removeTree(path.join(root, place))
+    await write(place, "another session's file\n")
+  })
+  const before = git(root, ["rev-parse", "origin/main"])
+  await write("t/work/notes.md", "after\n")
+  const answer = await save(["t/work/notes.md"])
+  refused(answer, place)
+  assert.ok(answer.commit.reason.includes(`a file named ${place}, where this save needs a folder`), answer.commit.reason)
+  assert.equal(git(root, ["rev-parse", "origin/main"]), before)
+  assert.equal(show(place), "another session's file")
+  assert.equal(git(worktree, ["show", ":t/work/notes.md"]), "after")
 })
 
 for (const tracked of [false, true]) for (const { what, theirs, mine, other } of [
