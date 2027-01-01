@@ -401,11 +401,22 @@ for (const [rel, status] of [["house/lamp", "processing"], ["house/_archive/lamp
 }
 
 test("what stands under a label or a heading has to stand under that one on the card too", async () => {
+  const rooms = (kitchen, hall, show) => `${show("Kitchen", kitchen)}\n\n${show("Hall", hall)}`
+  const layouts = [
+    (room, colour) => `## ${room}\n\nColour: ${colour}`, (room, colour) => `## ${room}\n\nThe walls.\n\n### Colour\n\n${colour}`,
+    (room, colour) => `**${room}**\n\n**Colour**\n\n${colour}`, (room, colour) => `## ${room}\n\n### Outcome\n\n${colour}`,
+    (room, colour) => `- ${room}:\n  - Walls: ${colour}`, (room, colour) => `${room}: both\n  - Walls: ${colour}`, (room, colour) => `${room}\n- ${colour}`,
+  ].map((show) => [rooms("red", "blue", show), rooms("red", "blue", show), rooms("blue", "red", show)])
   for (const [said, repeat, changed] of [
+    ...layouts,
     ["Month: March\nShelves: 4\n\nApril is counted separately.", "Shelves: 4\nMonth: March", "Month: April\nShelves: 4"],
+    ["Month is March. April is counted separately.", "April is counted separately.", "Month: April"],
     ["Kitchen: paint it red\nHall: paint it blue", "Hall: paint it blue\nKitchen: paint it red", "Kitchen: paint it blue\nHall: paint it red"],
-    ["## Kitchen\n\nPaint it\nred.\n\n## Hall\n\nPaint it blue.", "**Hall**\n\nPaint it blue.\n\nKitchen: paint it red", "## Kitchen\n\nPaint it blue.\n\n## Hall\n\nPaint it red."],
-    ["Kitchen:\n- red\n\nHall:\n- blue", "Hall:\n- blue", "Hall:\n- red"],
+    ["## Kitchen\n\nPaint it\nred.\n\n## Hall\n\nPaint it blue.", "Hall: paint it blue\nKitchen: paint it red", "## Kitchen\n\nPaint it blue."],
+    ["Order: paint\nOrder: red tiles", "Order: red tiles", "Order: paint red"],
+    ["Kitchen - red\nHall - blue", "Hall: blue\nKitchen: red", "Kitchen: blue"],
+    ["| Room | Colour |\n|---|---|\n| Kitchen | red |\n| Hall | blue |", "Kitchen: red", "Kitchen: blue"],
+    ["- Who: Rosa\n- Ask: paint the hall", "Rosa:\n- Ask: paint the hall\n\n## Outcome\n\nPaint the hall", "Sam: paint the hall"],
   ]) {
     const here = await desk()
     const env = await registered([["home", here]])
