@@ -919,7 +919,7 @@ const unconfirmedResult = (result, landed, state, done, next, again = "run the s
 
 // The desk's own pull request merged, and this clone couldn't take it in, so the run stopped before the roster row: the
 // person isn't on the roster yet. The rerun updates the clone itself, with the look for files in the way; an adopter's reviewed inventory is then out of date.
-const rowMissingResult = (result, landed, desk, again) => ({ ...result, state: "failed", stage: "fetch", commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to add the roster row. Not joined yet: GitHub merged the pull request ${result.pr}, so ${desk}/ is in, but this computer's copy could not be updated, so the roster row was not added.` })
+const rowMissingResult = (result, landed, desk, again) => ({ ...result, state: "failed", stage: "fetch", commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to add the roster row. Not joined yet: GitHub merged the pull request ${result.pr}, so ${desk}/ is in, but this computer's copy was left as it was, so the roster row was not added.` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {
