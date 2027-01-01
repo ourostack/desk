@@ -63,7 +63,7 @@ export function readSeats({ git, host, env, clock = Date.now, staleMs, ref = "re
  * Takes `seat` for this session. Returns `{ reason, owner, host }` when its work is someone else's or another live session is on it, else
  * `{ record, before, active, overtaken, leave }`, `before` being the record of a session that didn't take its seat away. Call `active` every so often while the session works (false once another session has the seat, null
  * when it couldn't be sent), `overtaken` before publishing (`{ reason, owner, host }` when this session was replaced or the card is no longer
- * `cardBlob`), and `leave` at the end; `leave(true)` lets the seat show that the work was cut off halfway. `work` starts without `cardBlob` and never asks. `git(args, { allowFailure })` runs in a clone of the shared Desk.
+ * `cardBlob`), and `leave` at the end; `leave(true)` lets the seat show that the work was cut off halfway. It returns false when the seat is still there. `work` starts without `cardBlob` and never asks. `git(args, { allowFailure })` runs in a clone of the shared Desk.
  */
 export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, pid = process.pid, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
   const elsewhere = ownedElsewhere(work, { env, spawn })
@@ -102,14 +102,16 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
     return card === cardBlob ? null : { reason: "card_changed", owner: null, host: null }
   })
   const leave = (unfinished = false) => {
-    if (!mine) return
+    if (!mine) return true
     if (unfinished) {
       record.unfinished = true
       try { show(mine) } catch { /* it's free anyway once it's stale */ }
-      return
+      return true
     }
     const gone = () => git(["push", "-q", `--force-with-lease=${ref}:${mine}`, "origin", `:${ref}`], { allowFailure: true }).status === 0
-    if (!gone()) gone()
+    // A delete whose answer got lost is refused the second time, and so is one of somebody else's seat.
+    if (gone() || gone()) return true
+    try { return !other().ours } catch { return false }
   }
 
   const blocked = look(() => {

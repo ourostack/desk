@@ -153,13 +153,24 @@ test("a push that arrived without its answer still gives the seat, and one that 
   assert.equal(session.overtaken(), null)
 })
 
-test("a seat whose release didn't arrive is released once more", () => {
-  const { host, refs } = shared()
-  let lost = 0
-  const session = host("a", { push: (run) => (lost-- > 0 ? { status: 1, stdout: "", stderr: "connection reset" } : run()) })()
-  lost = 1
-  session.leave()
-  assert.equal(refs(), "")
+test("a seat whose release didn't arrive is released once more, and leaving says whether the seat is gone", () => {
+  const refused = { status: 1, stdout: "", stderr: "connection reset" }
+  let push = (run) => run()
+  let read = () => {}
+  const leaves = (next, left, beforeRead = () => {}) => {
+    const { host, refs } = shared()
+    const session = host("a", { push: (run) => push(run), beforeFetch: () => read() })()
+    ;[push, read] = [next, beforeRead]
+    const gone = session.leave()
+    ;[push, read] = [(run) => run(), () => {}]
+    assert.equal(refs() === "", left === "gone")
+    return gone
+  }
+  let lost = 1
+  assert.equal(leaves((run) => (lost-- > 0 ? refused : run()), "gone"), true)
+  assert.equal(leaves((run) => { run(); return refused }, "gone"), true, "only the answers got lost")
+  assert.equal(leaves(() => refused, "there"), false)
+  assert.equal(leaves(() => refused, "there", () => { throw new Error("no network") }), false, "nobody can tell")
 })
 
 test("a push that arrives late is still this session's own", () => {
