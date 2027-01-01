@@ -733,6 +733,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   const answered = new Set()
   const pending = new Set()
   const seen = new Set()
+  const verdicts = []
   const required = new Set(strict.requiredWorkflows)
   let mainMissing = main && main.conclusion !== "success"
   const readPage = at => cached(ctx, state, at, (body, more) => ({
@@ -756,6 +757,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     const blocking = failed.filter(job => gate || !jobNamed(job.name, strict.advisoryJobs))
     // A run whose jobs were all skipped tested nothing: it neither breaks nor heals the branch.
     if (!failed.length && SKIPPED_PASSES.has(result.conclusion)) return
+    verdicts.push(run)
     if (result.conclusion === "success" || (failed.length && !blocking.length)) {
       answered.add(id)
       // A display name and a file name can overlap. One identity cannot end the search for both.
@@ -800,9 +802,18 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
       }
     }
   }
-  // A workflow whose file is gone from the branch (renamed, say) can't keep it red; whatever replaced it answers instead.
+  // A workflow whose file is gone from the branch (renamed, say) can't keep it red once a workflow of the same name has answered in its place.
   for (const [id, failure] of failures) {
-    if (failure.path?.startsWith(".github/workflows/") && await fileGone(ctx, state, `/repos/${repo}/contents/${encodeURI(failure.path.split("@")[0])}?ref=${tip}`)) failures.delete(id)
+    const names = strict.requiredWorkflows.filter(name => workflowNamed(failure, name))
+    const replaced = names.length && names.every(name => verdicts.some(run => run.workflowId !== id && workflowNamed(run, name)))
+    if (replaced && failure.path?.startsWith(".github/workflows/") && await fileGone(ctx, state, `/repos/${repo}/contents/${encodeURI(failure.path.split("@")[0])}?ref=${tip}`)) {
+      failures.delete(id)
+      // A replacement that fails too has no green run of its own yet: the old one's history says what broke.
+      for (const other of failures.values()) if (!other.good && names.some(name => workflowNamed(other, name))) {
+        other.good = failure.good
+        other.suspects.push(...failure.suspects.filter(sha => !other.suspects.includes(sha)))
+      }
+    }
   }
   if (mainMissing) failures.set(null, { name: requireMainWorkflowGreen })
   if (line.health?.branch === branch && line.health.failures.length && !failures.size) line.recovered = true
@@ -810,10 +821,11 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   return line.health.failures
 }
 
+const commitFiles = (body, more) => ({ parent: body.parents?.[0]?.sha, parents: body.parents?.map(parent => parent.sha), changed: more ? null : changedPaths(body) })
+
 /** A branch that contains a suspect and whose net changes put its files back as they were before it. */
 async function reverts(ctx, state, repo, pr, comparison, suspect, newer) {
-  const { parent, changed } = await cached(ctx, state, `/repos/${repo}/commits/${suspect}`, (body, more) =>
-    ({ parent: body.parents?.[0]?.sha, changed: more ? null : changedPaths(body) }))
+  const { parent, changed } = await cached(ctx, state, `/repos/${repo}/commits/${suspect}`, commitFiles)
   if (!parent || !changed?.length || !changed.every(file => comparison.paths?.includes(file))) return false
   const remaining = await cached(ctx, state, `/repos/${repo}/compare/${parent}...${pr.headSha}?per_page=1&page=1`, body =>
     body.merge_base_commit?.sha === parent ? changedPaths(body) : null)
@@ -1260,7 +1272,13 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   let comparison
   let reverted
   // Only a head proven to roll a suspect back may lack a job that failed on the base: the rollback is what removed it.
-  const rollsBack = async () => (reverted ??= Boolean(comparison && failures.length && await restoresBase(ctx, state, relay, pr, comparison, failures)))
+  const rollsBack = async () => (reverted ??= Boolean(comparison && failures.length && (await restoresBase(ctx, state, relay, pr, comparison, failures) || await updatedRepair())))
+  // The relay's own update of a proven rollback onto the current tip is still that rollback, even where later base commits edit its files.
+  const updatedRepair = async () => {
+    if (!record.update?.repair || record.update.failed || record.update.from === pr.headSha || !comparison.base) return false
+    const { parents } = await cached(ctx, state, `/repos/${relay.repo}/commits/${pr.headSha}`, commitFiles)
+    return parents?.length === 2 && parents[0] === record.update.from && parents[1] === comparison.base
+  }
   delete record.waitingForBase
   // Branch rules that require the checks call a head blocked while they run, so its place depends on the checks.
   if (strict && record.inLine && !ctx.queue && !pr.draft && pr.mergeable !== false && pr.mergeableState === "blocked") {
