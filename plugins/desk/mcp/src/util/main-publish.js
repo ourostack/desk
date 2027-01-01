@@ -480,15 +480,19 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       newer: { top, files: folders, remoteRef, again, staged: true, summary: `The move is staged here, not published. ${what}.` },
     }
   }
-  const branchFailure = () => moveBranch && readCurrentBranch(spawnGit, top).branch !== moveBranch
-    ? fail(relPaths, `the checkout left ${moveBranch} during the move`, `HEAD no longer identifies the original branch ${moveBranch}`, `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
-    : null
   const movedHeadFailure = () => {
     if (!folders) return null
     const changed = git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", cardBase, "HEAD", "--", ...folders])
     if (changed.status === 0 && changed.stdout === "") return null
     const file = changed.stdout.split("\0")[0]
     return stoppedMove(file ? `the checkout changed after the move began: ${file}` : "Git could not check whether the checkout changed after the move began")
+  }
+  const linkedMoveFailure = () => {
+    if (!moveBranch) return null
+    const changed = movedHeadFailure()
+    if (changed) return changed
+    return readCurrentBranch(spawnGit, top).branch === moveBranch ? null
+      : fail(relPaths, `the checkout left ${moveBranch} during the move`, `HEAD no longer identifies the original branch ${moveBranch}`, `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
   }
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
@@ -630,7 +634,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
       if (lane?.prepareOnly) return { ok: true, stderr: "", commit, published: false }
-      if (lane) return branchFailure() ?? { ...lane.publish(top, commit, folders), ...readers }
+      if (lane) return linkedMoveFailure() ?? { ...lane.publish(top, commit, folders), ...readers }
       let policy
       try {
         policy = publicationPolicy(git, onto)
@@ -638,8 +642,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
       if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
-      const switched = branchFailure()
-      if (switched) return switched
+      const stopped = linkedMoveFailure()
+      if (stopped) return stopped
       let target
       let publication
       if (policy !== null) {

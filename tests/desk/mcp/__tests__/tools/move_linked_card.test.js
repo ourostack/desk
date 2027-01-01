@@ -593,6 +593,38 @@ for (const phase of ["symbolic-ref", "--refresh", "commit-tree", "policy read", 
   }
 })
 
+for (const conflict of [true, false]) test(`a feature commit after building the move ${conflict ? "protects the edited target" : "allows publication outside its paths"}`, async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = await onFeatureBranch(f.root)
+  const before = git("rev-parse", "origin/main")
+  const file = conflict ? "shared.md" : "other.md"
+  if (!conflict) {
+    await fs.writeFile(path.join(f.root, file), "unrelated\n")
+    commitAll(f.root)
+  }
+  let changed = false
+  const spawnGit = (cmd, args, options) => {
+    const result = spawnSync(cmd, args, options)
+    if (!changed && args.includes("commit-tree") && result.status === 0) {
+      appendFileSync(path.join(f.root, file), "other commit\n")
+      git("commit", "-qm", "concurrent edit", "--", file)
+      changed = true
+    }
+    return result
+  }
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.ok(changed)
+  assert.match(git("show", `HEAD:${file}`), /other commit/u)
+  git("fetch", "-q", "origin")
+  if (conflict) {
+    assert.equal(result.commit?.status, "failed")
+    assert.equal(git("rev-parse", "origin/main"), before)
+  } else {
+    assert.equal(result.commit, undefined)
+    assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
+  }
+})
+
 for (const draft of [true, false]) test(`a divergent branch keeps ${draft ? "a last-minute staged draft" : "the staged move when Git cannot read the original tree"}`, async () => {
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = await onFeatureBranch(f.root)
