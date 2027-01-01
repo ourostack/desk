@@ -440,6 +440,8 @@ function writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory
   fsOps.writeText(configPath, JSON.stringify({
     cwd: repoRoot,
     all: true,
+    // nyc takes this to every process it loads itself into, including one a test starts with its own NODE_OPTIONS.
+    require: [path.join(moduleDir, "loader-thread.cjs")],
     include: requiredFiles,
     exclude: requiredFiles.length ? [
       "tests/desk/mcp/__tests__/**",
