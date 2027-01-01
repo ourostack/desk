@@ -106,6 +106,14 @@ function writeTree(run, from, changes, inside = false) {
   return made.ok ? { tree: made.stdout.trim() } : { failure: `git mktree failed: ${made.stderr}` }
 }
 
+// A two-tree merge changes just these entries under Git's index lock. A different
+// staged version, even one that arrived after the last read-back, stops the merge.
+export function indexMerge(spawnGit, root, before, after) {
+  const run = (args, input) => git(spawnGit, root, args, { input })
+  const trees = [before, after].map(lines => writeTree(run, "", lines.map(line => detailsAndPath(line).reverse())).tree)
+  return trees.every(Boolean) ? ["read-tree", "-i", "-m", ...trees] : null
+}
+
 // What git commit refuses to commit partially, or commits with more than one parent (0972 #4 on ae1395e4). The finish makes a
 // one-parent commit of a few paths, so while any of these is in progress it holds and moves nothing.
 const OPERATIONS = [["MERGE_HEAD", "a merge"], ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"], ["sequencer", "a cherry-pick or revert sequence"], ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or git am"]]

@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1674 — 2027-01-01
+
+A wait review now tells an issue drain that a note waiting for "the parked owner" is out of date, because a closed session doesn't open again by itself. That wait alone holds nothing unless something newer names somebody. A person's condition, a rule or a risk in the same note still stands.
+
+**Search can find an answer from another machine while your desk is behind.** `desk_search` and `desk_recall` check the last fetch of `origin/main` alongside your local changes. The reply names the versions searched and tells you which copy each match came from.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1673 — 2027-01-01
 
 **When another process holds the index lock, `desk_save` tells you when to save again.** This also works for deletions and for locks taken while the save is in progress. Desk leaves the lock alone and gives you steps to check the files before you retry ([#4121](https://github.com/ourostack/desk/issues/4121)).

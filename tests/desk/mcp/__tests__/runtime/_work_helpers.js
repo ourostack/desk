@@ -139,7 +139,7 @@ if (query.includes("search(")) {
     const key = owner + "/" + name + "#" + ref
     const branch = world.branches[key]
     if (ref !== head || !query.includes("states:[OPEN]")) throw Error("expected open pull requests and comparison for the same branch")
-    data[alias] = { ref: branch ? { associatedPullRequests: { totalCount: branch.open ?? 0 }, ...(query.includes("target{oid}") && { target: { oid: branch.oid ?? "a".repeat(40) } }) } : null, defaultBranchRef: { compare: branch ? { aheadBy: branch.ahead } : null } }
+    data[alias] = { ref: branch ? { associatedPullRequests: { totalCount: branch.open ?? 0 }, ...(query.includes("target{oid ") && { target: { oid: branch.oid ?? "a".repeat(40), committedDate: branch.date } }) } : null, defaultBranchRef: { compare: branch ? { aheadBy: branch.ahead } : null } }
     if (!branch) errors.push({ type: "NOT_FOUND", path: [alias, "defaultBranchRef", "compare"] })
     if (branch?.unread) errors.push({ type: "FORBIDDEN", path: [alias, "ref"], message: "Cannot read " + key })
   }

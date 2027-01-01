@@ -369,6 +369,9 @@ function stoppedBy(pull) {
   return pull.autoMergeRequest || isTheirs(pull) ? null : "is open and nothing will merge it"
 }
 
+/** When the stopped pull request among `pulls` that was left longest got its last commit, or Infinity without one. */
+const leftSince = (pulls) => Math.min(...pulls.filter((pull) => pull?.state === "OPEN" && stoppedBy(pull)).map((pull) => Date.parse(pull.commits.nodes[0]?.commit.committedDate ?? pull.createdAt)))
+
 const UNREAD = "GitHub couldn't be read"
 /** What is still ahead of `wait`, or null when it's over. Closed without merging is over too: nothing more would come. */
 async function ahead(wait, { refs, now, env, branch, needsWork, own }) {
@@ -554,9 +557,13 @@ async function judgeSteps(card, known) {
       else reason = id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}`
       if (stopped) reason += `: ${stopped.ref} ${stoppedBy(stopped.pull)}`
     }
-    ready.push({ names, reason: reason + runs })
+    ready.push({ names, reason: reason + runs, begun: leftSince(blockers.map(({ pull }) => pull)) })
   }
-  if (ready.length > 0) return { reason: [ready[0].reason, ...claimed].join("; "), names: ready.flatMap(({ names }) => names) }
+  if (ready.length > 0) {
+    // The card may have its place because of the step that was left longest, so the agent is told about that one too.
+    const left = ready.reduce((one, other) => (other.begun < one.begun ? other : one))
+    return { reason: [...new Set([ready[0].reason, left.reason]), ...claimed].join("; "), names: ready.flatMap(({ names }) => names), begun: left.begun }
+  }
   dates.push(...rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean))
   return { waits: [...waits, ...claimed].join("; "), at: Math.min(...dates) }
 }
@@ -669,7 +676,7 @@ async function savedBranches(issues, env, problems) {
     const asked = some.map(({ repo, name }, index) => {
       const [owner, project] = repo.split("/")
       const ref = JSON.stringify(`refs/heads/${name}`)
-      return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(project)}){ref(qualifiedName:${ref}){target{oid} associatedPullRequests(first:1,states:[OPEN]){totalCount}} defaultBranchRef{compare(headRef:${ref}){aheadBy}}}`
+      return `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(project)}){ref(qualifiedName:${ref}){target{oid ... on Commit{committedDate}} associatedPullRequests(first:1,states:[OPEN]){totalCount}} defaultBranchRef{compare(headRef:${ref}){aheadBy}}}`
     })
     const { data, message, errors = data ? [] : [{ message }] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}}`], env, { partial: true })
     // A deleted branch makes compare report NOT_FOUND beside the other branches' answers.
@@ -682,7 +689,7 @@ async function savedBranches(issues, env, problems) {
       if (found?.ref?.associatedPullRequests?.totalCount !== 0 || !(found.defaultBranchRef?.compare?.aheadBy > 0)) return
       for (const issue of issues) {
         if (!saved.has(issue)) saved.set(issue, [])
-        saved.get(issue).push({ url: `https://github.com/${repo}/tree/${encodeURIComponent(name).replaceAll("%2F", "/")}`, oid: found.ref.target.oid })
+        saved.get(issue).push({ url: `https://github.com/${repo}/tree/${encodeURIComponent(name).replaceAll("%2F", "/")}`, oid: found.ref.target.oid, at: found.ref.target.committedDate })
       }
     })
   }
@@ -913,11 +920,11 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
-      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, ...judged }
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
-      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(refOf(pull), withIssues(pull)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : `it ${going(pull)}` }) }
+      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(refOf(pull), withIssues(pull)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : `it ${going(pull)}` }) }
     }),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
@@ -934,7 +941,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const ready = []
   const waiting = []
   let at = Infinity
-  for (const { id, title, group, place = 0, changed, created = "", reason, waits, saved, asks = [], at: date = Infinity } of items) {
+  for (const { id, title, group, place = 0, changed, created = "", reason, waits, saved, begun = Infinity, asks = [], at: date = Infinity } of items) {
     const ref = `refs/seats/${hashOf(id)}`
     const seat = seats.get(ref)
     // Work whose agent was cut off goes on at once, but when that happened before, too, something about it may be why.
@@ -947,14 +954,27 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const { fails = 0, same = 0, look, until = 0 } = memory[id] ?? {}
     const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
-    if (why) waiting.push({ id, title, reason: why })
-    else ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume: cuts === 0 && same === 0 && (cut || Boolean(saved)) })
+    if (why) {
+      waiting.push({ id, title, reason: why })
+      continue
+    }
+    const resume = cuts === 0 && same === 0 && (cut || Boolean(saved))
+    // When work that people asked for was last left: by its last commit, or by when its last agent ended, which may have pushed nothing.
+    const branches = (saved ?? []).map((branch) => Date.parse(branch.at) || 0)
+    const since = group !== 0 || (resume && cut) ? 0 : Math.max(Math.min(begun, ...branches), memory[id]?.ended ?? 0, cut ? left.get(ref).at : 0)
+    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, stopped: group === 0 && begun < Infinity, since })
+  }
+  // A stopped pull request goes before the asks nobody has begun once one of them is newer than its last turn. Newer asks could pass it for as long as they come, and it could keep them all waiting if it always went first.
+  const newest = Math.max(...ready.filter((item) => item.group === 0 && !item.stopped && !item.resume && !(memory[item.id]?.same > 0)).map((item) => -item.place))
+  for (const item of ready) {
+    item.resume ||= item.stopped && item.since < newest
+    if (!item.resume) item.since = 0
   }
   // Work whose last worker got no further lets the others go first.
-  const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
+  const ended = ({ id, resume }) => (!resume && memory[id]?.same > 0 ? memory[id].ended : 0)
   // Asks of the same date take turns. What other machines' agents did shows in what they published.
   const turns = new Map(ready.filter((item) => item.group <= 0 && ready.some((other) => other !== item && nearest(other, item) === 0)).map((item) => [item, Math.max(memory[item.id]?.ended ?? 0, item.changed())]))
   const turn = (item) => turns.get(item) ?? 0
-  ready.sort((a, b) => a.group - b.group || b.resume - a.resume || ended(a) - ended(b) || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
+  ready.sort((a, b) => a.group - b.group || b.resume - a.resume || ended(a) - ended(b) || a.since - b.since || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
   return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), waiting, problems, at, prints }
 }
