@@ -5,12 +5,13 @@ import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileHash } from "../runtime/save-receipt.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
+import { nextStepText } from "../desk/card-text.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { gitRepositoryState } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { personPrefix } from "../util/paths.js"
 import { TASK_MOVE_FIELDS, finishMove, shownRelPath, taskMoveRequested } from "./move.js"
-import { oneLine } from "./task-body.js"
+import { oneLine, sectionText } from "./task-body.js"
 import { findCard } from "./task-card-file.js"
 import { commitLogEntry } from "./task-log.js"
 import { finishCardSave } from "./task.js"
@@ -124,35 +125,55 @@ async function stillMissing(args, steps) {
   const texts = textsThere(input, file, log)
   const there = ADDED.filter((name) => texts[name])
   // A card that has moved already takes only the rest, where it is now. A fold's rest has gone with the card that stays.
-  const move = steps.find((step) => step.part === "move" && existsSync(path.join(step.to, step.card)))
-  if (move && input.into_task !== undefined) return null
+  const moved = steps.find((step) => step.part === "move" && !existsSync(path.join(step.from, "task.md")))
+  const move = moved && existsSync(path.join(moved.to, moved.card)) ? moved : undefined
+  // One that has gone on from there is left to the caller, who is told where it is.
+  if (moved && (!move || input.into_task !== undefined)) return null
   const left = Object.entries(input).filter(([name]) => !there.includes(name) && !(move && TASK_MOVE_FIELDS.includes(name)))
   if (!left.some(([name]) => ![...TARGET_FIELDS, ...GUARDS].includes(name))) return null
   return { file, there, move, input: { ...Object.fromEntries(left), ...(move ? taskAt(move.to) : {}) }, kept: texts.log ? [{ ...log, file: path.join(path.dirname(file), "log.md") }] : [] }
 }
 
-const fieldsOf = (file) => parseMarkdownText(readFileSync(file, "utf8"), file).data
+// The values this call is about to change in the card at `file`, in the shape that puts them back.
+function valuesItReplaces(input, file) {
+  const { data, content } = parseMarkdownText(readFileSync(file, "utf8"), file)
+  const differs = (now, wanted) => now !== undefined && now !== null && JSON.stringify(now) !== JSON.stringify(wanted)
+  const fields = Object.fromEntries(Object.entries(input.frontmatter ?? {}).filter(([name, value]) => name !== "status" && differs(data[name], value)).map(([name]) => [name, data[name]]))
+  const status = input.status ?? input.frontmatter?.status
+  const next = nextStepText(content)
+  const heading = input.replace_section?.heading
+  const under = typeof heading === "string" ? sectionText(content, heading) : null
+  // The card's next step can stand at the end of a section, and a call that sends its own has that named apart.
+  const section = input.next_step === undefined || next === null ? under : under?.replace(`**Next step:** ${next}`, "").trim()
+  return {
+    ...(status !== undefined && differs(data.status, status) ? { status: data.status } : {}),
+    ...(Object.keys(fields).length > 0 ? { frontmatter: fields } : {}),
+    ...(input.next_step !== undefined && differs(next, input.next_step) ? { next_step: next } : {}),
+    ...(section && differs(section, plain(String(input.replace_section.markdown)).trim()) ? { replace_section: { heading, markdown: section } } : {}),
+  }
+}
 
-/** Saves what `stillMissing` found, and says what that changed in a card somebody may have moved on. */
+const withReplaced = (answer, replaced) => replaced === null ? answer
+  : { ...answer, replaced, replaced_note: "Send `replaced` back with task_update if it was newer: the card had these values, and this call, first sent earlier, has changed them." }
+
+/** Saves what `stillMissing` found. */
 async function saveMissing(args, { file, there, move, input, kept }, update) {
   const { deskRoot, saveReceipt: receipt } = args
-  const before = fieldsOf(file)
-  receipt.resume(kept)
+  receipt.replacing(valuesItReplaces(input, file))
+  // Once the card has moved, a later send must know it too.
+  receipt.resume([...(move ? [move] : []), ...kept])
   const result = await run(receipt, { ...args, input }, update)
-  const after = existsSync(file) ? fieldsOf(file) : before
-  const replaced = Object.fromEntries(Object.entries(before).filter(([name, value]) => name !== "updated" && JSON.stringify(value) !== JSON.stringify(after[name])))
   return {
     ...result,
     ...(there.length > 0 ? { already_there: there, already_there_note: "Desk left out `already_there`: an earlier send of this same call had written it." } : {}),
-    ...(Object.keys(replaced).length > 0 ? { replaced, replaced_note: "Put `replaced` back if it was newer: the card had these values, and this call, first sent earlier, has just changed them." } : {}),
-    ...(move ? { to: shownRelPath(deskRoot, move.to), check_paths: [move.from, move.to].map((dir) => shownRelPath(deskRoot, dir)), check_note: "Save `check_paths` with desk_save `paths` if `git status` lists them, and check the task's row in each track.md: the move was cut off after the folder moved." } : {}),
+    ...(move ? { to: shownRelPath(deskRoot, move.to), check_paths: placesOf(move).map((place) => shownRelPath(deskRoot, place)), check_note: "Save `check_paths` with desk_save `paths` if `git status` lists them, and check the task's row in each track.md: the move was cut off after the folder moved." } : {}),
   }
 }
 
 /** The answer when Desk can't finish the save: what landed, and what the caller does. */
 async function unfinished(args, { steps, result, problem }) {
   const { deskRoot, input } = args
-  const named = [...new Set(steps.flatMap((step) => step.part === "move" ? [step.from, step.to] : step.file ? [step.file] : []))]
+  const named = [...new Set(steps.flatMap((step) => step.part === "move" ? placesOf(step) : [step.file]))]
   const files = named.filter((file) => existsSync(file))
   // Somebody can have moved the card since.
   const at = files.length === 0 && steps.at(-1).part !== "move" && await cardNow(args, steps)
@@ -167,6 +188,11 @@ async function unfinished(args, { steps, result, problem }) {
   }
 }
 
+// Both folders, and the file a linked card keeps its text in.
+const placesOf = ({ from, to, linked = [] }) => [from, to, ...linked.filter((file) => existsSync(file))]
+
+const failedAs = (commit) => commit.status === "unknown" ? "commit_unknown" : "commit_failed"
+
 // Commits what landed. Returns the failed commit's answer, or the push receipts.
 async function finishCommits(args, steps) {
   let answer = {}
@@ -176,7 +202,7 @@ async function finishCommits(args, steps) {
     if (step.part === "log") answer = { ...answer, log: commitLogEntry({ ...args, spawnGit, file: step.file }) }
     else {
       const done = await (step.part === "move" ? finishMove : finishCardSave)({ ...args, ...step })
-      if (done.commit) return { ...done, status: done.commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: shownRelPath(deskRoot, cardFile([step])) }
+      if (done.commit) return { ...done, status: failedAs(done.commit), path: shownRelPath(deskRoot, cardFile([step])) }
       answer = { ...answer, ...done }
     }
   }
@@ -204,8 +230,14 @@ async function namingUncommitted({ deskRoot, spawnGit = spawnSync }, kept, finis
 
 /** task_update's handler. The same call sent again returns the earlier save's result, or finishes that save. */
 export async function withSaveReceipt(args, update) {
-  const { deskRoot, person = null, input, saveReceipt: receipt } = args
+  const { saveReceipt: receipt } = args
   if (!receipt) return update(args)
+  const answer = await answerWith(args, update)
+  return withReplaced(answer, receipt.replaced)
+}
+
+async function answerWith(args, update) {
+  const { deskRoot, person = null, input, saveReceipt: receipt } = args
   const { prior } = receipt
   if (!taskMoveRequested(input)) receipt.endsWith(lastWrite(input))
   if (prior === null) return run(receipt, args, update)
@@ -219,7 +251,7 @@ export async function withSaveReceipt(args, update) {
   if (kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
   if (kept?.card && fileHash(kept.card.file) === kept.card.after) {
     const { commit, ...rest } = await finishCardSave({ ...args, file: kept.card.file, commit: { message: `task_update: ${Object.values(taskAt(path.dirname(kept.card.file))).join("/")}` } })
-    if (commit) return { ...rest, status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", commit, path: shownRelPath(deskRoot, kept.card.file) }
+    if (commit) return { ...rest, status: failedAs(commit), commit, path: shownRelPath(deskRoot, kept.card.file) }
   }
   const steps = prior.steps.map((step) => ({ ...step, landed: landed(step) }))
   for (const step of steps) if (step.landed === null && step.done && addedAndThere(input, step, steps)) step.landed = true

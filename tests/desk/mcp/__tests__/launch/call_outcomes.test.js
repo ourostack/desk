@@ -103,6 +103,23 @@ test("each call is counted once by how it ended, and losses to the start are tol
   ], "a call a person stopped at once is no failure, and a tool name that isn't one is not written down")
 }))
 
+test("early in the day, when yesterday has no calls to read, today's failures still start the filer", () => scratch(async (base) => {
+  const s = session(base, { clock: { now: Date.parse("2026-12-31T02:00:00Z") } })
+  await s.open()
+  for (let i = 0; i < 40; i += 1) await s.call("desk_recall", TIMED_OUT)
+  assert.equal(s.launches.length, 1)
+}))
+
+test("a save that ran out of time counts as a timeout, and one that says it is in does not", () => scratch(async (base) => {
+  const s = session(base)
+  await s.open()
+  const says = (status, isError) => ({ isError, content: [{ type: "text", text: JSON.stringify({ status }) }] })
+  await s.call("note", says("not_saved", true))
+  await s.call("note", says("unknown", true))
+  await s.call("note", says("saved", false))
+  assert.deepEqual(s.log(), ["note timeout", "note timeout", "note ok"])
+}))
+
 test("a call a failed start never took is counted as lost", () => scratch(async (base) => {
   const s = session(base)
   await s.write({ id: 1, method: "tools/call", params: { name: "desk_recall" } })

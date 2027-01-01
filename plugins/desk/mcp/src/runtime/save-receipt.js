@@ -64,6 +64,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
   let expired = false
   let late = false
   let last = null
+  let replaced = null
   let overBefore = null
   let waiting = "Desk's startup check"
 
@@ -193,6 +194,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         this.step("the same call sent earlier to finish")
         await delay(LOOK_AGAIN_MS)
       }
+      replaced = prior?.replaced ?? null
       this.step("reading the card and checking Git")
       return prior
     },
@@ -204,6 +206,12 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
 
     /** Whether the sender has read the file since the earlier same call: it expects another revision than that one did. */
     get informed() { return guardKey(input) !== "" && guardKey(input) !== prior.guard },
+
+    /** What a resend is about to change in a card somebody may have moved on. It stays in the record, so each later answer can name it until the caller has read one. */
+    replacing(values) {
+      if (Object.keys(values).length > 0) replaced = { ...replaced, ...values }
+    },
+    get replaced() { return replaced },
 
     /** This call finishes the earlier save, of which `steps` have landed. */
     resume(steps) {
@@ -229,7 +237,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         // Nobody else can claim this call, and its record is kept in memory.
       }
       if (!claimed) throw refuseLateWrite()
-      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, guard: guardKey(input), ended: false, complete: false, steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
+      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, guard: guardKey(input), ended: false, complete: false, ...(replaced && { replaced }), steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
       if (!create()) {
         record = null
         throw savingElsewhere()
