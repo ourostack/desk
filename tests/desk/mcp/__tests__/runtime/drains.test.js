@@ -4456,7 +4456,7 @@ test("a refused read of what a peer waits for keeps its claim, and isn't tried a
 })
 
 test("a released claim's own wait doesn't hold the issue, and a hold in it does", async () => {
-  for (const [more, free] of [["", true], ["Hold: h7:build", false]]) {
+  for (const [more, free] of [["", true], ["Hold: h7:build", false], ["Paused by the owner.", false], ["Local review only. Do not publish.", false]]) {
     const first = claimPost(1, "peer", waitHour(0))
     const w = await peerWorld({ 7: [] }, { 7: [first, about(2, "says", 1, waitHour(1), `${first.body}${waitFor("Waiting for a date: x", 20, more)}`), releasePost(3, "peer", waitHour(2))] })
     Object.assign(w.issues[0], { assignees: [], updated_at: waitHour(2) })

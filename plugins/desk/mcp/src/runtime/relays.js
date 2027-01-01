@@ -384,6 +384,11 @@ async function squashCredit(ctx, state, relay, pr) {
   return seen.size === pr.commits && seen.has(pr.headSha) ? { cloud } : { hold: incomplete }
 }
 
+// Only a closed code block is left out: what can't be told apart from text counts, because a hold that is missed can't be undone.
+const outsideCode = (body) => body.replaceAll("\r", "").replace(/^ {0,3}(`{3,}|~{3,})[^`\n]*\n(?:[^\n]*\n)*? {0,3}\1[`~]*[ \t]*$/gmu, "")
+const CLAIM = /^\s*<!-- ouro-claim: [\w.-]+ -->\s*$/mu
+const LOOK_AGAIN = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/mu
+
 // GitHub lists comments oldest first. Store only each page's trusted gh ouro-pr marks: a hold's comment id, or an end with
 // the id of the hold it names, if any.
 function waitPage(comments, next) {
@@ -391,13 +396,14 @@ function waitPage(comments, next) {
   for (const { id, author_association, body } of comments) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
     if (typeof body !== "string") return { incomplete: true }
-    const [first, blank, time] = body.split(/\r?\n/u, 3)
-    const line = first.replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
-    // People also write "Waiting for CI" with no hold in mind, so those words need the time `gh ouro-pr wait` puts below them.
-    if (/^waiting on/iu.test(line) || (/^waiting for\s/iu.test(line) && blank === "" && /^Look again by: [\dT:-]+Z\s*$/u.test(time ?? ""))) marks.push({ hold: String(id) })
-    else if (/^no longer waiting( on| for|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
+    const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
+    const ends = /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null
+    // People also write "Waiting for CI", or that they no longer do, with no hold in mind. So a hold in those words needs a time to look
+    // again, past or not, and an end needs its marker. A claim that waits holds the issue, not the merge.
+    if (/^waiting on/iu.test(line) || (/^waiting for(?![a-z])/iu.test(line) && LOOK_AGAIN.test(outsideCode(body)) && !CLAIM.test(outsideCode(body)))) marks.push({ hold: String(id) })
+    else if (/^no longer waiting( on|:|$)/iu.test(line) || (/^no longer waiting for(?![a-z])/iu.test(line) && /^\s*<!-- ouro-hold-ended: \d+ -->\s*$/mu.test(outsideCode(body)))) marks.push({ ends })
   }
-  return { marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+  return { marks, bothWords: true, count: comments.length, more: next || comments.length === CHECKS_PAGE }
 }
 
 /** Whether a hold still stands. An end that names none counts only while one hold stands and no end before it named one, as in gh ouro-pr. */
@@ -420,8 +426,8 @@ async function ouroPrHold(ctx, state, relay, number, pr) {
   let seen = 0
   for (let page = 1; ; page++) {
     const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
-    // A page saved before every hold counted kept only its newest, so read it again.
-    if (!state.cache[route]?.value?.marks) delete state.cache[route]
+    // A page saved before every hold counted, or before "Waiting for" did, can lack one, so read it again.
+    if (!state.cache[route]?.value?.bothWords) delete state.cache[route]
     const part = await cached(ctx, state, route, waitPage)
     if (part.incomplete) return incomplete
     marks.push(...part.marks)

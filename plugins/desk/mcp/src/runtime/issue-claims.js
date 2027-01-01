@@ -226,7 +226,7 @@ function issueStops(issue, comments, progress, bodySource, peer = false, judged 
         const own = author ? [...stops].filter(([, login]) => login === author) : []
         if (own.length === 1) stops.delete(own[0][0])
       } else if (/^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim()) ||
-          (peer && /^(?:Please )?pause(?:d)?(?:[.!:]|$| (?:all work|work|this issue|until)\b)/iu.test(line.trim()))) {
+          (peer && /^(?:Please )?pause(?:d)?(?:[.!:]|$| (?:all work|work|this issue|until|by)\b)/iu.test(line.trim()))) {
         stops.set(`${source.id}:${index}`, author)
       } else if (paused.test(line)) {
         if (judged.has(source)) continue
@@ -481,7 +481,9 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
     const comment = history.released
     if (!provable(comment, issue) || !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at))) return { claimed: true }
     const pause = issueStops(issue, everyComment, progressNotes(comments, claims), bodySource)
-    const { hold, others } = waitsElsewhere(drain, issue, claims, everyComment, waits)
+    const { judged, hold, others: elsewhere } = waitsElsewhere(drain, issue, claims, everyComment, waits)
+    // A time beside a stop or a limit on the work isn't only the old holder's, so it still counts.
+    const others = restricted(waits) || issueStops(issue, everyComment, progressNotes(comments, claims), bodySource, true, judged).held ? waits : elsewhere
     const releaseHeld = hold || issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
       (others.times && !others.pickupOpen) || others.problem || waits.labels?.length || pause.held || issue.labels?.some(label => held.test(label?.name ?? label))
     return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
