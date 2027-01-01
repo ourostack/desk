@@ -121,7 +121,7 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
     if (!seen.ours) before = seen.seen
     if (!seen.live && show(seen.sha)) return null
     const { live, taken } = other()
-    if (!live) throw new Error("the seat came free while it was read")
+    if (!live) throw new AxError({ code: "seat-came-free", exit: 1, thing: "seat", problem: "it came free while it was read", fix: "start the work again" })
     return taken
   }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {
