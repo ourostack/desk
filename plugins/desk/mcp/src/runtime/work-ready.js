@@ -292,15 +292,15 @@ function stoppedBy(pull) {
 
 const UNREAD = "GitHub couldn't be read"
 /** What is still ahead of `wait`, or null when it's over. Closed without merging is over too: nothing more would come. */
-async function ahead(wait, { refs, now, env, branch, needsWork }) {
+async function ahead(wait, { refs, now, env, branch, own = [], needsWork }) {
   if (wait.at !== undefined) return wait.at > now ? iso(wait.at) : null
   const { ref, tag } = wait
   const found = refs.get(ref)
   if (found === undefined) return `${ref} (${UNREAD})`
   if (found === null) return null
-  // The card's own pull request that stopped is work for the card, so there's nothing to wait for.
+  // The work's own pull request that stopped is work to do, so there's nothing to wait for. One that fixes an issue is that issue's own, whoever opened it.
   if (found.state === "OPEN") {
-    if (found.headRefName !== branch) return ref
+    if (found.headRefName !== branch && !own.includes(found)) return ref
     const stopped = stoppedBy(found)
     if (stopped === null && !automatic(found)) return needsWork ? null : `${ref}, which ${going(found)}`
     return stopped === undefined ? `${ref} (${UNREAD})` : stopped ? null : ref
@@ -435,8 +435,10 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
-  const left = await stillAhead(waits, known)
-  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) } : dateCame(waits, known.now) ? { reason: CAME, look: true } : { reason: "what it waited for has come" }
+  const left = await stillAhead(waits, { ...known, own: pulls })
+  if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (dateCame(waits, known.now)) return { reason: CAME, look: true }
+  return { reason: stopped && stoppedBy(stopped) ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come" }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)

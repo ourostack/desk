@@ -1,0 +1,1 @@
+- **[`work`](docs/work.md) gives an issue an agent as soon as the pull request that fixes it fails a required check or stops some other way.** An issue labelled `waiting` for that pull request used to stay untouched until its `Look again by:`, unless the pull request was on the worker's own branch.

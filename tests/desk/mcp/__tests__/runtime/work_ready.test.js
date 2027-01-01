@@ -425,6 +425,27 @@ test("an issue whose pull request stopped is ready and says why", { skip }, () =
   assert.match(why(box.ready().ready, "o/r#1"), /o\/r#70 for it has a conflict/u)
 })
 
+test("an issue stops waiting for its own pull request once that stops, whatever its branch, but not for another's", { skip }, () => {
+  const { host, github } = world()
+  const waits = (ref, pulls, number) => issue(ref, { labels: ["waiting"], comments: [`Waits for o/r#${number} to merge\nLook again by: ${AHEAD}`], pulls: pulls.map((own) => ({ number: own, repository: { nameWithOwner: "o/r" } })) })
+  const box = host("box", { issues: "org:o", desks: [] })
+  const look = (isRequired) => {
+    github({
+      issues: [waits("o/r#1", [70], 70), waits("o/r#2", [71], 71), waits("o/r#3", [], 70), waits("o/r#4", [70], 72)],
+      refs: { "o/r#70": redPull("o/r#70", "FAILURE", { headRefName: "copilot/fix" }), "o/r#71": pull("o/r#71", { mergeable: "CONFLICTING" }), "o/r#72": pull("o/r#72") },
+      checks: { "o/r#70": [{ isRequired, conclusion: "FAILURE" }] },
+    })
+    return box.ready()
+  }
+  assert.deepEqual(ids(look(false).ready), ["o/r#2"])
+  const { ready, waiting } = look(true)
+  assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#2"])
+  assert.equal(why(ready, "o/r#1"), "o/r#70 for it failed a check")
+  assert.equal(why(ready, "o/r#2"), "o/r#71 for it has a conflict")
+  assert.match(why(waiting, "o/r#3"), /waits for o\/r#70/u)
+  assert.match(why(waiting, "o/r#4"), /waits for o\/r#72/u)
+})
+
 test("one thing wrong is said once, and a config that can't be read says what to pass", { skip }, () => {
   const { host, publish, github } = world()
   publish({ a: card("a", { next: "Water it. Waits for o/r#1 to close" }) })
