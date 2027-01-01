@@ -21,7 +21,8 @@ const linesOf = (text) => text.split("\n").filter(Boolean).map((line) => line.sp
 
 /** The environment an agent of `worker` gets, so that Git runs this file before its pushes. A Git before 2.54 would leave it out without a word. */
 export function watchPushes({ seat, worker, desks, git, env }) {
-  const said = JSON.stringify({ seat, worker, desks: desks.map(({ repo, branch }) => ({ repo, branch })) })
+  const folders = isFolder(placeOf(git(["ls-remote", "--get-url", "origin"]).stdout.trim()))
+  const said = JSON.stringify({ seat, worker, folders, desks: desks.map(({ repo, branch }) => ({ repo, branch })) })
   // Git runs it with a shell, on Windows too.
   const command = [process.execPath, SCRIPT, said].map((arg) => `'${arg.replaceAll("'", String.raw`'\''`)}'`).join(" ")
   const count = Number(env.GIT_CONFIG_COUNT) || 0
@@ -46,13 +47,12 @@ export function overtakePushes({ seat, desks: [{ repo: desk }], git, env, say, c
     const note = JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout)
     try { handOver(note, { env, say, check }) } catch (error) {
       if (error.shape?.code !== "work-desk-unreadable") throw error
-      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `the worker before may still push to ${note.branch} in ${note.repo}, and an empty commit couldn't be put there: ${saidIn(error)}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${desk} :${name}` })
+      throw new AxError({ code: "work-branch-unreachable", exit: 1, thing: seat, problem: `the worker before may still push to ${note.branch} in ${note.repo}, and an empty commit couldn't be put there: ${error.shape.problem}`, fix: `see that this machine can push there, then it is tried again. If nobody can push there, take the note away with git push ${desk} :${name}` })
     }
     git(["push", "-q", "--no-verify", `--force-with-lease=${name}:${sha}`, "origin", `:${name}`], { allowFailure: true })
   }
   return notes.length
 }
-const saidIn = (error) => error.shape?.problem ?? error.message
 
 function handOver({ repo, branch, fresh }, { env, say, check }) {
   if (isFolder(repo) && !existsSync(repo)) return say(`no empty commit on ${branch} in ${repo}, because this machine has no such folder`)
@@ -87,27 +87,32 @@ function placeOf(url) {
   try { return realpathSync.native(plain) } catch { return path.resolve(plain) }
 }
 
-/** Before one push to `url`: notes its branches and looks at the seat. Returns why it can't go on, or null. */
-async function beforePush({ seat, worker, desks }, url, lines, env) {
+/** Before one push to `url`: notes its branches and looks at the seat. Throws when it can't go on. */
+async function beforePush({ seat, worker, folders, desks }, url, lines, env) {
   const repo = placeOf(url)
-  if (desks.some((desk) => normalizeRemote(placeOf(desk.repo)) === normalizeRemote(repo))) return null
+  // A folder on this machine is nobody else's, such as a test's own repository, unless the desk is shared through one too.
+  if (isFolder(repo) && !folders) return
+  if (desks.some((desk) => normalizeRemote(placeOf(desk.repo)) === normalizeRemote(repo))) return
   for (let attempt = 1; ; attempt += 1) {
     try {
       const { git } = openDesk(desks[0], env)
       const ref = `refs/seats/${hashOf(seat)}`
       const mine = () => readSeats({ git, host: "", env, staleMs: 0, ref }).get(ref)?.record?.session === worker
+      const look = () => {
+        if (!mine()) throw new AxError({ code: "push-replaced", exit: 1, thing: seat, problem: `another worker has ${seat} now, so Desk held this push back`, fix: "stop here and change nothing else" })
+      }
       // Looking first keeps a replaced worker from leaving new notes. One that is there stays: an earlier push to that branch may still be on its way.
-      const why = `another worker has ${seat} now, so nothing of yours is pushed any more. Stop here and change nothing else`
-      if (!mine()) return why
+      look()
       const notes = lines.map((line) => line.slice(-2)).filter(([ref]) => ref.startsWith("refs/heads/")).map(([ref, before]) => {
         const branch = ref.slice("refs/heads/".length)
         const commit = git(["commit-tree", EMPTY_TREE, "-m", JSON.stringify({ repo, branch, fresh: /^0+$/u.test(before) })]).stdout.trim()
         return [commit, `${notesBy(seat, worker)}/${hashOf(`${repo} ${branch}`).slice(0, 12)}`]
       })
       if (notes.length > 0) git(["push", "-q", "--no-verify", "--force", "origin", ...notes.map((note) => note.join(":"))])
-      return mine() ? null : why
+      return look()
     } catch (error) {
-      if (attempt === 3) return `it can't be seen whether ${seat} is still yours: ${saidIn(error)}. Nothing was pushed and your commits are safe. Wait a minute, then push again`
+      if (error.shape?.code === "push-replaced") throw error
+      if (attempt === 3) throw new AxError({ code: "push-unchecked", exit: 1, thing: seat, problem: `Desk held this push back, because it can't be seen whether ${seat} is still yours: ${error.message}`, fix: "wait a minute, then push again. Your commits are safe" })
       await sleep(2000)
     }
   }
@@ -119,9 +124,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SCRIPT)) {
   else {
     // Git tells a hook where its repository is, which isn't where the desk's clone is.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOCATION_VARIABLES.includes(name)))
-    const why = await beforePush(JSON.parse(said), url, linesOf(readFileSync(0, "utf8")), env)
-    if (why) {
-      console.error(`Desk held this push back: ${why}.`)
+    try { await beforePush(JSON.parse(said), url, linesOf(readFileSync(0, "utf8")), env) } catch (error) {
+      console.error(error.message)
       process.exitCode = 1
     }
   }
