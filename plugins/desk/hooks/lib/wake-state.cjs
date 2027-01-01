@@ -7,7 +7,7 @@
 //   - registration card provenance (get_session_automation never launders another card's or unfocused wake),
 //   - monotonic call-start sequencing (a late stale get result never resurrects a newer save or clear).
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const MAX_WAIT_MS = 7 * 24 * 3600 * 1000;
+const { MAX_WAIT_MS } = require("../../mcp/src/desk/wait-time.cjs");
 const RECURRING = new Set(["minutes", "daily", "weekly", "cron"]);
 const INACTIVE = new Set(["cancelled", "canceled", "disabled", "paused", "stopped", "inactive", "deleted"]);
 const text = value => typeof value === "string";
@@ -121,7 +121,6 @@ function renameWakeCard(tracker, fromCard, toCard) {
 }
 
 module.exports = {
-  MAX_WAIT_MS,
   UUID,
   matchesCopilotSession,
   isScheduledWake,

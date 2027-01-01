@@ -26,6 +26,7 @@ import { findCard } from "./task-card-file.js"
 export { findCard }
 import { otherDeskHoldingCard } from "../util/desk-owner.js"
 import { deskFailure } from "../runtime/desk-failure.js"
+import { readWaitTime } from "../desk/wait-time.cjs"
 
 export const TASK_FOCUS_FIELDS = ["track", "slug", "clear", "display_label", "turn_end"]
 
@@ -36,16 +37,16 @@ export const PROGRESS_ENTRY_CHARS = 300
 const ACCEPTED = "pass `track` and `slug` to focus a task, `turn_end` to record a turn closure on the focused task, or `clear: true` alone to declare no task; `display_label` is optional only with a task"
 const TURN_END_REQUIRED = Object.freeze({
   done: ["shipped"],
-  waiting: ["on", "wake", "expires", "blocks"],
+  waiting: ["on", "expires", "blocks"],
   blocked: ["on", "resume"],
   no_ready_work: ["checked"],
 })
 const TURN_END_OPTIONAL = Object.freeze({
   done: ["fixes"],
-  waiting: ["condition"],
+  waiting: ["condition", "wake"],
 })
 
-function normalizeTurnEnd(raw) {
+function normalizeTurnEnd(raw, now) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw Object.assign(new Error("task_focus: Pass `turn_end` as an object with `kind`: `turn_end` must be a JSON object with `kind` set to done, waiting, blocked, or no_ready_work"), { code: "task_focus_invalid_turn_end" })
   }
@@ -74,6 +75,10 @@ function normalizeTurnEnd(raw) {
       throw Object.assign(new Error(`task_focus: Pass \`turn_end.${field}\` as a non-empty string: \`turn_end.${field}\` must be a non-empty string when given`), { code: "task_focus_invalid_turn_end_field" })
     }
     out[field] = raw[field].trim()
+  }
+  if (kind === "waiting") {
+    const { why } = readWaitTime(out.expires, now)
+    if (why) throw Object.assign(new Error(`task_focus: Pass \`turn_end.expires\` as the time you will look again, within 7 days: \`turn_end.expires\` ${why}`), { code: "task_focus_invalid_turn_end_expires" })
   }
   return out
 }
@@ -146,7 +151,7 @@ export function beforeHandover({ found, card }) {
  * of the card's `## Progress log`, each cut to PROGRESS_ENTRY_CHARS characters, and is empty when the card has none.
  * Throws `card not found: <track>/<slug>` for a missing card, leaving the focus as it was.
  */
-export async function taskFocus({ deskRoot, input, person = null, statusContext = {}, env, gh }) {
+export async function taskFocus({ deskRoot, input, person = null, statusContext = {}, env, gh, now = Date.now }) {
   const values = input ?? {}
   const { track, slug, clear, display_label: displayLabel, turn_end: rawTurnEnd } = values
   const named = track !== undefined || slug !== undefined
@@ -158,7 +163,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
     statusContext.focus?.set(null)
     return { status: "cleared" }
   }
-  const turnEnd = rawTurnEnd === undefined ? undefined : normalizeTurnEnd(rawTurnEnd)
+  const turnEnd = rawTurnEnd === undefined ? undefined : normalizeTurnEnd(rawTurnEnd, now())
   let targetTrack = track
   let targetSlug = slug
   if (!named && turnEnd !== undefined) {

@@ -5,7 +5,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { claimTelling, wasCutOff } = require("../../mcp/src/runtime/given-once.cjs");
+const { claimTelling, isTold, wasCutOff } = require("../../mcp/src/runtime/given-once.cjs");
 const MAX_BYTES = 64 * 1024;
 const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
 
@@ -30,13 +30,14 @@ function clearClaims(file, current) {
 
 // What the file holds goes to the agent, so only a small, plain file nobody else can write is read.
 function read(file) {
-  const none = { note: null, kind: null, told: [], after: 0, id: 0 };
+  const none = { note: null, kind: null, told: [], after: 0, id: 0, wait: null, waitTold: null };
   try {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) return none;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
     const after = Number.isFinite(value?.after) ? value.after : 0;
-    return { note: typeof value?.note === "string" ? value.note : null, kind: typeof value?.kind === "string" ? value.kind : null, told: Array.isArray(value?.told) ? value.told : [], after, id: Number.isFinite(value?.id) ? value.id : after };
+    return { note: typeof value?.note === "string" ? value.note : null, kind: typeof value?.kind === "string" ? value.kind : null, told: Array.isArray(value?.told) ? value.told : [], after, id: Number.isFinite(value?.id) ? value.id : after,
+      wait: typeof value?.wait?.key === "string" && typeof value.wait.text === "string" ? { key: value.wait.key, text: value.wait.text } : null, waitTold: typeof value?.waitTold === "string" ? value.waitTold : null };
   } catch { return none; }
 }
 
@@ -48,18 +49,24 @@ function write(file, value) {
 }
 
 /** Makes `note` the one the session's next prompt carries, or with null, leaves none. With `once`, a note of that kind is left only the first time in a session, or again when the hook that handed it over was cut off.
+ *  `wait` is what to say about the session's recorded wait, as { key, text }: it stays until a prompt has carried it, and is never said twice for one key. Null drops it, and leaving it out keeps what is there.
  *  A check runs in the background and can finish late, so a turn that ended (`endedAt`) before a later turn's end, or before the prompt that followed it, changes nothing. */
-function setNote(env, session, note, { once = null, endedAt = Date.now() } = {}) {
+function setNote(env, session, note, { once = null, endedAt = Date.now(), wait } = {}) {
   const file = noteFile(env, session);
   if (file === null) return;
   const before = read(file);
   if (endedAt < before.after) return;
-  const told = before.kind !== null && wasCutOff(claimOf(file, before)) ? before.told.filter((kind) => kind !== before.kind) : before.told;
+  const claim = claimOf(file, before);
+  const told = before.kind !== null && wasCutOff(claim) ? before.told.filter((kind) => kind !== before.kind) : before.told;
   const next = once !== null && told.includes(once) ? null : note;
   const kind = next === null ? null : once;
+  // One claim covers the note and the wait, because one prompt carries both.
+  const carried = before.wait !== null && isTold(claim);
+  const waitTold = carried ? before.wait.key : before.waitTold;
+  const pending = wait === undefined ? (carried ? null : before.wait) : wait;
   try {
-    write(file, { note: next, kind, after: endedAt, told: kind === null ? told : [...told, kind] });
-    fs.rmSync(claimOf(file, before), { force: true });
+    write(file, { note: next, kind, wait: pending?.key === waitTold ? null : pending, waitTold, after: endedAt, told: kind === null ? told : [...told, kind] });
+    fs.rmSync(claim, { force: true });
   } catch { /* A note is never worth a failed turn end. */ }
 }
 
@@ -69,10 +76,11 @@ function takeNote(env, session, { hold = false } = {}) {
   if (file === null) return null;
   const left = read(file);
   try { write(file, { ...left, after: Date.now() }); } catch { return null; }
+  const said = [left.note, left.wait?.text].filter(Boolean).join(" ");
   // A claim that can't be saved is refused, so the note never comes back with every prompt.
-  if (left.note === null || !claimTelling(claimOf(file, left), { hold })) return null;
+  if (!said || !claimTelling(claimOf(file, left), { hold })) return null;
   clearClaims(file, claimOf(file, left));
-  return left.note;
+  return said;
 }
 
 module.exports = { setNote, takeNote };

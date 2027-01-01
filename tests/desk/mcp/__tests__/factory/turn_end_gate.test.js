@@ -54,33 +54,48 @@ async function writeGitUser(file, name) {
 }
 
 // Each step is [toolName, args, result]; the session ends its turn with `reply`.
-async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false, envExtra = {} } = {}) {
-  const log = host === "copilot" ? path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl") : path.join(ctx.base, ".claude/projects/test", `${ID}.jsonl`)
+async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false, envExtra = {}, sessionId = ID } = {}) {
+  const log = host === "copilot" ? path.join(ctx.env.COPILOT_HOME, "session-state", sessionId, "events.jsonl") : path.join(ctx.base, ".claude/projects/test", `${sessionId}.jsonl`)
   const name = n => n.startsWith("desk:") ? n.slice(5) : (host === "copilot" ? (/^(task_|track_)/.test(n) ? `desk-${n}` : n) : (/^(task_|track_)/.test(n) ? `mcp__desk__${n}` : n))
   const payload = host === "copilot"
-    ? { sessionId: ID, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: log, stopReason: "end_turn", stop_hook_active: stopActive }
-    : { session_id: ID, cwd: ctx.desk, transcript_path: log, hook_event_name: "Stop", stop_hook_active: stopActive, last_assistant_message: reply }
+    ? { sessionId, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: log, stopReason: "end_turn", stop_hook_active: stopActive }
+    : { session_id: sessionId, cwd: ctx.desk, transcript_path: log, hook_event_name: "Stop", stop_hook_active: stopActive, last_assistant_message: reply }
   const lines = host === "copilot"
-    ? [{ type: "session.start", timestamp: START, data: { sessionId: ID, context: { cwd: ctx.desk } } },
+    ? [{ type: "session.start", timestamp: START, data: { sessionId, context: { cwd: ctx.desk } } },
       { type: "user.message", timestamp: START, data: { content: "Go.", interactionId: "h1" } }]
-    : [{ type: "user", sessionId: ID, cwd: ctx.desk, timestamp: START, origin: { kind: "human" }, message: { role: "user", content: "Go." } }]
+    : [{ type: "user", sessionId, cwd: ctx.desk, timestamp: START, origin: { kind: "human" }, message: { role: "user", content: "Go." } }]
   steps.forEach(([tool, args, result], i) => {
     const content = typeof result === "string" ? result : JSON.stringify(result)
     if (host === "copilot") lines.push(
       { type: "tool.execution_start", timestamp: START, data: { toolCallId: `c${i}`, toolName: name(tool), arguments: args } },
       { type: "tool.execution_complete", timestamp: START, data: { toolCallId: `c${i}`, success: true, interactionId: "h1", result: { content } } })
     else lines.push(
-      { type: "assistant", sessionId: ID, timestamp: START, message: { content: [{ type: "tool_use", id: `c${i}`, name: name(tool), input: args }] } },
-      { type: "user", sessionId: ID, timestamp: START, message: { content: [{ type: "tool_result", tool_use_id: `c${i}`, content }] } })
+      { type: "assistant", sessionId, timestamp: START, message: { content: [{ type: "tool_use", id: `c${i}`, name: name(tool), input: args }] } },
+      { type: "user", sessionId, timestamp: START, message: { content: [{ type: "tool_result", tool_use_id: `c${i}`, content }] } })
   })
   if (host === "copilot") lines.push({ type: "assistant.message", timestamp: END, data: { content: reply, interactionId: "h1", toolRequests: [] } })
-  else lines.push({ type: "assistant", sessionId: ID, timestamp: END, message: { stop_reason: "end_turn", content: [{ type: "text", text: reply }] } })
+  else lines.push({ type: "assistant", sessionId, timestamp: END, message: { stop_reason: "end_turn", content: [{ type: "text", text: reply }] } })
   if (edit) edit(lines)
   await fs.mkdir(path.dirname(log), { recursive: true })
   await fs.writeFile(log, lines.map(x => JSON.stringify(x)).join("\n") + "\n")
   return { host, payload, env: isolatedEnv(ctx, envExtra), now: () => NOW }
 }
 const ledger = async ctx => (await fs.readFile(path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends", `${ID}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(JSON.parse)
+function consumeSessionWait(raw, session) {
+  const unknown = { version: 1, state: "unknown" }
+  if (!raw.endsWith("\n")) return unknown
+  let rows
+  try { rows = raw.trimEnd().split("\n").map(JSON.parse) } catch { return unknown }
+  if (rows.some(e => e.session !== session || !Number.isFinite(Date.parse(e.turn_ended_at ?? e.at)))) return unknown
+  const time = e => Date.parse(e.turn_ended_at ?? e.at)
+  const newest = Math.max(...rows.map(time))
+  const latest = rows.filter(e => time(e) === newest)
+  const wait = latest[0]?.session_wait
+  if (wait?.version !== 1 || !["waiting", "clear", "unknown"].includes(wait.state)) return unknown
+  if (latest.some(e => JSON.stringify(e.session_wait) !== JSON.stringify(wait))) return unknown
+  if (wait.state === "waiting" && (!wait.on || !/Z$/.test(wait.next_check) || !Number.isFinite(Date.parse(wait.next_check)))) return unknown
+  return wait
+}
 // Shape of a real save_session_automation result, from the Copilot app's historical store (session e4656c50, call toolu_0172v8fa5rQ6ubR3fVBm2Ubg,
 // 2026-11-27T11:10:44Z; the clear at 12:01:16Z returned only { sessionId }). Prompt text is redacted. It has no enabled or status field. The shape is
 // observed in that store, not in today's hook transcript.
@@ -504,12 +519,14 @@ hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 after(() => removeTree(path.dirname(PATIENT)))
 async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, registered = false, nodeOptions = "" } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
-  const command = registered ? (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
+  const registeredCommand = host === "copilot" ? (process.platform === "win32" ? m.powershell : m.bash) : m.command
+  const command = registered ? registeredCommand.replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
   const started = Date.now()
   return new Promise(resolve => {
     const env = { ...f.env, CLAUDE_CONFIG_DIR: undefined }
     if (!realDeadline) env.NODE_OPTIONS = `--require=${JSON.stringify(PATIENT)} ${nodeOptions}`.trim()
-    const child = spawn(command, { shell: true, env, stdio: ["pipe", "pipe", "pipe"] })
+    const shell = registered && host === "claude" && process.platform === "win32" ? path.join(process.env.ProgramFiles, "Git", "bin", "bash.exe") : true
+    const child = spawn(command, { shell, env, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = "", stderr = ""
     child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
     child.on("close", code => resolve({ code, stdout, stderr, ms: Date.now() - started, timeout: m.timeout ?? m.timeoutSec }))
@@ -517,6 +534,767 @@ async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = 
     if (keepOpen) child.stdin.write(stdin); else child.stdin.end(stdin)
   })
 }
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: the stop producer records a no-automation wait, replaces it, and clears it without changing another session (#4358)`, () => scratch(async ctx => {
+    const otherId = "dc6418b8-8ea4-47b6-9e90-d5cf190dc844"
+    const next = new Date(Date.now() + 3600_000).toISOString()
+    const first = { kind: "waiting", on: "synthetic release", expires: next, blocks: "verify installation" }
+    const second = { ...first, on: "synthetic consumer acknowledgement", expires: new Date(Date.now() + 7200_000).toISOString() }
+    const fileFor = session => path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends", `${session}.jsonl`)
+    const current = async session => {
+      return consumeSessionWait(await fs.readFile(fileFor(session), "utf8"), session)
+    }
+    const invoke = async (f, sessionId) => {
+      const count = (await fs.readFile(fileFor(sessionId), "utf8").catch(() => "")).split("\n").length
+      const started = Date.now()
+      if (host === "copilot") f.payload.timestamp = started
+      const log = f.payload.transcriptPath ?? f.payload.transcript_path
+      const rows = (await fs.readFile(log, "utf8")).trimEnd().split("\n").map(JSON.parse)
+      for (const row of rows) row.timestamp = new Date(started).toISOString()
+      await fs.writeFile(log, rows.map(row => JSON.stringify(row)).join("\n") + "\n")
+      assert.equal((await runHook(host, f, { registered: true })).code, 0)
+      const note = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-end-notes", `${sessionId}.json`)
+      const deadline = Date.now() + 30_000
+      while (Date.now() < deadline) {
+        const raw = await fs.readFile(fileFor(sessionId), "utf8").catch(() => "")
+        const after = await fs.readFile(note, "utf8").then(JSON.parse, () => ({ after: 0 }))
+        if (raw.split("\n").length > count && after.after >= started) return
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.fail("the registered stop hook did not finish its session receipt")
+    }
+    const waiting = async (turn_end, sessionId = ID) => {
+      const f = await fixture(ctx, host, {
+        sessionId,
+        steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
+        reply: "The next check is recorded.",
+      })
+      await invoke(f, sessionId)
+    }
+    await waiting(first, otherId)
+    const other = await current(otherId)
+    const otherFile = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends", `${otherId}.jsonl`)
+    const otherBytes = await fs.readFile(otherFile, "utf8")
+    await waiting(first)
+    assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: first.on, next_check: next })
+    const noteFile = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-end-notes", `${ID}.json`)
+    assert.equal(JSON.parse(await fs.readFile(noteFile, "utf8")).note, null, "an optional wake must not produce a missing-wake correction")
+    await waiting(second)
+    assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: second.on, next_check: second.expires })
+    const completed = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { clear: true }, { status: "cleared" }]],
+      reply: "All synthetic work is finished.",
+    })
+    await invoke(completed, ID)
+    assert.deepEqual(await current(ID), { version: 1, state: "clear" })
+    assert.deepEqual(await current(otherId), other)
+    assert.equal(await fs.readFile(otherFile, "utf8"), otherBytes)
+    const raw = await fs.readFile(fileFor(ID), "utf8")
+    const rows = raw.trimEnd().split("\n").map(JSON.parse)
+    assert.equal(new Set(rows.map(e => e.turn_ended_at)).size, rows.length)
+    assert.deepEqual(consumeSessionWait(rows.toReversed().map(e => JSON.stringify(e)).join("\n") + "\n", ID), { version: 1, state: "clear" })
+    const tied = { ...rows[0], turn_ended_at: rows.at(-1).turn_ended_at }
+    assert.equal(consumeSessionWait([rows.at(-1), tied].map(e => JSON.stringify(e)).join("\n") + "\n", ID).state, "unknown")
+    assert.equal(consumeSessionWait(raw + "{", ID).state, "unknown")
+  }))
+  test(`${host}: uncertain intent never clears a wait, and a completed card may still declare a release wait (#4358)`, () => scratch(async ctx => {
+    const declared = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    const close = turn_end => ["task_focus", { turn_end }, { ...focused(), turn_end }]
+    for (const [expires, reason] of [
+      [future(-1), "past"],
+      ["2026-09-26T10:00:00", "missing timezone"],
+      ["not-a-time", "malformed"],
+      ["2026-09-31T10:01:00Z", "impossible calendar day"],
+      ["2026-09-31T12:01:00+02:00", "an offset cannot make an impossible day valid"],
+    ]) {
+      const bad = { ...declared, expires }
+      await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(bad)], reply: "Check recorded." }))
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown", reason)
+    }
+    for (const [expires, next_check] of [
+      ["2026-09-26T12:01:00+02:00", future(2)],
+      ["2026-09-26T10:01Z", future(2)],
+      ["2026-09-27T00:01+14:00", future(2)],
+      ["2026-09-26T12:01:00.123+02:00", "2026-09-26T10:01:00.123Z"],
+    ]) {
+      const offset = { ...declared, expires }
+      await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(offset)], reply: "Check recorded." }))
+      assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "waiting", on: "release", next_check })
+    }
+    const closed = ["task_focus", FOCUS, focused("done")]
+    await checkTurnEnd(await fixture(ctx, host, {
+      steps: [closed],
+      reply: `Ending: waiting; on: release; expires: ${future(2)}; blocks: installation`,
+    }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "waiting")
+    await checkTurnEnd(await fixture(ctx, host, { reply: "More soon." }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    await checkTurnEnd(await fixture(ctx, host, { steps: [closed], reply: "Installation checked; finished." }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
+  }))
+  test(`${host}: rejected or truncated declarations without focus remain unknown, while a confirmed clear still clears (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const result of [{ error: "no focused task" }, '{"status":"focused"']) {
+      const f = await fixture(ctx, host, {
+        steps: [["task_focus", { turn_end }, result]],
+        reply: "I will check later.",
+      })
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    }
+    const rejected = await fixture(ctx, host, {
+      steps: [["task_focus", { turn_end }, { error: "no focused task" }]],
+      reply: "I will check later.",
+      edit(lines) {
+        if (host === "copilot") lines.find(e => e.type === "tool.execution_complete").data.success = false
+        else lines.find(e => e.message?.content?.[0]?.type === "tool_result").message.content[0].is_error = true
+      },
+    })
+    await checkTurnEnd(rejected)
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    await checkTurnEnd(await fixture(ctx, host, {
+      steps: [["task_focus", { clear: true }, { status: "cleared" }]],
+      reply: "Finished.",
+    }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
+  }))
+  test(`${host}: closed-card legacy closures are verified before clearing, and optional wakes never request a repair (#4358)`, () => scratch(async ctx => {
+    const closed = ["task_focus", FOCUS, focused("done")]
+    for (const reply of [
+      "Ending: blocked; on: Unverified Person; resume: Confirm the decision",
+      "Ending: done; shipped: aaaaaaa",
+    ]) {
+      await checkTurnEnd(await fixture(ctx, host, { steps: [closed], reply }))
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    }
+    await checkTurnEnd(await fixture(ctx, host, { steps: [closed, CREATE], reply: done(PR) }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
+    const declared = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const turn_end of [declared, { ...declared, condition: PR }]) {
+      const r = await checkTurnEnd(await fixture(ctx, host, {
+        steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
+        reply: "Wait recorded.",
+      }))
+      assert.equal(r.note, undefined)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "waiting")
+      assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
+    }
+    const invented = { ...declared, wake: "invented-wake" }
+    const r = await checkTurnEnd(await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { turn_end: invented }, { ...focused(), turn_end: invented }]],
+      reply: "Wait recorded.",
+    }))
+    assert.match(r.note, /no schedule, automation or watch/u)
+  }))
+  test(`${host}: only the current turn's newest declaration can replace a wait, in either order (#4358)`, () => scratch(async ctx => {
+    const waiting = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    const clear = { kind: "no_ready_work", checked: "synthetic release queue" }
+    const close = turn_end => ["task_focus", { turn_end }, { ...focused(), turn_end }]
+    for (const [old, current, expected] of [[clear, waiting, "waiting"], [waiting, clear, "clear"]]) {
+      const f = await fixture(ctx, host, {
+        steps: [FOCUS_STEP, close(old)],
+        reply: "Earlier turn ended.",
+        edit(lines) {
+          appendTurn(lines, host, ctx, { id: "new-turn", prompt: "Check again.", tools: [close(current)], reply: "Current turn ended." })
+          resultAfter(host, "c1", "new-turn_c0")(lines)
+        },
+      })
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected)
+      const log = f.payload.transcriptPath ?? f.payload.transcript_path
+      const lines = (await fs.readFile(log, "utf8")).trimEnd().split("\n").map(JSON.parse)
+      const oldResult = lines.find(e => host === "copilot" ? e.type === "tool.execution_complete" && e.data.toolCallId === "c1" : e.message?.content?.[0]?.tool_use_id === "c1")
+      if (host === "copilot") oldResult.data.result.content = "x".repeat(1024 * 1024)
+      else oldResult.message.content[0].content = "x".repeat(1024 * 1024)
+      await fs.writeFile(log, lines.map(e => JSON.stringify(e)).join("\n") + "\n")
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected, "an unreadable superseded result cannot replace the current declaration")
+      const sameTurn = await fixture(ctx, host, {
+        steps: [FOCUS_STEP, close(old), close(current)],
+        reply: "Current turn ended.",
+        edit: resultAfter(host, "c1", "c2"),
+      })
+      await checkTurnEnd(sameTurn)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected)
+    }
+  }))
+  test(`${host}: late focus and focused creation cannot erase a newer named wait, but a later clear still works (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    const declare = ["task_focus", { ...FOCUS, turn_end }, { ...focused(), turn_end }]
+    for (const delayed of [
+      ["task_focus", OTHER, { ...focused("done"), ...OTHER }],
+      ["task_create", { ...OTHER, focus: true, status: "drafting" }, { status: "created" }],
+    ]) {
+      for (const reverse of [false, true]) {
+        for (const clear of [false, true]) {
+          const f = await fixture(ctx, host, {
+            steps: [FOCUS_STEP, delayed, declare, ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : [])],
+            reply: clear ? "Finished." : "Release check recorded.",
+            ...(reverse ? { edit: resultAfter(host, "c1", "c2") } : {}),
+          })
+          await checkTurnEnd(f)
+          const row = (await ledger(ctx)).at(-1)
+          assert.equal(row.session_wait.state, clear ? "clear" : "waiting")
+          assert.equal(row.card, clear ? null : `${FOCUS.track}/${FOCUS.slug}`)
+        }
+      }
+    }
+  }))
+  test(`${host}: a same-card refresh or failed focus preserves the last successful wait in either result order (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const args of [{ turn_end }, { ...FOCUS, turn_end }]) {
+      for (const [later, failed, status] of [
+        [FOCUS_STEP, false, "processing"],
+        [["task_focus", FOCUS, focused("done")], false, "done"],
+        [["task_focus", OTHER, { error: "Synthetic card missing" }], true, "processing"],
+        [["task_create", { ...OTHER, focus: true }, { error: "Synthetic creation refused" }], true, "processing"],
+      ]) {
+        for (const reverse of [false, true]) {
+          const f = await fixture(ctx, host, {
+            steps: [FOCUS_STEP, ["task_focus", args, { ...focused(), turn_end }], later],
+            reply: "Release check recorded.",
+            edit(lines) {
+              if (failed) {
+                if (host === "copilot") lines.find(e => e.type === "tool.execution_complete" && e.data.toolCallId === "c2").data.success = false
+                else lines.find(e => e.message?.content?.[0]?.tool_use_id === "c2").message.content[0].is_error = true
+              }
+              if (reverse) resultAfter(host, "c1", "c2")(lines)
+            },
+          })
+          await checkTurnEnd(f)
+          const row = (await ledger(ctx)).at(-1)
+          assert.deepEqual(row.session_wait, { version: 1, state: "waiting", on: "release", next_check: future(2) })
+          assert.equal(row.card, `${FOCUS.track}/${FOCUS.slug}`)
+          assert.equal(row.card_status, status)
+        }
+      }
+    }
+  }))
+  test(`${host}: an unreadable named wait without focus stays unknown after focusing a closed card, until confirmed clear (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const kind of ["rejected", "truncated", "unfinished"]) {
+      for (const selector of [
+        ["task_focus", FOCUS, focused("done")],
+        ["task_create", { ...FOCUS, focus: true, status: "drafting" }, { status: "created" }],
+      ]) {
+        for (const reverse of kind === "unfinished" ? [false] : [false, true]) {
+          for (const clear of [false, true]) {
+            const f = await fixture(ctx, host, {
+              steps: [
+                ["task_focus", { ...FOCUS, turn_end }, kind === "truncated" ? '{"status":"focused"' : { error: "Synthetic wait rejected" }],
+                selector,
+                ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : []),
+              ],
+              reply: clear ? "Finished." : "Check recorded.",
+              edit(lines) {
+                const index = lines.findIndex(e => host === "copilot" ? e.type === "tool.execution_complete" && e.data.toolCallId === "c0" : e.message?.content?.[0]?.tool_use_id === "c0")
+                if (kind === "unfinished") lines.splice(index, 1)
+                else {
+                  if (kind === "rejected") {
+                    if (host === "copilot") lines[index].data.success = false
+                    else lines[index].message.content[0].is_error = true
+                  }
+                  if (reverse) resultAfter(host, "c0", "c1")(lines)
+                }
+              },
+            })
+            await checkTurnEnd(f)
+            assert.equal((await ledger(ctx)).at(-1).session_wait.state, clear ? "clear" : "unknown")
+          }
+        }
+      }
+    }
+  }))
+  test(`${host}: session declarations and confirmed clears survive later focus without closing the other card, in either response order (#4358)`, () => scratch(async ctx => {
+    const waiting = { kind: "waiting", on: "release of A", expires: future(2), blocks: "installation" }
+    for (const mode of ["waiting", "cleared", "done"]) {
+      const turn_end = mode === "waiting" ? waiting : { kind: "done", shipped: PR }
+      const variants = mode === "cleared" ? [{ clear: true }] : mode === "waiting" ? [{ turn_end }, { ...FOCUS, turn_end }] : [{ turn_end }]
+      for (const args of variants) {
+        for (const [selector, status] of [
+          [["task_focus", OTHER, { ...focused("done"), ...OTHER }], "done"],
+          [["task_focus", OTHER, { ...focused(), ...OTHER }], "processing"],
+          [["task_create", { ...OTHER, focus: true, status: "drafting" }, { status: "created" }], "drafting"],
+        ]) {
+          for (const reverse of [false, true]) {
+            const proof = mode === "done" ? [CREATE] : []
+            const declaration = 1 + proof.length
+            const result = await checkTurnEnd(await fixture(ctx, host, {
+              steps: [FOCUS_STEP, ...proof, ["task_focus", args, mode === "cleared" ? { status: "cleared" } : { ...focused(), turn_end }], selector],
+              reply: "The unrelated check finished.",
+              edit: reverse ? resultAfter(host, `c${declaration}`, `c${declaration + 1}`) : undefined,
+            }))
+            const row = (await ledger(ctx)).at(-1)
+            assert.deepEqual(row.session_wait, mode === "waiting"
+              ? { version: 1, state: "waiting", on: waiting.on, next_check: waiting.expires }
+              : { version: 1, state: "clear" })
+            assert.equal(row.card, `${OTHER.track}/${OTHER.slug}`)
+            assert.equal(row.card_status, status)
+            if (status === "processing") {
+              assert.equal(result.status, "unverified")
+              assert.equal(row.ending.kind, "unverified", "A's closure cannot close B")
+              assert.match(result.note, /other-card open/u)
+            } else assert.equal(row.ending, undefined)
+          }
+        }
+      }
+    }
+    for (const reverse of [false, true]) {
+      await checkTurnEnd(await fixture(ctx, host, {
+        steps: [FOCUS_STEP, ["task_focus", { clear: true }, { status: "cleared" }], ["task_focus", { ...FOCUS, turn_end: waiting }, { ...focused(), turn_end: waiting }]],
+        reply: "A new wait replaces the clear.",
+        edit: reverse ? resultAfter(host, "c1", "c2") : undefined,
+      }))
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "waiting", "a superseded clear cannot erase a newer closure")
+    }
+  }))
+  test(`${host}: an unrelated later turn and an overdue check do not settle the session wait; confirmed clear does (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const structured of [false, true]) {
+      for (const clear of [false, true]) {
+        const reply = "The unrelated check finished."
+        const f = await fixture(ctx, host, {
+          steps: [FOCUS_STEP, ...(structured ? [["task_focus", { turn_end }, { ...focused(), turn_end }]] : [])],
+          reply: structured ? "Wait recorded." : `Ending: waiting; on: release; expires: ${turn_end.expires}; blocks: installation`,
+          edit(lines) {
+            appendTurn(lines, host, ctx, {
+              id: "unrelated", prompt: "Check something else.",
+              tools: [["task_focus", OTHER, { ...focused("done"), ...OTHER }], ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : [])],
+              reply,
+            })
+          },
+        })
+        if (host === "claude") f.payload.last_assistant_message = reply
+        await checkTurnEnd({ ...f, now: () => NOW + 3 * 3600_000 })
+        assert.deepEqual((await ledger(ctx)).at(-1).session_wait, clear
+          ? { version: 1, state: "clear" }
+          : { version: 1, state: "waiting", on: "release", next_check: future(2) })
+      }
+    }
+  }))
+  test(`${host}: only a turn interrupted before its reply loses its clear or wait when a later turn finishes (#4358)`, () => scratch(async ctx => {
+    const waiting = { kind: "waiting", on: "release A", expires: future(2), blocks: "installation" }
+    const replacement = { ...waiting, on: "release B" }
+    for (const [args, result] of [
+      [{ clear: true }, { status: "cleared" }],
+      [{ turn_end: replacement }, { ...focused(), turn_end: replacement }],
+    ]) {
+      for (const withReply of [false, true]) {
+        for (const clear of [false, true]) {
+          const f = await fixture(ctx, host, {
+            steps: [FOCUS_STEP, ["task_focus", { turn_end: waiting }, { ...focused(), turn_end: waiting }]],
+            reply: "The unrelated check finished.",
+            edit(lines) {
+              appendTurn(lines, host, ctx, { id: "interrupted", prompt: "Check another thing.", tools: [["task_focus", args, result]], reply: "Recorded." })
+              if (!withReply) lines.pop()
+              lines.push(host === "copilot"
+                ? { type: "abort", timestamp: END, data: {} }
+                : { type: "user", sessionId: ID, timestamp: END, message: { content: "[Request interrupted by user]" } })
+              appendTurn(lines, host, ctx, {
+                id: "later", prompt: "Check something unrelated.",
+                tools: [["task_focus", OTHER, { ...focused("done"), ...OTHER }], ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : [])],
+                reply: "The unrelated check finished.",
+              })
+            },
+          })
+          await checkTurnEnd(f)
+          assert.deepEqual((await ledger(ctx)).at(-1).session_wait, clear
+            ? { version: 1, state: "clear" }
+            : withReply && args.clear ? { version: 1, state: "clear" }
+            : { version: 1, state: "waiting", on: withReply ? replacement.on : waiting.on, next_check: waiting.expires })
+        }
+      }
+    }
+  }))
+  test(`${host}: a legacy wait on the next card survives an earlier clear or closure, unless a structured closure supersedes it (#4358)`, () => scratch(async ctx => {
+    const legacy = `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: merge`
+    const legacyWait = { version: 1, state: "waiting", on: "CI", next_check: future(2) }
+    const turn_end = { kind: "waiting", on: "release", expires: future(1), blocks: "installation" }
+    const toOther = ["task_focus", OTHER, { ...focused(), ...OTHER }]
+    const clear = ["task_focus", { clear: true }, { status: "cleared" }]
+    const refusedClear = ["task_focus", { clear: true }, { error: "Synthetic clear refused" }]
+    const close = (end, card = FOCUS) => ["task_focus", { ...card, turn_end: end }, { ...focused(), ...card, turn_end: end }]
+    const shipped = { kind: "done", shipped: PR }
+    const run = async (steps, reply, swap) => {
+      const f = await fixture(ctx, host, { steps, reply, ...(swap ? { edit: resultAfter(host, ...swap) } : {}) })
+      const result = await checkTurnEnd(f)
+      return { status: result.status, row: (await ledger(ctx)).at(-1) }
+    }
+    for (const [why, steps, swap] of [
+      ["clear, then another card", [FOCUS_STEP, clear, toOther, WAKE_STEP]],
+      ["clear, then another card, results reversed", [FOCUS_STEP, clear, toOther, WAKE_STEP], ["c1", "c2"]],
+      ["clear, then the same card", [FOCUS_STEP, clear, FOCUS_STEP, WAKE_STEP]],
+      ["clear, then the same card, results reversed", [FOCUS_STEP, clear, FOCUS_STEP, WAKE_STEP], ["c1", "c2"]],
+      ["closure, clear, then the same card, results reversed", [FOCUS_STEP, CREATE, close(shipped), clear, FOCUS_STEP, WAKE_STEP], ["c3", "c4"]],
+      ["a refused clear", [FOCUS_STEP, refusedClear, WAKE_STEP]],
+      ["completion of the first card", [FOCUS_STEP, CREATE, close(shipped), toOther, WAKE_STEP]],
+      ["a wait on the first card", [FOCUS_STEP, close(turn_end), toOther, WAKE_STEP]],
+      ["completion, another card, then the first card again", [FOCUS_STEP, CREATE, close(shipped), toOther, FOCUS_STEP, WAKE_STEP]],
+    ]) {
+      const { status, row } = await run(steps, legacy, swap)
+      assert.equal(status, "complete", why)
+      assert.equal(row.ending.kind, "waiting", why)
+      assert.deepEqual(row.session_wait, legacyWait, why)
+    }
+    assert.deepEqual((await run([FOCUS_STEP, clear], legacy)).row.session_wait, legacyWait, "a wait declared after clearing focus is still a wait")
+    for (const swap of [null, ["c1", "c2"]]) {
+      assert.equal((await run([FOCUS_STEP, clear, toOther, WAKE_STEP], legacy.replace(future(2), future(-1)), swap)).row.session_wait.state, "unknown", "an invalid later wait is not a clear")
+      assert.equal((await run([FOCUS_STEP, clear, toOther], "The other card is open.", swap)).row.session_wait.state, "clear", "a clear stands when nothing later waits")
+      assert.equal((await run([FOCUS_STEP, close(turn_end), toOther, CREATE], done(PR), swap)).row.session_wait.on, "release", "the other card's completion does not end the wait")
+    }
+    for (const [end, card, expected] of [[turn_end, OTHER, "waiting"], [{ kind: "no_ready_work", checked: "synthetic release queue" }, OTHER, "clear"]]) {
+      const { row } = await run([FOCUS_STEP, clear, toOther, WAKE_STEP, close(end, card)], legacy)
+      assert.equal(row.session_wait.state, expected)
+      assert.equal(row.session_wait.on, end.on, "the structured closure takes precedence over the reply")
+    }
+    assert.equal((await run([FOCUS_STEP, WAKE_STEP, close(turn_end), clear], "Finished.")).row.session_wait.state, "clear")
+
+    const later = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, clear, toOther, WAKE_STEP], reply: legacy,
+      edit: lines => appendTurn(lines, host, ctx, { id: "later", prompt: "Check something else.", reply: "Checked." }),
+    })
+    if (host === "claude") later.payload.last_assistant_message = "Checked."
+    await checkTurnEnd(later)
+    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, legacyWait, "an unrelated later turn keeps the wait")
+  }))
+  test(`${host}: a valid check becoming due while the reply finishes remains visible without requesting a wake (#4358)`, () => scratch(async ctx => {
+    const expires = new Date(Date.parse(START) + 30_000).toISOString()
+    const turn_end = { kind: "waiting", on: "release", expires, blocks: "installation" }
+    const r = await checkTurnEnd(await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
+      reply: "The check is recorded.",
+    }))
+    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "waiting", on: "release", next_check: expires })
+    assert.equal(r.note, undefined)
+    assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
+  }))
+}
+// The rules a cleanup depends on when a turn doesn't go in a straight line (#4358).
+for (const host of ["copilot", "claude"]) {
+  const waitFor = (on, over = {}) => ({ kind: "waiting", on, expires: future(2), blocks: "installation", ...over })
+  const recorded = on => ({ version: 1, state: "waiting", on, next_check: future(2) })
+  const CLEARED = { version: 1, state: "clear" }
+  const close = (turn_end, card = FOCUS) => ["task_focus", { ...card, turn_end }, { ...focused(), ...card, turn_end }]
+  const clear = ["task_focus", { clear: true }, { status: "cleared" }]
+  const refused = turn_end => ["task_focus", { turn_end }, { error: "Synthetic refusal" }]
+  const refusedClear = ["task_focus", { clear: true }, { error: "Synthetic refusal" }]
+  const toOther = (status = "processing") => ["task_focus", OTHER, { ...focused(status), ...OTHER }]
+  const shipped = { kind: "done", shipped: PR }
+  const legacy = `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: merge`
+  const interruption = () => host === "copilot"
+    ? { type: "abort", timestamp: END, data: {} }
+    : { type: "user", sessionId: ID, timestamp: END, message: { content: "[Request interrupted by user]" } }
+  // `turns` follow the first; `background` starts one no person sent, and `cut` interrupts one before it replies.
+  const play = async (ctx, { steps, reply, turns = [], swap }) => {
+    const f = await fixture(ctx, host, { steps, reply, edit(lines) {
+      if (swap) resultAfter(host, ...swap)(lines)
+      turns.forEach((turn, i) => {
+        const from = lines.length
+        appendTurn(lines, host, ctx, { id: `t${i}`, prompt: "Next.", reply: "Checked.", ...turn })
+        if (turn.background && host === "copilot") Object.assign(lines[from].data, { source: "system" }, turn.background)
+        if (turn.background && host === "claude") Object.assign(lines[from], { origin: { kind: "task-notification" } }, turn.background)
+        if (turn.cut) { lines.pop(); lines.push(interruption()) }
+        if (turn.late) lines.push(interruption())
+      })
+    } })
+    if (host === "claude" && turns.length) f.payload.last_assistant_message = turns.at(-1).reply ?? "Checked."
+    const result = await checkTurnEnd(f)
+    return { ...result, note: [result.note, result.wait?.text].filter(Boolean).join(" ") || undefined, f, row: (await ledger(ctx)).at(-1) }
+  }
+
+  test(`${host}: a refused turn_end or clear leaves the turn's other ending standing (#4358)`, () => scratch(async ctx => {
+    for (const [why, steps, reply, kind, wait] of [
+      ["refused, then legacy done", [FOCUS_STEP, CREATE, refused(shipped)], done(PR), "done", CLEARED],
+      ["refused, then legacy waiting", [FOCUS_STEP, WAKE_STEP, refused(waitFor("CI"))], legacy, "waiting", recorded("CI")],
+      ["done, then a second call refused", [FOCUS_STEP, CREATE, close(shipped), refused(shipped)], "Finished.", "done", null],
+      ["done, a refused clear, then legacy waiting", [FOCUS_STEP, CREATE, WAKE_STEP, close(shipped), refusedClear], legacy, "done", CLEARED],
+      ["wait, a refused clear, then legacy waiting on something else", [FOCUS_STEP, WAKE_STEP, close(waitFor("release", { wake: WAKE_ID })), refusedClear], legacy, "waiting", recorded("release")],
+      ["wait, a refused clear, then a plain reply", [FOCUS_STEP, WAKE_STEP, close(waitFor("release", { wake: WAKE_ID })), refusedClear], "Finished.", "waiting", recorded("release")],
+    ]) {
+      const r = await play(ctx, { steps, reply })
+      assert.equal(r.status, "complete", why)
+      assert.equal(r.note, undefined, why)
+      assert.equal(r.row.ending.kind, kind, why)
+      if (wait) assert.deepEqual(r.row.session_wait, wait, why)
+    }
+    const swapped = await play(ctx, { steps: [FOCUS_STEP, CREATE, close(shipped), refusedClear], reply: legacy, swap: ["c2", "c3"] })
+    assert.equal(swapped.row.ending.kind, "done", "whichever result lands first")
+    assert.deepEqual(swapped.row.session_wait, CLEARED)
+    assert.equal((await play(ctx, { steps: [FOCUS_STEP, refused(shipped)], reply: "Finished." })).status, "unverified")
+    const unproved = await play(ctx, { steps: [FOCUS_STEP, WAKE_STEP, close(shipped)], reply: legacy })
+    assert.equal(unproved.status, "unverified", "a closure Desk accepted still outranks the reply when its evidence is missing")
+  }))
+
+  test(`${host}: interrupting a later turn takes back only what that turn declared (#4358)`, () => scratch(async ctx => {
+    for (const [first, expected] of [[close(waitFor("release")), recorded("release")], [clear, CLEARED]]) {
+      for (const background of [true, false]) {
+        for (const tools of [[], [close(waitFor("something else"))], [clear]]) {
+          const r = await play(ctx, { steps: [FOCUS_STEP, first], reply: "Finished.", turns: [{ background, cut: true, tools }, {}] })
+          assert.deepEqual(r.row.session_wait, expected, JSON.stringify({ background, tools }))
+        }
+      }
+    }
+    const background = await play(ctx, { steps: [FOCUS_STEP], reply: "Finished.", turns: [{ background: true, tools: [close(waitFor("release"))] }, { cut: true }, {}] })
+    assert.deepEqual(background.row.session_wait, recorded("release"), "a wait from a background turn that finished is kept too")
+  }))
+
+  test(`${host}: a message that arrives before the final reply keeps the wait or clear already confirmed (#4358)`, () => scratch(async ctx => {
+    const message = lines => lines.splice(-1, 0, host === "copilot"
+      ? { type: "user.message", timestamp: START, data: { content: "Thanks.", interactionId: "h1" } }
+      : { type: "user", sessionId: ID, cwd: ctx.desk, timestamp: START, origin: { kind: "human" }, message: { role: "user", content: "Thanks." } })
+    const last = async (steps, turns, edit) => {
+      const f = await fixture(ctx, host, { steps, reply: "Finished.", edit(lines) { edit?.(lines); for (const turn of turns) turn(lines) } })
+      await checkTurnEnd(f)
+      return (await ledger(ctx)).at(-1).session_wait
+    }
+    const turn = (id, tools, cut) => lines => {
+      appendTurn(lines, host, ctx, { id, prompt: "Next.", tools, reply: "Finished." })
+      lines.pop()
+      if (cut) lines.push(interruption())
+      appendTurn(lines, host, ctx, { id: `${id}b`, prompt: "Thanks.", reply: "Finished." })
+    }
+    const steps = [["task_focus", FOCUS, focused("done")], close(waitFor("release"))]
+    assert.deepEqual(await last(steps, [], message), recorded("release"))
+    assert.deepEqual(await last(steps, [turn("cleared", [clear], false)]), CLEARED)
+    assert.deepEqual(await last(steps, [turn("replaced", [close(waitFor("review"))], false)]), recorded("review"))
+    assert.deepEqual(await last(steps, [turn("cut", [clear], true)]), recorded("release"), "a real interruption still takes it back")
+  }))
+
+  test(`${host}: closing the card that declared a wait tells the agent that the wait is still recorded (#4358)`, () => scratch(async ctx => {
+    const steps = [FOCUS_STEP, close(waitFor("release"))]
+    const closing = ["task_update", { ...FOCUS, status: "done" }, { status: "updated" }]
+    const closed = await play(ctx, { steps, reply: "Recorded.", turns: [{ tools: [closing] }] })
+    assert.deepEqual(closed.row.session_wait, recorded("release"))
+    assert.match(closed.note, /clear: true.*still recorded as waiting/u)
+    const away = ["task_focus", OTHER, { ...focused("done"), ...OTHER }]
+    const moved = { track: "desk-core", slug: "keep-moving-v2" }
+    const reopen = ["task_update", { ...FOCUS, status: "processing" }, { status: "updated" }]
+    for (const [why, turns, told] of [
+      ["the closing turn was interrupted", [{ tools: [closing], cut: true }, {}], true],
+      ["a message came before the closing turn's reply", [{ tools: [closing], reply: "" }, {}], true],
+      ["a background turn finished next", [{ tools: [closing] }, { background: true }], true],
+      ["the card moved while another was in focus", [{ tools: [away, ["task_update", { ...FOCUS, to_track: "desk-core", to_slug: "keep-moving-v2" }, { status: "updated" }], ["task_update", { ...moved, status: "done" }, { status: "updated" }]] }], true],
+      ["its track was renamed while another was in focus", [{ tools: [["task_focus", { track: "elsewhere", slug: "x" }, { ...focused("done"), track: "elsewhere", slug: "x" }], ["track_update", { slug: FOCUS.track, rename_to: "desk-core" }, { status: "updated" }], ["task_update", { track: "desk-core", slug: FOCUS.slug, status: "done" }, { status: "updated" }]] }], true],
+      ["the card was reopened", [{ tools: [closing, reopen] }], false],
+      ["the card was reopened while another was in focus", [{ tools: [closing, away, reopen] }], false],
+    ]) {
+      const r = await play(ctx, { steps, reply: "Recorded.", turns })
+      assert.deepEqual(r.row.session_wait, recorded("release"), why)
+      assert[told ? "match" : "doesNotMatch"](r.note ?? "", /still recorded as waiting/u, why)
+    }
+    const other = await play(ctx, { steps, reply: "Recorded.", turns: [{ tools: [closing, toOther()] }] })
+    assert.match(other.note, /other-card open.*still recorded as waiting/u)
+    for (const [why, tools, state] of [
+      ["cleared", [closing, clear], "clear"],
+      ["waiting on the release of finished work", [closing, close(waitFor("rollout"))], "waiting"],
+      ["the closing call was refused", [["task_update", { ...FOCUS, status: "done" }, { error: "Synthetic refusal" }], ["task_focus", OTHER, { ...focused("done"), ...OTHER }]], "waiting"],
+    ]) {
+      const r = await play(ctx, { steps, reply: "Recorded.", turns: [{ tools }] })
+      assert.equal(r.row.session_wait.state, state, why)
+      assert.doesNotMatch(r.note ?? "", /still recorded as waiting/u, why)
+    }
+  }))
+
+  test(`${host}: the still-waiting note reaches one prompt, however many background turns end first (#4358)`, () => scratch(async ctx => {
+    const steps = [FOCUS_STEP, close(waitFor("release"))]
+    const turns = [{ tools: [["task_update", { ...FOCUS, status: "done" }, { status: "updated" }]] }]
+    const end = async () => { await runHook(host, (await play(ctx, { steps, reply: "Recorded.", turns })).f) }
+    await end()
+    turns.push({ background: true })
+    await end()
+    assert.match(await promptNote(host, ctx), /still recorded as waiting/u)
+    turns.push({ background: true })
+    await end()
+    assert.equal(await promptNote(host, ctx), null)
+    turns.push({ tools: [["task_update", { ...FOCUS, status: "processing" }, { status: "updated" }], clear] })
+    await end()
+    assert.equal(await promptNote(host, ctx), null)
+  }))
+
+  test(`${host}: the still-waiting note outlasts an interrupted turn (#4358)`, () => scratch(async ctx => {
+    const steps = [FOCUS_STEP, close(waitFor("release"))]
+    const turns = [{ tools: [["task_update", { ...FOCUS, status: "done" }, { status: "updated" }]] }]
+    const end = async () => { await runHook(host, (await play(ctx, { steps, reply: "Recorded.", turns })).f) }
+    await end()
+    turns.push({ cut: true })
+    await end()
+    assert.match(await promptNote(host, ctx), /still recorded as waiting/u)
+    assert.equal(await promptNote(host, ctx), null)
+  }))
+
+  test(`${host}: what a finished turn declared outlasts an interruption that comes after its reply (#4358)`, () => scratch(async ctx => {
+    for (const [steps, reply, expected] of [
+      [[FOCUS_STEP, close(waitFor("release"))], "Recorded.", recorded("release")],
+      [[FOCUS_STEP, WAKE_STEP], legacy, recorded("CI")],
+      [[FOCUS_STEP, clear], "Cleared.", CLEARED],
+    ]) {
+      for (const between of [[], [{ background: true }]]) {
+        const r = await play(ctx, { steps: [FOCUS_STEP], reply: "Started.", turns: [{ tools: steps, reply, late: true }, ...between, {}] })
+        assert.deepEqual(r.row.session_wait, expected, JSON.stringify({ reply, between }))
+      }
+    }
+  }))
+
+  test(`${host}: a background turn after an interrupted one records how it ended (#4358)`, () => scratch(async ctx => {
+    const wakeMessage = host === "copilot" ? { source: "schedule-1", interactionId: undefined } : { isMeta: true, origin: undefined, promptSource: "system" }
+    for (const status of ["processing", "done"]) {
+      for (const background of [true, wakeMessage]) {
+        for (const [tool, expected] of [[close(waitFor("release")), recorded("release")], [clear, CLEARED]]) {
+          const rows = async () => (await ledger(ctx).catch(() => [])).length
+          const steps = [["task_focus", FOCUS, focused(status)], tool === clear ? close(waitFor("older")) : clear, ["task_focus", FOCUS, focused(status)]]
+          const before = await rows()
+          await play(ctx, { steps, reply: "Started.", turns: [{ cut: true }] })
+          assert.equal(await rows(), before, "the interrupted turn writes nothing")
+          const r = await play(ctx, { steps, reply: "Started.", turns: [{ cut: true }, { background, tools: [tool] }] })
+          assert.equal(await rows(), before + 1)
+          assert.deepEqual(r.row.session_wait, expected, JSON.stringify({ status, background }))
+        }
+      }
+    }
+  }))
+
+  test(`${host}: ending another card doesn't settle a wait that may not have been recorded (#4358)`, () => scratch(async ctx => {
+    const unanswered = ["task_focus", { turn_end: waitFor("release") }, "Synthetic unreadable result"]
+    const otherWork = [toOther(), CREATE]
+    for (const attempt of [refused(waitFor("release")), unanswered]) {
+      for (const reply of [done(PR), "Ending: no ready work; checked: the roadmap's ready list"]) {
+        const r = await play(ctx, { steps: [FOCUS_STEP, attempt, ...otherWork], reply })
+        assert.equal(r.status, "complete", reply)
+        assert.equal(r.row.session_wait.state, "unknown", reply)
+      }
+    }
+    const kept = await play(ctx, { steps: [FOCUS_STEP, close(waitFor("release")), ...otherWork], reply: done(PR) })
+    assert.deepEqual(kept.row.session_wait, recorded("release"))
+  }))
+
+  test(`${host}: a registered wake carries a legacy wait whose time is loosely written, but cleanup isn't given a guess (#4358)`, () => scratch(async ctx => {
+    const time = future(2)
+    const run = expires => play(ctx, { steps: [FOCUS_STEP, WAKE_STEP], reply: `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${expires}; blocks: merge` })
+    for (const expires of [time.replace("Z", ""), time.replace("Z", "+0000"), time.replace("T", " ").replace(/\.\d+Z$/u, " UTC"), future(48).slice(0, 10)]) {
+      const r = await run(expires)
+      assert.equal(r.status, "complete", expires)
+      assert.equal(r.row.session_wait.state, "unknown", expires)
+      assert.match(r.note, /`expires:` must be a real ISO time with its timezone/u)
+    }
+    for (const expires of ["2026-02-31", "2020-01-01", "soon"]) assert.equal((await run(expires)).status, "unverified", expires)
+    for (const expires of ["2026-03-001", "2026-02-99"]) assert.equal((await run(expires)).row.session_wait.state, "unknown", expires)
+  }))
+
+  test(`${host}: a wait with an unusable next check is told so, on an open or a closed card (#4358)`, () => scratch(async ctx => {
+    for (const status of ["processing", "done"]) {
+      for (const [expires, why] of [[future(2).replace("Z", ""), /`expires:` must be a real ISO time with its timezone/u], [future(8 * 24), /`expires:` is more than 7 days out/u]]) {
+        const steps = [["task_focus", FOCUS, focused(status)]]
+        const r = await play(ctx, { steps, reply: `Ending: waiting; on: release; expires: ${expires}; blocks: installation` })
+        assert.equal(r.row.session_wait.state, "unknown")
+        assert.match(r.note, why)
+        assert.doesNotMatch(r.note, /needs `wake:`/u)
+      }
+      const good = await play(ctx, { steps: [["task_focus", FOCUS, focused(status)]], reply: `Ending: waiting; on: release; expires: ${future(2)}; blocks: installation` })
+      assert.deepEqual(good.row.session_wait, recorded("release"))
+      assert.equal(good.note, undefined)
+    }
+  }))
+
+  test(`${host}: a turn_end sent beside the focus call belongs to the card Desk names, whichever result lands first (#4358)`, () => scratch(async ctx => {
+    const turn_end = waitFor("release")
+    for (const swap of [undefined, ["c1", "c2"]]) {
+      const untargeted = card => ["task_focus", { turn_end }, { ...focused(), ...card, turn_end }]
+      const r = await play(ctx, { steps: [FOCUS_STEP, toOther(), untargeted(OTHER)], reply: "Recorded.", swap })
+      assert.deepEqual(r.row.session_wait, recorded("release"))
+      assert.equal(r.row.card, `${OTHER.track}/${OTHER.slug}`)
+      const stranger = await play(ctx, { steps: [FOCUS_STEP, toOther(), untargeted({ track: "desk-plugin", slug: "never-focused" })], reply: "Recorded.", swap })
+      assert.equal(stranger.row.session_wait.state, "unknown", "a card nobody focused proves nothing")
+    }
+  }))
+}
+test("copilot: a background turn answered under another interaction id is judged when it ends (#4358)", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" }
+  for (const [end, tools, kind] of [[turn_end, [], "waiting"], [{ kind: "done", shipped: PR }, [CREATE], "done"]]) {
+    for (const start of [{ source: "system" }, { source: "schedule-1", interactionId: undefined }]) {
+      for (const interactionId of ["another", undefined]) {
+        const f = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, WAKE_STEP], reply: "Started.", edit(lines) {
+          const from = lines.length
+          appendTurn(lines, "copilot", ctx, { id: "bg", prompt: "A check finished.", tools: [...tools, ["task_focus", { turn_end: end }, { ...focused(), turn_end: end }]], reply: "Recorded." })
+          Object.assign(lines[from].data, start)
+          lines.at(-1).data.interactionId = interactionId
+        } })
+        assert.equal((await checkTurnEnd(f)).status, "complete", JSON.stringify({ kind, start, interactionId }))
+        assert.equal((await ledger(ctx)).at(-1).ending.kind, kind)
+      }
+    }
+  }
+}))
+test("copilot: an error doesn't hide a turn that gave its final reply (#4358)", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+  const clear = ["task_focus", { clear: true }, { status: "cleared" }]
+  const wait = ["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }]
+  for (const [where, state] of [["after the reply", "waiting"], ["before the wait", "waiting"], ["before the reply", "waiting"], ["with no reply", null]]) {
+    const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, focused("done")], clear], reply: "Cleared.", edit(lines) {
+      const from = lines.length
+      appendTurn(lines, "copilot", ctx, { id: "next", prompt: "Next.", tools: [wait], reply: "Recorded." })
+      const error = { type: "session.error", timestamp: END, data: {} }
+      if (where === "with no reply") lines.pop()
+      lines.splice(where === "before the wait" ? from + 1 : where === "before the reply" ? -1 : lines.length, 0, error)
+    } })
+    const before = (await ledger(ctx).catch(() => [])).length
+    await checkTurnEnd(f)
+    const rows = (await ledger(ctx).catch(() => [])).slice(before)
+    assert.deepEqual(rows.map(r => r.session_wait.state), state ? [state] : [], where)
+  }
+}))
+test("copilot: only a message that directly follows an error takes back its turn's wait (#4358)", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+  const wait = ["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }], quick = ["bash", { command: "true" }, "ok"]
+  for (const message of [{}, { source: "system" }, { source: "schedule-1", interactionId: undefined }]) {
+    for (const [why, tools, at, state] of [["wait, error, work", [wait, quick], 3, "waiting"], ["error, work, wait", [quick, wait], 1, "waiting"], ["wait, error", [wait], 3, "clear"]]) {
+      const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, focused("done")], ["task_focus", { clear: true }, { status: "cleared" }]], reply: "Cleared.", edit(lines) {
+        const start = lines.length
+        appendTurn(lines, "copilot", ctx, { id: "error", prompt: "Next.", tools, reply: "" })
+        lines.pop()
+        lines.splice(start + at, 0, { type: "session.error", timestamp: END, data: {} })
+        const from = lines.length
+        appendTurn(lines, "copilot", ctx, { id: "after", prompt: "Carry on.", reply: "Finished." })
+        Object.assign(lines[from].data, message)
+      } })
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, state, `${JSON.stringify(message)}, ${why}`)
+    }
+  }
+}))
+test("claude: only a message that directly follows a cut-off command takes back its turn's wait (#4358)", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+  const wait = ["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }]
+  const slow = ["Bash", { command: "sleep 600" }, "Synthetic timeout"], quick = ["Bash", { command: "true" }, "ok"]
+  for (const [who, message] of [["a person", {}], ["a notification", { origin: { kind: "task-notification" } }], ["a scheduled wake", { isMeta: true, origin: undefined, promptSource: "system" }]]) {
+    for (const [why, tools, state] of [["carried on", [wait, slow, quick], "waiting"], ["declared after the cut", [slow, wait], "waiting"], ["ended at the cut", [wait, slow], "clear"]]) {
+      const f = await fixture(ctx, "claude", { steps: [["task_focus", FOCUS, focused("done")], ["task_focus", { clear: true }, { status: "cleared" }]], reply: "Cleared.", edit(lines) {
+        appendTurn(lines, "claude", ctx, { id: "cut", prompt: "Next.", tools, reply: "" })
+        lines.pop()
+        lines.find(e => e.type === "user" && JSON.stringify(e).includes("Synthetic timeout")).toolUseResult = { interrupted: true }
+        const from = lines.length
+        appendTurn(lines, "claude", ctx, { id: "after", prompt: "Carry on.", reply: "Finished." })
+        Object.assign(lines[from], message)
+      } })
+      f.payload.last_assistant_message = "Finished."
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, state, `${who}, ${why}`)
+    }
+  }
+}))
+test("claude: a command cut off in a turn that goes on to finish takes nothing back (#4358)", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+  const steps = [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }], ["Bash", { command: "sleep 600" }, "Synthetic timeout"]]
+  for (const finishes of [true, false]) {
+    const f = await fixture(ctx, "claude", { steps, reply: "Recorded.", edit(lines) {
+      lines.findLast(e => e.type === "user").toolUseResult = { interrupted: true }
+      if (finishes) return
+      lines.pop()
+      appendTurn(lines, "claude", ctx, { id: "next", prompt: "Next.", reply: "Recorded." })
+    } })
+    await checkTurnEnd(f)
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, finishes ? "waiting" : "unknown")
+  }
+}))
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
 // and what Copilot's first prompt tells every session is taken off the front.
 async function promptNote(host, ctx) {
@@ -985,10 +1763,75 @@ for (const host of ["copilot", "claude"]) {
     const closeMoved = ["task_focus", { turn_end: { kind: "done", shipped: PR } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "done", shipped: PR } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, WAKE_STEP, moveStep, renameStep, closeMoved], reply: "Shipped." }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).card, "desk-core/keep-moving-v2")
+    const turn_end = { kind: "done", shipped: PR }
+    for (const args of [{ turn_end }, { ...FOCUS, turn_end }]) {
+      const closeBeforeMove = ["task_focus", args, { ...focused(), turn_end }]
+      for (const failed of [false, true]) {
+        for (const reverse of [false, true, "move"]) {
+          for (const resultCard of reverse === true && !failed ? [FOCUS, { ...FOCUS, slug: "keep-moving-v2" }, { track: "desk-core", slug: "keep-moving-v2" }] : [FOCUS]) {
+            const result = await checkTurnEnd(await fixture(ctx, host, {
+              steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep],
+              reply: "Shipped.",
+              edit(lines) {
+                for (const id of ["c2", ...(failed ? ["c3", "c4"] : [])]) {
+                  const content = JSON.stringify(id === "c2" ? { ...focused(), ...resultCard, turn_end } : { error: "Synthetic move refused" })
+                  if (host === "copilot") lines.find(e => e.type === "tool.execution_complete" && e.data.toolCallId === id).data.result.content = content
+                  else lines.find(e => e.message?.content?.[0]?.tool_use_id === id).message.content[0].content = content
+                }
+                if (reverse) resultAfter(host, reverse === "move" ? "c3" : "c2", "c4")(lines)
+              },
+            }))
+            const row = (await ledger(ctx)).at(-1)
+            assert.equal(result.status, "complete")
+            assert.equal(row.card, failed ? "desk-plugin/keep-moving" : "desk-core/keep-moving-v2")
+            assert.equal(row.ending.kind, "done")
+            assert.deepEqual(row.session_wait, { version: 1, state: "clear" })
+          }
+        }
+      }
+      const other = { track: "desk-core", slug: "other-card" }
+      const result = await checkTurnEnd(await fixture(ctx, host, {
+        steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep, ["task_focus", other, { ...focused(), ...other }]],
+        reply: "The other card is still open.",
+        edit: resultAfter(host, "c2", "c5"),
+      }))
+      const row = (await ledger(ctx)).at(-1)
+      assert.equal(result.status, "unverified")
+      assert.equal(row.card, "desk-core/other-card")
+      assert.equal(row.ending.kind, "unverified", "the renamed card's completion must not close another card")
+      assert.deepEqual(row.session_wait, { version: 1, state: "clear" })
+    }
     const closeWait = ["task_focus", { turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, moveStep, renameStep, closeWait], reply: "Waiting." }))).status, "complete")
   }))
 }
+
+test("copilot: a completed wait survives shutdown, an abort or an error, but an unfinished turn's doesn't", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release installation", expires: future(2), blocks: "consumer acknowledgement" }
+  for (const interruption of [null, "abort", "session.error", "unfinished", "unfinished-after-commentary"]) {
+    const f = await fixture(ctx, "copilot", {
+      steps: [["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }]],
+      reply: "Waiting for installation.",
+      edit(lines) {
+        if (interruption === "unfinished-after-commentary") lines.splice(2, 0, lines.pop())
+        else if (interruption === "unfinished") lines.pop()
+        else if (interruption) lines.push({ type: interruption, timestamp: END, data: {} })
+        lines.push(
+          { type: "session.shutdown", timestamp: END, data: {} },
+          { type: "session.resume", timestamp: END, data: { sessionId: ID, context: { cwd: ctx.desk } } },
+        )
+        appendTurn(lines, "copilot", ctx, {
+          id: "after-restart", prompt: "Check another card.", reply: "The other card is already complete.",
+          tools: [["task_focus", { track: "desk-plugin", slug: "other-card" }, { ...focused("done"), slug: "other-card" }]],
+        })
+      },
+    })
+    await checkTurnEnd(f)
+    const wait = (await ledger(ctx)).at(-1).session_wait
+    if (!interruption?.startsWith("unfinished")) assert.deepEqual(wait, { version: 1, state: "waiting", on: turn_end.on, next_check: turn_end.expires })
+    else assert.notEqual(wait.state, "waiting", `${interruption} must not commit the unfinished declaration`)
+  }
+}))
 
 test("copilot: the registered stop hook records a milestone-only task_complete after a restart as no ending", () => scratch(async ctx => {
   const f = await fixture(ctx, "copilot", {
@@ -1737,7 +2580,8 @@ for (const host of ["copilot", "claude"]) {
     const pauseOnlyHook = await runHook(host, t1PauseOnly)
     assert.deepEqual([pauseOnlyHook.code, pauseOnlyHook.stdout, pauseOnlyHook.stderr], [0, "", ""])
     assert.equal((await checkTurnEnd(t1PauseOnly)).status, "paused")
-    assert.deepEqual(await ledger(ctx), [])
+    assert.deepEqual((await ledger(ctx)).map(e => e.session_wait), Array.from({ length: 2 }, () => ({ version: 1, state: "unknown", why: "paused_without_wait" })))
+    assert.deepEqual(readEndings(endingsDir(ctx.env)), [])
 
     // Turn 1b: explicit pause WITH a successful blocked closure records the blocked ending with no note.
     const t1Closed = await fixture(ctx, host, {

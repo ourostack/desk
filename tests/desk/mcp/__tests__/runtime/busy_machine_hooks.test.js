@@ -202,3 +202,30 @@ test("a note told once in a session is left again when the hook that handed it o
   setNote(env, SESSION, "said once", { once: "cause", endedAt: at + 2 })
   assert.equal(hand(""), "null")
 })
+
+test("a note about a recorded wait comes with the next prompt when the hook that carried it was cut off, and once in all (#4358)", (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), "cut-wait-"))
+  t.after(() => removeTree(home))
+  const env = { HOME: home }
+  const lib = path.join(PLUGIN, "hooks/lib/turn-end-note.cjs")
+  const hand = (how = "") => spawnSync(process.execPath, ["-e", `process.stdout.write(String(require(${JSON.stringify(lib)}).takeNote(${JSON.stringify(env)}, ${JSON.stringify(SESSION)}, { hold: true }))); ${how}`], { encoding: "utf8" }).stdout
+  const cutOff = 'process.kill(process.pid, "SIGKILL")'
+  const wait = { key: "release", text: "still waiting" }
+  let at = Date.now() + 60_000
+  setNote(env, SESSION, "about the first turn", { wait, endedAt: at++ })
+  assert.equal(hand(cutOff), "about the first turn still waiting")
+  assert.equal(hand(cutOff), "about the first turn still waiting", "with no turn in between, both come back")
+  setNote(env, SESSION, null, { endedAt: at++ })
+  assert.equal(hand(cutOff), "still waiting", "a turn that wasn't judged takes back its own note, not the wait")
+  setNote(env, SESSION, null, { wait, endedAt: at++ })
+  assert.equal(hand(), "still waiting")
+  assert.equal(hand(), "null")
+  for (const later of [{ wait }, {}, { wait }]) {
+    setNote(env, SESSION, null, { ...later, endedAt: at++ })
+    assert.equal(hand(), "null", "a prompt has carried it")
+  }
+  setNote(env, SESSION, null, { wait: { key: "review", text: "waiting for the review" }, endedAt: at++ })
+  assert.equal(hand(cutOff), "waiting for the review")
+  setNote(env, SESSION, null, { wait: null, endedAt: at++ })
+  assert.equal(hand(), "null", "a wait that ended is dropped, even after a hook was cut off")
+})

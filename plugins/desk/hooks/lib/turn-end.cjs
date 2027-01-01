@@ -27,11 +27,12 @@ function unjudgedNote(card, diagnostic) {
   return `Keep your open card's next step and log current yourself. Desk couldn't record how your last turn left ${card}, because ${why}, and it may not be able to again in this session.${report ? ` Report it once with friction_add (${diagnostic}): other sessions may be missing their endings too.` : ""} Answer the new message first, and keep this note out of your reply.`;
 }
 
-// Every ending replaces the note the one before it left, so the agent is never told about a card it has since dealt with. A turn end
-// the gate doesn't judge, such as a child agent's, leaves the note alone.
-function leaveNote(env, session, { diagnostic, note = null, card = null, status }, endedAt) {
+// Every ending replaces the note the one before it left, so the agent is never told about a card it has since dealt with. What the gate says
+// about a recorded wait goes separately, because a background turn can end before any prompt has carried it, and only a turn the gate judged
+// can withdraw it. A child agent's turn end leaves both alone.
+function leaveNote(env, session, { diagnostic, judged = !diagnostic, note = null, wait = judged ? null : undefined, card = null, status }, endedAt) {
   if (status === "excluded") return;
-  setNote(env, session, note ?? (card && diagnostic ? unjudgedNote(card, diagnostic) : null), { once: note ? null : diagnostic ?? null, endedAt });
+  setNote(env, session, note ?? (card && diagnostic ? unjudgedNote(card, diagnostic) : null), { once: note ? null : diagnostic ?? null, endedAt, wait });
 }
 
 const sessionOf = (host, payload) => payload.agentId || payload.agent_id ? null : host === "copilot" ? payload.sessionId : payload.session_id;
