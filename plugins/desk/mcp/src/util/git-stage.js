@@ -549,7 +549,7 @@ function folderAt(root, file, entry) {
 }
 
 /** The files of `files` that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. One a sparse checkout leaves off the disk is left out. Null when Git fails. */
-function unwatched(root, files, specs, spawnGit) {
+export function unwatched(root, files, specs, spawnGit) {
   const listed = run(spawnGit, root, ["ls-files", "-v", "-z", "--", ...specs])
   if (listed.error || listed.status !== 0) return null
   const wanted = new Set(files)

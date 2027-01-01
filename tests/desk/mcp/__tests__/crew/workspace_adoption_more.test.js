@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { lstatSync, mkdirSync, mkdtempSync, promises as fs, symlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -364,6 +364,7 @@ test("a second recovery attempt in one run is refused rather than looped", async
   assert.equal(result.state, "failed", result.message)
   assert.equal(result.stage, "history")
   assert.match(result.reason, /still incomplete after this run's recovery attempt; no further history fetch will be attempted/u)
+  assert.match(result.message, /This run sent nothing to GitHub: it stopped at history/u)
   assert.equal(git(clone, ["status", "--porcelain"]), "")
 })
 
@@ -459,6 +460,7 @@ test("history that turns out shallow after the recovery fails at the ownership c
   assert.equal(result.state, "failed", result.message)
   assert.equal(result.stage, "history")
   assert.match(result.reason, /no claim can be inferred from this shallow history/u)
+  assert.match(result.message, /This run sent nothing to GitHub: it stopped at history/u)
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
 
@@ -473,4 +475,53 @@ test("adoption into a workspace that requires pull requests adds the missing tem
   assert.equal(onMain(repo.bare, `${DESK}/AGENTS.md`), MINE[`${DESK}/AGENTS.md`])
   assert.ok(onMain(repo.bare, `${DESK}/README.md`) !== null)
   assert.deepEqual(readCrewRoster(repo.clone).map((row) => row.alias), ["test-founder", "newbie"])
+})
+
+for (const method of ["squash", "merge", "rebase"]) test(`an adopted desk whose pull request merged (${method}) while a file kept the clone behind is finished against a fresh preview, as its message says`, async () => {
+  const repo = await startWorkspaceFixture()
+  await pushFromElsewhere(repo, { ...MINE, ".desk/publication.json": "{\"mode\":\"pull-request\"}\n" }, "someone's folder")
+  git(repo.clone, ["pull", "-q", "--ff-only", repo.bare, "main"])
+  writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "notes\n")
+  const notes = path.join(repo.clone, "notes")
+  writeFileSync(notes, "mine\n")
+  const fake = ghFor(repo, { methods: { [method]: true } })
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) teammateSync(repo, (dir) => writeFileSync(path.join(dir, "notes"), "theirs\n"))
+    return answer
+  }
+  const reviewed = (await previewOf(repo)).revision
+  const stopped = await joinWorkspace(join(repo, { adoptExisting: reviewed, apply: true, gh }))
+  assert.equal(stopped.state, "failed", stopped.message)
+  assert.match(stopped.message, /^Move notes out of this copy.*\. Then run the same command again to update this copy, review a fresh adoption preview and confirm --adopt-existing again to add the roster row\. Not joined yet:/u)
+  assert.doesNotMatch(onMain(repo.bare, "_meta/desks.md"), /newbie/u)
+
+  renameSync(notes, path.join(repo.base, "kept"))
+  const updated = await joinWorkspace(join(repo, { adoptExisting: reviewed, apply: true }))
+  assert.equal(updated.state, "refused")
+  assert.match(updated.message, /preview again and confirm the new contents/u)
+  const again = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true }))
+  assert.equal(again.state, "joined", again.message)
+  assert.equal(onMain(repo.bare, `${DESK}/AGENTS.md`), MINE[`${DESK}/AGENTS.md`])
+})
+
+test("an adopted desk whose roster row merged but couldn't be downloaded: the fresh preview its message asks for updates the copy", async () => {
+  const repo = await withDesk()
+  const fake = ghFor(repo)
+  let offline = false
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) offline = true
+    return answer
+  }
+  const spawnGit = (cmd, args, options) => (offline && args.includes("fetch") ? { status: 128, stdout: "", stderr: "fatal: Could not resolve host" } : repo.spawnGit(cmd, args, options))
+  const result = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true, gh, spawnGit }))
+  assert.equal(result.state, "joined", result.message)
+  assert.equal(result.confirmed, false)
+  assert.match(result.message, /Then review a fresh adoption preview and confirm --adopt-existing again to update this copy/u)
+  const finish = async (extra) => joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true, ...extra }))
+  assert.match((await finish({ spawnGit })).message, /again\. This run sent nothing to GitHub: it stopped at /u)
+  const again = await finish()
+  assert.equal(again.state, "member", again.message)
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
 })
