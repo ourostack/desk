@@ -7,6 +7,7 @@ import path from "node:path"
 import { archiveFixture, git, interrupted, retry, assertPendingUnchanged, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
 import { argvsOf, assertRoute } from "./_route_around.js"
 import { runFinishCommitCli } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
+import { realGit } from "./_real_git.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 async function unstagedMove(commitLog) {
@@ -118,7 +119,7 @@ test("#3790: incomplete history and index reads never authorize an archive retry
     const status = await runFinishCommitCli(f.check.argv.slice(2),{
       out:{write:chunk => { output += chunk }},
       spawnGit(command,args,options) {
-        const answer = spawnSync(command,args,options)
+        const answer = realGit(command,args,options)
         if (!args.includes(verb) || (verb === "ls-tree" && !args.includes(f.before))) return answer
         return {...answer,error:new Error("interrupted read")}
       },
@@ -150,7 +151,7 @@ test("#3790: a merge that leaves the task alone still allows the retry; rewritte
 test("#3739: a lost staging reply leaves the move unstaged and offers a retry",async () => {
   const f = await taskWithLog()
   const pending = await retry(f,{spawnGit(command,args,options) {
-    const answer = spawnSync(command,args,options)
+    const answer = realGit(command,args,options)
     return args[2] === "update-index" && args.includes("--index-info") ? {...answer,status:1,stderr:"lost reply"} : answer
   }})
   const [check,recover] = pending.route_around.steps
@@ -225,7 +226,7 @@ test("a competing log stage between the final archive and source reads is never 
         git(f.root,"update-index","--cacheinfo",`100644,${f.sha},${destination}/log.md`)
         index = git(f.root,"ls-files","-s")
       }
-      return spawnSync(command,args,options)
+      return realGit(command,args,options)
     },
   })
   assert.ok(index)
@@ -273,7 +274,7 @@ test("a retry refuses an unresolved index location without attempting a write",a
   const f = await unstagedMove(true), before = git(f.root,"ls-files","-s")
   const result = await retry(f,{spawnGit(command,args,options) {
     if (args[2] === "rev-parse" && args.at(-1) === "index") return {status:0,stdout:"\n"}
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.equal(result.status,"archive_pending")
   assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
@@ -288,7 +289,7 @@ test("the retry holds Git's lock at the write and releases it on stage failure",
       competing = spawnSync("git",["-C",f.root,"update-index","--cacheinfo",`100644,${f.sha},${destination}/log.md`],{encoding:"utf8"})
       return {status:1,stderr:"interrupted stage"}
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.match(competing.stderr,/index\.lock/u)
   assert.equal(result.status,"archive_pending")
@@ -356,7 +357,7 @@ test("an unstaged retry never adopts a track edit staged between its Git checks"
       git(f.root,"update-index","--cacheinfo",`100644,${f.sha},${track}`)
       index = git(f.root,"ls-files","-s")
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.equal(result.status,"archive_pending")
   assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
@@ -382,7 +383,7 @@ test("a retry checks the last binary file and publishes the exact tree without s
   await fs.writeFile(last,bytes)
 
   const calls = []
-  const spawnGit = (cmd,args,options) => { calls.push(args[2]); return spawnSync(cmd,args,options) }
+  const spawnGit = (cmd,args,options) => { calls.push(args[2]); return realGit(cmd,args,options) }
   spawnGit.real = spawnSync
   const result = await retry(f,{spawnGit})
   assert.equal(result.status,"archived")

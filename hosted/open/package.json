@@ -19,6 +19,7 @@
     "jose": "6.3.1"
   },
   "devDependencies": {
+    "playwright-core": "1.66.1",
     "wrangler": "4.177.0"
   },
   "engines": {

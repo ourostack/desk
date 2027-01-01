@@ -212,14 +212,27 @@ process.exit(r.status ?? 1)
   return path.join(shimDir, "gh")
 }
 
-/** The real `gh` on `searchPath`, ignoring `skipDir`. */
-export function findRealGh(searchPath, skipDir = null) {
-  for (const dir of String(searchPath ?? "").split(path.delimiter)) {
+/** The real `gh` on `searchPath`, ignoring `skipDir`. On Windows it is a `gh.exe` or a script, in a folder PATH may quote. */
+export function findRealGh(searchPath, skipDir = null, platform = process.platform) {
+  const windows = platform === "win32"
+  const names = windows ? ["gh.exe", "gh.cmd", "gh.bat", "gh.com", "gh.ps1", "gh"] : ["gh"]
+  for (const entry of String(searchPath ?? "").split(windows ? ";" : path.delimiter)) {
+    const dir = windows ? entry.replaceAll('"', "") : entry
     if (!dir || dir === skipDir) continue
-    const candidate = path.join(dir, "gh")
-    if (existsSync(candidate)) return candidate
+    for (const name of names) {
+      const candidate = path.join(dir, name)
+      if (existsSync(candidate)) return candidate
+    }
   }
   return null
+}
+
+/** Why no agent may start here, or null. The shim is a shell script that finds its caller with `ps`, so on Windows it cannot stand in front of a real `gh`. */
+export function ghGuardProblem(searchPath, platform = process.platform) {
+  if (platform !== "win32") return null
+  const realGh = findRealGh(searchPath, null, platform)
+  if (realGh === null) return null
+  return `no agent was started: it could write to GitHub as you through ${realGh}, and the read-only gh guard does not work on Windows. Take that folder off PATH in this terminal and run again.`
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +280,7 @@ export function buildChildEnv({ parentEnv, homeDir, shimDir, gitConfig, ghLog, h
   Object.assign(env, extraEnv)
   env.PATH = [shimDir, parentEnv.PATH ?? "/usr/bin:/bin"].join(path.delimiter)
   env.HOME = homeDir
+  env.USERPROFILE = homeDir // the home folder on Windows, where a missing value is filled in with the operator's own
   env.XDG_CONFIG_HOME = path.join(homeDir, ".config")
   env.XDG_STATE_HOME = path.join(homeDir, ".local", "state")
   env.XDG_CACHE_HOME = path.join(homeDir, ".cache")
