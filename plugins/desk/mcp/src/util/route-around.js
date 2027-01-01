@@ -239,6 +239,12 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   }
 }
 
+/** `route` with the steps in `first` in front of its own, and every step number its own steps name moved along. */
+export function afterSteps(first, route) {
+  const steps = route.steps.map((item) => ({ ...item, step: item.step.replace(/\bstep (\d)\b/gu, (_, number) => `step ${Number(number) + first.length}`) }))
+  return { ...route, steps: [...first, ...steps] }
+}
+
 function beforePushRoute({ root, paths, committed }) {
   const { head, branch, base, repo } = committed.beforePush
   const git = ["git", "-C", committed.linkedRoot]

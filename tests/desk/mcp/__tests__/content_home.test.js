@@ -305,6 +305,26 @@ test("desk_save paths binds preserved binary evidence to its actual input bytes"
   assert.deepEqual(await fs.readFile(path.join(root, "original.bin")), bytes)
 })
 
+test("a save another session commits after staging keeps the admitted content receipt", async (t) => {
+  const root = await fixture(t)
+  const before = git(root, ["rev-parse", "HEAD"])
+  const content = "Current coordination notes.\n"
+  const result = await desk_save({
+    deskRoot: root,
+    input: { files: [{ path: "context.md", content }], message: "Save context", content_home: context() },
+    spawnGit: (cmd, args, opts) => {
+      const answer = spawnSync(cmd, args, opts)
+      if (args.includes("add") && args.includes("--sparse")) git(root, ["commit", "-qm", "Peer save"])
+      return answer
+    },
+    schedulePush() {},
+  })
+  assert.equal(result.status, "committed", JSON.stringify(result))
+  assert.equal(git(root, ["log", "-1", "--format=%s"]), "Peer save")
+  assert.equal(result.content_admission.policy_commit, before)
+  assert.deepEqual(result.content_admission.subjects["files/0/content"], { sha256: digest(content), bytes: Buffer.byteLength(content) })
+})
+
 test("a failed repository query preserves the content admission and supplied file", async (t) => {
   const root = await fixture(t)
   const before = git(root, ["rev-parse", "HEAD"])
