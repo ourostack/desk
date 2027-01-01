@@ -3,7 +3,7 @@
 //
 //   | alias | identity | path | repo | worker_variant | write_subtree |
 //
-// Only this table makes a workspace a crew workspace. The same file name also
+// Only this table binds people to their desks. The same file name also
 // holds other registries: a single-owner hub keeps a cross-desk routing
 // registry there (its own "Solo desks" and "Crew desks" tables), and a spoke
 // desk keeps a pointer to its hub. Neither has a crew roster, so both are
@@ -129,6 +129,56 @@ export function crewWorkspace(deskRoot) {
   const roster = parseCrewRoster(raw)
   if (roster !== null && roster.some((row) => row.alias !== "")) return { crew: true, roster }
   return desks ? { crew: true, roster: [] } : { crew: false, roster: null }
+}
+
+// Unlike crewWorkspace's precaution against writing at a possible crew root,
+// Crew commands need positive evidence. A link isn't evidence about this repo.
+function plainText(file) {
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null
+  return readFileSync(file, "utf8")
+}
+
+function declaration(text) {
+  if (text === null) return false
+  let config
+  try {
+    config = JSON.parse(text)
+  } catch {
+    return false
+  }
+  return config !== null && typeof config === "object" && !Array.isArray(config) &&
+    (Object.keys(config).length === 0 || (Number.isInteger(config.schema_version) && config.schema_version >= 1) ||
+      (config.tooling !== null && typeof config.tooling === "object" && !Array.isArray(config.tooling)))
+}
+
+export function crewEvidence(root) {
+  const absent = { crew: false, roster: null }
+  const meta = path.join(root, "_meta")
+  const desks = path.join(root, "desks")
+  const template = path.join(desks, "_template")
+  try {
+    const metadata = lstatSync(meta, { throwIfNoEntry: false })
+    if (metadata && !metadata.isDirectory()) return { ...absent, obstacle: "_meta" }
+    const folder = lstatSync(desks, { throwIfNoEntry: false })
+    if (folder && !folder.isDirectory()) return absent
+    const registry = path.join(root, CREW_ROSTER_FILE)
+    const config = path.join(meta, "crew.json")
+    for (const file of [registry, config]) {
+      const entry = lstatSync(file, { throwIfNoEntry: false })
+      if (entry && !entry.isFile()) return { ...absent, obstacle: path.relative(root, file) }
+    }
+    const roster = parseCrewRoster(plainText(registry))
+    if (declaration(plainText(config)) || roster?.some((row) => row.alias !== "")) {
+      return { crew: true, roster: roster ?? [] }
+    }
+    // Before declarations, a crew could be waiting for its first member and
+    // first roster row. Don't mistake an arbitrary template for that desk.
+    if (lstatSync(template, { throwIfNoEntry: false })?.isDirectory() &&
+        plainText(path.join(template, "AGENTS.md"))?.includes("{{alias}}")) return { crew: true, roster: [] }
+    return absent
+  } catch (error) {
+    return { ...absent, obstacle: path.relative(root, error.path) }
+  }
 }
 
 function isFile(file) {

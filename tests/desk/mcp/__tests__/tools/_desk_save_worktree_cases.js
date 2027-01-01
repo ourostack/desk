@@ -509,7 +509,8 @@ test("half of a move into the desk from elsewhere in the repository is refused, 
 const reads = (args, name) => args.includes(name)
 for (const [name, paths, fails, reason] of [
   ["place the desk in its repository", ["notes"], (args) => reads(args, "--show-prefix"), /git could not place the desk in its repository/u],
-  ["list the files an exclusion leaves", ["notes", ":!notes/b.md"], (args) => reads(args, "--ignore-submodules=dirty"), /git could not list the files to stage/u],
+  ["list the caller's unstaged files", ["notes"], (args) => reads(args, "--ignore-submodules=dirty"), /git could not list the files to stage/u],
+  ["list the files an exclusion leaves", ["notes", ":!notes/b.md"], (args, added, listed) => listed && reads(args, "--ignore-submodules=dirty"), /git could not list the files to stage/u],
   ["list what it staged", ["notes"], (args, added) => added && reads(args, "--raw"), /git could not list the staged changes/u],
   ["look again for files left unstaged", ["notes"], (args, added) => added && reads(args, "--ignore-submodules=all"), /git could not list the files to stage/u],
   ["compare the folder with the default branch", ["notes"], (args) => reads(args, "--diff-filter=D"), /git diff gave no comparison of the saved folders with origin\/main/u],
@@ -518,11 +519,13 @@ for (const [name, paths, fails, reason] of [
   await write("notes/a.md", "a2\n")
   let added = false
   let failed = false
+  let listed = false
   const spawnGit = (command, args, options) => {
-    if (fails(args, added)) {
+    if (fails(args, added, listed)) {
       failed = true
       return { status: 1, stdout: "", stderr: "refused" }
     }
+    listed ||= args.includes("--raw") && args.includes("--cached")
     added ||= args.includes("add")
     return spawnSync(command, args, options)
   }
