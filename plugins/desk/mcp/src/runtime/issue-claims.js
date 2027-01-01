@@ -154,8 +154,9 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
   return out
 }
 
-function releasePaused(issue, comments, bodySource) {
+function issueStops(issue, comments, progress, bodySource) {
   const stops = new Map()
+  let drainWait = false
   let releaseBodyCheck = false
   const sources = [{ body: issue.body, user: bodySource && { login: bodySource.login }, id: "body", updated_at: bodySource?.at },
     ...comments].sort((a, b) => (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0) || a.id - b.id)
@@ -172,16 +173,19 @@ function releasePaused(issue, comments, bodySource) {
       }
       if (hidden.length || /^\s*>/u.test(line)) continue
       if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
+        if (progress.has(source)) continue
         if (!bodySource && [...stops.keys()].some(key => key.startsWith("body:"))) releaseBodyCheck = true
         const own = author ? [...stops].filter(([, login]) => login === author) : []
         if (own.length === 1) stops.delete(own[0][0])
-      } else if (paused.test(line) ||
-          /^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim())) {
+      } else if (/^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim())) {
         stops.set(`${source.id}:${index}`, author)
+      } else if (paused.test(line)) {
+        if (progress.has(source)) drainWait = true
+        else stops.set(`${source.id}:${index}`, author)
       }
     }
   }
-  return { held: stops.size > 0, releaseBodyCheck }
+  return { held: stops.size > 0, drainWait, releaseBodyCheck }
 }
 
 // `gh ouro-pr` adds a comment or a commit for every claim, renewal, takeover and release, so an issue can hold several claims.
@@ -239,6 +243,31 @@ function claimsIn(drain, everyComment) {
   return { comments, claims }
 }
 
+const progressNotes = (comments, claims) => new Set([
+  ...claims.map(item => item.comment).filter(comment => comment.user),
+  ...comments.filter(comment => /(?:^|\n)<!-- ouro-drain-status -->$/u.test(withoutFences(comment.body ?? "").trimEnd())),
+])
+
+export function drainProgress(drain, replies) {
+  const { comments, claims } = claimsIn(drain, replies)
+  return progressNotes(comments, claims)
+}
+
+export const trustedIssueNotes = (drain, replies) => new Set(claimsIn(drain, replies).comments)
+
+/** Separate progress about one part of the work from a stop on the issue itself. */
+export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const history = standingClaims(claims, comments)
+  const notes = progressNotes(comments, claims)
+  const pause = issueStops(issue, everyComment, notes, bodySource)
+  const reason = pause.held || waits.labels?.length || issue.labels?.some(label => held.test(label?.name ?? label)) ? "on hold" :
+    waits.problem || (waits.times && !waits.pickupOpen) ? "waiting" :
+    history.claims.length ? "claimed" :
+    !Array.isArray(issue.assignees) ? "assignment unknown" : issue.assignees.length ? "assigned" : undefined
+  return { ...pause, reason, notes }
+}
+
 /** Who holds the claim now, from the claims in comments and in git. A push keeps a claim alive as a renewal does. */
 export function liveClaim(drain, everyComment, pushedAt, now) {
   const { comments, claims } = claimsIn(drain, everyComment)
@@ -274,9 +303,9 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   if (history.released) {
     const comment = history.released
     if (!provable(comment, issue) || !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at))) return { claimed: true }
-    const pause = releasePaused(issue, everyComment, bodySource)
+    const pause = issueStops(issue, everyComment, progressNotes(comments, claims), bodySource)
     const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
-      (waits.times && !waits.pickupOpen) || waits.problem || pause.held || issue.labels?.some(label => held.test(label.name ?? label))
+      (waits.times && !waits.pickupOpen) || waits.problem || waits.labels?.length || pause.held || issue.labels?.some(label => held.test(label?.name ?? label))
     return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
       ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
   }

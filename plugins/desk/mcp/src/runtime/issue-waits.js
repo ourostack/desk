@@ -84,6 +84,12 @@ function waitLines(body) {
   return found
 }
 
+export function removedReviewTime(diff) {
+  const lines = diff.split("\n").filter(line => !line.startsWith("+"))
+  return lines.some((line, index) => line.startsWith("-") &&
+    waitLines(`${line.slice(1)}\n${lines[index + 1]?.slice(1) ?? ""}`).some(wait => wait.time && !wait.key && !wait.invalidHold))
+}
+
 const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()
 
 const waitLabel = /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu
@@ -105,7 +111,7 @@ export function draftWaits(item, comments, login, priorRestriction) {
 }
 
 // A marker is live until it is removed. A later comment does not cancel a different hold.
-export function issueWaits(issue, comments, login, previous) {
+export function issueWaits(issue, comments, login, previous, progress) {
   const times = new Set()
   const holds = new Map()
   const labels = waitLabels(issue)
@@ -143,7 +149,7 @@ export function issueWaits(issue, comments, login, previous) {
   }
   read(issue.body)
   for (const comment of comments) {
-    if (ownComment(comment, login)) read(comment.body, comment)
+    if (ownComment(comment, login) || progress?.has(comment)) read(comment.body, comment)
   }
   if (times.size) {
     waits.times = [...times].sort()
