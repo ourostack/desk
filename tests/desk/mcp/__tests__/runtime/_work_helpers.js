@@ -70,7 +70,7 @@ export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } 
   return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => (typeof body === "string" ? { body } : body)) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
 }
 
-/** A card's text. `steps` are `[id, state, evidence]`. */
+/** A card's text. `steps` are `[id, state, evidence, dependsOn]`. */
 export const card = (slug, { status = "processing", steps, next, asked = "", outcome = "", created = "2026-12-01T00:00:00Z", by = "agent" } = {}) => `---
 schema_version: 1
 title: ${slug}
@@ -90,7 +90,7 @@ ${outcome || "It works."}
 
 ${asked}
 
-${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence]) => `| ${id} | — | o/r | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
+${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence, before = "—"]) => `| ${id} | ${before} | o/r | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
 
 export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds: 0.3, heartbeatSeconds: 0.6, staleSeconds: 4, retrySeconds: 1.5, retryMaxSeconds: 6, githubSeconds: 0.5 }
 

@@ -96,7 +96,7 @@ export function stopOf(desks) {
   return said === undefined ? null : `everything is stopped: ${said.replace(/\s+/gu, " ").trim()}`
 }
 
-const PULL = `fragment pull on PullRequest{number title state url createdAt headRefName headRefOid mergeable repository{nameWithOwner}
+const PULL = `fragment pull on PullRequest{number title state isDraft url createdAt headRefName headRefOid mergeable repository{nameWithOwner}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:10){nodes{body updatedAt author{__typename}}} reviewThreads(first:50){nodes{isResolved}}
  commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
@@ -218,7 +218,8 @@ async function judgeCard(card, known) {
   const rows = open.filter(({ id }) => id !== TELL)
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
-  for (const { id, state, evidence, waits: named, names } of rows) {
+  const unsettled = new Set((card.rows ?? []).filter((row) => !SETTLED.includes(row.state)).map((row) => row.id))
+  for (const { id, state, evidence, depends_on: before = [], waits: named, names } of rows) {
     const what = id === null ? "the next step" : `step ${id}`
     if (state === "blocked" && named === null) {
       waits.push(`${what} is blocked: ${evidence}`)
@@ -233,6 +234,9 @@ async function judgeCard(card, known) {
       else if (pull?.__typename === "PullRequest" && stoppedBy(pull) === null && !look) left.push(`${ref}, which merges by itself`)
     }
     const stopped = pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
+    // Desk reads `in review` from any open pull request, a draft too, so a step that hasn't begun can have it.
+    const first = before.filter((step) => unsettled.has(step))
+    if (first.length > 0 && stopped?.pull.state === "OPEN" && stopped.pull.isDraft && !look) left.push(`${first.map((step) => `step ${step}`).join(" and ")}, while ${stopped.ref} is a draft`)
     // Whatever replaced it has to be found, and that is work.
     const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
     if (left.length === 0 && lost.length > 0) return { reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` }

@@ -265,6 +265,21 @@ test("a wait for a workflow run ends with the run, and a date that came only ask
   assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
 })
 
+test("a step that is in review only because its pull request is a draft waits for the steps before it", { skip }, () => {
+  const { host, publish, github } = world()
+  github({ refs: { "o/r#1": pull("o/r#1", { isDraft: true }), "o/r#2": pull("o/r#2", { isDraft: false }) } })
+  const land = (number) => ["land", "in review", `https://github.com/o/r/pull/${number}`, "fix"]
+  const running = ["fix", "in progress", `Waits for ${AHEAD}`]
+  publish({
+    draft: card("draft", { steps: [running, land(1)] }),
+    open: card("open", { steps: [running, land(2)] }),
+    fixed: card("fixed", { steps: [["fix", "delivered", "—"], land(1)] }),
+  })
+  const { ready, waiting } = host("oak").ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/fixed", "home/garden/open"])
+  assert.match(why(waiting, "home/garden/draft"), /step land waits for step fix, while o\/r#1 is a draft/u)
+})
+
 test("a card with only tell-the-person left is no worker's", { skip }, () => {
   const { host, publish } = world()
   publish({ told: card("told", { steps: [["build", "delivered", "—"], ["tell-the-person", "pending", "—"]] }), both: card("both", { steps: [["build", "pending", "—"], ["tell-the-person", "pending", "—"]] }) })
