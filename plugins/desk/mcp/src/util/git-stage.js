@@ -66,6 +66,8 @@ export const LOCK_WAIT_MS = 3000
 export const LOCK_RETRY_MS = 50
 const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
+// Git names the same lock when the directory isn't writable or the disk is full.
+const INDEX_LOCK_EXISTS = /^fatal: Unable to create '(?:.*[/\\])?index\.lock': File exists\b\.?/mu
 export const YIELD_ENV = "DESK_GIT_YIELD"
 
 /** True when this process is one of Desk's background writers, which give way to a person's writes. */
@@ -136,10 +138,14 @@ function waitForIndex(root, spawnGit, deadline, lock) {
 export function saveIndexRefusal(root, spawnGit, lock = indexLockPath(root, spawnGit)) {
   if (lock === null) return { reason: "Git did not locate the index lock, so Desk committed nothing. Run git rev-parse --git-path index.lock in the checkout and report its output." }
   if (waitForIndex(root, spawnGit, Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS), lock)) return null
-  const reason = `Desk could not use the index because of '${lock}': File exists. Nothing was committed.`
+  return indexRefusal(root, lock)
+}
+
+function indexRefusal(root, lock, reason = `Desk could not use the index because of '${lock}': File exists. Nothing was committed.`) {
   const index = indexOf(lock)
-  if (!deskLock(index)) return { reason: withLocksNamed(root, reason, spawnGit) }
-  return { reason, clearsAt: deadLockClearsAt(index) }
+  const held = deskLock(index)
+  const advice = held ? `The lock names Desk process ${held.pid}. Leave it in place.` : unownedLockAdvice(index)
+  return { reason: withBranchLockNamed(root, advice ? `${reason.trim()}\n${advice}` : reason), clearsAt: deadLockClearsAt(index) }
 }
 
 /**
@@ -746,7 +752,8 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
   const base = head ?? headOf(root, step)
   let before = base
-  const branch = branchOf(root, step)
+  // Keep the branch the caller checked. A switch after the refusal check must not authorize the new branch.
+  const branch = stateBranch ?? branchOf(root, step)
   if (before === null || branch === null) return { ok: false, stderr: "Git could not read the branch and HEAD to commit on, so nothing was committed", readback: "absent" }
   // What this call means to commit is exactly `entries` at `relPaths`, and nothing at the paths the index does not hold.
   const expected = entryLines(entries)
@@ -772,6 +779,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     const blocked = saveIndexRefusal(root, step, lock)
     if (blocked) return { state: "held", blocked }
     const taken = lockIndex(indexOf(lock), "archiving in this checkout")
+    if (taken === "held") return { state: "held", blocked: indexRefusal(root, lock) }
     if (taken !== "locked") return { state: "held", blocked: { reason: `Taking '${lock}' for the branch update returned: ${taken}. Nothing was committed. Leave the lock in place and check the staged files.` } }
     try { return update() } finally {
       try { removeWithRetry(lock, { force: true }) } catch (error) {
@@ -814,7 +822,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
 /**
  * `git add` exactly `relPaths` (relative to `root`); `all: true` adds `-A`, so a deletion in the working tree is staged too,
  * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `COMMIT_RETRY_TIMEOUT_MS` is
- * killed and reported as `{ ok: false, stderr: "timeout" }`. `clearsAt` (ms) is there when a dead Desk's lock refused it and its Git may still be writing.
+ * killed and reported as `{ ok: false, stderr: "timeout" }`. For an index lock, `clearsAt` is when a stopped Desk's Git can be presumed done (ms), or null to wait for the lock to go.
  */
 export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false } = {}) {
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
@@ -823,19 +831,25 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   if (!yieldsGitLock()) waitForIndex(root, spawnGit, deadline)
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
-  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS })
+  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C", LANGUAGE: "" } })
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
   // add refused for the lock did nothing: when nothing is staged at these paths it is run again, within the same wait. A refusal that may have
   // landed (something is staged, or Git cannot say) is never redispatched, and any other failure is final.
-  while (!yieldsGitLock() && !result?.error && lockHeld(result) && Date.now() < deadline && stagedChanges(root, relPaths, spawnGit)?.length === 0) {
+  // Keep the diagnostic, without trace output or Git's generic suggestion to remove the lock.
+  const refused = () => !result.error && result.status !== 0 && INDEX_LOCK_EXISTS.exec(result.stderr)?.[0]
+  while (!yieldsGitLock() && refused() && Date.now() < deadline && stagedChanges(root, relPaths, spawnGit)?.length === 0) {
     sleepSync(LOCK_RETRY_MS)
     result = add()
   }
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
-  const lock = lockHeld(result) ? indexLockPath(root, spawnGit) : null
-  const clearsAt = lock === null ? null : deadLockClearsAt(indexOf(lock))
-  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withLocksNamed(root, result.stderr, spawnGit), ...(clearsAt === null ? {} : { clearsAt }) }
+  const diagnostic = refused()
+  const lock = diagnostic ? indexLockPath(root, spawnGit) : null
+  if (lock !== null) {
+    const { reason, clearsAt } = indexRefusal(root, lock, diagnostic)
+    return { ok: false, stderr: reason, clearsAt }
+  }
+  return { ok: result.status === 0, stderr: lockHeld(result) ? withBranchLockNamed(root, result.stderr) : result.stderr }
 }
 
 // A sparse-checkout pattern that matches every file under one folder, with Git's pattern characters escaped. `/dir/` alone would not: an exclusion
