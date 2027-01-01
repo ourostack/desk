@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 
@@ -490,6 +490,11 @@ test("an archive checks both folders until its hooks finish, leaving ignored evi
   mkdirSync(path.join(root, "t/a"), { recursive: true })
   mkdirSync(path.join(root, "t/_archive"))
   git(root, ["mv", "base.md", "t/a/task.md"])
+  if (process.platform !== "win32") {
+    symlinkSync("task.md", path.join(root, "t/a/link"))
+    git(root, ["add", "t/a/link"])
+    git(root, ["config", "core.filemode", "true"])
+  }
   git(root, ["commit", "-qm", "task"])
   writeFileSync(path.join(root, ".gitignore"), "*.local\n")
   writeFileSync(path.join(root, "t/a/evidence.local"), "proof")
@@ -505,6 +510,15 @@ test("an archive checks both folders until its hooks finish, leaving ignored evi
 
   const card = "t/_archive/a/task.md"
   git(root, ["update-index", "--assume-unchanged", card])
+  const failedSeed = (cmd, args, opts) => args.includes("--index-info") ? { status: 1, stderr: "busy" } : spawnSync(cmd, args, opts)
+  assert.equal(check({ spawnGit: failedSeed }).state, "unknown")
+  if (process.platform !== "win32") {
+    git(root, ["update-index", "--assume-unchanged", "t/_archive/a/link"])
+    assert.equal(check().state, "ready", "an unchanged link stays a link")
+    chmodSync(path.join(root, card), 0o755)
+    assert.equal(check({ commit: true }).state, "held")
+    chmodSync(path.join(root, card), 0o644)
+  }
   writeFileSync(path.join(root, card), "another writer\n")
   assert.equal(check().state, "held")
   assert.equal(check({ commit: true }).state, "held")

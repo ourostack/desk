@@ -559,7 +559,7 @@ export function unwatched(root, files, specs, spawnGit) {
 }
 
 /** The Git blob each of `files` would be stored as, read from disk. A file Git can't read has none. Null when Git can't place `root`. */
-export function diskHashes(root, files, spawnGit) {
+function diskHashes(root, files, spawnGit) {
   const found = new Map()
   const lines = files.filter((file) => !/["\r\n]/u.test(file) && entryOnDisk(path.join(root, file))?.isFile())
   if (lines.length === 0) return found

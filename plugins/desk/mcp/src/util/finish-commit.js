@@ -35,10 +35,11 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { readFileSync, readlinkSync, realpathSync } from "node:fs"
+import { mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { diskHashes, entryOnDisk, indexEntries, literalPath, QUALIFY_AGAIN, readBackCommit, unwatched, withoutChatIds } from "./git-stage.js"
+import { entryOnDisk, indexEntries, literalPath, QUALIFY_AGAIN, readBackCommit, unwatched, withoutChatIds } from "./git-stage.js"
 import { grownLogs } from "./log-growth.js"
 import { isLogPlace } from "../desk/record-place.js"
 import { recordToolCommit } from "./tool-commits.js"
@@ -72,7 +73,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   // The worker may be finishing only the files still waiting, without the log that already landed.
   const checkWorktree = message.startsWith("task_archive: ") && archiveFolders(whole.paths) &&
     whole.expected.some(line => detailsAndPath(line)[1].startsWith(`${whole.paths[1]}/`))
-    ? () => archiveEdits({ root, before, branch, ...whole, spawnGit, env }) : undefined
+    ? () => archiveEdits({ root, branch, ...whole, spawnGit, env }) : undefined
   const capture = { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote, checkWorktree }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
@@ -95,43 +96,57 @@ function archiveFolders([source, destination]) {
   return split >= 1 && destination === `${source.slice(0, split)}/_archive${source.slice(split)}`
 }
 
-// A source-only ignore rule can leave evidence untracked after the move. Only the exact bytes Desk moved are covered.
+// Only the exact bytes Desk moved are covered, whether the ignore rule still matches or not.
 function sameEvidence(absolute, hash) {
   const stat = entryOnDisk(absolute)
   const bytes = stat?.isSymbolicLink() ? readlinkSync(absolute).split(path.sep).join("/") : stat?.isFile() && readFileSync(absolute)
   return bytes && createHash("sha256").update(bytes).digest("hex") === hash
 }
 
+// Let Git check type, executable mode, link targets and clean filters without the shared index's assume-unchanged/skip-worktree bits.
+function checkHidden(root, lines, spawnGit) {
+  const dir = mkdtempSync(path.join(tmpdir(), "desk-archive-check-"))
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index") }
+    const options = ["-c", "core.sparseCheckout=false", "-c", "core.ignoreStat=false"]
+    const seed = git(spawnGit, root, [...options, "update-index", "-z", "--index-info"], { env, input: `${lines.join("\0")}\0` })
+    if (!seed.ok) return seed
+    return changedNames(["diff", "--name-only", "-z", "--"], (args, readEnv) => git(spawnGit, root, [...options, ...args], { env: { ...readEnv, GIT_INDEX_FILE: env.GIT_INDEX_FILE } }))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 // A recreated source file is untracked, not a diff against the staged deletion. Ignored evidence moves with the task outside Git.
-function archiveEdits({ root, before, branch, paths: [source, destination], expected, spawnGit, env }) {
+function archiveEdits({ root, branch, paths: [source, destination], expected, spawnGit, env }) {
   const stop = (file, change, command) => held(`Desk did not finish the archive: ${JSON.stringify(file)} ${change}. Keep both folders. Inspect the file with: git -C ${shellQuote(root)} --no-optional-locks --literal-pathspecs ${command} -- ${shellQuote(file)}`)
   const unknown = why => ({ state: "unknown", reason: `Keep both folders and repeat the check. Git could not read the archive on disk: ${why}` })
   const disk = git(spawnGit, root, ["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--", source, destination])
   if (!disk.ok) return unknown(disk.stderr)
-  let ignored
+  // A matching log can land between the archive's record and the commit attempt, so their parent commits can differ.
+  const move = archiveCaptureRecord({ root, source, destination, stateDir: resolveDeskStateDir({ env }),
+    usable: record => !record.settled && record.branch === branch && same(record.expected, expected) })
+  const ignored = new Map(Object.entries(move?.ignored ?? {}).map(([name, hash]) => [`${destination}/${name}`, hash]))
   for (const row of disk.stdout.split("\0")) {
     if (!row || row[1] === " ") continue
     const file = row.slice(3)
-    if (row[1] === "!" && file.startsWith(`${destination}/`)) continue
-    if (row[1] === "?" && file.startsWith(`${destination}/`)) {
-      ignored ??= archiveCaptureRecord({ root, source, destination, stateDir: resolveDeskStateDir({ env }),
-        usable: record => record.before === before && record.branch === branch && same(record.expected, expected) })?.ignored ?? {}
-      const hash = ignored[file.slice(destination.length + 1)]
-      if (typeof hash === "string") {
-        if (sameEvidence(path.join(root, file), hash)) continue
-        return stop(file, "changed", "status --untracked-files=all")
-      }
+    if (ignored.has(file)) {
+      if (!sameEvidence(path.join(root, file), ignored.get(file))) return stop(file, "changed", "status --ignored --untracked-files=all")
+      ignored.delete(file)
+      continue
     }
+    if (row[1] === "!" && file.startsWith(`${destination}/`)) continue
     const change = file.startsWith(`${source}/`) ? "is back in the old folder" : row[1] === "?" ? "is new" : row[1] === "D" ? "was deleted" : "changed"
     return stop(file, change, "status --ignored --untracked-files=all")
   }
-  // Git status omits changes to assume-unchanged files and to files marked skip-worktree.
-  const saved = new Map(expected.map(detailsAndPath).map(([meta, file]) => [file, meta.split(" ")[1]]))
-  const flags = unwatched(root, [...saved.keys()], [literalPath(destination)], spawnGit)
+  if (ignored.size) return stop(ignored.keys().next().value, "is missing", "status --ignored --untracked-files=all")
+  const fileOf = line => detailsAndPath(line)[1]
+  const flags = unwatched(root, expected.map(fileOf), [literalPath(destination)], spawnGit)
   if (!flags) return unknown("git ls-files failed")
-  const hashes = diskHashes(root, [...flags.keys()], spawnGit)
-  for (const file of flags.keys()) {
-    if (hashes?.get(file) !== saved.get(file)) return stop(file, "no longer matches the archive and Git hides its changes", "ls-files -v")
+  if (flags.size) {
+    const hidden = checkHidden(root, expected.filter(line => flags.has(fileOf(line))), spawnGit)
+    if (!hidden.ok) return unknown(hidden.stderr)
+    if (hidden.stdout) return stop(hidden.stdout.split("\0")[0], "no longer matches the archive and Git hides its changes", "ls-files -v")
   }
 }
 
