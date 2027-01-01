@@ -260,16 +260,15 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
   })
 }
 
-/**
- * Prefer a lasting plugin root, then a complete release copy, then Agency's cached Desk install, each containing both the
- * runner and the migration. A substitute for a session copy must have the same migration. Never defer work to a session copy:
- * it can disappear after the line is written.
- */
-function runnerRoot(pluginRoot, id, env) {
-  return runnableRoot(pluginRoot, id, env) ?? (isAgencySession({ env: {}, pluginRoot }) ? null : pluginRoot)
+// Even the root boot is running from may be a copy that the next release or Agency refresh removes.
+function cachedRunner(root) {
+  return /[\\/](?:release-copies|plugins[\\/]cache[\\/]entries)[\\/][^\\/]+$/u.test(path.resolve(root))
 }
 
-/** A lasting root that can run `id`, or null when none is available locally. */
+/**
+ * Prefer the installed plugin, then a complete release copy, then Agency's cached Desk install. Never defer to a session
+ * folder. Its replacement must have both the runner and the same migration, not just a file with the same name.
+ */
 export function runnableRoot(pluginRoot, id, env) {
   let sessionMigration = null
   if (isAgencySession({ env: {}, pluginRoot })) {
@@ -308,9 +307,13 @@ function statSyncOrNull(file) {
 
 /** The command that runs one migration, for the agent to copy. `desk_status` supplies the bracketed values. */
 export function migrationCommand(pluginRoot, id, { tools = false } = {}) {
-  const script = path.join(pluginRoot, "mcp", "scripts", "migrations.js")
-  const base = `node ${shellQuote(script)} run ${id}`
-  return tools ? `${base} --tools-root <root.path> --tools-person <write_scope.person; leave out when none>` : base
+  const flags = tools ? " --tools-root <root.path> --tools-person <write_scope.person; leave out when none>" : ""
+  const args = `run ${id}${flags}`
+  if (!cachedRunner(pluginRoot)) return `node ${shellQuote(path.join(pluginRoot, "mcp", "scripts", "migrations.js"))} ${args}`
+
+  // Check in the agent's shell, not just when boot prints the line. Keep the caller's cwd and the runner's exit status.
+  const retry = `${id} remains pending: the cached runner or migration is gone. Desk will check again at the next session start.`
+  return `(desk=${shellQuote(path.resolve(pluginRoot))}; if [ -f "$desk/mcp/scripts/migrations.js" ] && [ -f "$desk/migrations/${id}.md" ]; then node "$desk/mcp/scripts/migrations.js" ${args}; else echo ${shellQuote(retry)} >&2; false; fi)`
 }
 
 /**
@@ -452,12 +455,12 @@ export function bashHint(platform, long = false) {
 export function migrationLine(pending, pluginRoot, platform = process.platform, runnerEnv = process.env) {
   const parts = pending.map((entry) => {
     const needsCommand = !["held", "ran", "bash_unavailable"].includes(entry.state)
-    const root = needsCommand ? runnerRoot(pluginRoot, entry.id, runnerEnv) : null
-    if (needsCommand && root === null) {
+    const root = needsCommand ? runnableRoot(pluginRoot, entry.id, runnerEnv) : null
+    if (needsCommand && root === null && (isAgencySession({ env: {}, pluginRoot }) || cachedRunner(pluginRoot))) {
       const folder = entry.state === "folder_unusable" || entry.changeFolder ? `${entry.id} could not run because ${entry.reason}. Before other work, change to a folder you can open. ` : ""
-      return `${folder}${entry.id} remains pending: no lasting plugin copy with the same migration is available, and the session folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.`
+      return `${folder}${entry.id} remains pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again.`
     }
-    const run = (options) => `run \`${migrationCommand(root, entry.id, options)}\``
+    const run = (options) => `run \`${migrationCommand(root ?? pluginRoot, entry.id, options)}\`${platform === "win32" && cachedRunner(root ?? pluginRoot) ? " in Git Bash" : ""}`
     switch (entry.state) {
       case "agent_work":
         return `${entry.id} is pending. Do it now, before other work and without asking: call desk_status, then ${run({ tools: true })} and do what it prints.`

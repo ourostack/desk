@@ -2085,7 +2085,7 @@ test("bootOnce: a session-only migration stays pending without a disappearing co
   await fs.writeFile(path.join(pluginRoot, "mcp", "scripts", "migrations.js"), "")
   await fs.writeFile(path.join(pluginRoot, "migrations", "02-tidy-desk.md"), "")
   const env = osEnv({ HOME: home, DESK: root, XDG_CACHE_HOME: path.join(home, "cache") })
-  const instruction = "02-tidy-desk remains pending: no lasting plugin copy with the same migration is available, and the session folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again."
+  const instruction = "02-tidy-desk remains pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again."
   for (const state of ["unchecked", "agent_work", "restart", "run"]) {
     const result = await healthyBoot(root, {
       env, pluginRoot, healCopiesFn: async () => ({ state: "none" }),

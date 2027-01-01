@@ -1,1 +1,1 @@
-Boot migration commands use a lasting plugin copy with the same migration when a session folder could disappear, or explain how to retry when no matching copy exists.
+Boot migration commands avoid temporary session folders. If a cached copy disappears before the command runs, it says the migration is still pending and when Desk will check again.
