@@ -1873,9 +1873,14 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
                 validTime(event.created_at) && !beforeTime(event.created_at, note.updated_at)))
             if (!relevant) {
               seen[key].quietHandoff = UNVERIFIED_HANDOFF
-              const latest = editedNotes.reduce((last, note) => beforeTime(last.updated_at, note.updated_at) ? note : last)
-              if (!canRead() || !canSpend(api, state, now)) throw READ_PAUSE
-              relevant = Boolean(await api.commentRemovedWait?.(latest))
+              if (api.commentsRemovedWait) {
+                // History can be unavailable independently of the readable current discussion.
+                relevant = await api.commentsRemovedWait(editedNotes, () => canRead() && canSpend(api, state, now)).catch(error => {
+                  if (["drains_graphql_failed", "drains_rate_limited"].includes(error.code) ||
+                      (error.code === "drains_github_refused" && [403, 404].includes(error.status))) return false
+                  throw error
+                })
+              }
             }
           }
         }
@@ -3130,14 +3135,22 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     send,
     graphqlQuota: () => meter.graphqlQuota,
     editPage,
-    commentRemovedWait: async note => {
-      if (!isText(note.node_id) || !isText(note.user?.login)) return false
-      const { node } = await graphql(`query($id: ID!) { node(id: $id) { ... on IssueComment { body updatedAt userContentEdits(last: 20) { nodes { diff deletedAt editor { login } } } } } }`, { id: note.node_id })
-      if (node?.body !== note.body || Date.parse(node.updatedAt) !== Date.parse(note.updated_at) || !Array.isArray(node.userContentEdits?.nodes)) {
-        throw Object.assign(new Error("Check the comment's current revision on the next poll before offering its handoff."), { code: "drains_issues_deferred" })
+    commentsRemovedWait: async (notes, affordable) => {
+      const candidates = notes.filter(note => isText(note.node_id) && isText(note.user?.login))
+      for (let at = 0; at < candidates.length && affordable(); at += NEWS_BATCH) {
+        const batch = candidates.slice(at, at + NEWS_BATCH)
+        const { data } = await graphql(`query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id body updatedAt userContentEdits(last: 20) { nodes { diff deletedAt editor { login } } } } } }`,
+          { ids: batch.map(note => note.node_id) }, { allowPartial: true })
+        if (!Array.isArray(data.nodes)) continue
+        if (batch.some(note => {
+          const node = data.nodes.find(value => value?.id === note.node_id)
+          const edits = node?.userContentEdits?.nodes
+          return node?.body === note.body && Date.parse(node.updatedAt) === Date.parse(note.updated_at) &&
+            Array.isArray(edits) && edits.some(edit => !edit?.deletedAt && edit?.editor?.login?.toLowerCase() === note.user.login.toLowerCase() &&
+              typeof edit.diff === "string" && removedReviewTime(edit.diff))
+        })) return true
       }
-      return node.userContentEdits.nodes.some(edit => !edit?.deletedAt && edit?.editor?.login?.toLowerCase() === note.user.login.toLowerCase() &&
-        typeof edit.diff === "string" && removedReviewTime(edit.diff))
+      return false
     },
     graphqlCost: () => meter.graphqlCost,
     claimRefs: (repo, etag, stop) => readClaimRefs(get, repo, etag, stop),

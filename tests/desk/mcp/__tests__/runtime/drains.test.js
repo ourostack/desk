@@ -2736,24 +2736,43 @@ test("a different polling account sees a teammate's legacy quiet handoff but res
 })
 
 test("a cold quiet handoff recognizes removal of a timer without a label change", async () => {
-  const row = { ...issue(7, T(5)), state: "open", labels: [], assignees: [], comments: 1 }
   const reply = { ...statusComment(70, T(4)), node_id: "fixture-comment", created_at: T(1),
     body: `The ready part can start on another machine.\n${DRAIN_STATUS_MARKER}` }
+  const later = { ...reply, id: 71, node_id: "later-comment", updated_at: T(5), body: `A corrected link.\n${DRAIN_STATUS_MARKER}` }
   const diff = "-Waiting for hardware.\n-Look again by: 2026-11-14T06:00Z\n+The ready part can start on another machine."
-  for (const removed of [true, false]) {
-    const w = await world([row], { comments: { 7: [reply] } })
+  const spelling = "-Old spelling.\n+New spelling."
+  for (const [source, removed] of [[diff, true], [spelling, false], [" ```\n-Look again by: 2026-11-14T06:00Z\n ```", false]]) {
+    const notes = removed ? [reply, later] : [reply]
+    const row = { ...issue(7, T(5)), state: "open", labels: [], assignees: [], comments: notes.length }
+    const w = await world([row], { comments: { 7: notes } })
     const connection = await connectGithub(DRAIN.account, { login: DRAIN.account, spawn: () => ({ status: 0, stdout: "tok" }),
       fetchImpl: async (url, init) => {
         assert.equal(new URL(url).pathname, "/graphql")
-        assert.equal(JSON.parse(init.body).variables.id, reply.node_id)
-        const edit = { diff: removed ? diff : "-Old spelling.\n+New spelling.", editor: reply.user }
-        return Response.json({ data: { node: { body: reply.body, updatedAt: reply.updated_at, userContentEdits: { nodes: [edit] } } } })
+        assert.deepEqual(JSON.parse(init.body).variables.ids, notes.map(note => note.node_id))
+        return Response.json({ data: { nodes: notes.map(note => ({ id: note.node_id, body: note.body, updatedAt: note.updated_at,
+          userContentEdits: { nodes: [{ diff: note === reply ? source : spelling, editor: note.user }] },
+        })) } })
       } })
-    w.api.commentRemovedWait = connection.commentRemovedWait
+    w.api.commentsRemovedWait = connection.commentsRemovedWait
     const result = await w.poll()
     assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(event => event.why)), removed ? ["ready for pickup"] : [])
     if (!removed) assert.match(drainStatusLines([DRAIN], { [DRAIN.repo]: w.state() }, NOW)[0], /not offered: #7 \(handoff not verified\)/u)
   }
+})
+
+test("refused quiet handoff history does not swallow news from the current discussion", async () => {
+  const status = { ...statusComment(70, T(2)), created_at: T(1), body: `Typo corrected.\n${DRAIN_STATUS_MARKER}` }
+  const row = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: 1 }
+  const w = await world([row])
+  const notes = [status]
+  w.comments = async () => notes
+  w.api.commentsRemovedWait = async () => { throw Object.assign(new Error("Resource not accessible"), { code: "drains_graphql_failed" }) }
+  assert.deepEqual((await w.poll()).wakes, [])
+  notes.push({ id: 71, body: "The importer crashes again.", user: { login: "reporter" }, created_at: T(3), updated_at: T(3) })
+  Object.assign(row, { comments: 2, updated_at: T(3) })
+  const result = await w.poll(NOW + 60_000)
+  assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(event => event.why)), ["comment 71 by reporter"])
+  assert.match(drainStatusLines([DRAIN], { [DRAIN.repo]: w.state() }, NOW)[0], /not offered: #7 \(handoff not verified\)/u)
 })
 
 test("a retry reminder on an issue that is free for pickup leaves its offer standing, and any other time is a wait", () => {

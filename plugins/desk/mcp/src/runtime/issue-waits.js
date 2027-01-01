@@ -79,15 +79,16 @@ function waitLines(body) {
       continue
     }
     const key = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])?.[1].trimEnd()
-    found.push({ time, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
+    found.push({ time, index, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
   }
   return found
 }
 
 export function removedReviewTime(diff) {
-  const lines = diff.split("\n").filter(line => !line.startsWith("+"))
-  return lines.some((line, index) => line.startsWith("-") &&
-    waitLines(`${line.slice(1)}\n${lines[index + 1]?.slice(1) ?? ""}`).some(wait => wait.time && !wait.key && !wait.invalidHold))
+  const lines = diff.split(/\r?\n/u).filter(line => line.startsWith(" ") || (line.startsWith("-") && !line.startsWith("--- ")))
+  const old = lines.map(line => line.slice(1)).join("\n").replace(/<!--[\s\S]*?(?:-->|$)/gu, comment => comment.replace(/[^\n]/gu, ""))
+  return waitLines(old).some(wait =>
+    wait.time && !wait.key && !wait.invalidHold && lines[wait.index].startsWith("-"))
 }
 
 const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()
