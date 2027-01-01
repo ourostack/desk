@@ -1,0 +1,1 @@
+Issue drains now act on claims, status updates and releases that GitHub timestamps up to two seconds after the issue update. A later status update no longer repeats a comment or hides another comment with the same timestamp.
