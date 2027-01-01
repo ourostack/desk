@@ -5,9 +5,10 @@
   "sources": [
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/prior-art/SKILL.md",
+    "plugins/desk/skills/start-task/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "62061e0a972632f425db2e438a4daeb911e0dd6c1be14a6f7c1348f1ca2e1e3c",
+  "reviewedSourceFingerprint": "3a70628291582ef32866491cfb8302e839aa6fd17ccb5739f3e0fe6fbe89bb47",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
