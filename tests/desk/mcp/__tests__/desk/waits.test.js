@@ -85,8 +85,16 @@ test("an issue's deadline never borrows a wait from another comment", () => {
     assert.deepEqual(readIssueWait(bodies, "acme/shop"), [at("2027-01-05T10:00Z")])
   }
   assert.deepEqual(readIssueWait([`${run}\n${deadline}`, "Look again by: 2027-01-04T10:00Z"], "acme/shop"), [at("2027-01-04T10:00Z")])
-  assert.equal(readIssueWait([run, "No deadline"], "acme/shop"), null)
+  assert.deepEqual(readIssueWait([run, "No deadline"], "acme/shop"), [{ ref: "acme/shop/actions/runs/34" }], "without a time anywhere, its own line says it")
   assert.deepEqual(readIssueWait(`${deadline}\nUnrelated prose.\n${run}`, "acme/shop"), [at("2027-01-05T10:00Z")])
+})
+
+test("an issue's wait without a time is the newest line that only says what it waits for", () => {
+  const closes = (number) => [{ ref: `acme/shop#${number}`, closes: true }]
+  assert.deepEqual(readIssueWait(["The door sticks.", "**Waits for #6 to close**\nThe hinge comes first.", null], "acme/shop"), closes(6))
+  assert.deepEqual(readIssueWait(["Waits for #6 to close", "Waits for #7 to close\n\nWaits for #8 to close", "Still true."], "acme/shop"), closes(8))
+  assert.deepEqual(readIssueWait(["Look again by: 2027-01-05", "Waits for #6 to close"], "acme/shop"), [at("2027-01-05")], "a time stays in charge")
+  for (const body of ["It waits for #6 to close", "This door waits for #6 to close.", "Waits for the bakery", "Waits for #6 to close\nWaits for the bakery"]) assert.equal(readIssueWait(body, "acme/shop"), null)
 })
 
 test("what is asked for: unticked items and people's own words, not the agent's notes", () => {

@@ -26,6 +26,8 @@ Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs finge
 
 Existing entries without counts keep their rule. For example, `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` still prevents `verify` from accepting a fully passing receipt. In a mixed list review only the entries without counts.
 
+**Changed a listed case, its checks, its world or its fixture?** Its counts belong to the old case, so the suite won't start, even to measure the new one. Delete `counts`, keep the rest of the entry, and measure the case before you merge. If `main` still misses, add the new counts. If all 12 rounds pass on the wording that ships, remove the entry.
+
 Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only to declare a main-only measurement. A comparison needs two different full commit SHAs and distinct run IDs. Here is a fictional entry:
 
 ```json
@@ -115,7 +117,7 @@ If no suite goes out of date, the change can merge when its checks pass. Otherwi
 
 Once the previous group lands on `main`, or at once for a row that says it doesn't wait, the group's owner integrates the listed changes in order on one branch with current `main`. Preserve the original commits for whole changes. For part of a change, require explicit instructions from its owner identifying the exact edit and how to apply it. Never merge the whole branch to pick up one line. If the instructions are missing, leave that change for a later group.
 
-Check the exact integration against the suites. Open the group's one pull request as a draft before any run: its checks include Windows, and a fix there can change a suite's source files, which puts a finished run out of date. Once the missing receipts are the only thing failing, run each out-of-date suite once in parallel on [GitHub's runners](#running-hosted-on-githubs-runners). Commit the matching receipts, mark the pull request ready with auto-merge and update the table when it lands.
+Check the exact integration against the suites. Before any run, start the checks on the pushed branch, without a pull request: `gh workflow run <file>.yml -R ourostack/desk --ref <branch>` for `validate-skills`, `desk-mcp-tests`, `desk-windows-suite` and `ax-xray`. A fix for Windows can change a suite's source files, which puts a finished run out of date, and the Windows suite doesn't run on a draft. Once the missing receipts are the only thing failing, run each out-of-date suite once in parallel on [GitHub's runners](#running-hosted-on-githubs-runners). Commit the matching receipts, publish with `gh ouro-pr`, which turns auto-merge on, and update the table when it lands.
 
 When your group lands, get the group that waited for it started. Send its worker the go where that worker reads messages, and see that it answers: a comment alone doesn't reach a worker whose chat has closed. If nobody answers within 30 minutes, take over only the claims held by the worker who didn't answer, with `gh ouro-pr claim <issue> --take-over "<reason>"`, and leave everyone else's. Then put your name in the group's row and put it together yourself.
 

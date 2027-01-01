@@ -28,9 +28,9 @@ export function watchPushes({ seat, worker, home, holder, log, desks, git, env }
   const folders = isFolder(placeOf(git(["ls-remote", "--get-url", "origin"]).stdout.trim()))
   const said = JSON.stringify({ seat, worker, home, holder, log, folders, desks: desks.map(({ repo, branch }) => ({ repo, branch })) })
   // Git runs it with a shell, on Windows too.
-  const command = [process.execPath, SCRIPT, said].map((arg) => `'${arg.replaceAll("'", String.raw`'\''`)}'`).join(" ")
+  const command = [process.execPath, SCRIPT, "-"].map((arg) => `'${arg.replaceAll("'", String.raw`'\''`)}'`).join(" ")
   const count = Number(env.GIT_CONFIG_COUNT) || 0
-  const more = { GIT_CONFIG_COUNT: String(count + 2), [`GIT_CONFIG_KEY_${count}`]: "hook.desk-work.event", [`GIT_CONFIG_VALUE_${count}`]: "pre-push", [`GIT_CONFIG_KEY_${count + 1}`]: "hook.desk-work.command", [`GIT_CONFIG_VALUE_${count + 1}`]: command }
+  const more = { DESK_WORK_PUSH: said, GIT_CONFIG_COUNT: String(count + 2), [`GIT_CONFIG_KEY_${count}`]: "hook.desk-work.event", [`GIT_CONFIG_VALUE_${count}`]: "pre-push", [`GIT_CONFIG_KEY_${count + 1}`]: "hook.desk-work.command", [`GIT_CONFIG_VALUE_${count + 1}`]: command }
   const probe = git(["hook", "run", "pre-push"], { allowFailure: true, extra: more })
   // A hook's output arrives on the error stream.
   if (!`${probe.stdout}${probe.stderr}`.includes(HERE)) throw new AxError({ code: "work-git-old", exit: 1, thing: seat, problem: `its agent can't start, because ${git(["--version"]).stdout.trim()} doesn't run the hook that holds back a replaced worker's pushes`, fix: "install Git 2.54 or newer on this machine" })
@@ -43,10 +43,11 @@ export function forgetPushes({ seat, worker, git }) {
   if (names.length > 0) git(["push", "-q", "--no-verify", "origin", ...names])
 }
 
+export const pendingPushes = ({ seat, git }) => linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
+
 /** Puts an empty commit on each branch that workers before noted for `seat`, and takes each note away after that. `check` throws once the seat is somebody else's. Returns how many there were. */
-export function overtakePushes({ seat, home, desks, git, env, say, check }) {
+export function overtakePushes({ seat, home, desks, git, env, say, check }, notes = pendingPushes({ seat, git })) {
   const kept = home ?? desks[0].repo
-  const notes = linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
   if (notes.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...notes.map(([, name]) => name)])
   for (const [sha, name] of notes) {
     const note = { repo: home, ...JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout) }
@@ -141,7 +142,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SCRIPT)) {
   else {
     // Git tells a hook where its repository is, which isn't where the desk's clone is.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOCATION_VARIABLES.includes(name)))
-    const told = JSON.parse(said)
+    // A worker started before the update still passes its settings as the first argument.
+    const told = JSON.parse(said === "-" ? env.DESK_WORK_PUSH : said)
     let text = ""
     for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk
     const lines = linesOf(text)
