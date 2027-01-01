@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1669 — 2027-01-01
+
+A named drain is offered an issue again when its worker has gone, even if the issue was assigned before. When another worker's claim lapsed, Desk took any older assignment on the issue for a person's, including ones that had ended or that an earlier claim had made. Such an issue was never offered. A separate assignment that still stands keeps the issue out, as far back as Desk reads the issue's events. See [issue drains](docs/issue-drains.md).
+
+- **An issue labelled `waiting` needs no time anymore.** `Waits for owner/repo#12 to merge` on a line of its own, in its text or a comment, counts as it does in a card's step. `work` gives the issue an agent once that has happened, or once its own pull request stops. Before, it waited until somebody took the label off. A `Look again by:` anywhere on the issue still decides. An issue also gets its agent as soon as its own pull request has failed a required check, instead of when the whole run has ended. And an agent that ends while `work` reads who is working no longer makes that look fail.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1668 — 2027-01-01
 
 In a busy repository, an issue drain now catches up in a few checks when it can't read everything in one. It no longer rereads the edit history of notes that haven't changed, and it checks claims that ran out a few at a time instead of all of them on every poll. Each offer is still checked first.
