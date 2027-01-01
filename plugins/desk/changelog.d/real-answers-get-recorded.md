@@ -1,1 +1,1 @@
-Agents are now told to keep the answers a service's sandbox really sends and test with them, with the date written beside them and private details removed. In trials of the earlier wording, agents often got a real answer and then labelled it invented.
+Agents are now told to keep the answers a service's sandbox really sends and test with them, with the date written beside them and private details removed. When they say the tests pass, they also say which answers they made up. In trials of the earlier wording, agents often got a real answer and then labelled it invented.
