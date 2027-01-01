@@ -213,12 +213,20 @@ async function readRun(ref, env) {
   if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return { state: "CLOSED" }
   const repo = ref.split("/").slice(0, 2).join("/")
   const query = new URLSearchParams({ branch: run.head_branch, event: run.event, created: `>=${run.created_at}`, per_page: 100, exclude_pull_requests: true })
-  const pages = await gh([`repos/${repo}/actions/workflows/${run.workflow_id}/runs?${query}`, "--paginate", "--slurp"], env)
-  const runs = pages.flatMap((page) => page.workflow_runs)
-  if (runs.length < pages[0].total_count) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: ref, problem: "GitHub didn't return all the later runs", fix: "check the workflow and name the run to wait for" })
-  const later = runs.filter((other) => other.workflow_id === run.workflow_id && other.event === run.event && other.head_branch === run.head_branch &&
-    other.head_repository?.id === run.head_repository.id && other.run_number > run.run_number).sort((a, b) => a.run_number - b.run_number)
-  const next = later.find((other) => other.status !== "completed" || other.conclusion !== "cancelled") ?? later.at(-1)
+  let next, until
+  for (;;) {
+    const pages = await gh([`repos/${repo}/actions/workflows/${run.workflow_id}/runs?${query}`, "--paginate", "--slurp"], env)
+    const runs = pages.flatMap((page) => page.workflow_runs)
+    const later = runs.filter((other) => other.workflow_id === run.workflow_id && other.event === run.event && other.head_branch === run.head_branch &&
+      other.head_repository?.id === run.head_repository.id && other.run_number > run.run_number).sort((a, b) => a.run_number - b.run_number)
+    next = later.find((other) => other.status !== "completed" || other.conclusion !== "cancelled") ?? next ?? later.at(-1)
+    // GitHub caps filtered searches at 1,000, newest first. Include the boundary second again so ties aren't lost.
+    if (runs.length < 1000 && runs.length === pages[0].total_count) break
+    const oldest = runs.at(-1)?.created_at
+    if (runs.length < 1000 || !oldest || oldest >= until) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: ref, problem: "GitHub didn't return all the later runs", fix: "check the workflow and name the run to wait for" })
+    until = oldest
+    query.set("created", `${run.created_at}..${until}`)
+  }
   if (!next) return { state: "CLOSED" }
   return { state: next.status === "completed" ? "CLOSED" : "OPEN", replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
 }
@@ -303,9 +311,9 @@ const stillAhead = async (waits, known) => (await Promise.all(waits.map(async (w
 const dateCame = (waits, now) => (waits ?? []).some(({ at, by = at }) => by <= now)
 const CAME = "its date has come"
 
-/** Tell the next worker which run to look at, not just the cancelled one in the wait. */
-function finishedRuns(waits, { refs }) {
-  const runs = waits.map(({ ref }) => refs.get(ref)).filter((run) => run?.state === "CLOSED" && run.replacement).map((run) => run.replacement)
+/** Tell the next worker which run to look at, even when the deadline came first. */
+function replacements(waits, { refs }) {
+  const runs = waits.map(({ ref }) => refs.get(ref)?.replacement).filter(Boolean)
   return runs.length ? `: ${runs.join(" and ")}` : ""
 }
 
@@ -371,10 +379,11 @@ async function judgeSteps(card, known) {
     const stopped = blocker ?? pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
     if (left.length > 0) waits.push(`${what} waits for ${left.join(" and ")}`)
     else if (lost.length > 0) ready.push({ names, reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` })
-    else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}` })
+    else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}${replacements(named, known)}` })
     else {
-      const over = named ? `its wait is over${finishedRuns(named, known)}` : ""
-      ready.push({ names, reason: id === null ? `${what} can be done${over ? `, ${over}` : ""}` : `${what} is ${state}${over ? ` and ${over}` : ""}${stopped ? `: ${stopped.ref} ${stoppedBy(stopped.pull)}` : ""}` })
+      const over = named ? `its wait is over${replacements(named, known)}` : ""
+      const action = id === null ? `${what} can be done${over ? `, ${over}` : ""}` : `${what} is ${state}${over ? ` and ${over}` : ""}`
+      ready.push({ names, reason: stopped ? `${action}: ${stopped.ref} ${stoppedBy(stopped.pull)}` : action })
     }
   }
   if (ready.length > 0) return { reason: ready[0].reason, names: ready.flatMap(({ names }) => names) }
@@ -410,7 +419,9 @@ async function judgeIssue(issue, pulls, known) {
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
   const left = await stillAhead(waits, known)
-  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) } : dateCame(waits, known.now) ? { reason: CAME, look: true } : { reason: `what it waited for has come${finishedRuns(waits, known)}` }
+  if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  const runs = replacements(waits, known)
+  return dateCame(waits, known.now) ? { reason: CAME + runs, look: true } : { reason: `what it waited for has come${runs}` }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)

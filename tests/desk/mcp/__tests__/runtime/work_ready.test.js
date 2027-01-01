@@ -605,7 +605,7 @@ test("a wait for a workflow run ends with the run, and a date that came only ask
   assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
 })
 
-test("a cancelled run follows its replacements only until the first result, on cards and issues", { skip }, () => {
+test("a cancelled run follows its replacements only until the first result, on cards and issues", { skip }, async () => {
   const { host, publish, github, refs } = world()
   const wait = `Waits for https://github.com/o/r/actions/runs/34. Look again by: ${AHEAD}`
   const held = issue("o/r#1", { labels: ["waiting"], body: wait })
@@ -625,9 +625,12 @@ test("a cancelled run follows its replacements only until the first result, on c
   assert.match(refused.stderr, /nothing to do now: .*runs\/36/u)
   assert.equal(refs(), "")
 
-  list([...Array.from({ length: 100 }, (_, i) => ({ ...pending, id: 136 - i, run_number: 110 - i })), { ...next, conclusion: "failure" }, run])
+  const newer = Array.from({ length: 1001 }, (_, i) => ({ ...pending, id: 1037 - i, run_number: 1011 - i, created_at: new Date(Date.parse(run.created_at) + (1011 - i) * 1000).toISOString() }))
+  list([...newer, { ...next, conclusion: "failure" }, run])
   const { ready } = oak.ready()
   for (const id of both) assert.match(why(ready, id), /runs\/35 .*runs\/34/u)
+  const fresh = await judgeAgain({ issue: "o/r#1", env: oak.env })
+  assert.equal(fresh.reason, why(ready, "o/r#1"))
 
   list([run, { ...pending, run_number: 7 }, { ...pending, workflow_id: 8 }, { ...pending, event: "workflow_dispatch" }, { ...pending, head_branch: "main" }, { ...pending, head_repository: { id: 2 } }])
   assert.deepEqual(ids(oak.ready().ready).sort(), both)
@@ -640,6 +643,24 @@ test("a cancelled run follows its replacements only until the first result, on c
   const unread = oak.ready()
   assert.match(unread.problems.join(), /502/u)
   for (const id of both) assert.match(why(unread.waiting, id), /GitHub couldn't be read/u)
+})
+
+test("at the deadline the worker knows which replacement to check, whether or not it finished", { skip }, () => {
+  const { host, publish, github } = world()
+  const wait = "Waits for https://github.com/o/r/actions/runs/34. Look again by: 2026-01-01"
+  const held = issue("o/r#1", { labels: ["waiting"], body: wait })
+  const run = { id: 34, workflow_id: 7, run_number: 8, head_repository: { id: 1 }, head_branch: "main", event: "push", created_at: "2025-12-01T00:00:00Z", status: "completed", conclusion: "cancelled" }
+  publish({ tree: card("tree", { next: wait }) })
+  const oak = host("oak", { issues: "org:o", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  for (const status of ["queued", "completed"]) {
+    const next = { ...run, id: 35, run_number: 9, status, conclusion: status === "queued" ? null : "failure" }
+    github({ issues: [held], refs: { "o/r#1": held }, runs: { 34: run }, workflows: { "/repos/o/r/actions/workflows/7/runs push main": [next, run] } })
+    const { ready } = oak.ready()
+    for (const id of ["home/garden/tree", "o/r#1"]) assert.match(why(ready, id), /its date has come.*runs\/35 .*runs\/34/u)
+    const opened = oak.work("run", "o/r#1", "--reason", "what it waited for has come")
+    assert.equal(opened.status, 0, opened.stderr)
+    assert.match(opened.stdout, /Why you were opened:.*its date has come.*runs\/35 .*runs\/34/u)
+  }
 })
 
 test("a step that is in review only because its pull request is a draft waits for the steps before it", { skip }, () => {
