@@ -1,7 +1,7 @@
 // `work`: opens a fresh agent for every card, issue or stopped pull request that is ready (work-ready.js), while this machine has room.
 // `serve` looks and opens, `run` is one worker: it takes the seat (seats.js), so no other machine starts the same work, and ends with its agent.
 // Nothing is handed out or kept for later: a worker that dies leaves its work ready, and the next look starts another one.
-import { spawn, spawnSync } from "node:child_process"
+import { fork, spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile } from "node:fs"
@@ -9,7 +9,6 @@ import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Worker } from "node:worker_threads"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -489,8 +488,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (tidying || Date.now() < nextTidy) return
     tidying = true
     nextTidy = Date.now() + 5 * seconds("github")
-    new Worker(new URL("./work-folders.js", import.meta.url), { workerData: { tidy: { config, env: { ...env }, open: new Set([...connected, ...prints.keys()]) } } })
-      .on("message", log).on("error", (error) => log(`couldn't remove finished work's folders: ${error.message}`)).on("exit", () => { tidying = false })
+    const child = fork(new URL("./work-folders.js", import.meta.url), { env, windowsHide: true })
+    child.on("message", log).on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`)).on("close", () => { tidying = false })
+    child.send({ config, open: [...connected, ...prints.keys()] })
   }
   const room = () => {
     if (!config.room) return true

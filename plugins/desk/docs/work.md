@@ -96,7 +96,7 @@ Once `run` notices that the machine slept, within about a second, the agent is p
 
 Each piece of work has a folder of its own, `card-…` in Desk's state folder under `work`, where its agents put their checkouts. After a look, `serve` removes the folders of finished work: the card is done or cancelled, or the issue or pull request is closed or merged, whoever finished it. Work that waits keeps its folder.
 
-A folder stays while a process works in it, and while a repository in it has something that is nowhere else: uncommitted or stashed changes, commits that are on none of its remotes, or a worktree outside the folder. `serve` says once why it kept one, and looks again about every ten minutes. It asks the remote itself. Files that are in no repository, or that Git ignores, go with the folder.
+A folder stays while a process works in it, and while a repository in it has something that is nowhere else: uncommitted or stashed changes, a rebase or merge that stopped halfway, commits that are on none of its remotes, or a worktree outside the folder. `serve` says once why it kept one, and looks again about every ten minutes. It asks the remote itself. Files that are in no repository, or that Git ignores, go with the folder.
 
 Folders from before Desk noted which work they belong to stay until that work gets an agent again.
 

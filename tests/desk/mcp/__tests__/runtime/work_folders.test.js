@@ -2,7 +2,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { cardName, noteFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
@@ -29,21 +29,21 @@ function machine({ env, dir }) {
     mkdirSync(folderOf(id), { recursive: true })
     writeStates(noteFile(env, id), { id })
     const at = path.join(folderOf(id), "code", "project")
-    if (clone) git(dir, "clone", "-q", "-b", "main", project, at)
+    if (clone) git(dir, "clone", "-q", "--no-local", "-b", "main", project, at)
     return at
   }
-  return { first, commit, folderOf, make, has: (id) => existsSync(folderOf(id)) }
+  return { project, first, commit, folderOf, make, has: (id) => existsSync(folderOf(id)) }
 }
 
 test("the folder of finished work goes, and stays while something is only there or somebody works in it", async (t) => {
   const { dir, host, publish } = world({ refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }), "o/r#2": pull("o/r#2", { state: "MERGED" }), "o/r#3": issue("o/r#3") }, unsure: ["o/r#4"] })
   const done = card("x", { status: "done" })
-  const names = ["clean", "unpushed", "uncommitted", "stashed", "used", "elsewhere", "borrowed", "inner", "unreachable", "broken"]
+  const names = ["clean", "unpushed", "uncommitted", "stashed", "used", "elsewhere", "borrowed", "inner", "unreachable", "broken", "behind", "bare", "rebasing", "tagged"]
   publish({ ...Object.fromEntries(names.map((name) => [name, done])), ran: card("ran", { steps: [["build", "pending", "—"]] }), "garden/_archive/old/task.md": card("old", { status: "cancelled" }), "_archive/shed/_archive/older/task.md": done, waits: card("waits", { steps: [["build", "blocked", "a person"]] }), paused: card("paused", { status: "paused" }) })
   const watched = path.join(dir, "watched")
   writeFileSync(watched, "")
   const oak = host("oak", { watch: [watched], room: ["node", "-e", "process.exit(1)"] })
-  const { first, commit, folderOf, make, has } = machine({ env: oak.env, dir })
+  const { project, first, commit, folderOf, make, has } = machine({ env: oak.env, dir })
   const at = (name) => `home/garden/${name}`
 
   // Pushed for a pull request, whose branch is gone since it was merged.
@@ -54,7 +54,9 @@ test("the folder of finished work goes, and stays while something is only there 
   git(unpushed, "switch", "-q", "-c", "topic")
   commit(unpushed, "only here")
   git(unpushed, "switch", "-q", "main")
-  writeFileSync(path.join(make(at("uncommitted")), "new"), "x")
+  const uncommitted = make(at("uncommitted"))
+  git(uncommitted, "config", "status.showUntrackedFiles", "no")
+  writeFileSync(path.join(uncommitted, "new"), "x")
   const stashed = make(at("stashed"))
   writeFileSync(path.join(stashed, "file"), "other")
   git(stashed, "stash", "-q")
@@ -71,21 +73,46 @@ test("the folder of finished work goes, and stays while something is only there 
   commit(inner, "only here")
   git(inner, "push", "-q", "origin", "HEAD:main")
   git(make(at("unreachable")), "remote", "set-url", "origin", path.join(dir, "no-such.git"))
+  // Git would take a repository above a damaged one for it.
   mkdirSync(path.join(make(at("broken"), { clone: false }), ".git"), { recursive: true })
+  git(folderOf(at("broken")), "init", "-q")
+  writeFileSync(path.join(folderOf(at("broken")), ".git", "info", "exclude"), "*")
+  const bare = make(at("bare"), { clone: false })
+  git(dir, "clone", "-q", "--bare", project, bare)
+  git(bare, "worktree", "add", "-q", "--detach", path.join(bare, "tree"))
+  writeFileSync(path.join(bare, "tree", "new"), "x")
+  // A rebase that stopped has put the uncommitted changes where neither status nor stash shows them.
+  const rebasing = make(at("rebasing"))
+  commit(rebasing, "mine")
+  git(rebasing, "push", "-q", "origin", "HEAD:refs/pull/2/head")
+  writeFileSync(path.join(rebasing, "file"), "not committed")
+  git(rebasing, "-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "--autostash", "HEAD~1")
+  const tagged = make(at("tagged"))
+  commit(tagged, "only here")
+  git(tagged, "tag", "kept")
+  git(tagged, "reset", "-q", "--hard", "HEAD~1")
+  // The remote's main has moved on since, as it mostly has.
+  make(at("behind"))
+  commit(first, "later")
+  git(first, "push", "-q", "origin", "HEAD:main")
   for (const id of [at("old"), "home/shed/older", at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#1", "o/r#2", "o/r#3", "o/r#4"]) make(id, { clone: false })
   mkdirSync(path.join(workHome(oak.env), "gone-card-000000000000", "half"), { recursive: true })
+  const readOnly = path.join(folderOf(at("old")), "modules")
+  mkdirSync(readOnly)
+  writeFileSync(path.join(readOnly, "file"), "x")
+  chmodSync(readOnly, 0o555)
   assert.equal(oak.work("run", at("ran"), "--", "node", "-e", "0").status, 0)
   publish({ ran: done })
 
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
   const say = () => serve.text
-  const kept = [["unpushed", /commits that are on no remote: 1$/u], ["uncommitted", /uncommitted changes/u], ["stashed", /stashed changes/u], ["used", /a process still works in it|EPERM|EBUSY|EACCES/u], ["elsewhere", /a worktree at/u], ["inner", /commits that are on no remote/u], ["unreachable", /remote can't be read/u], ["broken", /can't be read by Git/u]]
+  const kept = [["unpushed", /commits or stashed changes that are on no remote: 1$/u], ["uncommitted", /uncommitted changes/u], ["stashed", /commits or stashed changes that are on no remote/u], ["used", /a process still works in it|EPERM|EBUSY|EACCES/u], ["elsewhere", /a worktree at/u], ["inner", /are on no remote/u], ["unreachable", /remote can't be read/u], ["broken", /can't be read by Git/u], ["bare", /uncommitted changes/u], ["rebasing", /a rebase or merge that stopped/u], ["tagged", /are on no remote: 1$/u]]
   // On Windows the stand-in gh can't be started, so nobody can tell what became of these.
-  const gone = [at("clean"), at("borrowed"), at("ran"), at("old"), "home/shed/older", ...(process.platform === "win32" ? [] : ["o/r#1", "o/r#2"])]
+  const gone = [at("clean"), at("behind"), at("borrowed"), at("ran"), at("old"), "home/shed/older", ...(process.platform === "win32" ? [] : ["o/r#1", "o/r#2"])]
   await until(() => gone.every((id) => serve.text.includes(`removed the folder of ${id},`)) && kept.every(([name]) => serve.text.includes(`kept the folder of ${at(name)},`)), { say })
   for (const [name, why] of kept) assert.match(serve.text.split("\n").find((line) => line.includes(`${at(name)},`)), why)
-  await until(() => gone.every((id) => !has(id)) && !existsSync(path.join(workHome(oak.env), "gone-card-000000000000")), { say })
+  await until(() => gone.every((id) => !has(id)) && !readdirSync(workHome(oak.env)).some((name) => name.startsWith("gone-")), { say })
   assert.ok(!existsSync(noteFile(oak.env, at("clean"))))
 
   // What held them has gone, so the next pass takes them, and says nothing again of the others.
@@ -94,6 +121,6 @@ test("the folder of finished work goes, and stays while something is only there 
   await once(agent, "exit")
   await until(() => { appendFileSync(watched, "x"); return !has(at("unpushed")) && !has(at("used")) }, { say })
   for (const [name] of kept) assert.equal(count(serve.text, `kept the folder of ${at(name)},`), 1, serve.text)
-  for (const id of [at("uncommitted"), at("stashed"), at("elsewhere"), at("inner"), at("unreachable"), at("broken"), at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#3", "o/r#4"]) assert.ok(has(id), id)
+  for (const id of [at("uncommitted"), at("stashed"), at("elsewhere"), at("inner"), at("unreachable"), at("broken"), at("bare"), at("rebasing"), at("tagged"), at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#3", "o/r#4"]) assert.ok(has(id), id)
   assert.doesNotMatch(serve.text, /garden\/(?:waits|paused|unknown),|r#3,/u)
 })

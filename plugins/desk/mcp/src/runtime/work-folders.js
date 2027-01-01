@@ -1,8 +1,7 @@
-// Removes the folders of finished work, unless something is only there. `serve` starts this file as a worker thread, so it waits for none of it.
+// Removes the folders of finished work, unless something is only there. `serve` starts this file as a process of its own, so it waits for none of it.
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { LOCATION_VARIABLES } from "../desk/unpushed-work.js"
 import { readStates, writeStates } from "./poll-state.js"
@@ -10,14 +9,13 @@ import { cardName, noteFile, openDesk, readRefs, runGit, workHome } from "./work
 
 // Windows may name a folder in two ways, and a clone taken for somebody else's would go unchecked.
 const real = realpathSync.native
-const within = (root, file) => !path.relative(root, file).startsWith("..") && !path.isAbsolute(path.relative(root, file))
+const within = (root, file) => !/^\.\.(?:[\\/]|$)/u.test(path.relative(root, file)) && !path.isAbsolute(path.relative(root, file))
 
-/** Every repository in `dir`: the folders with a `.git`, and the bare ones. */
+/** Every repository in `dir`: the folders with a `.git`, and the bare ones, which may have checkouts in them. */
 function repositories(dir) {
   const entries = readdirSync(dir, { withFileTypes: true })
   const has = (name) => entries.some((entry) => entry.name === name)
-  if (has("HEAD") && has("objects") && has("refs")) return [dir]
-  return [...(has(".git") ? [dir] : []), ...entries.filter((entry) => entry.isDirectory() && entry.name !== ".git").flatMap(({ name }) => repositories(path.join(dir, name)))]
+  return [...(has(".git") || (has("HEAD") && has("objects") && has("refs")) ? [dir] : []), ...entries.filter((entry) => entry.isDirectory() && entry.name !== ".git").flatMap(({ name }) => repositories(path.join(dir, name)))]
 }
 
 /** What is only in `folder`, in words, or null. `remotes` keeps what each address answered, so many folders ask it once. */
@@ -29,35 +27,45 @@ function onlyIn(folder, env, remotes) {
   const inside = (file) => within(root, file)
   for (const dir of repositories(root)) {
     const name = path.relative(root, dir) || "it"
+    // Without the ceiling, Git takes a repository above a damaged one for it.
     const git = (args, input) => {
-      const done = runGit(["-C", dir, ...args], { env: clean, thing: dir, allowFailure: true, timeout: 60_000, input })
+      const done = runGit(["-C", dir, ...args], { env: { ...clean, GIT_CEILING_DIRECTORIES: path.dirname(dir) }, thing: dir, allowFailure: true, timeout: 60_000, input })
       return done.status === 0 ? done.stdout.trim() : null
     }
     const lines = (text) => text.split("\n").filter(Boolean)
     const bare = git(["rev-parse", "--is-bare-repository"])
-    const changed = bare === "true" ? "" : git(["status", "--porcelain"])
-    const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    const changed = bare === "true" ? "" : git(["status", "--porcelain", "--untracked-files=normal"])
+    const [gitDir, common] = lines(git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]) ?? "")
     const names = git(["remote"])
-    if (changed === null || common === null || names === null) return `${name} can't be read by Git`
+    if (changed === null || !common || names === null) return `${name} can't be read by Git`
     if (changed) return `${name} has uncommitted changes`
+    // These may hold uncommitted changes that Git put aside and shows nowhere.
+    if (["rebase-merge", "rebase-apply", "MERGE_AUTOSTASH"].some((file) => existsSync(path.join(gitDir, file)))) return `${name} has a rebase or merge that stopped`
     // A worktree of a clone elsewhere leaves that clone's branches and stashes where they are.
     const own = inside(real(common))
-    if (own && git(["rev-parse", "-q", "--verify", "refs/stash"])) return `${name} has stashed changes`
-    const trees = own ? lines(git(["worktree", "list", "--porcelain"]) ?? "").filter((line) => line.startsWith("worktree ")).map((line) => path.resolve(line.slice(9))) : []
+    const listed = own ? git(["worktree", "list", "--porcelain"]) : ""
+    if (listed === null) return `${name} can't be read by Git`
+    const trees = lines(listed).filter((line) => line.startsWith("worktree ")).map((line) => path.resolve(line.slice(9)))
     const away = trees.find((tree) => existsSync(tree) && !inside(real(tree)))
     if (away) return `${name} has a worktree at ${away}`
-    const tips = [...(own ? ["--branches"] : []), ...(git(["rev-parse", "-q", "--verify", "HEAD"]) ? ["HEAD"] : [])]
-    const there = lines(names).flatMap((remote) => {
+    // Stashes, tags and every worktree's HEAD too.
+    const tips = own ? ["--exclude=refs/remotes/*", "--all"] : ["HEAD"]
+    const there = lines(names).map((remote) => {
       const url = git(["remote", "get-url", remote])
-      // One in the same folder goes with it.
-      if (!/^[\w+.-]+:/u.test(url) && existsSync(path.resolve(dir, url)) && inside(real(path.resolve(dir, url)))) return []
       if (!remotes.has(url)) remotes.set(url, git(["ls-remote", remote]))
-      return [remotes.get(url)]
+      return remotes.get(url)
     })
     if (there.includes(null)) return `${name}'s remote can't be read`
-    const left = tips.length === 0 ? "" : git(["rev-list", "--ignore-missing", "--stdin", ...tips], there.flatMap(lines).map((line) => `^${line.split("\t")[0]}\n`).join(""))
+    const not = there.flatMap(lines).map((line) => `^${line.split("\t")[0]}\n`).join("")
+    const count = () => git(["rev-list", "--count", "--ignore-missing", "--stdin", ...tips], not)
+    let left = count()
+    // A main that has moved on since isn't known here, and neither is that it has the old one in it.
+    if (left > 0) {
+      for (const remote of lines(names)) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", remote, "HEAD"])
+      left = count()
+    }
     if (left === null) return `${name} can't be read by Git`
-    if (left) return `${name} has commits that are on no remote: ${lines(left).length}`
+    if (left !== "0") return `${name} has commits or stashed changes that are on no remote: ${left}`
   }
   return null
 }
@@ -87,16 +95,21 @@ async function endOf(id, config, env) {
 function usedBy(folder, env) {
   /* istanbul ignore next -- Windows only, where a folder in use can't be renamed, and coverage is measured on Linux */
   if (process.platform === "win32") return null
-  const { stdout, error } = spawnSync("lsof", ["-w", "-d", "cwd", "-Fn"], { env: { ...env, PATH: `${env.PATH}:/usr/sbin` }, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 28, windowsHide: true })
-  if (error) return `nobody can tell whether a process works in it: ${error.message}`
+  const { stdout } = spawnSync("lsof", ["-w", "-d", "cwd", "-Fn"], { env: { ...env, PATH: `${env.PATH}:/usr/sbin` }, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 28, windowsHide: true })
+  const places = (stdout ?? "").split("\n").filter((line) => line.startsWith("n/"))
+  if (places.length === 0) return "lsof couldn't say whether a process works in it"
   const root = real(folder)
-  return stdout.split("\n").some((line) => line.startsWith("n/") && within(root, line.slice(1))) ? "a process still works in it" : null
+  return places.some((line) => within(root, line.slice(1))) ? "a process still works in it" : null
 }
 
 /** One pass over this machine's folders, except those of `open` work. What can't be read now stays for the next one. */
-export async function tidyFolders({ config, env, open, log }) {
+async function tidyFolders({ config, env, open, log }) {
   const home = workHome(env)
-  const clear = (dir) => { try { rmSync(dir, { recursive: true, force: true }) } catch { /* the next pass goes on with it */ } }
+  const clear = (dir) => {
+    // Some tools store folders nobody may write to, such as Go's modules.
+    if (process.platform !== "win32") spawnSync("chmod", ["-R", "u+rwX", dir], { env, stdio: "ignore", windowsHide: true })
+    try { rmSync(dir, { recursive: true, force: true }) } catch (error) { log(`couldn't remove all of ${dir}: ${error.message}`) }
+  }
   for (const name of readdirSync(home)) if (name.startsWith("gone-card-")) clear(path.join(home, name))
   const remotes = new Map()
   for (const name of readdirSync(home)) {
@@ -105,9 +118,9 @@ export async function tidyFolders({ config, env, open, log }) {
     if (!id || open.has(id) || !existsSync(folder)) continue
     let stays
     try {
-      const end = await endOf(id, config, env)
+      const end = await endOf(id, config, env).catch(() => null)
       if (!end) continue
-      stays = usedBy(folder, env) ?? onlyIn(folder, env, remotes)
+      stays = onlyIn(folder, env, remotes) ?? usedBy(folder, env)
       if (!stays) {
         const gone = path.join(home, `gone-${cardName(id)}`)
         renameSync(folder, gone)
@@ -123,4 +136,9 @@ export async function tidyFolders({ config, env, open, log }) {
   }
 }
 
-if (!isMainThread && workerData?.tidy) await tidyFolders({ ...workerData.tidy, log: (line) => parentPort.postMessage(line) })
+process.once("message", async ({ config, open }) => {
+  // `serve` has ended.
+  process.once("disconnect", () => process.exit())
+  await tidyFolders({ config, env: process.env, open: new Set(open), log: (line) => process.send(line) })
+  process.disconnect()
+})
