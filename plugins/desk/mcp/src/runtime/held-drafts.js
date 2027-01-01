@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 import { liveClaim } from "./issue-claims.js"
 import { draftWaits, publicationLimit } from "./issue-waits.js"
+import { sameSession } from "./keepers.js"
 
 const SYNC_MS = 3_600_000
 const RETRY_MS = 10 * 60_000
@@ -283,7 +284,8 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   const written = commits.filter(commit => commitSession(commit) === author).map(({ commit }) => Date.parse(commit.author.date))
   const backSince = time => Math.max(...written) > time
   const { latest } = parts
-  const reason = !author ? "unnamed" : author === successor ? "yours" :
+  const reason = !author ? "unnamed" : sameSession(author, successor) ? "yours" :
+    state.successor?.to === successor && state.successor.handovers?.some(({ session }) => sameSession(session, author)) ? "replaced" :
     entry.refused?.session === author && !backSince(entry.refused.at) ? "unreachable" :
       latest?.role === "successor" && (parts.passedOn || !backSince(latest.firstAt)) ? latest.reason :
         parts.passedOn ? "declined" : undefined
@@ -418,6 +420,7 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, canS
 const WHY = {
   unnamed: "Its commits don't say which session worked on it, so its saved branch is offered to you.",
   yours: "You worked on it last, so its saved branch is offered to you.",
+  replaced: "A drain you replaced worked on it last, so its saved branch is offered to you.",
   unreachable: "Its author's session can't be reached, so its saved branch is offered to you.",
   declined: "Its author says they can't continue, so its saved branch is offered to you.",
 }
@@ -464,7 +467,7 @@ export function draftNote(state, events) {
 }
 
 /** The offers checked in this poll, for a drain whose config still says what the check relied on. */
-export function draftWakes(drain, state, now, configured, done) {
+export function draftWakes(drain, state, now, configured, done, handover) {
   const wakes = []
   const due = Object.entries(state?.drafts?.seen ?? {}).filter(([, { offers, waiting }]) => offers?.[waiting]?.checkedAt === now)
   if (!due.length) return wakes
@@ -476,19 +479,21 @@ export function draftWakes(drain, state, now, configured, done) {
   for (const [number, entry] of due) {
     const { offers, waiting: id, waits } = entry
     const offer = offers[id]
-    // While the drain's own successor starts, only an author can take a draft.
-    if ((offer.role !== "author" && state.targetGone?.candidate) || standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
+    if (standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
+    const news = handover(offer, id)
+    if (news === null) continue
     offer.printedAt = now
     offer.firstAt ??= now
-    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, id, offer, currentLimit(number, entry)), done: done(drain.repo, id, offer.session) })
+    const { replaces, message } = draftMessage(drain.repo, number, id, offer, currentLimit(number, entry))
+    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, replaces, message: message + news, done: done(drain.repo, id, offer.session) })
   }
   return wakes
 }
 
 export function draftOffer(state, id, session, error) {
-  for (const entry of Object.values(state?.drafts?.seen ?? {})) {
+  for (const [number, entry] of Object.entries(state?.drafts?.seen ?? {})) {
     const offer = entry.offers?.[id]
-    if (offer && offer.session === session && !(error && entry.retryOf === id)) return { entry, id, offer }
+    if (offer && offer.session === session && !(error && entry.retryOf === id)) return { number, entry, id, offer }
   }
   return null
 }

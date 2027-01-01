@@ -1,11 +1,11 @@
 // A draft pull request whose last hold ended: who is offered the saved branch, and what stops the offer. GitHub is a fake that
 // can only be read, and every state and config file lives under a temporary root.
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
-import { ackWake, connectGithub, pollDrain, pollDrains, readDrainStates } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { ackWake, connectGithub, drainsHome, pollDrain, pollDrains, readDrainStates, recoverDrainTarget } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 
 const REPO = "acme/widgets"
 const DRAIN = { repo: REPO, session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "maintainer" }
@@ -1524,6 +1524,158 @@ test("no successor is offered a draft while the drain's own session is being rep
   states[REPO].targetGone = { session: DRAIN.session, reason: "session archived", at: iso("02:05"), candidate: { startedAt: iso("02:06") } }
   writeFileSync(w.paths.state, JSON.stringify(states))
   assert.ok(!(await w.poll("02:10")).wakes.some(({ id }) => id.startsWith("draft-")))
+})
+
+test("a candidate who also wrote the draft waits for verification before taking work", async () => {
+  const w = await heldDraft()
+  w.config(["h7:build", "h8:review"], { alertSession: HELPER })
+  const states = readDrainStates(w.paths.state)
+  states[REPO].targetGone = { session: DRAIN.session, candidate: { session: AUTHOR.toUpperCase() }, error: "waiting for reply" }
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  const poll = time => pollDrains({ paths: w.paths, connect: async () => w.api, now: at(time), ackCommand: [], recover: () => {} })
+  assert.deepEqual((await poll("02:10")).wakes, [])
+  const { wakes } = await poll("02:40")
+  assert.deepEqual(wakes.map(wake => wake.session), [HELPER])
+  assert.match(wakes[0].message, /A draft has waited since .*verify the first reply/u)
+})
+
+test("closing a draft or restoring its hold ends its wait for a candidate who wrote it", async () => {
+  for (const closed of [true, false]) {
+    const w = await heldDraft()
+    const ready = () => w.config(["h7:build", "h8:review"], { alertSession: HELPER })
+    ready()
+    const states = readDrainStates(w.paths.state)
+    states[REPO].targetGone = { session: DRAIN.session, candidate: { session: AUTHOR }, error: "waiting for reply" }
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    const poll = time => pollDrains({ paths: w.paths, connect: async () => w.api, now: at(time), ackCommand: [], recover: () => {} })
+    assert.deepEqual((await poll("02:10")).wakes, [])
+    if (closed) {
+      w.draft.state = "closed"
+      w.changed("02:15")
+    } else w.config(["h7:build"], { alertSession: HELPER })
+    await poll("02:16")
+    assert.equal(w.state().owed, undefined)
+    ready()
+    assert.deepEqual((await poll("02:42")).wakes, [])
+    const { wakes } = await poll("03:12")
+    assert.deepEqual(wakes.map(wake => wake.session), closed ? [] : [HELPER])
+  }
+})
+
+test("a late draft confirmation ends the initial wait only for delivery to the successor", async () => {
+  for (const [author, error] of [[null, undefined], [null, "not delivered"], [AUTHOR, undefined]]) {
+    const w = await heldDraft()
+    w.commits = [commit(author, "00:20")]
+    w.end("h7:build", "h8:review")
+    const states = readDrainStates(w.paths.state)
+    states[REPO].successor = { from: DRAIN.session, to: HELPER, predecessor: DRAIN.session, unmet: true, handovers: [{ session: DRAIN.session, owed: true }] }
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    const [wake] = (await w.poll("02:10")).wakes
+    w.ack(wake, "02:11", "held: this issue batch was already claimed")
+    assert.equal(w.state().successor.unmet, true)
+    assert.equal(w.ack(wake, "02:12", error).changed, true)
+    assert.equal(w.state().successor.unmet, author || error ? true : undefined)
+  }
+})
+
+test("a draft cannot start a successor before handover, even if the author is a previous drain; other authors keep working", async () => {
+  for (const author of [null, DRAIN.session, HELPER, AUTHOR]) {
+    const w = await heldDraft()
+    w.commits = [commit(author, "00:20")]
+    w.end("h7:build", "h8:review")
+    const states = readDrainStates(w.paths.state)
+    states[REPO].successor = { from: DRAIN.session, to: HELPER, predecessor: DRAIN.session, unmet: true, handovers: [{ session: DRAIN.session, owed: true }] }
+    const env = { COPILOT_HOME: path.dirname(w.paths.state), XDG_STATE_HOME: path.dirname(w.paths.state) }
+    const dir = path.join(env.COPILOT_HOME, "session-state", DRAIN.session)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, `inuse.${process.pid}.lock`), "")
+    const events = path.join(dir, "events.jsonl")
+    writeFileSync(events, "")
+    utimesSync(events, at("02:09") / 1000, at("02:09") / 1000)
+    const poll = time => pollDrains({ paths: w.paths, env, connect: async () => w.api, now: at(time), ackCommand: [], recover: () => {} })
+    if (author === HELPER) {
+      // This draft was already waiting for the same candidate before its first reply was verified.
+      w.config(["h7:build", "h8:review"], { alertSession: AUTHOR, everySeconds: 600 })
+      const waiting = w.state()
+      waiting.targetGone = { session: DRAIN.session, candidate: { session: HELPER }, error: "waiting for reply" }
+      writeFileSync(w.paths.state, JSON.stringify({ [REPO]: waiting }))
+      assert.deepEqual((await poll("02:10")).wakes, [])
+      const verified = w.state()
+      delete verified.targetGone
+      verified.successor = states[REPO].successor
+      writeFileSync(w.paths.state, JSON.stringify({ [REPO]: verified }))
+      assert.deepEqual((await poll("02:11")).wakes, [], "verification between inventories")
+      utimesSync(events, at("02:40") / 1000, at("02:40") / 1000)
+      const [alert] = (await poll("02:40")).wakes
+      assert.equal(alert.session, AUTHOR)
+      assert.match(alert.message, /A draft has waited since 2026-12-27T02:10:00\.000Z.*still working/u)
+      continue
+    }
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    const { wakes } = await poll("02:10")
+    if (author === AUTHOR) {
+      assert.deepEqual(wakes.map(wake => wake.session), [AUTHOR])
+      w.ack(wakes[0], "02:10")
+      assert.ok(w.state().successor.unmet)
+      continue
+    }
+    assert.deepEqual(wakes, [])
+    const folder = path.join(drainsHome({ env }), "replaced", DRAIN.session)
+    mkdirSync(folder, { recursive: true })
+    const checkpoint = path.join(folder, "acme--widgets.md")
+    writeFileSync(checkpoint, "Review #12")
+    const [offer] = (await poll("02:11")).wakes.filter(wake => wake.id.startsWith("draft-"))
+    assert.equal(offer.session, HELPER)
+    assert.ok(offer.message.includes(checkpoint))
+    w.ack(offer, "02:12")
+    assert.equal(w.state().successor.unmet, undefined)
+    assert.ok(!(await poll("02:13")).wakes.some(wake => wake.id.startsWith("draft-")))
+  }
+})
+
+test("a failed start alerts the owner even if only a draft is waiting", async () => {
+  const w = await heldDraft()
+  w.commits = [commit(null, "00:20")]
+  w.config(["h7:build", "h8:review"], { alertSession: HELPER })
+  const [offer] = (await w.poll("02:10")).wakes
+  w.ack(offer, "02:11", "session archived")
+  const poll = time => pollDrains({ paths: w.paths, connect: async () => w.api, now: at(time), ackCommand: [], recover: () => {} })
+  const { wakes } = await poll("02:42")
+  assert.deepEqual(wakes.map(wake => wake.session), [HELPER])
+  assert.match(wakes[0].message, /A draft has waited since 2026-12-27T02:11:00\.000Z/u)
+  w.ack(wakes[0], "02:43")
+  assert.deepEqual((await poll("02:44")).wakes, [])
+})
+
+test("mixed draft and issue refusals keep the surviving work's wait in either receipt order", async () => {
+  for (const draftFirst of [true, false]) {
+    const w = await heldDraft()
+    w.commits = [commit(null, "00:20")]
+    w.config(["h7:build", "h8:review"], { alertSession: HELPER })
+    const issue = { number: 2, title: "Fix a widget", state: "open", body: "", created_at: iso("02:06"), updated_at: iso("02:06"), comments: 0 }
+    w.delta = { issues: [issue] }
+    const { wakes } = await w.poll("02:10")
+    assert.equal(wakes.length, 2)
+    const env = { COPILOT_HOME: path.dirname(w.paths.state), XDG_STATE_HOME: path.dirname(w.paths.state) }
+    const dir = path.join(env.COPILOT_HOME, "session-state", DRAIN.session)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, `inuse.${process.pid}.lock`), "")
+    const events = path.join(dir, "events.jsonl")
+    writeFileSync(events, "")
+    utimesSync(events, at("02:10") / 1000, at("02:10") / 1000)
+    const recover = input => recoverDrainTarget({ ...input, readSetup: () => ({}), start: () => assert.fail("started before handover") })
+    for (const wake of draftFirst ? wakes.reverse() : wakes) {
+      w.ack(wake, "02:11", "session archived")
+      recover({ paths: w.paths, env, repo: REPO, now: at("02:11") })
+    }
+    w.delta = { issues: [{ ...issue, title: "Edited", state: draftFirst ? "open" : "closed", updated_at: iso("02:20") }] }
+    if (draftFirst) w.delta.issues.push({ ...w.draft, state: "closed", pull_request: {}, updated_at: iso("02:20") })
+    utimesSync(events, at("02:42") / 1000, at("02:42") / 1000)
+    const out = await pollDrains({ paths: w.paths, env, connect: async () => w.api, now: at("02:42"), ackCommand: [], recover })
+    assert.deepEqual(out.wakes.map(wake => wake.session), [HELPER])
+    const survivor = draftFirst ? "1 issue" : "A draft"
+    assert.ok(out.wakes[0].message.includes(`${survivor} has waited since 2026-12-27T02:11:00.000Z`), out.wakes[0].message)
+  }
 })
 
 test("a receipt for a draft nobody knows changes nothing", async () => {
