@@ -729,6 +729,37 @@ test("among the asks, work whose pull request stopped goes before what nobody ha
   assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "another", "newest", "old"])
 })
 
+test("an issue another machine's agent has had since GitHub was read waits until it has been read again", { skip }, async () => {
+  const { host, publish, github, sit } = world()
+  publish({ shed: card("shed", { steps: [["a", "pending", "—"]] }) })
+  github({ issues: [issue("o/r#1"), issue("o/r#2"), issue("o/r#3"), issue("o/r#4")] })
+  const oak = host("oak", { issues: "org:o" })
+  const all = ["home/garden/shed", "o/r#1", "o/r#2", "o/r#3", "o/r#4"]
+  const known = notRead()
+  const look = async (read) => {
+    const { ready, waiting } = await lookAt({ config: readConfig(oak.config), env: oak.env, memory: {}, github: known, read })
+    return { ready: ids(ready).sort(), why: why(waiting, "o/r#1") }
+  }
+  // This one's agent is there when GitHub is read, and may still change something after that.
+  const before = sit("o/r#1", "elm")
+  assert.deepEqual((await look(true)).ready, all.filter((id) => id !== "o/r#1"))
+  before()
+  const after = ["home/garden/shed", "o/r#2"].map((id) => sit(id, "elm"))
+  // An agent of this machine's own is judged when it ends.
+  after.push(sit("o/r#3", "oak", { pid: process.pid }))
+  await look(false)
+  after[0]()
+  after[1]()
+  after[2]()
+  // No look came while this one's agent was there, and then it was cut off.
+  sit("o/r#4", "elm", { unfinished: true })
+  const { ready, why: said } = await look(false)
+  assert.deepEqual(ready, ["home/garden/shed", "o/r#3"], "a card is read at every look, so it needn't wait")
+  assert.match(said, /another machine's agent has had it since GitHub was last read/u)
+  assert.deepEqual((await look(true)).ready, all)
+  assert.deepEqual((await look(false)).ready, all)
+})
+
 test("one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it", { skip }, () => {
   const { host, publish, github } = world()
   const fixedBy = (ref, number, extra) => issue(ref, { pulls: [{ number, repository: { nameWithOwner: "o/r" } }], ...extra })

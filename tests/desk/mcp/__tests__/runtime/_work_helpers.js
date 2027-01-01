@@ -8,6 +8,7 @@ import * as path from "node:path"
 import { after } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTree } from "../_remove_tree.js"
 
@@ -288,7 +289,14 @@ export function world(state = {}) {
     return { home, config, env, work, start, ready }
   }
   const refs = () => bare("for-each-ref", "--format=%(refname)", "refs/seats/")
-  return { dir, bin, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
+  /** Shows that `host` has `seat` since now, as its worker would; returns what takes it away again. */
+  const sit = (seat, host, more = {}) => {
+    const ref = `refs/seats/${hashOf(seat)}`
+    const tree = bare("hash-object", "-w", "-t", "tree", "/dev/null")
+    bare("update-ref", ref, bare("commit-tree", tree, "-m", JSON.stringify({ seat, host, session: "x", pid: 1, startedAt: new Date().toISOString(), ...more })))
+    return () => bare("update-ref", "-d", ref)
+  }
+  return { dir, bin, sit, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
 }
 
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {
