@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { stoppable } from "../runtime/spawn-git-sync.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
+import { REBASE_HELD, rebaseDir } from "./rebase.js"
 
 const GIT_TIMEOUT_MS = 10_000
 // Node keeps 1 MB of a command's output by default and reports a longer answer as a failure; a list of some ten thousand files is longer than that.
@@ -134,6 +135,7 @@ function gitPaths(spawnGit, root, names) {
 function operationAnswer(spawnGit, root, { asGitCommit = false } = {}) {
   const { ok, files } = gitPaths(spawnGit, root, OPERATIONS.map(([name]) => name))
   if (!ok || files.length !== OPERATIONS.length) return { state: "unknown", reason: "Git could not say whether a merge, cherry-pick, revert or rebase is in progress" }
+  if (rebaseDir(path.dirname(files[0]))) return held(REBASE_HELD)
   const inProgress = OPERATIONS.filter((_, i) => existsSync(files[i]))
   const found = inProgress.find(([name]) => !asGitCommit || STOPS_GIT_COMMIT.has(name))
   return found ? held(`${found[1]} is in progress in this checkout; git commit has its own rules for it, so Desk does not finish the change by hand and nothing was committed`) : null
@@ -364,9 +366,9 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const commitId = committed.stdout.trim()
     if (deadline !== null && Date.now() >= deadline.at) return held("nothing was committed: the commit's time budget ran out before the branch was moved")
     const leftAfter = verifyBranch(spawnGit, root, branch, "while the hooks ran")
-    if (leftAfter) return leftAfter
     const operationLast = operationAnswer(spawnGit, root, { asGitCommit })
     if (operationLast) return operationLast
+    if (leftAfter) return leftAfter
     // Asked before the branch moves: a hook Git can't find then stops the commit instead of being skipped after it.
     const post = backgroundPostCommit && ownHooks ? hookFile(spawnGit, root, "post-commit") : {}
     if (post.failed) return stopped("post-commit", post.failed)
