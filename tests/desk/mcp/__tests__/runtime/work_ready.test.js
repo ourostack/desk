@@ -2,8 +2,9 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { drainsHome, writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
+import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
+import { asksOf, cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, reportBrief, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -670,7 +671,7 @@ test("the newest ask goes first, and an issue it waits for takes its place", { s
 })
 
 test("among the asks, work whose pull request stopped goes before what nobody has begun, the one left longest first", { skip }, () => {
-  const { host, publish, github } = world()
+  const { host, publish, github, git: bare } = world()
   const at = (day) => `2026-12-${day}T00:00:00Z`
   const left = (number, day, extra) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", headRefName: `topic-${number}`, commits: { nodes: [{ commit: { committedDate: at(day), statusCheckRollup: null } }] }, ...extra })
   const pulls = [left(11, "10"), left(12, "12"), left(13, "11"), left(14, "01")]
@@ -712,6 +713,19 @@ test("among the asks, work whose pull request stopped goes before what nobody ha
   turn("20", { fails: 1, same: 1, until: 1 })
   assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "old", "another", "newest"], "a try that got no further doesn't put it behind every ask still to come")
   turn("23", { fails: 1, same: 1, until: 1 })
+  assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "another", "newest", "old"])
+
+  memory({})
+  const cutOff = (day) => {
+    const record = { seat: "home/garden/old", asked: asksOf({ open: ["A door, 2026-12-02"], quotes: [] }), unfinished: true, cuts: 1 }
+    const sha = bare("commit-tree", bare("hash-object", "-w", "-t", "tree", "/dev/null"), "-m", JSON.stringify(record))
+    const ref = `refs/seats/${hashOf(record.seat)}`
+    bare("update-ref", ref, sha)
+    writeStates(path.join(drainsHome({ env: oak.env }), "seats-seen.json"), { [ref]: { sha, at: Date.parse(at(day)), record } })
+  }
+  cutOff("20")
+  assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "old", "another", "newest"], "being cut off again and again counts as its turn, and doesn't put it behind every ask still to come")
+  cutOff("23")
   assert.deepEqual(order().slice(1, 6), ["o/r#3", "later", "another", "newest", "old"])
 })
 
