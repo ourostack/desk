@@ -59,13 +59,17 @@ export const writeGitDir = root => gitDirs(canonicalPath(root))?.gitDir
 // This is only a hint: never let an old or cancelled pull block later saves.
 export function pullStarting(root, gitDir) {
   if (!gitDir) return false
-  const modified = file => statSync(path.join(gitDir, file), { throwIfNoEntry: false })?.mtimeMs
-  const fetched = modified("FETCH_HEAD")
-  if (!fetched || Date.now() - fetched > 3000 || modified("logs/HEAD") >= fetched) return false
+  const modified = file => statSync(file, { throwIfNoEntry: false })?.mtimeMs
+  const fetchFile = path.join(gitDir, "FETCH_HEAD")
+  const fetched = modified(fetchFile)
+  const moved = modified(path.join(gitDir, "logs/HEAD"))
+  if (!fetched || Date.now() - fetched > 3000 || moved >= fetched) return false
   const top = canonicalPath(root)
   const refs = readUpstreamRefs(top)
-  if (!refs || !readText(path.join(gitDir, "FETCH_HEAD")).startsWith(`${refs.target}\t\t`)) return false
-  const latest = readText(path.join(gitDirs(top).commonDir, "logs", refs.tracking)).trimEnd().split("\n").at(-1)
+  if (!refs || refs.head === refs.target || !readText(fetchFile).startsWith(`${refs.target}\t\t`)) return false
+  const log = path.join(gitDirs(top).commonDir, "logs", refs.tracking)
+  if (modified(log) <= moved) return false
+  const latest = readText(log).trimEnd().split("\n").at(-1)
   return latest.includes(` ${refs.target} `) && /\tpull .*--rebase\b/u.test(latest)
 }
 

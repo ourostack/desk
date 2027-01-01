@@ -8,7 +8,7 @@ import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFile
 import * as os from "node:os"
 import * as path from "node:path"
 
-import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { fastGitAnswer, pullStarting } from "../runtime/fast-refs.js"
 import { stoppable } from "../runtime/spawn-git-sync.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { REBASE_HELD, rebaseDir } from "./rebase.js"
@@ -135,7 +135,8 @@ function gitPaths(spawnGit, root, names) {
 function operationAnswer(spawnGit, root, { asGitCommit = false } = {}) {
   const { ok, files } = gitPaths(spawnGit, root, OPERATIONS.map(([name]) => name))
   if (!ok || files.length !== OPERATIONS.length) return { state: "unknown", reason: "Git could not say whether a merge, cherry-pick, revert or rebase is in progress" }
-  if (rebaseDir(path.dirname(files[0]))) return held(REBASE_HELD)
+  const gitDir = path.dirname(files[0])
+  if (rebaseDir(gitDir) || pullStarting(root, gitDir)) return held(REBASE_HELD)
   const inProgress = OPERATIONS.filter((_, i) => existsSync(files[i]))
   const found = inProgress.find(([name]) => !asGitCommit || STOPS_GIT_COMMIT.has(name))
   return found ? held(`${found[1]} is in progress in this checkout; git commit has its own rules for it, so Desk does not finish the change by hand and nothing was committed`) : null

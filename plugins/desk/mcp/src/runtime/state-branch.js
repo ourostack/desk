@@ -189,6 +189,7 @@ export async function repairStateBranch({ inspection, git = runGit, filesInWay =
     const message = lost ? `it would replace ${lost.join(", ")}, and Git has no other copy: move or rename what is named here` : "Git did not say whether it would replace a file it has no copy of"
     return { repaired: false, reason: "switch_failed", message, blockers: inspection.blockers }
   }
+  if (rebaseDir(inspection.gitDir)) return { repaired: false, reason: "rebase", blockers: ["operation_in_progress"] }
   const switched = await git({ cwd: inspection.toplevel, args: ["switch", "--no-guess", inspection.branch] })
   if (!switched.ok) {
     return { repaired: false, reason: "switch_failed", message: switched.stderr, blockers: inspection.blockers }
@@ -208,7 +209,8 @@ export async function repairStateBranch({ inspection, git = runGit, filesInWay =
  */
 export function stateBranchProblem(inspection, { failedRepair = null, automatic = false } = {}) {
   const code = inspection.kind === "detached" ? "state_branch_detached" : "state_branch_mismatch"
-  if (inspection.rebase) return { code, summary: "Desk serves reads. Writes are paused for a Git rebase.", fix: inspection.rebase, blockers: inspection.blockers }
+  if (inspection.rebase || failedRepair?.reason === "rebase" || rebaseDir(inspection.gitDir))
+    return { code, summary: "Desk serves reads. Writes are paused for a Git rebase.", fix: inspection.rebase ?? REBASE_BUSY, blockers: ["operation_in_progress"] }
   const where = inspection.toplevel
   const here = inspection.kind === "detached"
     ? `HEAD in ${where} is detached at ${shortSha(inspection.head.sha)}`

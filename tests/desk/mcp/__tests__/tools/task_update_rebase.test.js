@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { git, makeGitDesk, writeFile } from "../runtime/_admission_fixtures.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { inspectStateBranch, inspectWriteBranch, runGit, stateBranchProblem, writeBranchProblem } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
+import { inspectStateBranch, inspectWriteBranch, repairStateBranch, runGit, stateBranchProblem, writeBranchProblem } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { fastGitAnswer } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { commitPaths, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
@@ -97,6 +97,8 @@ done
   assert.equal(git(desk, "stash", "list"), "")
   assert.equal(read(desk, draft).trim(), "peer draft")
   assert.equal(git(desk, "status", "--porcelain"), `M ${draft}`)
+  git(desk, "fetch", "origin")
+  assert.equal(stagePaths(desk, [card], spawnSync).ok, true, "a later fetch does not revive the completed pull")
 })
 
 test("#4748: a stopped rebase gets no write, switch or repair, with or without a configured branch", async () => {
@@ -167,6 +169,55 @@ test("#4748: a rebase that begins during the track check leaves the row alone", 
   assert.match(result.track_row_note, /rebase/u)
   assert.equal(result.status, "commit_failed")
   assert.equal(read(desk, track), row)
+})
+
+for (const phase of ["track", "staged", "replay conflict"]) test(`#4748: a pull at ${phase} cannot turn conflicted or restored bytes into a commit`, async () => {
+  const desk = await diverged({ unrelated: phase === "staged" })
+  if (phase === "replay conflict") {
+    writeFile(path.join(desk, card), `${read(desk, card)}\nLocal edit.\n`)
+    git(desk, "commit", "-m", "local work", "--", card)
+  }
+  let pulled = false
+  const spawnGit = (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    if (!pulled && (phase === "staged" ? args[2] === "add" : args[2] === "status" && args.at(-1) === "track.md")) {
+      pulled = true
+      if (phase === "replay conflict") assert.notEqual(spawnSync("git", pull, { cwd: desk, timeout: 30_000 }).status, 0)
+      else git(desk, ...pull)
+    }
+    return result
+  }
+  const result = await task_update({
+    deskRoot: desk, input: { track: "ops", slug: "harbor-lights", status: "processing", body_append: "Our edit." },
+    spawnGit, schedulePush: () => assert.fail("no push"),
+  })
+  assert.ok(pulled)
+  assert.equal(result.status, "commit_failed")
+  if (phase === "replay conflict") {
+    safeAdvice(result.commit.reason)
+    assert.doesNotMatch(JSON.stringify(result), /git add|Resolve the conflict/u)
+    assert.match(git(desk, "ls-files", "-u"), /task\.md/u)
+    assert.match(git(desk, "show", `${read(desk, ".git/rebase-merge/autostash").trim()}:${card}`), /Our edit\./u)
+    return
+  }
+  assert.equal(git(desk, "log", "-1", "--format=%s"), "local work")
+  if (phase === "track") {
+    assert.match(git(desk, "ls-files", "-u"), /task\.md/u)
+    assert.match(git(desk, "stash", "list"), /autostash/u)
+  } else assert.equal(git(desk, "diff", "--cached", "--name-only"), "")
+})
+
+test("#4748: a fast-forward autostash blocks a late state-branch repair", async () => {
+  const { desk } = await makeGitDesk()
+  git(desk, "switch", "--detach")
+  const inspection = await inspectStateBranch({ root: desk, branch: "main" })
+  assert.equal(inspection.repairable, true)
+  const repair = await repairStateBranch({ inspection, filesInWay: () => {
+    writeFile(path.join(desk, ".git/MERGE_AUTOSTASH"), `${git(desk, "rev-parse", "HEAD")}\n`)
+    return []
+  } })
+  safeAdvice(stateBranchProblem(inspection, { failedRepair: repair }).fix)
+  assert.equal(git(desk, "branch", "--show-current"), "")
 })
 
 test("#4748: a rebase that starts in a card commit hook holds the branch and leaves the index intact", async () => {
@@ -280,7 +331,7 @@ test("#4748: the save worker cannot advance a branch a rebase is preparing to re
   assert.equal(git(desk, "rev-parse", "main"), git(desk, "rev-parse", "origin/main"))
 })
 
-for (const phase of ["fetch", "commit-tree", "push"]) test(`#4748: a rebase during publication's ${phase} keeps the local branch and staged card`, async () => {
+for (const phase of ["fetch", "read-tree", "commit-tree", ".desk/publication.json", "push"]) test(`#4748: a rebase during publication's ${phase} keeps the local branch and staged card`, async () => {
   const { desk, origin } = await makeGitDesk()
   git(desk, "switch", "-c", "topic")
   git(desk, "config", "user.name", "Desk Test")

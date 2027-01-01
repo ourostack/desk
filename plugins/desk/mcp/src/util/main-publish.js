@@ -465,6 +465,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           const now = lineOf(previous, file)
           return now !== lineOf(guardedBase, file) && now !== lineOf(wanted, file) && !known.has(lastChange(onto, file))
         })
+        if (rebaseDir(gitDir)) return { ok: false, stderr: REBASE_HELD, readback: "absent" }
         if (newer.length > 0) {
           const again = `Copy what you need from the file, run git -C ${top} restore --source=HEAD --staged --worktree -- ${newer.join(" ")} and then git -C ${top} merge ${REMOTE}/${defaultBranch}, and make the change again`
           return {
@@ -556,6 +557,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
       if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
+      if (rebaseDir(gitDir)) return { ok: false, stderr: REBASE_HELD, readback: "absent" }
       let target
       let publication
       if (policy !== null) {

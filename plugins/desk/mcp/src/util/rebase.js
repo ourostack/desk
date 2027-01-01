@@ -6,15 +6,17 @@ import { setTimeout as delay } from "node:timers/promises"
 // rebase-apply but marks it with `applying`; it keeps its own commit rules.
 export function rebaseDir(gitDir, exists = existsSync) {
   if (!gitDir) return null
+  // A pull that can fast-forward uses merge's autostash instead of replaying.
+  if (exists(path.join(gitDir, "MERGE_AUTOSTASH"))) return gitDir
   const merge = path.join(gitDir, "rebase-merge")
   if (exists(merge)) return merge
   const apply = path.join(gitDir, "rebase-apply")
   return exists(apply) && !exists(path.join(apply, "applying")) ? apply : null
 }
 
-const advice = "Wait for the session that started the Git rebase to finish. `git status` shows its progress in this checkout."
+const advice = "Wait for the session running the Git pull or rebase to finish. `git status` shows its progress in this checkout."
 export const REBASE_HELD = `${advice} Desk did not commit. Read back the files before repeating any edit.`
-export const REBASE_BUSY = `${advice} Desk wrote nothing. Retry the same call once the rebase ends.`
+export const REBASE_BUSY = `${advice} Desk wrote nothing. Then retry the same call.`
 
 function read(file) {
   try {

@@ -33,7 +33,7 @@ import { explainReturn, move, needsReturnReason, NO_RETURN_REASON, parseReturn, 
 import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout } from "../util/git-stage.js"
 import { pullStarting, writeGitDir } from "../runtime/fast-refs.js"
-import { REBASE_BUSY, rebaseDir, waitForRebase } from "../util/rebase.js"
+import { REBASE_BUSY, REBASE_HELD, rebaseDir, waitForRebase } from "../util/rebase.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
@@ -709,7 +709,11 @@ function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null,
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
-  const staged = stagePaths(dir, paths, spawnGit)
+  // A pull during the track check can leave a conflict in the replay or
+  // when restoring the autostash. Never let `git add` resolve it for the owner.
+  const staged = hasUnmergedPath(dir, paths, spawnGit)
+    ? { ok: false, stderr: rebaseDir(writeGitDir(dir)) ? REBASE_HELD : "Check the card and index. Git left a conflict during the save, so Desk did not stage or commit it." }
+    : stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
   return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
@@ -1368,7 +1372,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   let logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
   const logCompanions = []
-  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
+  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions, checkRebase })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     const append = await prepareLog()
     checkRebase()
@@ -1678,6 +1682,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   const appendLog = logText === undefined ? null : await prepareLog()
+  checkRebase()
+  lane?.capture(filePath, serializeMarkdown(merged, newBody))
   // A short pull can start and finish while the card is being checked.
   const changed = onGit && await readCardTextForUpdate(filePath) !== source
   checkRebase()
@@ -1685,10 +1691,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Read the card again and retry. It changed while Desk was preparing the update, so nothing was written."), { code: "task_update_frontmatter_conflict" })
   if (appendLog) {
     logged = appendLog(filePath)
-    if (onGit && (await readCardTextForUpdate(filePath) !== source || rebaseDir(gitDir)))
+    if (onGit && (!await pathExists(filePath) || await readCardTextForUpdate(filePath) !== source || rebaseDir(gitDir)))
       throw Object.assign(new Error("task_update: Check the card and log after any Git rebase finishes. Desk appended the log but the checkout changed before it could write the card. Retry only the missing fields, without `log` or `child_session`."), { code: "task_update_card_changed_after_log" })
   }
-  lane?.capture(filePath, serializeMarkdown(merged, newBody))
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)

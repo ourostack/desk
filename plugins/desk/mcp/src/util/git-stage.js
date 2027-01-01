@@ -952,6 +952,8 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   const specs = relPaths === saves?.files ? relPaths.map(literalPath) : relPaths
   const entries = indexEntries(root, specs, spawnGit)
   const expected = capturedPaths(root, specs, spawnGit, entries)
+  if (keepNewer.length && expected === null)
+    return { ok: false, readback: "absent", stderr: "Check the card and index before retrying. Desk could not confirm the staged card after a possible rebase and did not commit." }
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   // A status change also updates ../track.md. Git lists that exact relative
   // name, so the card and its row can share the post-hook branch check.
@@ -960,7 +962,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
     if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before, asGitCommit: relPaths.some(trackRow) })
-      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
+      return answer.overtaken && !keepNewer.length && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
     }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
