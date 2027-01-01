@@ -1,0 +1,178 @@
+// The caller's whole change must still be there when Desk commits the rest or reports a peer's commit (#4450).
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { symlinkSync, unlinkSync } from "node:fs"
+import * as path from "node:path"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { FAILED, THEIRS, commitHere, deskHolding, git, listsStaged, onDisk, realSpawn, save, withSpawn, write } from "./_other_commits.js"
+
+const a = "notes/a.md", b = "notes/b.md", moved = "notes/moved.md", k = "notes/k.txt"
+const ours = "our text\n"
+const paths = [a, moved, b]
+const add = (args) => args.includes("add") && args.includes("--sparse")
+const history = (args) => args.includes("diff-tree") && args.includes("--stdin")
+
+async function desk(folder, files = {}) {
+  const repo = await deskHolding(Object.fromEntries(Object.entries({ [a]: "a\n", [b]: "base\n", ...files }).map(([file, text]) => [folder + file, text])))
+  return path.join(repo, folder)
+}
+
+async function race(root, input, ...events) {
+  const spawn = (cmd, args, opts) => {
+    if (cmd !== "git" || !events[0]?.[0](args)) return realSpawn(cmd, args, opts)
+    const [, action] = events.shift()
+    if (action === FAILED) return FAILED
+    const result = realSpawn(cmd, args, opts)
+    action()
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, input))
+  assert.equal(events.length, 0, JSON.stringify(answer))
+  return answer
+}
+
+for (const folder of ["", "desk/"]) {
+  const where = folder || "root"
+  for (const tidy of [true, false]) {
+    const what = `${where} ${tidy ? "tidy" : "save"}`
+    for (const when of ["early commit", "late replacement", "unknown history"]) {
+      test(`${what} leaves a move staged on ${when} and an unverified edit`, async () => {
+        const root = await desk(folder)
+        git(root, ["mv", a, moved])
+        write(root, { [b]: ours })
+        const replace = () => {
+          write(root, { [b]: THEIRS })
+          git(root, ["commit", "-qm", "replacement", "--", b])
+        }
+        const events = when === "early commit"
+          ? [[listsStaged, () => git(root, ["commit", "-qm", "unrelated", "--allow-empty", "--only"])], [add, replace]]
+          : [[add, () => git(root, ["commit", "-qm", "peer", "--", b])], when === "late replacement" ? [(args) => args.includes("ls-files") && args.includes("-v"), replace] : [history, FAILED]]
+        const answer = await race(root, { paths, tidy }, ...events)
+        assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+        assert.equal(git(root, ["show", `HEAD:./${a}`]), "a")
+        assert.equal(git(root, ["show", `:./${moved}`]), "a")
+        assert.equal(git(root, ["show", `HEAD:./${b}`]), when === "unknown history" ? ours.trim() : THEIRS.trim())
+      })
+    }
+
+    for (const restored of [true, false]) {
+      test(`${what} notices a removal ${restored ? "restored during proof" : "left alone"} without touching the only copy`, async () => {
+        const root = await desk(folder, { [k]: "only here\n" })
+        write(root, { ".gitignore": `${k}\n` })
+        assert.ok(commitHere(root, ["add", ".gitignore"]))
+        git(root, ["rm", "--cached", k])
+        write(root, { [b]: ours })
+        const answer = await race(root, { paths: [b, k], tidy }, [add, () => assert.ok(commitHere(root))],
+          [(args) => args.includes("ls-files") && args.includes("-v"), () => {
+            if (restored) assert.ok(commitHere(root, ["add", "-f", k]))
+          }])
+        const said = JSON.stringify(answer)
+        if (restored) {
+          assert.match(said, /notes\/k\.txt/u)
+          assert.doesNotMatch(said, /already held exactly|nothing is left to do/u)
+        } else {
+          assert.equal(answer.status, "committed", said)
+          assert.doesNotMatch(said, /notes\/k\.txt/u)
+        }
+        assert.equal(await onDisk(root, k), "only here\n")
+        assert.equal(git(root, ["ls-files", k]), restored ? k : "")
+      })
+    }
+
+    test(`${what} does not guess whether an ignored removal stands when the history read fails`, async () => {
+      const root = await desk(folder, { [k]: "only here\n" })
+      write(root, { ".gitignore": `${k}\n` })
+      assert.ok(commitHere(root, ["add", ".gitignore"]))
+      git(root, ["rm", "--cached", k])
+      write(root, { [b]: ours })
+      const answer = await race(root, { paths: [b, k], tidy }, [add, () => assert.ok(commitHere(root))], [history, FAILED])
+      assert.equal(answer.status, "commit_unknown", JSON.stringify(answer))
+      assert.doesNotMatch(JSON.stringify(answer), /put .*back in Git|not committed|nothing was committed/iu)
+      assert.equal(await onDisk(root, k), "only here\n")
+      assert.equal(git(root, ["ls-files", k]), "")
+    })
+  }
+
+  test(`${where} tidy stops before staging if the first HEAD reread fails`, async () => {
+    const root = await desk(folder)
+    git(root, ["mv", a, moved])
+    write(root, { [b]: ours })
+    let read = false
+    const answer = await desk_save({
+      deskRoot: root, input: { paths, tidy: true, message: "ours" }, schedulePush() {},
+      spawnGit: (cmd, args, opts) => {
+        if (listsStaged(args)) read = true
+        if (read && args.includes("rev-parse") && args.includes("--verify") && args.includes("HEAD")) return FAILED
+        return realSpawn(cmd, args, opts)
+      },
+    })
+    assert.equal(answer.status, "commit_unknown", JSON.stringify(answer))
+    assert.equal(git(root, ["show", `:./${b}`]), "base")
+    assert.equal(git(root, ["show", `:./${moved}`]), "a")
+  })
+
+  for (const scenario of ["rewrite", "link", "unstaged edit"]) {
+    test(`${where} tidy credits the same Git contents after ${scenario}`, { skip: scenario === "link" && process.platform === "win32" }, async () => {
+      const root = await desk(folder)
+      if (scenario === "link") {
+        unlinkSync(path.join(root, a))
+        symlinkSync("b.md", path.join(root, a))
+        assert.ok(commitHere(root, ["add", a]))
+      }
+      git(root, ["mv", a, moved])
+      write(root, { [b]: ours })
+      if (scenario === "unstaged edit") {
+        git(root, ["add", b])
+        write(root, { [b]: "base\n" })
+      }
+      const answer = await race(root, { paths, tidy: true }, [add, () => {
+        if (scenario === "rewrite") {
+          unlinkSync(path.join(root, b))
+          write(root, { [b]: ours })
+        }
+        assert.ok(commitHere(root))
+      }])
+      assert.equal(answer.status, "committed", JSON.stringify(answer))
+      assert.equal(git(root, ["status", "--porcelain"]), "")
+      assert.equal(git(root, ["show", `HEAD:./${moved}`]), scenario === "link" ? "b.md" : "a")
+    })
+  }
+
+  for (const peer of [true, false]) {
+    test(`${where} ${peer ? "peer" : "ordinary"} save credits a pattern and keeps an explicit ignored warning`, async () => {
+      const root = await desk(folder, { ".gitignore": `${k}\n` })
+      write(root, { [b]: ours, [k]: "only here\n" })
+      const input = { paths: ["notes/*.md", k] }
+      const answer = peer ? await race(root, input, [add, () => assert.ok(commitHere(root))]) : await save(root, input)
+      assert.equal(answer.status, "committed", JSON.stringify(answer))
+      assert.deepEqual(answer.unsaved_paths, [{ path: k, reason: "ignored" }])
+      assert.equal(answer.unchanged_paths, undefined)
+      assert.equal(git(root, ["show", `HEAD:./${b}`]), ours.trim())
+    })
+  }
+
+  test(`${where} save counts both sides of a peer move when it commits the edit`, async () => {
+    const root = await desk(folder)
+    git(root, ["mv", a, moved])
+    write(root, { [b]: ours })
+    const answer = await race(root, { paths }, [add, () => git(root, ["commit", "-qm", "peer", "--", a, moved])])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(answer.unsaved_paths, undefined)
+    assert.equal(answer.unchanged_paths, undefined)
+    assert.equal(git(root, ["status", "--porcelain"]), "")
+  })
+
+  test(`${where} save names the peer snapshot containing every supplied file`, async () => {
+    const root = await desk(folder)
+    const files = [{ path: a, content: ours }, { path: b, content: "base\n" }]
+    const answer = await race(root, { files }, [add, () => {
+      write(root, { [b]: THEIRS })
+      assert.ok(commitHere(root, ["add", b]))
+      write(root, { [b]: "base\n" })
+      assert.ok(commitHere(root, ["add", b]))
+    }])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.ok(answer.desk_commit)
+    for (const file of files) assert.equal(git(root, ["show", `${answer.desk_commit}:./${file.path}`]), file.content.trim())
+  })
+}
