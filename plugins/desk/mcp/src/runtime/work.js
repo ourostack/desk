@@ -17,7 +17,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { forgetPushes, holderOf, overtakePushes, watchPushes } from "./work-push.js"
+import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
 import { asksOf, cardName, endedWorker, judgeAgain, lookAt, noteFile, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
@@ -164,7 +164,10 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       mayStart()
     }
     here()
-    const handed = pushes && overtakePushes({ ...pushes, check: here }) > 0
+    const notes = pushes && pendingPushes(pushes)
+    // Leave the branch and its note alone when the card already belongs to somebody else.
+    if (notes?.length && !issue && !command?.length) await checkWork()
+    const handed = pushes && overtakePushes({ ...pushes, check: here }, notes) > 0
     // Even looking for the previous worker's pushes can take long enough for somebody to claim a step.
     if (!command?.length) await checkWork()
     if (handed || !command?.length) here()

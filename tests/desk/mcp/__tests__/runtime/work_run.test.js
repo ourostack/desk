@@ -210,15 +210,24 @@ exec '${git}' "$@"
   assert.equal(refs(), "")
 })
 
-test("a claim taken while handing over the previous card worker's branch prevents launch", { skip }, () => {
-  const { dir, desk, git, host, publish, refs } = world()
-  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+test("a claimed card leaves predecessor pushes alone, and a claim during handoff prevents launch", { skip }, () => {
+  const { dir, desk, git, host, publish, refs, github } = world()
+  publish({ shed: card("shed", { next: "Finish https://github.com/o/r/pull/1." }) })
+  const push = `refs/pushes/${hashOf(ID)}/earlier/topic`
   const note = git("commit-tree", "HEAD^{tree}", "-m", JSON.stringify({ repo: desk, branch: "topic", fresh: true }))
-  git("update-ref", `refs/pushes/${hashOf(ID)}/earlier/topic`, note)
+  git("update-ref", push, note)
+  const claimed = { refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: ["echo", "started"] })
+  github(claimed)
+  assert.match(oak.work("run", ID).stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(git("for-each-ref", "refs/heads/topic"), "")
+  assert.equal(git("rev-parse", push), note)
+  assert.equal(refs(), "")
+  github({})
   const later = path.join(dir, "later.json")
-  writeFileSync(later, JSON.stringify({ refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }))
+  writeFileSync(later, JSON.stringify(claimed))
   writeFileSync(path.join(desk, "hooks", "post-receive"), `#!/bin/sh\nif grep -q ' refs/heads/topic$'; then mv '${later}' '${dir}/github.json'; fi\n`, { mode: 0o755 })
-  const run = host("oak", { claims: "refs/ouro-claims/", agent: ["echo", "started"] }).work("run", ID)
+  const run = oak.work("run", ID)
   assert.equal(git("log", "-1", "--format=%s", "topic"), "Hand this branch to its next worker")
   assert.equal(run.stdout, "")
   assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
