@@ -85,7 +85,8 @@ if (query.includes("search(")) {
   const found = ids.map((id) => world.issues.find((issue) => issue.repository.nameWithOwner + "#" + issue.number === id))
   const last = ({ nodes }) => ({ nodes: nodes.slice(-30), pageInfo: { hasPreviousPage: nodes.length > 30, startCursor: String(Math.max(0, nodes.length - 30)) } })
   const errors = ids.filter((id) => world.unread?.[id]).map((id) => ({ type: world.unread[id], message: "no " + id }))
-  console.log(JSON.stringify({ errors, data: { nodes: found.map((issue, index) => issue && !world.unread?.[ids[index]] ? { updatedAt: new Date().toISOString(), ...issue, comments: last(issue.comments), id: ids[index], closedByPullRequestsReferences: undefined } : null) } }))
+  // GitHub names no errors when there were none.
+  console.log(JSON.stringify({ errors: errors.length > 0 ? errors : undefined, data: { nodes: found.map((issue, index) => issue && !world.unread?.[ids[index]] ? { updatedAt: new Date().toISOString(), ...issue, comments: last(issue.comments), id: ids[index], closedByPullRequestsReferences: undefined } : null) } }))
   if (errors.length > 0) process.exit(1)
 } else if (query.includes("contexts(") && !query.includes("$id")) {
   const data = {}
