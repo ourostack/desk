@@ -33,15 +33,15 @@ import {
   patchedMarkdown,
   pathExists,
 } from "../util/fm.js"
-import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
+import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { copyIndex, lockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetry } from "../util/rename-retry.js"
-import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, changedBetween, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines } from "../util/git-stage.js"
+import { isGitRepository, gitRepositoryState, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, changedBetween, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines, withLocksNamed } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
-import { git, same, treeLines } from "../util/cas-commit.js"
-import { commitFailure, withNext } from "../util/route-around.js"
+import { git, same, treeLines, indexMerge } from "../util/cas-commit.js"
+import { afterSteps, commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
@@ -58,6 +58,7 @@ import { commitOwnLog } from "./task-log.js"
 import { checkoutOf, logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
+import { stageLocked } from "./archive-state.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
 import {
@@ -432,6 +433,34 @@ async function folderLinkWouldChange(moved, link, destination) {
     realSrcDir: path.join(await fs.realpath(path.dirname(moved)), path.basename(moved)), realArchiveDir: await prospectiveArchiveDir(destination) }))
 }
 
+// Git stages a link itself, not the card it leads to. Only a clean, tracked
+// target can be included without taking somebody else's work into this move.
+async function linkedCardForMove({ file, root, tool, moved, destination, tables = [], spawnGit }) {
+  if (!lstatSync(file).isSymbolicLink()) return null
+  const repository = gitRepositoryState(root, spawnGit)
+  if (repository.state === "not_git") return null
+  const target = await fs.realpath(file)
+  const realRoot = await fs.realpath(root)
+  const rel = relPath(realRoot, target)
+  const unusable = () => {
+    const action = tool === "task_update" ? "moved" : "renamed"
+    return Object.assign(new Error(`${tool}: Commit or finish work on the linked card at ${shownRelPath(root, file)}, or replace its link with a real file, then try again. Git could not safely include the linked target: it must be a clean tracked file in this desk's repository, separate from the track table this move edits. Nothing was ${action}`), { code: "move_linked_card_not_clean_or_tracked" })
+  }
+  if (repository.state !== "git" || !isPathContained(realRoot, target) || literalPath(rel) !== rel) throw unusable()
+  for (const table of new Set(tables)) if (await pathExists(table) && await fs.realpath(table) === target) throw unusable()
+  const status = git(spawnGit, realRoot, ["--literal-pathspecs", "status", "--porcelain=v1", "--untracked-files=all", "--", rel])
+  const entries = status.ok && status.stdout === "" ? indexEntries(realRoot, [rel], spawnGit) : null
+  if (entries?.length !== 1 || entries[0].stage !== "0") throw unusable()
+  const text = await readCardTextForUpdate(file)
+  const holds = (how) => git(spawnGit, realRoot, ["hash-object", how, "--stdin"], { input: text }).stdout.trim() === entries[0].sha
+  // Git may hold Windows line endings as they are, although it would convert them in a new file.
+  const asIs = !holds(`--path=${rel}`)
+  if (asIs && !holds("--no-filters")) throw unusable()
+  const realMoved = await fs.realpath(moved)
+  const after = isPathContained(realMoved, target) ? path.join(await prospectiveArchiveDir(destination), path.relative(realMoved, target)) : target
+  return { target: after, file: path.join(root, path.relative(realRoot, after)), text, asIs, entry: entries[0], was: rel }
+}
+
 // ── Git plumbing ─────────────────────────────────────────────────────────
 //
 // `spawnGit` is an injectable seam over `node:child_process`'s `spawnSync`,
@@ -476,6 +505,8 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, move, spaw
   if (move.stale) throw refusedMeanwhile(`${tool}: Compare ${shown(move.stale)} with HEAD. Keep your edits, bring the committed changes into the file and stage the combined version before retrying. The index still holds the version from before the competing commit. Nothing was moved`)
   if (allowDirty) {
     if (apart === undefined) {
+      const linked = move.linkedCards.find(({ was }) => files.includes(was))
+      if (linked) throw refusedMeanwhile(`${tool}: Commit or finish work on the linked card at ${shown(linked.was)}, then try again: it changed during the move check. Nothing was moved`)
       for (const file of files) move.dirty.set(file, fileVersion(path.join(root, file)))
       return
     }
@@ -555,17 +586,25 @@ const relIn = (root, move, file) => movedPath(relPath(root, file), [[relPath(roo
  * What Git holds before a move, including cards outside the folder that the move may edit. `before` keeps the original index for rollback with
  * `allow_dirty`. `moves` fills with each `[from, to]` made, and `git` is both folders as Git spells them.
  */
-function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit, plannedHead }) {
-  const move = { from, to, git: { from: relPath(root, from), to: relPath(root, to) }, entries: null, before: [], moves: [], stillStaged: false, dirty: new Map(), installed: new Map() }
+function beforeMove({ root, from, to, cards = [], linkedCards, allowDirty, spawnGit, plannedHead }) {
+  const move = { from, to, linkedCards, git: { from: relPath(root, from), to: relPath(root, to) }, entries: null, before: [], moves: [], stillStaged: false, dirty: new Map(), installed: new Map() }
   if (!isGitRepository(root, spawnGit)) {
     move.unknown = checkoutOf(root) !== null
     return move
   }
   // HEAD first: a commit made between the two reads is then one made after it, and not one the index lacks.
   Object.assign(move, { head: plannedHead === undefined ? headOf(root, spawnGit) : plannedHead, prefix: repositoryPrefix(root, spawnGit) })
+  if (linkedCards.length) {
+    move.branch = branchOf(root, spawnGit)
+    cards = [...cards, ...linkedCards.map(({ was }) => path.join(root, was))]
+  }
   const held = indexEntries(root, [from, to, ...cards].map((file) => anySpelling(relPath(root, file))), spawnGit)
   move.unknown = [move.head, move.prefix, held].includes(null) || (move.head === "" && defaultBranchForPublication(root, spawnGit) !== null)
   if (move.unknown) return move
+  if (linkedCards.length && (!same(entryLines(linkedCards.map(({ entry }) => entry)), treeLines(spawnGit, root, move.head, linkedCards.map(({ was }) => was))) ||
+      linkedCards.some(({ entry }) => !held.some(item => same(item, entry))))) {
+    throw refusedMeanwhile("Commit or finish work on the linked card, then try again: its staged version changed. Nothing was moved")
+  }
   move.git = { from: gitSpelling(root, move.git.from, held), to: gitSpelling(root, move.git.to, held) }
   const under = (dir) => held.filter((entry) => entry.path.startsWith(`${dir}/`))
   move.occupied = under(move.git.to).length > 0
@@ -700,7 +739,7 @@ async function putBack({ root, move, written, old, spawnGit }) {
     if (move.nested) throw refusedMeanwhile(`Look in ${shownPath(move.nested)} and keep the files there: Git moved them inside a recreated folder and refused to move them back. Check \`git status\` before retrying. Nothing was committed`)
     return keepMove()
   }
-  const files = old === null ? [] : written.map(({ file }) => movedPath(gitSpelling(root, relIn(root, move, file), old), back))
+  const files = old === null ? [] : [...written, ...move.linkedCards].map(({ file }) => movedPath(gitSpelling(root, relIn(root, move, file), old), back))
   const was = movedEntries(old ?? [], back)
   const folder = move.git.from
   move.stillStaged = !restoreIndex(move.stagedDirty
@@ -809,7 +848,7 @@ const inIndex = (spawnGit, index) => (command, args, options) => spawnGit(comman
 
 // `add` must neither replace a concurrent staging nor pick it up after the command returns.
 // Let Git apply its filters to a private copy, then compare under the real index lock.
-function captureAdd(root, paths, spawnGit, all = false) {
+function captureAdd(root, paths, spawnGit, { all = false, linkedMove = false }) {
   if (!paths.length) return []
   const index = path.join(checkoutOf(root).dir, "index")
   const dir = mkdtempSync(`${index}.move-`)
@@ -818,6 +857,14 @@ function captureAdd(root, paths, spawnGit, all = false) {
     if (lstatSync(index, { throwIfNoEntry: false })) copyIndex(index, copy)
     const isolated = inIndex(spawnGit, copy)
     const result = stagePaths(root, paths, isolated, undefined, { all })
+    if (!result.ok && linkedMove) return { error: deskFailure({
+      code: "move_linked_card_add_failed",
+      thing: "linked card move",
+      probably: `Git moved the files but refused to stage the edits (git add): ${redactCredentialLikeText(result.stderr)}`,
+      look: "compare the staged and unstaged files at their new paths",
+      keepWorking: "preserve both versions and report the difference",
+      fix: "keep the files at their new location and do not repeat the move",
+    }) }
     if (!result.ok) throw gitStepFailed("add", "staging the move's edits", result.stderr)
     return indexEntries(root, paths, isolated)
   } finally {
@@ -865,12 +912,14 @@ const isBlobOf = (sha, bytes) => createHash("sha1").update(`blob ${bytes.length}
 /**
  * Git may have read a later draft. Replace that blob in the capture with Desk's own text.
  */
-function ownEntries({ root, move, written, held, spawnGit }) {
+function ownEntries({ root, move, written, held, checkedBefore, spawnGit }) {
   const own = []
   for (const [file, text] of new Map(written.map((edit) => [edit.file, Buffer.from(edit.text)]))) {
     const rel = gitSpelling(root, relIn(root, move, file), held)
-    const staged = held.find((entry) => entry.path === rel)
-    // Git holds a linked card's link, which `git add` has staged, and not the text behind it.
+    // Git moved the original link. A replacement in the private add is a later draft.
+    const original = checkedBefore.find(entry => entry.path === rel)
+    const added = held.find(entry => entry.path === rel)
+    const staged = original && (original.mode === "120000" || original.mode !== added?.mode) ? original : added
     if (staged?.mode === "120000" || isBlobOf(staged?.sha, text)) {
       own.push(staged)
       continue
@@ -881,6 +930,71 @@ function ownEntries({ root, move, written, held, spawnGit }) {
     own.push(entry)
   }
   return own
+}
+
+const branchOf = (root, spawnGit) => git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim()
+
+// Puts the text this move wrote to each linked card in the index, under Git's index lock. The files on disk are never read, so an
+// edit somebody else made there stays theirs and uncommitted. A version somebody else staged is never replaced.
+// Null when it worked, else why not.
+async function stageLinkedCards({ root, move, spawnGit }) {
+  const { linkedCards, prefix, branch: began } = move
+  const before = new Map(), expected = new Map()
+  for (const linked of linkedCards) {
+    const rel = relIn(root, move, linked.file)
+    const blob = git(spawnGit, root, ["hash-object", "-w", ...(linked.asIs ? ["--no-filters"] : [`--path=${rel}`]), "--stdin"], { input: linked.text })
+    if (!blob.ok) return `git hash-object did not store the linked card's new text: ${blob.stderr.trim()}`
+    linked.staged = blob.stdout.trim()
+    before.set(rel, linked.entry)
+    expected.set(rel, { mode: linked.entry.mode, sha: linked.staged })
+  }
+  // --index-info takes paths from the checkout's top, even from a member's subfolder.
+  const input = [...expected].map(([rel, { mode, sha }]) => `${mode} ${sha}\t${prefix}${rel}\0`).join("")
+  const update = (env) => spawnGit("git", ["-C", root, "update-index", "-z", "--index-info"], { windowsHide: true, encoding: "utf8", timeout: 10_000, input, env })
+  const recheck = () => {
+    if (branchOf(root, spawnGit) !== began) throw Object.assign(new Error("branch changed"), { reason: "this checkout changed branch during the move" })
+  }
+  const result = await stageLocked({ root, scope: [...expected.keys()], spawnGit }, before, expected, update, true, recheck)
+    .catch((error) => ({ status: 1, stderr: error.reason ?? `Git's index could not be read or written: ${error.message.split("Git precondition unavailable ").at(-1)}` }))
+  if (result === null) return "another writer staged a different version of the linked card"
+  if (result.status !== 0) return withLocksNamed(root, result.stderr, spawnGit) || "git update-index was cut off"
+  // An entry written this way has no file times yet; the refresh adds them where the file on disk still matches.
+  git(spawnGit, root, ["update-index", "-q", "--refresh"])
+  return null
+}
+
+// What to do when the folder has moved but a linked card could not be staged. The call can't be made again, because the task is already at its
+// new place, so the steps stage exactly what Desk wrote and then finish the commit.
+function linkedCardFailure({ root, relPaths, move, captured, message, reason, target, spawnGit, deskRoot }) {
+  const failure = (route) => ({ commit: withNext({ status: "failed", reason: `Desk moved the files but did not commit the move: ${reason}`, route_around: route }) })
+  const { linkedCards, branch: began, head, prefix } = move
+  const branch = branchOf(root, spawnGit)
+  const names = linkedCards.map(({ file }) => relIn(root, move, file))
+  const look = ["git", "-C", root, "ls-files", "-s", "--", ...names]
+  const switched = branch !== began
+  const entries = (after) => linkedCards.map(({ entry, staged }, i) => `${entry.mode} ${after ? staged : entry.sha}\t${prefix}${names[i]}`)
+  const stage = linkedCards.some(({ staged }) => !staged) ? null : indexMerge(spawnGit, root, entries(false), entries(true))
+  if (switched || branch === "" || !stage) {
+    const why = switched ? `the checkout left the branch the move began on (${began}), so finishing here would commit the move to the wrong one` : "Git did not answer the reads Desk needs before it can give steps that finish the commit safely"
+    const route = commitRoute({ root, paths: relPaths, message, readback: "absent", deskRoot })
+    return failure({ ...route, steps: [route.steps[0], { step: `Stop here: change nothing, and report what step 1 showed together with the tool's failure. The files are at their new place, so the same call can't be made again, and ${why}.` }] })
+  }
+  const expected = entryLines([...captured, ...linkedCards.map(({ entry, staged }, i) => ({ ...entry, path: names[i], sha: staged }))])
+  const route = commitRoute({ root, paths: relPaths, message, readback: "absent", deskRoot, capture: { before: head, branch, expected } })
+  const first = [
+    { step: `Read the staged linked cards. It changes nothing. Check that this checkout is still on ${branch} and each line starts with the original or updated entry: ${linkedCards.map(({ entry, staged }, i) => `${names[i]}: ${entry.mode} ${entry.sha} or ${entry.mode} ${staged}`).join("; ")}. Otherwise stop and leave the staged work alone.`, argv: look },
+    { step: "Stage only the linked changes Desk captured. If Git says the index is locked, wait for the lock to clear and start at step 1. On any other failure, stop and preserve the staged work.",
+      argv: ["git", "-C", root, ...stage] },
+  ]
+  const finish = afterSteps(first, route)
+  finish.summary = "Check the linked card before committing the move. The files moved, but the index check or update failed. Nothing was committed. Don't make the same call again."
+  if (target !== null) {
+    // Desk's push worker never publishes a commit on a worktree's own branch.
+    finish.steps = finish.steps.map((item) => item.argv?.includes("--debounce-ms") ? { step: `The commit is on the branch ${branch} only. It reaches ${target} when that branch is merged.` } : item)
+    const cards = captured.filter(entry => entry.path.endsWith("/task.md")).map(entry => entry.path)
+    finish.published_when = { argv: [["git", "-C", root, "fetch", "--quiet", "origin", target], ["git", "-C", root, "diff", "--exit-code", "HEAD", "FETCH_HEAD", "--", move.git.from, ...cards, ...names]], expect: `after ${branch} is merged into ${target}, both exit 0 and the second prints nothing. If it shows differences, inspect the destination cards and the linked files before claiming publication` }
+  }
+  return failure(finish)
 }
 
 /**
@@ -898,9 +1012,18 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     ready({})
     return {}
   }
+  const { linkedCards } = move
+  const linkedNames = new Set(linkedCards.map(({ file }) => relIn(root, move, file)))
+  const ordinary = written.filter(({ file }) => !linkedNames.has(relIn(root, move, file)))
   const folders = movedDirs.map((dir) => relIn(root, move, dir))
-  const spelled = (entries) => written.map(({ file }) => gitSpelling(root, relIn(root, move, file), entries))
-  const failed = (committed, relPaths = [...new Set([...folders, ...spelled([])])]) => ({ commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) })
+  const spelled = (entries) => [...ordinary, ...linkedCards].map(({ file }) => gitSpelling(root, relIn(root, move, file), entries))
+  const failed = (committed, relPaths = [...new Set([...folders, ...spelled([])])]) => {
+    const commit = commitFailure({ root, paths: relPaths, message, committed, deskRoot })
+    if (linkedCards.length && commit.route_around.held) {
+      commit.route_around.steps = [commit.route_around.steps[0], { step: "Keep the files at their new paths. Do not repeat the move. Report the comparison from step 1 together with the failure." }]
+    }
+    return { commit }
+  }
   const unreadableIndex = () => failed({ ok: false, stderr: "git ls-files failed or timed out while reading the index", readback: "absent" })
   // What happened meanwhile, in words: `what` somebody did, or null when Git can't say.
   const meanwhile = (what) => {
@@ -926,25 +1049,44 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     return unreadableIndex()
   }
   const merged = mergedCard && stageMergedCard({ root, deskRoot, move, ...mergedCard, spawnGit })
-  const staging = spelled(old).filter((file) => !mergedCard || file !== relIn(root, move, mergedCard.destFile))
-  const captured = captureAdd(root, staging.map(literalPath), spawnGit)
+  const staging = spelled(old).filter((file) => !linkedNames.has(file) && (!mergedCard || file !== relIn(root, move, mergedCard.destFile)))
+  const captured = captureAdd(root, staging.map(literalPath), spawnGit, { linkedMove: linkedCards.length > 0 })
+  if (captured?.error) return failed({ ok: false, stderr: captured.error, readback: "absent" })
   if (!captured) return unreadableIndex()
   if (merged) {
     captured.push(merged)
     move.installed.set(`${move.git.from}/task.md`, { ...merged, path: `${move.git.from}/task.md` })
   }
-  const own = ownEntries({ root, move, written, held: captured, spawnGit })
   const checkedBefore = movedEntries(move.entries, move.moves)
+  const own = ownEntries({ root, move, written: ordinary, held: captured, checkedBefore, spawnGit })
   keepStaging(root, move, checkedBefore, own.filter((entry) => staging.includes(entry.path)), spawnGit)
+  const target = defaultBranchForPublication(root, spawnGit)
+  const others = (entries, files) => entries.filter((entry) => !files.includes(entry.path) && folders.some((folder) => entry.path === folder || entry.path.startsWith(`${folder}/`)))
+  const notStaged = (reason) => {
+    const files = spelled(old)
+    const captured = [...others(checkedBefore, files), ...own.filter(entry => !linkedNames.has(entry.path))]
+    return linkedCardFailure({ root, relPaths: [...new Set([...folders, ...files])], move, captured, message, reason, target, spawnGit, deskRoot })
+  }
+  if (linkedCards.length) {
+    const refused = await stageLinkedCards({ root, move, spawnGit })
+    if (refused !== null) return notStaged(refused)
+    for (const linked of linkedCards) {
+      const entry = { ...linked.entry, sha: linked.staged }
+      move.installed.set(linked.was, entry)
+      own.push({ ...entry, path: relIn(root, move, linked.file) })
+    }
+  }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
   const held = indexEntries(root, [...folders, ...spelled([])].map(anySpelling), spawnGit)
   if (held === null) return unreadableIndex()
+  if (linkedCards.some(({ file, staged, entry }) => !held.some(item => item.path === relIn(root, move, file) && item.sha === staged && item.mode === entry.mode))) {
+    return notStaged("another writer staged a different version of the linked card")
+  }
   const files = spelled(held)
   const relPaths = [...new Set([...folders, ...files])]
   // Somebody can stage a draft at any of these paths meanwhile, so the commit is what was checked in the folder, with the texts Desk wrote.
-  const others = (entries) => entries.filter((entry) => !files.includes(entry.path) && folders.some((folder) => entry.path === folder || entry.path.startsWith(`${folder}/`)))
-  const checked = others(checkedBefore)
+  const checked = others(checkedBefore, files)
   const entries = [...checked, ...own]
   if (move.prior) {
     // A failed compare-and-delete can mean another move recorded a newer comparison. Leave it alone.
@@ -954,13 +1096,13 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     }
     delete move.prior
   }
-  const planned = { root, deskRoot, relPaths, folders, entries, before: move.entries.map((entry) => entry.path), top: fromTop(move, entries), head: move.head, message, unarchive, cardBase: cardBase ?? move.head }
+  const planned = { root, deskRoot, relPaths, folders, entries, before: move.entries.map((entry) => entry.path), top: fromTop(move, entries), head: move.head, message, unarchive, cardBase: cardBase ?? move.head,
+    linkedBefore: entryLines(fromTop(move, linkedCards.map(({ entry }) => entry))), branch: move.branch }
   ready(planned)
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
-  const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
     const now = headOf(root, spawnGit)
-    let what = same(entryLines(checked), entryLines(others(held))) ? undefined : "staged"
+    let what = same(entryLines(checked), entryLines(others(held, files))) ? undefined : "staged"
     if (now !== move.head) {
       const [theirs, before] = [now, move.head].map((commit) => commit && treeLines(spawnGit, root, commit, relPaths))
       if (!theirs || !before) what = null
@@ -970,12 +1112,12 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
       await refuse(what, old)
       return failed({ ok: false, stderr: `nothing was published: ${meanwhile(what)}. The files changed or Git refused the reverse move. Check both locations before retrying`, readback: "unknown" }, relPaths)
     }
-    const observed = [...others(held), ...held.filter((entry) => files.includes(entry.path))]
+    const observed = [...others(held, files), ...held.filter((entry) => files.includes(entry.path))]
     const published = publishMove(planned, target, spawnGit, entryLines(fromTop(move, observed)))
     if (!published.ok) return failed(published, relPaths)
     return { published: published.published === true }
   }
-  const committed = commitIndexPaths(root, relPaths, entries, message, spawnGit, undefined, { head: move.head })
+  const committed = commitIndexPaths(root, relPaths, entries, message, spawnGit, move.branch, { head: move.head })
   if (committed.ok) return { published: false }
   if (committed.overtaken || committed.comparisonFailed) await refuse(committed.overtaken ? "committed" : null, old)
   return failed(committed, relPaths)
@@ -984,8 +1126,8 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
 const moveReceipt = ({ deskRoot, env, spawnGit, schedulePush, published }) => published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
   note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
 
-function publishMove({ root, relPaths, folders, top, message, unarchive, cardBase }, defaultBranch, spawnGit, expectedEntries) {
-  return publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, expectedEntries, capturedEntries: top })
+function publishMove({ root, relPaths, folders, top, message, unarchive, cardBase, linkedBefore, branch }, defaultBranch, spawnGit, expectedEntries) {
+  return publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, linkedBefore, moveBranch: branch, expectedEntries, capturedEntries: top })
 }
 
 /** Whether the default branch already holds exactly this move: the earlier call can have published it before its server died. */
@@ -1003,10 +1145,10 @@ function movePublished({ root, entries, before }, target, spawnGit) {
 
 /** Commits a move an earlier task_update made and didn't commit, exactly as that call checked it. `commit` is what `commitMove` gave its `ready`. */
 export function finishMove({ commit: planned, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
-  const { root, deskRoot, relPaths, folders, entries, before, message, head } = planned
+  const { root, deskRoot, relPaths, folders, entries, before, message, head, branch } = planned
   if (entries === undefined) return {}
   const target = defaultBranchForPublication(root, spawnGit)
-  const commit = (paths, held) => commitIndexPaths(root, paths, held, message, spawnGit, undefined, { head, acceptSame: true })
+  const commit = (paths, held) => commitIndexPaths(root, paths, held, message, spawnGit, branch, { head, acceptSame: true })
   let committed = target === null ? commit(relPaths, entries) : movePublished(planned, target, spawnGit) ? { ok: true, published: true } : publishMove(planned, target, spawnGit)
   if (committed.overtaken) {
     // A later commit changed some of these files, and those stay. The move is in once HEAD holds the rest, and the rest can still go in when the others are at the new place.
@@ -1052,7 +1194,7 @@ async function moveInto({ tool, deskRoot, root, from, to, allowDirty, move, spaw
   const dirty = [...move.dirty.keys()].filter((file) => file.startsWith(`${relFrom}/`))
   if (allowDirty && dirty.length) {
     const specs = dirty.map(literalPath)
-    const staged = captureAdd(root, specs, spawnGit, true)
+    const staged = captureAdd(root, specs, spawnGit, { all: true })
     if (!staged || dirty.some((file) => move.dirty.get(file) !== fileVersion(path.join(root, file)))) {
       throw refusedMeanwhile(`${tool}: Run the move again: the edits changed during staging or Git failed to list the staged files. Nothing was moved`)
     }
@@ -1301,10 +1443,24 @@ async function editTasksTable(trackMdPath, mutate, edits) {
 }
 
 // Patches the card in place: every other byte of it survives.
-const patchCard = (file, fields, edits) => rewrite(file, (before) => {
-  assertCardUtf8(before, file)
-  return patchedMarkdown(before.toString("utf8"), file, fields)
-}, edits)
+async function patchCard(file, fields, edits, linked) {
+  if (linked) {
+    if (await fs.realpath(file) !== linked.target) await edits.refuse(file)
+    if (linked.patched) return
+    // A new paragraph can stay in the working copy. A replacement of the original
+    // text could change the very fields this move patches, so leave it untouched.
+    if (!edits.texts.get(file).toString("utf8").startsWith(linked.text)) await edits.refuse(file)
+  }
+  await rewrite(file, (before) => {
+    assertCardUtf8(before, file)
+    return patchedMarkdown(before.toString("utf8"), file, fields)
+  }, edits)
+  // A draft added during the move stays on disk. Stage only the patch to the clean original.
+  if (linked) {
+    linked.text = patchedMarkdown(linked.text, file, fields)
+    linked.patched = true
+  }
+}
 
 // ── Task-card discovery (for track_update) ──────────────────────────────────
 
@@ -1632,8 +1788,9 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
 
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
+  const linked = await linkedCardForMove({ file: srcFile, root: effectiveRoot, tool: "task_update", moved: srcDir, destination: destDir, tables: [srcTrackMd, destTrackMd], spawnGit })
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
-  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, cards: [srcTrackMd, destTrackMd, ...(intoTask === undefined ? [] : [path.join(path.dirname(path.dirname(destDir)), "task.md")])], allowDirty, spawnGit, plannedHead: restore?.head })
+  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, cards: [srcTrackMd, destTrackMd, ...(intoTask === undefined ? [] : [path.join(path.dirname(path.dirname(destDir)), "task.md")])], linkedCards: linked ? [linked] : [], allowDirty, spawnGit, plannedHead: restore?.head })
   assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, move, spawnGit })
   assertClean({
     tool: "task_update",
@@ -1689,7 +1846,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     lane?.moveCapture(srcFile, destFile, () => mergedText, source)
     if (!replaceText(destFile, source, mergedText)) throw interruptedMerge(deskRoot, destDir)
     written.push({ file: destFile, before: Buffer.from(source), text: mergedText })
-  } else await patchCard(destFile, patchFields, edits)
+  } else await patchCard(destFile, patchFields, edits, linked)
 
   const updatedFiles = [relPath(deskRoot, destFile)]
   const touched = new Set([destFile])
@@ -1853,6 +2010,9 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   // Every card is patched after the folder moves, so a card the patch would
   // refuse is found here, while nothing has changed yet.
   if (updateCard) await readMarkdown(srcTrackMd, { forUpdate: true })
+  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
+  const linkedCards = new Map()
+  const linkedTargets = new Map()
   for (const file of await findTaskCards(srcDir)) {
     try {
       await assertFrontmatterPatchable(file, { track: to, updated: nowIso() })
@@ -1863,6 +2023,11 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     if (await cardLinkWouldChange(srcDir, file, destDir)) {
       throw Object.assign(new Error(`track_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, file)}: replace the link with a copy of the file it leads to, then rename again. The link would no longer lead to the same card under the new name. Nothing was renamed`), { code: "track_update_rename_task_md_link_would_change" })
     }
+    const linked = await linkedCardForMove({ file, root: effectiveRoot, tool: "track_update", moved: srcDir, destination: destDir, spawnGit })
+    if (linked !== null) {
+      if (!linkedTargets.has(linked.target)) linkedTargets.set(linked.target, linked)
+      linkedCards.set(path.relative(srcDir, file), linkedTargets.get(linked.target))
+    }
   }
   for (const folder of await findLinkedTaskFolders(srcDir)) {
     if (await folderLinkWouldChange(srcDir, folder, destDir)) {
@@ -1870,8 +2035,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     }
   }
 
-  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
-  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
+  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, linkedCards: [...linkedTargets.values()], allowDirty, spawnGit })
   assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, move, spawnGit })
   assertHeldKnown({ tool: "track_update", deskRoot, move })
   await movePath({ tool: "track_update", deskRoot, root: effectiveRoot, from: srcDir, to: destDir, allowDirty, move, spawnGit })
@@ -1883,7 +2047,8 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   for (const file of taskFiles) {
     // Patch only `track:`/`updated:` in place: every other byte of each
     // card — quoting, date formats, block scalars, key order — survives.
-    await patchCard(file, { track: to, updated: nowIso() }, edits)
+    const linked = linkedCards.get(path.relative(destDir, file)) ?? (linkedTargets.size ? linkedTargets.get(await fs.realpath(file)) : null)
+    await patchCard(file, { track: to, updated: nowIso() }, edits, linked)
     updatedFiles.push(relPath(deskRoot, file))
   }
   const { commit } = await commitMove({
