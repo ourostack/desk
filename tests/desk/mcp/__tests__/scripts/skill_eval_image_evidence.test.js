@@ -79,6 +79,8 @@ test("image evidence retains main and child hashes, outcomes and observed models
   const orphan = [start(), parentScoped(complete()), reply()]
   assert.equal(attemptVerification(jsonl(orphan), { suppliedHashes }).supplied, "0/1")
   assert.equal(evidence(orphan).reads[0].images.length, 0)
+  const textView = { ...start(), data: { ...start().data, arguments: { path: "notes.txt" } } }
+  assert.equal(imageReadEvidence(jsonl([textView, reply()])).reads.length, 0)
 })
 
 test("successful, failed and inaccurate descriptions give the judge independent image and read evidence; timing still records the result", () => {
@@ -127,6 +129,13 @@ test("the judge receives original snapshot bytes after the subject replaces the 
   assert.equal(existsSync(attachments[0].file), false)
   const second = { ...supplied.images[0], sha256: "0".repeat(64) }
   await assert.rejects(judgeWithImages(scenario, { response: "", messages: [], tools: [] }, "", null, { images: [second] }, context, null), /original image snapshot changed/)
+  const keep = path.join(root, "keep")
+  const raw = path.join(keep, "plain.raw")
+  mkdirSync(raw, { recursive: true })
+  await judgeWithImages(scenario, { response: "", messages: [], tools: [] }, "(none)", null, { images: [] }, {
+    ...context, options: { ...context.options, keep },
+  }, "plain")
+  assert.deepEqual(require("node:fs").readdirSync(raw), [], "non-image attempts keep their existing artifact contract")
 })
 
 test("model request receipts hash actual Responses and Anthropic image inputs, not URLs, text or tool schemas", async () => {

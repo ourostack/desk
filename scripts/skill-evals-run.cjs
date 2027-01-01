@@ -276,6 +276,8 @@ function repliesShown(messages) {
   return messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n");
 }
 
+const imageExtensions = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".ico"]);
+
 function imageReadEvidence(stdout, suppliedHashes = new Set(), modelRequests = null) {
   const calls = new Map(), reads = [], childModels = new Map();
   const key = (agent, id) => JSON.stringify([agent, id]);
@@ -292,7 +294,9 @@ function imageReadEvidence(stdout, suppliedHashes = new Set(), modelRequests = n
     if (type === "tool.execution_start" && typeof data.toolCallId === "string") {
       const call = { agent, toolCallId: data.toolCallId, tool: data.toolName, outcome: "no completion observed", images: [] };
       calls.set(key(agent, data.toolCallId), call);
-      if (data.toolName === "view") reads.push(call);
+      let args = data.arguments;
+      if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = null; } }
+      if (data.toolName === "view" && (suppliedHashes.size || imageExtensions.has(path.extname(String(args?.path ?? "")).toLowerCase()))) reads.push(call);
     } else if (type === "tool.execution_complete") {
       const call = calls.get(key(agent, data.toolCallId));
       if (!call) continue;
@@ -547,12 +551,11 @@ function changedFields(evidence, suppliedNames, hasRepo) {
 // The bytes and basenames of every image the case seeded, read while the files are still freshly seeded (so the subject cannot change
 // what "supplied" means), to recognise which image the subject opened and whether it later moved or edited one.
 function suppliedImages(workspace) {
-  const exts = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".ico"]);
   const hashes = new Set(), names = [], images = [];
   for (const root of [workspace.desk, workspace.repo]) {
     if (!root) continue;
     for (const relative of fs.readdirSync(root, { recursive: true })) {
-      if (relative.split(path.sep).includes(".git") || !exts.has(path.extname(relative).toLowerCase())) continue;
+      if (relative.split(path.sep).includes(".git") || !imageExtensions.has(path.extname(relative).toLowerCase())) continue;
       const file = path.join(root, relative);
       if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
       const bytes = fs.readFileSync(file);
@@ -2423,7 +2426,7 @@ async function judgeWithImages(testCase, subject, evidence, images, supplied, co
       return file;
     });
     const prompt = judgePrompt(testCase, subject, evidence, images);
-    if (attemptId !== null) fs.writeFileSync(path.join(context.options.keep, `${attemptId}.raw`, "judge-prompt.txt"), prompt, { mode: 0o600 });
+    if (attemptId !== null && images !== null) fs.writeFileSync(path.join(context.options.keep, `${attemptId}.raw`, "judge-prompt.txt"), prompt, { mode: 0o600 });
     return await askJudge(prompt, testCase, context, attemptId, attachments);
   } finally {
     if (directory !== null) fs.rmSync(directory, { recursive: true, force: true });
@@ -2587,7 +2590,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     supplied: supplied.images.map(({ sha256, extension }, index) => ({ attachment: index + 1, sha256, extension })),
     ...reads,
   } : null;
-  if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "image-reads.json"), `${JSON.stringify(images, null, 2)}\n`, { mode: 0o600 });
+  if (attemptId !== null && images !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "image-reads.json"), `${JSON.stringify(images, null, 2)}\n`, { mode: 0o600 });
   if (livePageRecord !== null) {
     context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
     if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
