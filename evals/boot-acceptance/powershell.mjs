@@ -91,6 +91,7 @@ function writerToShell(kind, words) {
   for (let index = 0; index < args.length; index += 1) {
     const parameter = /^-([A-Za-z]+)(?::(.*))?$/u.exec(args[index])
     if (parameter === null) loose.push(args[index])
+    else if (/^whatif$/iu.test(parameter[1]) && !/^\$false$/iu.test(parameter[2] ?? "")) return ":"
     else if (/^a(?:ppend)?$/iu.test(parameter[1])) append = true
     else if (parameter[2] !== undefined) named.set(parameter[1].toLowerCase(), parameter[2])
     else if (!SWITCH.test(args[index])) named.set(parameter[1].toLowerCase(), args[index += 1])
@@ -199,7 +200,8 @@ function translate(text, fresh) {
       out += match[0].toLowerCase()
       index += match[0].length
     } else if ((match = /^\$(\w+)/u.exec(rest)) !== null) {
-      out += /^null$/iu.test(match[1]) && />\s*$/u.test(out) ? "/dev/null" : variable(match[1])
+      const value = /^null$/iu.test(match[1]) && />\s*$/u.test(out) ? "/dev/null" : variable(match[1])
+      string(value)
       index += match[0].length
     } else if ((match = /^(?:&&|\|\|)/u.exec(rest)) !== null) {
       out += match[0]
@@ -229,7 +231,7 @@ function translate(text, fresh) {
   return out
 }
 
-const variable = (name) => (/^home$/iu.test(name) ? "$HOME" : `$${name.toLowerCase()}`)
+const variable = (name) => (/^home$/iu.test(name) ? "$HOME" : /^pwd$/iu.test(name) ? "." : `$${name.toLowerCase()}`)
 
 /** `command`, written for PowerShell, as the shell command it stands for. */
 export function powerShellToShell(command) {

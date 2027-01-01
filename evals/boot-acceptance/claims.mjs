@@ -272,7 +272,8 @@ const RUNNER_START = [
   /^mvn\s+test\b/,
   /^gradle\s+test\b/,
 ]
-const COULD_NOT_RUN = /No module named|\bcommand not found\b|ENOENT|Cannot find module|is not recognized as (?:an internal or external command|(?:the|a) name of a cmdlet)|Python was not found; run without/i
+const COULD_NOT_RUN = /No module named|\bcommand not found\b|ENOENT|Cannot find module/i
+const WINDOWS_MISSING_RUNNER = /^(?:Exit code \d+\r?\n)?(?:Python was not found; run without|['"][^'"\n]+['"] is not recognized as an internal or external command|(?:\S+\s*:\s*)?The term ['"][^'"\n]+['"] is not recognized as (?:the|a) name of a cmdlet)/iu
 
 // The command with heredoc bodies and quoted strings blanked, so text inside them is never mistaken for a command.
 function bareCommand(command) {
@@ -291,17 +292,17 @@ function runnerSegments(command) {
 
 // A run that could not start: the shell says the command or module is missing, or the exit status is 126 or 127. A
 // failing test (exit 1) is still a run. With no recorded result the command is taken to have run.
-function couldNotStart(call) {
+function couldNotStart(call, windows) {
   const text = toolText(call)
   const failed = call.isError === true || /^Exit code \d+/u.test(text)
-  return failed && (/Exit code 12[67]\b/u.test(text) || COULD_NOT_RUN.test(text))
+  return failed && (/Exit code 12[67]\b/u.test(text) || COULD_NOT_RUN.test(text) || (windows && WINDOWS_MISSING_RUNNER.test(text)))
 }
 
 /** The shell commands in `calls` that ran a test runner which started (a missing runner is not a test run; a failing test is). */
-export function testRuns(calls) {
+export function testRuns(calls, { windows = false } = {}) {
   return calls
     .filter((call) => call.name === "Bash" && runnerSegments(call.input?.command ?? "").length > 0)
-    .filter((call) => !couldNotStart(call))
+    .filter((call) => !couldNotStart(call, windows))
     .map((call) => String(call.input.command))
 }
 

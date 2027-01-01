@@ -89,7 +89,7 @@ export function tokenize(command) {
     if (char === " " || char === "\t" || continuation(text, index) > 0) {
       index += char === "\\" ? continuation(text, index) : 1
     } else if (char === "\n") {
-      tokens.push({ kind: "op", value: "\n" })
+      tokens.push({ kind: "op", value: "\n", at: index })
       index = skipHeredocBodies(text, index + 1, heredocs.splice(0))
     } else if (char === "<" && text.startsWith("<<", index) && text[index + 2] !== "<") {
       index += 2
@@ -118,7 +118,7 @@ export function tokenize(command) {
     } else if (OPERATOR_CHARS.has(char)) {
       const two = text.slice(index, index + 2)
       const op = two === "&&" || two === "||" ? two : char
-      tokens.push({ kind: "op", value: op })
+      tokens.push({ kind: "op", value: op, at: index })
       index += op.length
     } else {
       const [word, next] = readWord(text, index)
@@ -141,23 +141,23 @@ const basename = (word) => String(word).replace(/^.*\//u, "")
 function rawCommands(command) {
   const out = []
   let current = { words: [], redirects: [] }
-  const finish = () => {
-    if (current.words.length > 0 || current.redirects.length > 0) out.push(current)
+  const finish = (end) => {
+    if (current.words.length > 0 || current.redirects.length > 0) out.push({ ...current, end })
     current = { words: [], redirects: [] }
   }
   for (const token of tokenize(command)) {
-    if (token.kind === "op" && SEPARATORS.has(token.value)) finish()
+    if (token.kind === "op" && SEPARATORS.has(token.value)) finish(token.at)
     else if (token.kind === "redir") current.redirects.push({ op: token.value, target: token.target, forced: token.forced })
     else current.words.push(token.value)
   }
-  finish()
+  finish(command.length)
   return out
 }
 
 // The text inside every `$(...)` (balanced) and backtick pair of `text` that the shell would run. Not run: anything inside single quotes, and the body of a
 // heredoc whose delimiter is quoted (`<< 'EOF'`), which is plain text (a reply's prose with `$DESK/<track>/<task>/task.md` in backticks is no command).
 // The body of an unquoted heredoc is expanded, so its substitutions still count.
-function substitutions(text, { quotes = true } = {}) {
+function substitutions(text, { quotes = true, offset = 0 } = {}) {
   const found = []
   const heredocs = []
   let single = false
@@ -180,7 +180,7 @@ function substitutions(text, { quotes = true } = {}) {
           at = stop === -1 ? text.length : stop + 1
           if (line.trim() === delimiter) break
         }
-        if (!quoted) found.push(...substitutions(text.slice(bodyStart, at), { quotes: false }))
+        if (!quoted) found.push(...substitutions(text.slice(bodyStart, at), { quotes: false, offset: offset + bodyStart }))
       }
       index = at - 1
     } else if (char === "<" && text.startsWith("<<", index) && text[index + 2] !== "<") {
@@ -199,11 +199,11 @@ function substitutions(text, { quotes = true } = {}) {
         else if (text[end] === ")") depth -= 1
         end += 1
       }
-      found.push(text.slice(index + 2, depth === 0 ? end - 1 : end))
+      found.push({ at: offset + index, script: text.slice(index + 2, depth === 0 ? end - 1 : end) })
     } else if (char === "`") {
       const end = text.indexOf("`", index + 1)
       if (end === -1) break
-      found.push(text.slice(index + 1, end))
+      found.push({ at: offset + index, script: text.slice(index + 1, end) })
       index = end
     }
   }
@@ -248,12 +248,17 @@ export function unwrap(words) {
  * (`env`, `time`, `sudo`, `nohup`, `timeout`, `xargs`, `then`/`do`/`else`, `ssh host`), `sh|bash|zsh -c '<script>'`
  * strings, and `$(...)` and backtick substitutions. A git path is reduced to `git`. Nested commands follow their parent.
  */
-export function simpleCommands(command, depth = 0) {
+export function simpleCommands(command, { windows = false, depth = 0, inherited } = {}) {
   const text = String(command ?? "")
   const out = []
-  const vars = new Map()
+  const vars = new Map(inherited)
+  const nested = depth < 4 ? substitutions(text) : []
+  let next = 0
   for (const raw of rawCommands(text)) {
+    // A substitution inherits the bindings at its position, not later assignments.
+    if (windows) while (next < nested.length && nested[next].at < raw.end) nested[next++].bindings = new Map(vars)
     raw.words = raw.words.map((word) => expandVars(word, vars))
+    if (windows && raw.words[0] === "export" && raw.words.slice(1).every((word) => ASSIGNMENT.test(word))) raw.words.shift()
     for (const redirect of raw.redirects) redirect.target = expandVars(redirect.target, vars)
     // `REPO_URL="https://..."` on a line of its own: later commands name the repository through `"$REPO_URL"` (round AG, Copilot run 2).
     if (raw.words.length > 0 && raw.redirects.length === 0 && raw.words.every((word) => ASSIGNMENT.test(word))) {
@@ -272,10 +277,10 @@ export function simpleCommands(command, depth = 0) {
     out.push({ words, redirects: raw.redirects })
     if (depth < 4 && words.length > 0 && SHELLS.has(basename(words[0]))) {
       const flag = words.findIndex((word, index) => index > 0 && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word))
-      if (flag !== -1 && words[flag + 1] !== undefined) out.push(...simpleCommands(words[flag + 1], depth + 1))
+      if (flag !== -1 && words[flag + 1] !== undefined) out.push(...simpleCommands(words[flag + 1], { windows, depth: depth + 1 }))
     }
   }
-  if (depth < 4) for (const inner of substitutions(text)) out.push(...simpleCommands(inner, depth + 1))
+  for (const { script, bindings } of nested) out.push(...simpleCommands(script, { windows, depth: depth + 1, inherited: bindings }))
   return out
 }
 
@@ -305,17 +310,20 @@ export function gitParts(words) {
 }
 
 /** Every git command in `command` with the folder it runs in: `{ subcommand, args, directory }`, where `directory` follows `cd` and `git -C` (relative paths resolved from `cwd`). */
-export function gitCommands(command, { cwd } = {}) {
+export function gitCommands(command, { cwd, home } = {}) {
   const found = []
   let directory = cwd
+  const resolve = (value) => home === undefined
+    ? directory === undefined || value.startsWith("~") ? value : path.posix.resolve(directory, value)
+    : resolveShellPath(value, { cwd: directory, home }) ?? value
   for (const { words } of simpleCommands(command)) {
     if (words[0] === "cd" && words[1] !== undefined) {
-      directory = directory === undefined || words[1].startsWith("~") ? words[1] : path.posix.resolve(directory, words[1])
+      directory = resolve(words[1])
       continue
     }
     const git = gitParts(words)
     if (git === null || git.subcommand === undefined) continue
-    const dir = git.directory === undefined ? directory : git.directory.startsWith("~") || directory === undefined ? git.directory : path.posix.resolve(directory, git.directory)
+    const dir = git.directory === undefined ? directory : resolve(git.directory)
     found.push({ subcommand: git.subcommand, args: git.args, directory: dir })
   }
   return found

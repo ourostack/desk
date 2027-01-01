@@ -184,13 +184,15 @@ export function cmdToShell(command) {
 }
 
 /** `command` with every script it hands to PowerShell or `cmd` in place of the call. A script of several commands becomes a group. */
-export function unfoldNested(command, depth = 0) {
+export function unfoldNested(command, cwd, depth = 0) {
   if (depth > 5) return command
-  const inner = (script) => unfoldNested(script, depth + 1)
+  const inner = (script) => unfoldNested(script, cwd, depth + 1)
   const text = changeSubstitutions(String(command), inner)
   const vars = new Map()
   const heredocs = []
   const edits = []
+  const stack = []
+  let directory = cwd
   let words = []
   const finish = () => {
     const values = words.map((word) => word.value)
@@ -205,6 +207,23 @@ export function unfoldNested(command, depth = 0) {
         if (/\$(?![\w{])|`/u.test(set)) vars.delete(variable)
         else vars.set(variable, set)
       }
+    } else if (program === "pushd" || program === "cd" || program === "popd") {
+      // Translate the location stack once, so Git, writes and clones all see the same cd commands.
+      if (program === "pushd") {
+        stack.push(directory)
+        edits.push({ ...words[at], by: "cd" })
+      }
+      if (program === "popd") {
+        if (stack.length) {
+          directory = stack.pop()
+          edits.push({ ...words[at], by: `cd "${directory}"` })
+        }
+      } else if (args[0] !== undefined) {
+        const dir = asBash(args[0])
+        directory = /^(?:[a-z]:[\\/]|\/|~|\$HOME)/iu.test(dir) ? dir : `${directory}/${dir}`
+      }
+    } else if (/^(?:.*\/)?git$/iu.test(program) && !program.endsWith("git")) {
+      edits.push({ ...words[at], by: "git" })
     } else if (name !== undefined) {
       const script = name === "cmd" ? cmdScript(args) : powerShellScript(args)
       if (script !== null) {
@@ -226,7 +245,7 @@ export function unfoldNested(command, depth = 0) {
   while (index < text.length) {
     const near = text.slice(index, index + 3)
     const separator = SEPARATOR.exec(near)
-    if (/^(?:[ \t\r]|\\\r?\n)/u.test(near)) index += near[0] === "\\" ? near.indexOf("\n") + 1 : 1
+    if (/^(?:[^\S\n]|\\\r?\n)/u.test(near)) index += near[0] === "\\" ? near.indexOf("\n") + 1 : 1
     else if (separator !== null) {
       finish()
       index += separator[0].length
