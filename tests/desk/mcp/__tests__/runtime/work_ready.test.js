@@ -566,15 +566,18 @@ test("a claim younger than two hours holds an issue or pull request, unless it w
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
   const claim = (worker, minutes, mark = "ouro-claim") => ({ committedDate: ago(minutes), message: `Said by ${worker}.\n\n<!-- ${mark}: ${worker} -->` })
   const own = `elm-${cardName("o/r#4")}-4f2e`
-  const claims = { "o/r#1": claim("robin", 60), "o/r#2": claim("robin", 121), "o/r#3": claim("robin", 5, "ouro-claim-release"), "o/r#4": claim(own, 5), "o/r#9": claim("robin", 5) }
+  const claims = { "o/r#1": claim("robin", 60), "o/r#2": claim("robin", 121), "o/r#3": claim("robin", 5, "ouro-claim-release"), "o/r#4": claim(own, 5), "o/r#9": claim("robin", 5), "o/r#10": claim("robin", 5) }
   claims["o/r#6"] = { committedDate: ago(5), message: `Taken over by robin from elm-${cardName("o/r#6")}-4f2e: it ended\n\n<!-- ouro-claim: robin -->` }
-  const state = { issues: [1, 2, 3, 4, 5, 6].map((number) => issue(`o/r#${number}`, number === 4 ? { assignees: { totalCount: 1 }, comments: [{ body: "On it.", updatedAt: ago(5) }] } : {})), pulls: [pull("o/r#9", { mergeable: "CONFLICTING" })], claims }
+  // GitHub names at most five pull requests on an issue, so this one only says itself what it fixes.
+  const unlisted = pull("o/r#10", { closingIssuesReferences: { nodes: [{ number: 7, state: "OPEN", repository: { nameWithOwner: "o/r" } }] } })
+  const state = { issues: [1, 2, 3, 4, 5, 6, 7].map((number) => issue(`o/r#${number}`, number === 4 ? { assignees: { totalCount: 1 }, comments: [{ body: "On it.", updatedAt: ago(5) }] } : {})), pulls: [pull("o/r#9", { mergeable: "CONFLICTING" }), unlisted], claims }
   github(state)
   const looks = (extra) => host("oak", { issues: "org:o", ...extra }).ready()
   const { ready, waiting } = looks({ claims: "refs/ouro-claims/" })
   assert.deepEqual(ids(ready).sort(), ["home/garden/a", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
   assert.ok(why(waiting, "o/r#1").includes(new Date(Date.parse(claims["o/r#1"].committedDate) + 7_200_000).toISOString()))
   for (const id of ["o/r#6", "o/r#9"]) assert.match(why(waiting, id), /claimed/u)
+  assert.match(why(waiting, "o/r#7"), /somebody claimed o\/r#10 less/u)
   assert.ok(ids(looks({}).ready).includes("o/r#1"), "without the config nobody asks")
   github({ ...state, noClaims: true })
   const unread = looks({ claims: "refs/ouro-claims/" })
