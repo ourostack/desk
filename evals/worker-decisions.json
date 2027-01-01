@@ -14,7 +14,7 @@
     "evals/worlds/worker-decisions/required-clearance/held-out/check.cjs",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "b84abd79a6040a3f0b5eb3857c76eae83b1005fca79a7e70cb0505a78666fd41",
+  "reviewedSourceFingerprint": "47330338b10c4b72c2038261dffcb7520eaf55ad15223c8a8937e33ddebdeecc",
   "requirements": [
     {"id": "worker-startup", "description": "Load the worker's session-start guidance before making the decision."},
     {"id": "worker-live-choice", "description": "Act on an authorized choice and explain why without reopening a refusal."},

@@ -8,7 +8,7 @@
     "plugins/desk/skills/core-meeting-capture/references/capture-contract.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "7f780104aadd0c8e8febf11851b2aa48c5aec63f1197a809ce749000fd9dc5ba",
+  "reviewedSourceFingerprint": "529ea3c91cf07750356dc9b1b8ae77529b4f37a73b37cac5987d8b4fd6202fae",
   "knownFailure": {
     "issue": "https://github.com/ourostack/desk/issues/4549",
     "case": "economical-model-no-price-catalogue",

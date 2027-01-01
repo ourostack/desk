@@ -126,7 +126,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "0cb8e0fed2c1d190f59db4a06ff438d281f59182e47daf7d7d3706af24548464",
+  "reviewedSourceFingerprint": "52eff02b9899df3a9fcffbf51b03717a836122b42a2de0ed6501eaf2ad4ce702",
   "settledMiss": {
     "case": "research-not-in-session-folder",
     "run": "https://github.com/ourostack/desk/actions/runs/52939711205/attempts/1",

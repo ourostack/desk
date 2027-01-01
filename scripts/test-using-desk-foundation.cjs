@@ -394,8 +394,11 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    // A script to copy from chat needs an answer, not permission to change files (#4503).
+    /Just paste a small script\? Paste it now; don't save or run it\./u,
+    /Other new work: end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
-    /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
+    /Before advice or explanations, even in chat, open the app, site, repo, service or tool or its code wherever it is: notes miss what users see/u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.

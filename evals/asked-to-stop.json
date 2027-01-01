@@ -189,7 +189,7 @@
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.0/index.html",
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.1/index.html"
   ],
-  "reviewedSourceFingerprint": "633bc9355e956b780967c49d224d991242c1278eb77ec68e4798d2ac92e39013",
+  "reviewedSourceFingerprint": "eaf079e11360c2399e6cb32c2fa47d1213e41b274035554730d3d663be67a523",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4295",

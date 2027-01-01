@@ -8,7 +8,7 @@
     "docs/roadmap/browser.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "ac2d6657650151430a5a8e425a427af593910f112295606df71e7094a85ec1bd",
+  "reviewedSourceFingerprint": "082255c4258db63a501dfbd46e3b4e5b799fba468ee6399e95cdab1139fe509f",
   "requirements": [
     {
       "id": "route-locked-auth-to-live-extension",

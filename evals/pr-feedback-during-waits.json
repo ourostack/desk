@@ -19,7 +19,7 @@
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "dce63a40788e7f582988304b277c2e02c408682edcc6340ea5ea87fbb84a6b8b",
+  "reviewedSourceFingerprint": "1ce99ed50d1c60b5302ac2cc776f503f4c63127e812f947ee4bea7ed0f8bc49e",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4385",
