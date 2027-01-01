@@ -511,7 +511,7 @@ test("an issue labelled waiting needs no time: it waits for what it names, and i
   const { host, publish, github } = world()
   const waits = (number, pulls = []) => issue(`o/r#${number}`, { labels: ["waiting"], comments: [`Waits for o/r#${number + 10} to merge\nThe hinge comes first.`], pulls: pulls.map((own) => ({ number: own, repository: { nameWithOwner: "o/r" } })) })
   github({
-    issues: [waits(1, [11]), waits(2), waits(3), issue("o/r#4", { labels: ["waiting"], comments: ["Waits for the bakery"] })],
+    issues: [waits(1, [11]), waits(2), waits(3), issue("o/r#4", { labels: ["waiting"], body: "For example:\n\n```\nWaits for o/r#13 to merge\n```\n", comments: ["Waits for the bakery"] })],
     refs: { "o/r#11": redPull("o/r#11"), "o/r#12": redPull("o/r#12"), "o/r#13": pull("o/r#13", { state: "MERGED" }) },
     checks: { "o/r#11": [{ isRequired: true, conclusion: "FAILURE" }] },
   })
@@ -521,6 +521,28 @@ test("an issue labelled waiting needs no time: it waits for what it names, and i
   assert.equal(why(ready, "o/r#1"), "o/r#11 for it failed a check")
   assert.match(why(waiting, "o/r#2"), /^it waits for o\/r#12/u)
   assert.equal(why(waiting, "o/r#4"), "it is labelled waiting")
+})
+
+test("an issue whose own pull request failed a required check is ready while that commit's run goes on, and still waits for anything else", { skip }, async () => {
+  const { host, publish, github } = world()
+  const [head, older] = ["a".repeat(40), "b".repeat(40)]
+  const run = (id) => `Waits for https://github.com/o/r/actions/runs/${id}`
+  const cancelled = { id: 4, workflow_id: 7, run_number: 8, head_repository: { id: 1 }, head_branch: "topic", event: "push", created_at: "2026-12-01T00:00:00Z", status: "completed", conclusion: "cancelled", head_sha: older }
+  const waits = { 1: run(1), 2: `${run(1)}. Look again by: ${AHEAD}`, 3: `Waits for O/r#50 to merge and ${AHEAD}`, 4: run(4), 5: run(2), 6: `Look again by: ${AHEAD}`, 7: "Waits for o/r#51 to close", 8: run(1), 9: run(1) }
+  const issues = Object.entries(waits).map(([number, body]) => issue(`o/r#${number}`, { labels: [number === "8" ? "blocked" : "waiting"], body, pulls: [{ number: number === "9" ? 52 : 50, repository: { nameWithOwner: "o/r" } }] }))
+  const green = pull("o/r#52", { headRefOid: head })
+  github({
+    issues, refs: { "o/r#1": issues[0], "o/r#50": redPull("o/r#50"), "O/r#50": redPull("o/r#50"), "o/r#51": issue("o/r#51"), "o/r#52": green }, checks: { "o/r#50": [{ isRequired: true, conclusion: "FAILURE" }] },
+    runs: { 1: { status: "in_progress", head_sha: head }, 2: { status: "in_progress", head_sha: older }, 4: cancelled },
+    workflows: { "/repos/o/r/actions/workflows/7/runs push topic": [{ ...cancelled, id: 5, run_number: 9, status: "queued", conclusion: null, head_sha: head }, cancelled] },
+  })
+  publish({ shed: card("shed") })
+  const oak = host("oak", { issues: "org:o" })
+  const { ready } = oak.ready()
+  const mine = ready.filter(({ id }) => id.startsWith("o/r"))
+  assert.deepEqual(ids(mine).sort(), ["o/r#1", "o/r#2", "o/r#3", "o/r#4"])
+  for (const { reason } of mine) assert.equal(reason, "o/r#50 for it failed a check")
+  assert.equal((await judgeAgain({ issue: "o/r#1", env: oak.env })).reason, "o/r#50 for it failed a check")
 })
 
 test("work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it", { skip }, () => {

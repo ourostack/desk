@@ -119,7 +119,10 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
     const seen = other()
     // A second look may find our own, when the answer to the first push got lost.
     before ||= !seen.ours && seen.seen
-    return seen.live || !show(seen.sha) ? other().taken : null
+    if (!seen.live && show(seen.sha)) return null
+    const { live, taken } = other()
+    if (!live) throw new Error("the seat came free while it was read")
+    return taken
   }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {
     leave()

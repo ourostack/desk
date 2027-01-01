@@ -84,6 +84,16 @@ test("a seat that ends or shows itself again while it's being read doesn't stop 
   }
 })
 
+test("a seat that comes free while it's being read is taken", () => {
+  const { dir, host } = shared()
+  const first = host("oak")()
+  let looks = 0
+  const second = host("elm", { beforeFetch: () => { if (++looks === 2) first.leave() } })()
+  assert.equal(second.record?.session, "elm-session")
+  assert.equal(second.leave(), true)
+  assert.equal(git(dir, ["ls-remote", "desk.git", "refs/seats/*"]).stdout, "")
+})
+
 test("a second host sees the first one working and does nothing; it starts the seat once the first has left or shown nothing new for ten minutes", () => {
   let now = NOW
   const clock = () => now
