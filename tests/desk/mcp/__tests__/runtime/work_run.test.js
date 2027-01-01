@@ -277,3 +277,35 @@ test("a worker stays until what its agent saved last is published, and otherwise
     assert.match(host("elm", { retrySeconds: 30 }).ready().waiting[0].reason, /retry at/u)
   }
 })
+
+test("the brief says why the agent was opened, and that the one before went silent", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: card("shed", { next: "Water it. Look again by: 2026-12-02" }) })
+  const oak = host("oak", { agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  assert.match(oak.work("run", ID).stdout, /opened:\*\* the next step waited, and its date has come\.\n/u)
+  assert.match(oak.work("run", ID, "--reason", "it costs $& now").stdout, /opened:\*\* it costs \$& now\.\n/u)
+  assert.match(oak.work("run", "o/r#1").stdout, /opened:\*\* somebody started you by hand\.\n/u)
+  const file = path.join(dir, "ticks")
+  const first = oak.start("run", ID, "--", ...ticking(file))
+  await until(() => read(file), { say: () => first.text })
+  first.child.kill("SIGKILL")
+  const next = await until(() => { const run = oak.work("run", ID); return run.status === 0 && run.stdout })
+  assert.match(next, /its date has come\. The worker before you went silent\.\n/u)
+})
+
+test("no agent starts on a card that only waits, and one that was finished leaves no marker, however its agent ended", { skip }, () => {
+  const { dir, host, publish, refs, desk } = world()
+  publish({ shed: card("shed", { next: "Water it. Waits for 2099-01-05" }) })
+  const oak = host("oak", { agent: ["node", "-e", "console.log('ran')"] })
+  const run = oak.work("run", ID)
+  assert.match(run.stderr, /nothing to do now: the next step waits for 2099/u)
+  assert.doesNotMatch(run.stdout, /ran/u)
+  assert.equal(refs(), "")
+  publish({ shed: OPEN })
+  const local = path.join(dir, "local")
+  spawnSync("git", ["clone", "-q", desk, local])
+  const done = `cd '${local}' && sed -i.old 's/^status: .*/status: done/' garden/shed/task.md && git -c user.name=T -c user.email=t@example.invalid commit -qam done && git push -q`
+  const slow = host("elm", { heartbeatSeconds: 60, staleSeconds: 600 })
+  assert.match(slow.work("run", ID, "--", "sh", "-c", `${done}; kill -9 $$`).stdout, /its agent was killed/u)
+  assert.equal(refs(), "")
+})
