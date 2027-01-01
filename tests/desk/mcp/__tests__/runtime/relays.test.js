@@ -1147,15 +1147,18 @@ test("strict: a replacement green on a suspect older than the breaking red commi
   assert.deepEqual(w.turn(), ["17/update-branch"])
 })
 
-test("strict: a renamed workflow's failure clears once the base is force-pushed past the break", async () => {
-  const five = "5".repeat(40)
-  const w = await brokenLine()
-  w.base.sha = five
-  w.history.unshift({ ...w.push(15, five, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" })
-  w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=5{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
-  w.world.on("GET", /\/compare\/2{40}\.\.\.5{40}/u, () => ({ status: "diverged" }))
-  assert.deepEqual((await w.poll()).errors, [])
-  assert.deepEqual(w.turn(), ["7/update-branch"])
+test("strict: a renamed workflow's failure clears once the base is force-pushed past the break and its replacement judges the new tip", async () => {
+  for (const replacement of ["success", "in_progress"]) {
+    const five = "5".repeat(40)
+    const w = await brokenLine()
+    w.base.sha = five
+    w.history.unshift({ ...w.push(15, five, replacement === "success" ? "success" : null), workflow_id: 3, path: ".github/workflows/checks.yml", ...(replacement === "success" ? {} : { status: "in_progress" }) })
+    w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=5{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    w.world.on("GET", /\/compare\/2{40}\.\.\.5{40}/u, () => ({ status: "diverged" }))
+    assert.deepEqual((await w.poll()).errors, [], replacement)
+    assert.deepEqual(w.turn(), replacement === "success" ? ["7/update-branch"] : [], replacement)
+    if (replacement !== "success") assert.match(w.state("pages merge").prs[7].waitingOn[0], /main's ci failed/u)
+  }
 })
 
 test("strict: a renamed workflow's replacement is judged by history, not by which workflow's runs were read first", async () => {
