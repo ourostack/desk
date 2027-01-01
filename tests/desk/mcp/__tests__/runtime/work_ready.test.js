@@ -697,6 +697,18 @@ test("when every step is settled the next step is what's left, so its wait and t
   assert.match(why(ready, "home/garden/none"), /^every step is settled, so it only has to be finished/u)
 })
 
+test("a citation on another open PR does not start work while the step's own PR merges", { skip }, () => {
+  const { host, publish } = world({ refs: { "o/r#1": pull("o/r#1"), "o/r#2": pull("o/r#2", { autoMergeRequest: { enabledAt: "x" } }) } })
+  const files = "[Files](https://github.com/o/r/pull/2/files)"
+  const comment = '[o/r#1](https://github.com/o/r/pull/1#issuecomment-345 "comment")'
+  publish({ edit: card("edit", { steps: [["ship", "in review", `${files}${comment}`]] }) })
+  const oak = host("oak")
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ready, [])
+  assert.match(why(waiting, "home/garden/edit"), /o\/r#2, which merges by itself/u)
+  assert.match(oak.work("run", "home/garden/edit").stderr, /nothing to do now: .*merges by itself/u)
+})
+
 test("a card with only tell-the-person left is no worker's", { skip }, () => {
   const { host, publish } = world()
   publish({ told: card("told", { steps: [["build", "delivered", "—"], ["tell-the-person", "pending", "—"]] }), both: card("both", { steps: [["build", "pending", "—"], ["tell-the-person", "pending", "—"]] }) })
