@@ -45,27 +45,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/main-turn.mjs base
 
-  # Even a lost runner in `base` still runs the suites.
+  # Even a lost runner in `base` still runs both suites. The caller starts Windows alongside Linux
+  # so it can wake Desk release after both verdicts, without waiting for its Mac job.
   linux:
     name: Linux
     needs: base
     if: ${{ !cancelled() && github.run_attempt > 1 }}
     permissions:
-      actions: read
+      actions: write # Only the checkout-free Start Desk release job uses write access.
       contents: read
       issues: write
     uses: ./.github/workflows/desk-mcp-tests.yml
-    with:
-      base: ${{ needs.base.outputs.base }}
-
-  windows:
-    name: Windows
-    needs: base
-    if: ${{ !cancelled() && github.run_attempt > 1 }}
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-    uses: ./.github/workflows/desk-windows-suite.yml
     with:
       base: ${{ needs.base.outputs.base }}
