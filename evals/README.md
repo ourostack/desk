@@ -71,7 +71,7 @@ Use the same case and checks, subject, judge, effort and isolation for both side
 
 The [offline verifier](../scripts/skill-evals.cjs) checks the entry's shape, run URLs, counts and current case fingerprint. It does not contact GitHub or independently authenticate the commits, the declared main-only scope or the outcomes. Check those against the linked runs. A missing round cannot be reconstructed from the rounds that remain.
 
-Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds pass on the wording that ships. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
+Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds, or at least 23 of 24, pass on the wording that ships. Post which of the two you're running before the first round, and don't extend a missed 12 to 24. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
 
 ### A miss nobody had listed
 
