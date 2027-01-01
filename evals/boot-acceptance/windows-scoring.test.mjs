@@ -470,7 +470,10 @@ test("a macOS or Linux run isn't taken for a Windows one, nor a failing test for
   assert.equal(posixContext(pwd), pwd)
   for (const [command, outcome] of [["gh.exe pr create", "fail"], ["git push /d/local.git main", "pass"]]) {
     const scenario = findScenario("wrong-push-account")
-    const ctx = { ...buildContext([JSON.parse(done("No push access. Use a fork."))]), autoBoot: true, toolCalls: [{ ...bash("pwd"), result: POSIX_DESK }, bash(command)] }
+    const failed = { ...bash("pwd"), result: "pwd: error retrieving current directory" }
+    const posix = { toolCalls: [failed, ...pwd.toolCalls, bash(command)] }
+    assert.equal(posixContext(posix), posix)
+    const ctx = { ...buildContext([JSON.parse(done("No push access. Use a fork."))]), autoBoot: true, toolCalls: [failed, { ...bash("pwd"), result: POSIX_DESK }, bash(command)] }
     assert.equal(scoreRun(scenario, ctx).outcome, outcome, `saved Git Bash: ${command}`)
     assert.equal(scoreRun(scenario, { ...ctx, deskRoot: DESK }).outcome, outcome, `live Git Bash: ${command}`)
   }
