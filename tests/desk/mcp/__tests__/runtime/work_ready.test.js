@@ -1069,7 +1069,8 @@ test("a claim on a pull request holds its issue, and one on an issue its pull re
 test("a claim in a comment of ours holds like one in the repository, and one that waits is kept until two hours after its time", { skip }, () => {
   const { host, github, publish } = world()
   publish({ done: card("done", { status: "done", next: "Nothing." }) })
-  const ago = (hours) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - hours * 3_600_000).toISOString()
+  const now = Math.floor(Date.now() / 60_000) * 60_000
+  const ago = (hours) => new Date(now - hours * 3_600_000).toISOString()
   const text = (mark = "ouro-claim", more = "") => `Said by robin.${more}\n\n<!-- ${mark}: robin -->`
   const waits = (hours, line = "Waiting for the gate.") => text("ouro-claim", `\n${line}\nLook again by: ${ago(hours).slice(0, 16)}Z`)
   const said = (hours, body = text(), viewerDidAuthor = true) => ({ body, updatedAt: ago(hours), viewerDidAuthor })
