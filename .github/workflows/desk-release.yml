@@ -391,12 +391,13 @@ jobs:
               [[ "$ref" =~ ^[0-9]+:[0-9]+:[a-f0-9]{40}:(ready|mac|main|linux|windows)$ ]] || return 1
               IFS=: read -r id attempt source kind <<< "$ref"
               runs="repos/$GITHUB_REPOSITORY/actions/runs/$id"
-              gh api "$runs/attempts/$attempt/jobs?per_page=100" --paginate --slurp |
+              gh api "$runs/attempts/$attempt/jobs?per_page=50" --paginate --slurp |
                 jq -e --argjson id "$id" --argjson attempt "$attempt" --arg source "$source" --arg kind "$kind" '
                   [.[].jobs[]] as $jobs | ($jobs | length) as $count |
                   def one($name): [$jobs[] | select(.name == $name)] | length == 1;
                   def green($name): one($name) and all($jobs[] | select(.name == $name); .status == "completed" and .conclusion == "success");
-                  $count > 0 and all(.[]; .total_count == $count) and
+                  $count > 0 and $count <= 500 and length == ($count / 50 | ceil) and
+                  all(to_entries[]; .value.total_count == $count and (.value.jobs | length) == ([50, $count - .key * 50] | min)) and
                   ($jobs | unique_by(.id) | length) == $count and
                   all($jobs[]; (.id | type == "number") and .run_id == $id and .run_attempt == $attempt and .head_sha == $source and
                     (if .status == "completed" then .conclusion == "success" or .conclusion == "skipped"

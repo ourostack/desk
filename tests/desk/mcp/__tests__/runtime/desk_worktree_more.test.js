@@ -335,6 +335,55 @@ test("a conflicting main keeps the exact staged commit and refuses to publish it
   assert.equal(provider.pushes.length, 0)
 })
 
+for (const archive of [false, true]) test(`a PR-bound rename checks the whole folder before pushing or resuming (${archive ? "archive" : "new file"})`, async t => {
+  const f = fixture(t)
+  const file = archive ? card : "track/existing/extra.md"
+  const reviewer = advanceDuringWrite(f, file, archive)
+  const changed = git(reviewer, "rev-parse", "HEAD")
+  if (archive) {
+    mkdirSync(join(reviewer, "track/work"))
+    writeFileSync(join(reviewer, "track/work/task.md"), "Other task\n")
+    git(reviewer, "add", "track/work")
+    git(reviewer, "commit", "-qm", "Use the destination separately")
+  }
+  const result = await f.call("task_update", { ...task, to_slug: "work" })
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.ok(result.commit.reason.includes(file), result.commit.reason)
+  assert.ok(result.commit.reason.includes(changed), result.commit.reason)
+  const retry = result.commit.route_around.steps.find(step => step.argv.includes("--publish-saved"))
+  await runRoute(retry.argv, f.options.env, 1, /changed on main/u)
+  assert.equal(f.provider.pushes.length, 0)
+  assert.equal(git(f.origin, "ls-tree", "main", "--", "track/work"), git(reviewer, "ls-tree", "HEAD", "--", "track/work"))
+})
+
+for (const existing of [false, true]) test(`a file pushed during the linked branch push is not reported or recovered as a successful move (existing PR: ${existing})`, async t => {
+  const f = fixture(t)
+  if (existing) assert.equal((await f.call("task_update", { ...task, note: "First" })).desk_push, "pull_request")
+  const recheck = f.provider.remoteChecks + 2
+  advanceDuringWrite(f, "track/existing/extra.md")
+  const advance = f.provider.onCheck
+  f.provider.onCheck = undefined
+  f.provider.onPush = () => advance(recheck)
+  const result = await f.call("task_update", { ...task, to_slug: "work" })
+  assert.match(result.commit.reason, /track\/existing\/extra\.md/u)
+  assert.equal(result.desk_push, undefined)
+  assert.equal(f.provider.creates, existing ? 1 : 0)
+  if (existing) {
+    const recover = result.commit.route_around.steps.find(step => step.argv.includes("--recover-publication"))
+    await runRoute(recover.argv, f.options.env, 1, /track\/existing\/extra\.md/u)
+  }
+  assert.equal(git(f.origin, "show", "main:track/existing/extra.md"), "parallel edit")
+})
+
+test("a PR-bound rename permits a push outside both folders", async t => {
+  const f = fixture(t)
+  advanceDuringWrite(f, "other/work")
+  const result = await f.call("task_update", { ...task, to_slug: "work" })
+  assert.equal(result.desk_push, "pull_request", JSON.stringify(result))
+  assert.match(git(f.origin, "show", `${branch}:track/work/task.md`), /Existing/u)
+  assert.equal(git(f.origin, "show", "main:other/work"), "parallel edit")
+})
+
 test("a first log cannot outlive its owner when main archives the task before push", async t => {
   const f = fixture(t)
   advanceDuringWrite(f, card, true)

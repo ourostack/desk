@@ -2623,13 +2623,6 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
   });
 }
 
-function findEntry(entries, root, target, fail) {
-  const wanted = path.resolve(root, target);
-  const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}; give a suite id or a file from evals/`);
-  return entry;
-}
-
 function selectCases(entries, requested) {
   if (requested === null) return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases }));
   const available = new Set(entries.flatMap(({ suite }) => suite.cases.map(({ id }) => id)));
@@ -2867,6 +2860,7 @@ async function stopAbandoned(directory, isolated) {
 }
 
 async function runCommand(args, api) {
+  const { findEntry } = require("./skill-evals.cjs");
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
   const startedAt = Date.now();
@@ -2883,11 +2877,10 @@ async function runCommand(args, api) {
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
-    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
+    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(root, options.target, corpus.entries)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
-    const file = path.resolve(inputRoot, options.target);
-    const suite = api.readJson(file);
+    const { file, suite } = findEntry(inputRoot, options.target);
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
     const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];

@@ -3,6 +3,19 @@ import { readFileSync, readdirSync } from "node:fs"
 import * as path from "node:path"
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+// Windows answers EPERM, not ENOENT, for a file or folder whose delete has not finished, so a refusal is tried again for about a second. One that is still refused then is thrown.
+function retryRefused(attempt, wait) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return attempt()
+    } catch (error) {
+      if (error.code !== "EPERM" || tries >= 10) throw error
+      wait(Math.min(25 * tries, 200))
+    }
+  }
+}
 
 /** The PIDs of the readiness controller children whose owner.json lies under any of `roots`. A missing or half-written record names no one. */
 export function controllerPids(roots, options) {
@@ -10,12 +23,12 @@ export function controllerPids(roots, options) {
 }
 
 /** Like controllerPids, but one `{ pid, processStart, parentPid }` per record: the start time the controller recorded (null when it recorded none) and the PID of the process that spawned it. */
-export function controllerRecords(roots, { depth = 8, read = readFileSync, list = readdirSync } = {}) {
+export function controllerRecords(roots, { depth = 8, read = readFileSync, list = readdirSync, wait = pauseSync } = {}) {
   const found = []
   const walk = (directory, remaining) => {
     let entries
     try {
-      entries = list(directory, { withFileTypes: true })
+      entries = retryRefused(() => list(directory, { withFileTypes: true }), wait)
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return
       throw error
@@ -26,7 +39,7 @@ export function controllerRecords(roots, { depth = 8, read = readFileSync, list 
         if (remaining > 0 && entry.name !== "node_modules") walk(file, remaining - 1)
       } else if (entry.name === "owner.json") {
         try {
-          const { owner } = JSON.parse(read(file, "utf8")) ?? {}
+          const { owner } = JSON.parse(retryRefused(() => read(file, "utf8"), wait)) ?? {}
           if (owner?.kind === "controller_child" && Number.isInteger(owner.pid)) found.push({ pid: owner.pid, processStart: typeof owner.process_start === "string" ? owner.process_start : null, parentPid: Number.isInteger(owner.parent_pid) ? owner.parent_pid : null })
         } catch (error) {
           if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error

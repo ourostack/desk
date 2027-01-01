@@ -1,4 +1,5 @@
 // A made-up desk on a local bare repository, a stand-in `gh` that answers from a JSON file, and `work` run as its own process.
+import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
@@ -7,6 +8,7 @@ import * as path from "node:path"
 import { after } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTree } from "../_remove_tree.js"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
@@ -26,6 +28,31 @@ function git(cwd, args, env = {}) {
   const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, env: { ...process.env, ...env }, encoding: "utf8", windowsHide: true })
   if (run.status !== 0) throw new Error(run.stderr)
   return run.stdout.trim()
+}
+
+export function addGitConfig(env, key, value) {
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0)
+  env[`GIT_CONFIG_KEY_${at}`] = key
+  env[`GIT_CONFIG_VALUE_${at}`] = value
+  env.GIT_CONFIG_COUNT = String(at + 1)
+}
+
+export function localGarden({ home, env }, repo) {
+  const url = "https://github.com/robin/garden.git"
+  const local = repo.replaceAll("\\", "/")
+  Object.assign(env, { TEMP: home, TMP: home })
+  addGitConfig(env, `url.${local}.insteadOf`, url)
+  addGitConfig(env, `url.${local}.pushInsteadOf`, url)
+  // Check in the worker's refs repository, where conditional settings can change origin.
+  const { git } = openRefs(url, env)
+  const origin = git(["config", "--get-regexp", "^remote\\.origin\\.(url|pushurl)$"], { extra: { GIT_CONFIG: undefined } })
+  assert.ok(origin.stdout.trim() === `remote.origin.url ${url}`, "the issue repository must have only the fixture origin")
+  // get-url needs a named remote, not the command-line URL used by openRefs.
+  git(["remote", "add", "fixture", url])
+  for (const flags of [[], ["--push"]]) {
+    const resolved = git(["remote", "get-url", "--all", ...flags, "fixture"]).stdout.trim()
+    assert.ok(resolved === local, "the issue repository must be the local fixture")
+  }
 }
 
 // Answers searches from `issues` and `pulls`, a query by number from `refs`, and a comparison from `compare`.
@@ -90,11 +117,24 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
   if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
+} else if (args[1].includes("/actions/workflows/")) {
+  const { pathname, searchParams } = new URL(args[1], "https://api.github.com/")
+  const listed = world.workflows?.[[pathname, searchParams.get("event"), searchParams.get("branch")].join(" ")]
+  if (!listed) { console.error("502"); process.exit(1) }
+  const end = searchParams.get("created")?.split("..")[1]
+  const runs = listed.filter((run) => !end || run.created_at <= end).slice(0, 1000)
+  const size = Number(searchParams.get("per_page") ?? 30)
+  const pages = []
+  for (let i = 0; i < runs.length || i === 0; i += size) {
+    pages.push({ total_count: runs.length + (world.missingRuns ?? 0), workflow_runs: runs.slice(i, i + size) })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(args.includes("--slurp") ? pages : pages[0]))
 } else if (args[1].includes("/actions/runs/")) {
   const status = world.runs?.[args[1].split("/").at(-1)]
   if (status === "broken") { console.error("502"); process.exit(1) }
   if (!status) { console.error("gh: Not Found (HTTP 404)"); process.exit(1) }
-  console.log(JSON.stringify({ status }))
+  console.log(JSON.stringify(typeof status === "string" ? { status } : status))
 } else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
 `
 
@@ -135,9 +175,11 @@ export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds
 export function world(state = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "work-"))
   owned.push(dir)
+  const desk = path.join(dir, "desk.git")
+  const bare = (...args) => git(dir, ["--git-dir", desk, ...args], { GIT_CONFIG: undefined })
   git(dir, ["init", "-q", "--bare", "-b", "main", "desk.git"])
-  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowFilter", "true"])
-  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowAnySHA1InWant", "true"])
+  bare("config", "uploadpack.allowFilter", "true")
+  bare("config", "uploadpack.allowAnySHA1InWant", "true")
   git(dir, ["clone", "-q", "desk.git", "seed"])
   const seed = path.join(dir, "seed")
   const bin = path.join(dir, "bin")
@@ -164,7 +206,7 @@ export function world(state = {}) {
     const home = path.join(dir, name)
     mkdirSync(home, { recursive: true })
     const config = path.join(home, "work.json")
-    const values = { host: name, desks: [{ name: "home", repo: path.join(dir, "desk.git"), branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
+    const values = { host: name, desks: [{ name: "home", repo: desk, branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
     writeFileSync(config, JSON.stringify(values))
     const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, "state"), TMPDIR: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
     const argv = ([command, ...args]) => {
@@ -183,13 +225,15 @@ export function world(state = {}) {
     }
     const ready = () => {
       const run = work("ready", "--json")
-      if (run.status !== 0) throw new Error(run.stderr + run.stdout)
-      return JSON.parse(run.stdout)
+      const said = run.stdout.startsWith("{") && JSON.parse(run.stdout)
+      // It ends with 1 when it couldn't read everything.
+      if (!said?.ready || run.status !== (said.problems ? 1 : 0)) throw new Error(run.stderr + run.stdout)
+      return said
     }
     return { home, config, env, work, start, ready }
   }
-  const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
-  return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
+  const refs = () => bare("for-each-ref", "--format=%(refname)", "refs/seats/")
+  return { dir, bin, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
 }
 
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {
