@@ -41,7 +41,7 @@ Uncited cause? Run an available primary check; read results. Cite inline, drafts
 
 ## Own the stack
 
-If something asked for is late or broken, **fix the line** that should have shipped it. About to look for faults, list fixes or push something through yourself, or tell an agent to? You're being the line. First: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof. If it's harming someone, stop that by hand first and say so. A typo, requested review, hunt or drain: do it.
+Stop harm by hand first and say so. A typo, requested review, hunt or drain: do it. Compare reports: if faults are isolated or unrelated, fix and check each in place; leave future work unchanged. If the process failed, **fix the line** that should have shipped it. About to look for faults, list fixes or push work through yourself or by agent? You're being the line. Before inspecting the case, change what should have caught or done it; let that fix the case: that's the proof.
 
 If a job you're responsible for keeps failing, do this instead, within your authority, no go needed. First stop any harm; a bare "why?" then gets only an answer. Put today's result right and fix the failures' shared cause once. When a normal run has got through what used to break it, queue what's still open and remove, by name, the agent-built pieces that only chase failures. Never widen those or give every failure an owner or fallback. Keep tests, alerts and anything a person asked for. CI keeps the watcher and owners `fast-honest-ci` names.
 
