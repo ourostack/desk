@@ -334,7 +334,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, stoppedMove, clas
     ? `${take} save the whole file with desk_save (\`files\`), ${wanted}: it may hold a newer version of a line. The same edit made by hand and saved with \`paths\` is stopped again`
     : target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
-    : target === file ? `${take} make the change again with track_update or desk_save (\`files\`)`
+    : target === file ? `${take} make the change again with ${path.posix.basename(file) === "LESSONS.md" ? "lesson_add" : "track_update"} or desk_save (\`files\`)`
     : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it${own ? `, ${wanted}` : ""}`
   return {
     ...fail(relPaths, what, own ? "the change was committed on this branch with Git" : "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
@@ -395,11 +395,11 @@ function fileInTheWay({ git, onto, files }) {
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `staged`, when supplied, is what `stagedEntries` read for the caller: each of those changes must still be in the index.
- * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
+ * A `track.md`, `log.md` or `LESSONS.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it. With `asked`, `branch_note` names other files there that this branch's own commits left different.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
- * With `asked`, every other saved file is kept the same way (`pushedMeanwhile`), and the answer names it and how to finish.
+ * Other single-file writes and saves check the history of each path (`pushedMeanwhile`), including staged deletions.
  * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
  * path to `{ mode, sha }`), or null, and `logs.takeIn(commit)` is told what was published before the checkout follows it.
  * `requireUnchanged` refuses when the default branch has changed any of the paths since `cardBase`, unless `carried(file, commit)` says that what is
@@ -456,7 +456,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
-  const others = asked && !worktreePublication() && !requireUnchanged ? staged.map((change) => change.path).filter((file) => !guarded.includes(file) && !NEWER_TEXT_FILE.test(file)) : []
+  const others = !worktreePublication() && !requireUnchanged && !movedFolders && !logs
+    ? (asked ? staged.map((change) => change.path) : full).filter((file) => !guarded.includes(file) && !NEWER_TEXT_FILE.test(file))
+    : []
   const head = others.length > 0 ? probe(["rev-parse", "--verify", "HEAD"]).stdout.trim() : ""
   const merging = others.length > 0 ? mergingIn(gitDir) : []
   const headLines = others.length > 0 ? treeLines(spawnGit, top, head, full) : []
@@ -561,7 +563,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
-        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked.before, files: others, full })
+        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked?.before ?? [], files: others, full })
         if (found === null) return fail(relPaths, `Git gave no history of these files to compare with ${branch}`, "a Git call failed or was cut off", `git -C ${root} diff ${remoteRef}`, "nothing was published; retry the write")
         const { files, unseen, ownOnly } = found
         const underWay = files.length > 0 && gitUnderWay(gitDir)
