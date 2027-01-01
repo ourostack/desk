@@ -16,10 +16,20 @@ const repoRoot = path.resolve(here, "..", "..")
 // Windows must also leave room for an eightfold slowdown before the per-file timeout.
 const WINDOWS_FILE_SECONDS = Math.min(SHARD_TARGET_SECONDS, 1600 / 8)
 
-const findResults = (dir) => latestAttempts(fs.readdirSync(dir, { withFileTypes: true })).flatMap((entry) => {
-  const full = path.join(dir, entry.name)
-  return entry.isDirectory() ? findResults(full) : entry.name === "results.json" || entry.name === "timings.json" ? [full] : []
-})
+// Include the run path in the key: the same shard number from two runs is two samples.
+function findResults(folders) {
+  const inputs = []
+  for (const { name } of latestAttempts(folders.map((folder) => ({ name: path.resolve(folder) })))) {
+    const children = []
+    for (const entry of fs.readdirSync(name, { withFileTypes: true })) {
+      const full = path.join(name, entry.name)
+      if (entry.isDirectory()) children.push(full)
+      else if (entry.name === "results.json" || entry.name === "timings.json") inputs.push(full)
+    }
+    if (children.length) inputs.push(...findResults(children))
+  }
+  return inputs
+}
 
 const mean = (values) => (values.length === 0 ? 1 : values.reduce((a, b) => a + b, 0) / values.length)
 // The median, so one run that was slow (a loaded runner, a retry) cannot set a file's weight.
@@ -55,7 +65,7 @@ export function driftedFiles(results, table, { factor = 2, minSeconds = 20 } = {
 // Median seconds per file over every results.json (a Windows shard) or timings.json (a coverage shard) under the folders, for files that still exist under the root their names are relative to.
 export function refreshTable(folders, root = defaultTests, previous = { files: {} }, { inventory, measured } = {}) {
   const samples = new Map()
-  const inputs = folders.flatMap((folder) => findResults(folder))
+  const inputs = findResults(folders)
   if (inputs.length === 0) throw new Error("no results.json or timings.json found under the given folders")
   const limit = inputs.some((input) => path.basename(input) === "results.json") ? WINDOWS_FILE_SECONDS : SHARD_TARGET_SECONDS
   for (const input of inputs) {

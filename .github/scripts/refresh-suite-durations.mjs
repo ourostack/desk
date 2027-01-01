@@ -1,6 +1,6 @@
 // Refreshes both shard duration tables (the Windows suite's and the coverage shards') from their last few main runs, using suite-durations.mjs's own `refresh`.
 // Usage: node refresh-suite-durations.mjs [--runs 4] [--dry-run]   (GH_TOKEN and GITHUB_REPOSITORY set; writes `changed=true|false` to $GITHUB_OUTPUT)
-// It leaves a table alone when nothing moved enough to matter, so a quiet week opens no pull request and spends no CI on one.
+// It leaves a table alone when nothing moved enough to matter, so a quiet day opens no pull request and spends no CI on one.
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -71,7 +71,8 @@ function refresh({ suite, workflow, artifacts, table, root, inventory }, { gh, r
   const moved = movedFiles(previous, next)
   const measured = `${name}: measured ${measuredIds.length} run${measuredIds.length === 1 ? "" : "s"} (${measuredIds.join(", ")})`
   const missing = [...(inventory ?? suiteFiles(root))].filter((file) => !measuredFiles.has(file))
-  const split = Object.entries(next.overLimit ?? {}).map(([file, seconds]) => ({ file, seconds, limit: next.files[file] }))
+  const split = Object.entries(next.overLimit ?? {}).filter(([file]) => measuredFiles.has(file))
+    .map(([file, seconds]) => ({ file, seconds, limit: next.files[file] }))
   const changed = moved.length > 0
   if (changed && !dryRun) fs.writeFileSync(table, JSON.stringify(next, null, 1) + "\n")
   const summary = changed ? `${measured}; ${moved.length} files moved: ${moved.slice(0, 10).join(", ")}${moved.length > 10 ? ", ..." : "."}` : `${measured}; unchanged.`

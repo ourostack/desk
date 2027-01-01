@@ -1,8 +1,8 @@
-// The weekly shard-duration refresh picks only full main runs, leaves a quiet table alone, and runs as a locked-down Linux workflow.
+// The daily shard-duration refresh picks only full main runs, leaves a quiet table alone, and runs as a locked-down Linux workflow.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -76,6 +76,11 @@ test("both tables advance past over-budget medians, report every offender even o
   run(win, { ...linux, new: 353.2 })
   run(win, { normal: 22 })
   assert.match(readFileSync(env.SPLIT_REPORT, "utf8"), /coverage: `new` took 353\.2s .*no new sample/u)
+  run(win, { ...linux, new: 190 })
+  writeFileSync(tables[1].table, JSON.stringify(coverage))
+  run(win, { normal: 22 })
+  assert.doesNotMatch(readFileSync(env.SPLIT_REPORT, "utf8"), /coverage: `new`/u)
+  assert.match(readFileSync(env.SPLIT_REPORT, "utf8"), /coverage: `slow` took 210\.1s .*no new sample/u)
   const recovered = run({ ...win, slow: 200, new: 199 }, { ...linux, new: 210, slow: 209 })
   assert.equal(recovered[0].files.new, 199)
   assert.equal(recovered[1].files.slow, 209)
@@ -110,6 +115,8 @@ test("a rerun and its upload retry replace only their own shard in each run's me
     assert.equal(result.inputs, 8)
     assert.deepEqual(result.overLimit, { slow: 250 })
     assert.deepEqual(result.files, { other: 12, slow: windows ? 200 : 210 })
+    const artifacts = folders.flatMap((dir) => readdirSync(dir).map((name) => path.join(dir, name)))
+    assert.deepEqual(refreshTable(artifacts, root), result)
   }
 })
 
@@ -162,9 +169,10 @@ test("a run whose medians match the tables changes nothing, and one moved file o
   }
 })
 
-test("the workflow is weekly and manual, Linux only, bounded, never overlaps, and writes only through its own branch", () => {
+test("the workflow is daily and manual, Linux only, bounded, never overlaps, and writes only through its own branch", () => {
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "suite-durations-refresh.yml"), "utf8"))
   assert.ok(workflow.on.schedule.length === 1 && "workflow_dispatch" in workflow.on)
+  assert.match(workflow.on.schedule[0].cron, /^\d+ \d+ \* \* \*$/u, "a new test file counts as a few seconds until the next refresh, so it runs every day")
   assert.equal(workflow.concurrency["cancel-in-progress"], false)
   assert.ok(workflow.concurrency.group)
   assert.deepEqual(workflow.permissions, {})

@@ -451,7 +451,13 @@ export class Desk extends DurableObject {
     const same = content && (old ? old.body === content && old : this.sql.exec(`SELECT name, version FROM notes WHERE ${HERE} AND version = ?2 AND body = ?3`, root, await versionOf(content), content).toArray()[0]);
     if (same) return async (sent) => ({ state: sent ? "same" : "waiting", name: nameOf(same.name, root), version: same.version });
     if (old && !small && old.version !== version) return { state: "stale", note: this.#shown(root)(old) };
-    if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
+    if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) {
+      if (!this.#fact("compacted")) {
+        await this.repo.compact();
+        this.#fact("compacted", "1");
+      }
+      if (this.sql.databaseSize >= FULL) return { state: "full" };
+    }
 
     // Something to do that goes in one of the Desk plugin's tracks is a card there, in a folder of its own.
     const tracks = !old && marks.status ? this.#tracks(root) : [];
