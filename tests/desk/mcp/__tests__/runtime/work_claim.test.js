@@ -29,7 +29,7 @@ if (what === "claim") writeFileSync(file, JSON.stringify({ says: "claimed", who:
 else {
   appendFileSync(file + ".asked", "x")
   const { says, who } = JSON.parse(readFileSync(file, "utf8"))
-  if (says === "hangs") await new Promise((resolve) => setTimeout(resolve, 40_000))
+  if (says === "hangs") await new Promise((resolve) => setTimeout(resolve, 120_000))
   if (says === "down") { console.error("no network"); process.exit(1) }
   const since = " since 2027-01-01T00:00:00Z"
   console.log({ claimed: "claimed " + who + since, lapsed: "lapsed " + who + since, free: "free no-release", closed: "closed robin/garden#" + id, merged: "ouro-pr: https://github.com/robin/garden/pull/" + id + " has merged." }[says])

@@ -224,26 +224,26 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     let beaten = started
     let askedAt = started
     let asking = null
+    const slept = () => Math.abs(Date.now() - beaten) > ASLEEP_MS
     const ask = async () => {
-      // One from before a sleep says nothing about now.
       asking?.abort()
       const mine = asking = new AbortController()
       askedAt = Date.now()
       const now = await holderOf({ ...pushes, signal: mine.signal }).catch(noop)
       if (asking !== mine) return
       asking = null
-      // Not read: a later beat asks again.
-      if (!now || over) return
+      // Not read, or from before a sleep: a later beat asks again.
+      if (!now || over || slept()) return
       // Its own pull request may have closed it. But after a sleep that may have been somebody else's.
       if (now.who === worker || (now.closed && !now.who && !still)) return pause(false)
       taken(now.who ? `another worker has it now (${now.who})` : "nobody has its claim any more")
     }
     const beat = () => {
       const now = Date.now()
-      const slept = Math.abs(now - beaten) > ASLEEP_MS
+      const woke = claimed && slept()
       beaten = now
-      if (claimed && slept) pause(true)
-      if (claimed && !over && (slept || (!asking && Math.abs(now - askedAt) >= (still ? 5000 : stale)))) ask()
+      if (woke) pause(true)
+      if (claimed && !over && (woke || (!asking && Math.abs(now - askedAt) >= (still ? 5000 : stale)))) ask()
       const late = () => { if (seat && Math.abs(Date.now() - shown) > 0.8 * stale) pause(true) }
       late()
       if (seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
