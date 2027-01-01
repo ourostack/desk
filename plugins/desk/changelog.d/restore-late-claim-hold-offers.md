@@ -1,1 +1,0 @@
-An issue drain no longer loses an ended-hold notification when a claim first appears in the same poll. If the claim check drops an unsent issue event, the hold parts it carried remain due and are offered once the claim is released, without losing unrelated news.
