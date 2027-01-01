@@ -734,7 +734,6 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   const pending = new Set()
   const seen = new Set()
   const verdicts = []
-  let order = 0
   const required = new Set(strict.requiredWorkflows)
   let mainMissing = main && main.conclusion !== "success"
   const readPage = at => cached(ctx, state, at, (body, more) => ({
@@ -745,7 +744,6 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     const id = run.workflowId
     if (seen.has(`${id} ${run.id}`)) return
     seen.add(`${id} ${run.id}`)
-    const at = order++
     if (run.status !== "completed") pending.add(`${run.sha} ${id}`)
     if (answered.has(id)) return
     const gate = run.id === main?.id || failures.get(id)?.gate
@@ -759,7 +757,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     const blocking = failed.filter(job => gate || !jobNamed(job.name, strict.advisoryJobs))
     // A run whose jobs were all skipped tested nothing: it neither breaks nor heals the branch.
     if (!failed.length && SKIPPED_PASSES.has(result.conclusion)) return
-    verdicts.push({ run, at })
+    verdicts.push(run)
     if (result.conclusion === "success" || (failed.length && !blocking.length)) {
       answered.add(id)
       // A display name and a file name can overlap. One identity cannot end the search for both.
@@ -769,7 +767,7 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
       }
       if (failures.has(id)) failures.get(id).good = run.sha
     } else {
-      if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [], suspects: [], at })
+      if (!failures.has(id)) failures.set(id, { id, gate, name: run.name, path: run.path, tip: run.sha, jobs: blocking.map(job => job.name), red: [], suspects: [] })
       failures.get(id).red.push(run.sha)
       failures.get(id).suspects.push(run.sha)
     }
@@ -805,12 +803,24 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     }
   }
   // A workflow whose file is gone from the branch (renamed, say) can't keep it red once a workflow of the same name has answered in its place:
-  // on a commit that could have broken it or a newer one, never from before the break.
+  // on a commit that could have broken it or one built on its newest red commit, never from before the break.
+  const answersFor = async failure => {
+    for (const name of strict.requiredWorkflows.filter(name => workflowNamed(failure, name))) {
+      let found = false
+      for (const run of verdicts) {
+        if (run.workflowId === failure.id || !workflowNamed(run, name)) continue
+        found = failure.suspects.includes(run.sha) ||
+          await cached(ctx, state, `/repos/${repo}/compare/${failure.tip}...${run.sha}?per_page=1&page=1`, body => body.status === "ahead")
+        if (found) break
+      }
+      if (!found) return false
+    }
+    return true
+  }
   for (const [id, failure] of failures) {
     const names = strict.requiredWorkflows.filter(name => workflowNamed(failure, name))
-    const since = ({ run, at }) => at < failure.at || failure.suspects.includes(run.sha)
-    const replaced = names.length && names.every(name => verdicts.some(verdict => verdict.run.workflowId !== id && workflowNamed(verdict.run, name) && since(verdict)))
-    if (replaced && failure.path?.startsWith(".github/workflows/") && await fileGone(ctx, state, `/repos/${repo}/contents/${encodeURI(failure.path.split("@")[0])}?ref=${tip}`)) {
+    if (!names.length || !failure.path?.startsWith(".github/workflows/")) continue
+    if (await fileGone(ctx, state, `/repos/${repo}/contents/${encodeURI(failure.path.split("@")[0])}?ref=${tip}`) && await answersFor(failure)) {
       failures.delete(id)
       // A replacement that fails too has no green run of its own yet: the old one's history says what broke.
       for (const other of failures.values()) if (!other.good && names.some(name => workflowNamed(other, name))) {
