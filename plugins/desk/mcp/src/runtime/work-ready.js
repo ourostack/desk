@@ -269,7 +269,7 @@ function stoppedBy(pull) {
 
 const UNREAD = "GitHub couldn't be read"
 /** What is still ahead of `wait`, or null when it's over. Closed without merging is over too: nothing more would come. */
-async function ahead(wait, { refs, now, env, branch, blocker }) {
+async function ahead(wait, { refs, now, env, branch, needsWork }) {
   if (wait.at !== undefined) return wait.at > now ? iso(wait.at) : null
   const { ref, tag } = wait
   const found = refs.get(ref)
@@ -279,7 +279,7 @@ async function ahead(wait, { refs, now, env, branch, blocker }) {
   if (found.state === "OPEN") {
     if (found.headRefName !== branch) return ref
     const stopped = stoppedBy(found)
-    if (stopped === null && !automatic(found)) return blocker ? null : `${ref}, which ${going(found)}`
+    if (stopped === null && !automatic(found)) return needsWork ? null : `${ref}, which ${going(found)}`
     return stopped === undefined ? `${ref} (${UNREAD})` : stopped ? null : ref
   }
   if (!tag || found.state !== "MERGED") return null
@@ -328,7 +328,8 @@ async function judgeSteps(card, known) {
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
   const ready = []
-  for (const { id, state, evidence, waits: named, names } of rows) {
+  const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
+  for (const { id, state, evidence, depends_on: before = [], waits: named, names } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
     if (state === "blocked" && named === null) {
       waits.push(`${what} is blocked: ${evidence}`)
@@ -337,20 +338,35 @@ async function judgeSteps(card, known) {
     // Somebody wanted a look by now, whatever its pull request does.
     const look = dateCame(named, known.now)
     const pulls = state === "in review" ? names.map((ref) => ({ ref, pull: known.refs.get(ref) })) : []
-    const own = (named ?? []).map(({ ref }) => ({ ref, pull: known.refs.get(ref) })).filter(({ pull }) => pull?.headRefName === known.branch)
-    const blocker = [...pulls, ...own].find(({ pull }) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && stoppedBy(pull))
-    const left = await stillAhead(named ?? [], { ...known, blocker })
+    // A wait for the card's own stopped pull request ends in ahead(), even if the wait was its only mention.
+    const own = (named ?? []).map(({ ref }) => ({ ref, pull: known.refs.get(ref) })).filter(({ ref, pull }) => pull?.headRefName === known.branch && !pulls.some((one) => one.ref === ref))
+    const blockers = [...pulls, ...own].filter(({ pull }) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && stoppedBy(pull))
+    let blocker = blockers.find(({ pull }) => !pull.isDraft) ?? blockers[0]
+    // Whatever replaced it has to be found, and that is work.
+    const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
+    const left = await stillAhead(named ?? [], { ...known, needsWork: Boolean(blocker) || lost.length > 0 })
+    // A draft alone can put a step in review before its prerequisites are done.
+    if (blocker?.pull.isDraft && !look && !lost.length) {
+      const first = unsettled.filter((row) => before.includes(row.id))
+      // Don't make a draft wait for a step that needs that very draft to merge.
+      const needed = first.flatMap((row) => readWait(row.evidence, row.repo ?? card.repos[0]?.name).waits ?? [])
+      const circular = blockers.find(({ ref }) => needed.some((wait) => wait.ref?.toLowerCase() === ref.toLowerCase()))
+      if (circular) blocker = circular
+      else if (first.length > 0) left.push(`${first.map((row) => `step ${row.id}`).join(" and ")}, while ${blockers.map(({ ref }) => ref).join(" and ")} ${blockers.length > 1 ? "are drafts" : "is a draft"}`)
+    }
     for (const { ref, pull } of pulls) {
       if (pull === undefined) left.push(`${ref} (${UNREAD})`)
       else if (pull?.__typename === "PullRequest" && !blocker && !look) {
         const stopped = stoppedBy(pull)
         if (stopped === undefined) left.push(`${ref} (${UNREAD})`)
-        else if (stopped === null && !(pull.headRefName === known.branch && named?.some((wait) => wait.ref === ref))) left.push(`${ref}, which ${going(pull)}`)
+        else if (stopped === null) {
+          if (!automatic(pull) && lost.length > 0) continue
+          if (pull.headRefName === known.branch && named?.some((wait) => wait.ref === ref)) continue
+          left.push(`${ref}, which ${going(pull)}`)
+        }
       }
     }
     const stopped = blocker ?? pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
-    // Whatever replaced it has to be found, and that is work.
-    const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
     if (left.length > 0) waits.push(`${what} waits for ${left.join(" and ")}`)
     else if (lost.length > 0) ready.push({ names, reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` })
     else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}` })
@@ -492,8 +508,13 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const ref = refOf(node).toLowerCase()
     return !taken(node) || (places.has(ref) && !held(places.get(ref).card).some((name) => name.toLowerCase() === ref))
   }
-  const ownOf = (issue) => [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(refOf(issue)))]
   const withIssues = (pull) => (pull ? [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)] : [])
+  // An issue lists at most five of its pull requests, so the others are found by the issues they name.
+  const ownOf = (issue) => {
+    const id = refOf(issue)
+    const branch = cardName(id)
+    return [...new Set([...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === branch || withIssues(pull).includes(id))])]
+  }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
   // A takeover names the worker before it too, so only the marker says whose a claim is.

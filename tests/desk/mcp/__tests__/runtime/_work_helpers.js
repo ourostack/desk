@@ -100,7 +100,7 @@ export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } 
   return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => (typeof body === "string" ? { body } : body)) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
 }
 
-/** A card's text. `steps` are `[id, state, evidence]`. */
+/** A card's text. `steps` are `[id, state, evidence, depends, repo]`. */
 export const card = (slug, { status = "processing", steps, next, asked = "", outcome = "", created = "2026-12-01T00:00:00Z", by = "agent" } = {}) => `---
 schema_version: 1
 title: ${slug}

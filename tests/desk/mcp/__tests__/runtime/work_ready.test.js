@@ -146,14 +146,18 @@ test("a maintainer's decision doesn't hide work on another pull request for the 
   const sent = pull("x/y#1", { repository, headRefName })
   const auto = redPull("x/y#2", "FAILURE", { repository, headRefName })
   const conflict = pull("x/y#3", { repository, mergeable: "CONFLICTING" })
+  const draft = pull("x/y#7", { repository, isDraft: true })
   const fix = (...pulls) => ({ pulls: pulls.map(({ number }) => ({ number, repository })) })
   const update = (checks) => github({
-    refs: { "x/y#1": sent, "x/y#2": auto, "x/y#3": conflict },
+    refs: { "x/y#1": sent, "x/y#2": auto, "x/y#3": conflict, "x/y#7": draft, "x/y#9": pull("x/y#9", { state: "CLOSED" }) },
     issues: [issue("x/y#4", fix(sent, conflict)), issue("x/y#5", fix(sent, auto)), issue("x/y#6", { ...fix(sent), labels: ["waiting"], body: `Look again by: ${AHEAD}` })],
     checks,
   })
   publish({
     both: card("both", { steps: [["land", "in review", "x/y#1 and x/y#2"]] }),
+    lost: card("lost", { steps: [["land", "in review", "x/y#1. Waits for x/y#9 to merge"]] }),
+    closed: card("closed", { steps: [["land", "in review", "x/y#1. Waits for x/y#9 to close"]] }),
+    draft: card("draft", { steps: [["test", "in progress", "Waits for 2099-08-01"], ["land", "in review", "x/y#7 and x/y#1 and x/y#2", "test"]] }),
     waits: card("waits", { steps: [["land", "in review", "Waits for x/y#1 to merge and x/y#2 to merge"]] }),
   })
   const oak = host("oak", { issues: "org:x" })
@@ -161,6 +165,9 @@ test("a maintainer's decision doesn't hide work on another pull request for the 
   const options = { config: readConfig(oak.config), env: oak.env, memory: {}, github: notRead() }
   const optional = await lookAt(options)
   assert.equal(why(optional.ready, "x/y#4"), "x/y#3 for it has a conflict")
+  assert.match(why(optional.ready, "home/garden/lost"), /x\/y#9, closed without merging/u)
+  assert.match(why(optional.waiting, "home/garden/closed"), /waits for its maintainers/u)
+  assert.match(why(optional.waiting, "home/garden/draft"), /step land waits for step test, while x\/y#7 is a draft/u)
   assert.equal(optional.at, Date.parse(AHEAD))
   const due = await lookAt({ ...options, now: optional.at, read: false })
   assert.equal(why(due.ready, "x/y#6"), "its date has come")
@@ -171,10 +178,13 @@ test("a maintainer's decision doesn't hide work on another pull request for the 
   for (const id of ["x/y#5", "home/garden/both"]) assert.match(why(unread.waiting, id), /couldn't be read/u)
   update({ "x/y#2": [{ isRequired: true, conclusion: "FAILURE" }] })
   const { ready } = oak.ready()
-  for (const id of ["x/y#5", "home/garden/both", "home/garden/waits"]) assert.match(why(ready, id), /x\/y#2 .*failed a check/u)
+  for (const id of ["x/y#5", "home/garden/both", "home/garden/waits", "home/garden/draft"]) assert.match(why(ready, id), /x\/y#2 .*failed a check/u)
   const next = "Waits for x/y#1 to merge and x/y#2 to merge"
   publish({ waits: card("waits", { steps: [["build", "delivered", "—"]], next }) })
   assert.match(why(oak.ready().ready, "home/garden/waits"), /every step is settled, .*x\/y#2 failed a check/u)
+  update({ "x/y#2": [{ isRequired: false, conclusion: "FAILURE" }] })
+  publish({ draft: card("draft", { steps: [["test", "delivered", "—"], ["land", "in review", "x/y#7 and x/y#1 and x/y#2", "test"]] }) })
+  assert.match(why(oak.ready().ready, "home/garden/draft"), /x\/y#7 is still a draft/u)
 })
 
 test("only a required failure stops auto-merge, on a card, its own wait, an issue's fix or a pull request found by search", { skip }, () => {
@@ -677,15 +687,18 @@ test("a claim younger than two hours holds an issue or pull request, unless it w
   const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString()
   const claim = (worker, minutes, mark = "ouro-claim") => ({ committedDate: ago(minutes), message: `Said by ${worker}.\n\n<!-- ${mark}: ${worker} -->` })
   const own = `elm-${cardName("o/r#4")}-4f2e`
-  const claims = { "o/r#1": claim("robin", 60), "o/r#2": claim("robin", 121), "o/r#3": claim("robin", 5, "ouro-claim-release"), "o/r#4": claim(own, 5), "o/r#9": claim("robin", 5) }
+  const claims = { "o/r#1": claim("robin", 60), "o/r#2": claim("robin", 121), "o/r#3": claim("robin", 5, "ouro-claim-release"), "o/r#4": claim(own, 5), "o/r#9": claim("robin", 5), "o/r#10": claim("robin", 5) }
   claims["o/r#6"] = { committedDate: ago(5), message: `Taken over by robin from elm-${cardName("o/r#6")}-4f2e: it ended\n\n<!-- ouro-claim: robin -->` }
-  const state = { issues: [1, 2, 3, 4, 5, 6].map((number) => issue(`o/r#${number}`, number === 4 ? { assignees: { totalCount: 1 }, comments: [{ body: "On it.", updatedAt: ago(5) }] } : {})), pulls: [pull("o/r#9", { mergeable: "CONFLICTING" })], claims }
+  // GitHub names at most five pull requests on an issue, so this one only says itself what it fixes.
+  const unlisted = pull("o/r#10", { closingIssuesReferences: { nodes: [{ number: 7, state: "OPEN", repository: { nameWithOwner: "o/r" } }] } })
+  const state = { issues: [1, 2, 3, 4, 5, 6, 7].map((number) => issue(`o/r#${number}`, number === 4 ? { assignees: { totalCount: 1 }, comments: [{ body: "On it.", updatedAt: ago(5) }] } : {})), pulls: [pull("o/r#9", { mergeable: "CONFLICTING" }), unlisted], claims }
   github(state)
   const looks = (extra) => host("oak", { issues: "org:o", ...extra }).ready()
   const { ready, waiting } = looks({ claims: "refs/ouro-claims/" })
   assert.deepEqual(ids(ready).sort(), ["home/garden/a", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
   assert.ok(why(waiting, "o/r#1").includes(new Date(Date.parse(claims["o/r#1"].committedDate) + 7_200_000).toISOString()))
   for (const id of ["o/r#6", "o/r#9"]) assert.match(why(waiting, id), /claimed/u)
+  assert.match(why(waiting, "o/r#7"), /somebody claimed o\/r#10 less/u)
   assert.ok(ids(looks({}).ready).includes("o/r#1"), "without the config nobody asks")
   github({ ...state, noClaims: true })
   const unread = looks({ claims: "refs/ouro-claims/" })
@@ -711,6 +724,51 @@ test("a wait for a workflow run ends with the run, and a date that came only ask
   assert.match(why(ready, "home/garden/late"), /its date has come/u)
   assert.match(why(waiting, "home/garden/r2"), /o\/r\/actions\/runs\/2$/u)
   assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
+})
+
+test("a step that is in review only because its pull request is a draft waits for the steps before it", { skip }, () => {
+  const { host, publish, github } = world()
+  github({
+    refs: {
+      "o/r#1": pull("o/r#1", { isDraft: true }), "o/r#2": pull("o/r#2"), "o/r#3": pull("o/r#3", { state: "MERGED" }),
+      "o/r#4": pull("o/r#4", { isDraft: true }), "o/r#5": redPull("o/r#5"), "o/r#6": redPull("o/r#6"),
+      "o/r#7": pull("o/r#7", { isDraft: true, headRefName: cardName("home/garden/own") }),
+      "o/r#8": pull("o/r#8", { isDraft: true, headRefName: cardName("home/garden/self") }),
+      "o/r#9": pull("o/r#9", { state: "CLOSED" }),
+    },
+    checks: { "o/r#5": [{ isRequired: false, conclusion: "FAILURE" }], "o/r#6": [{ isRequired: true, conclusion: "FAILURE" }] },
+  })
+  const land = (...numbers) => ["land", "in review", numbers.map((number) => `https://github.com/o/r/pull/${number}`).join(" and "), "fix"]
+  const running = ["fix", "in progress", `Waits for ${AHEAD}`]
+  publish({
+    draft: card("draft", { steps: [running, land(1)] }),
+    blocked: card("blocked", { steps: [["fix", "blocked", "Waiting for an answer", "—", "—"], land(1)] }),
+    lost: card("lost", { steps: [running, ["land", "in review", "o/r#1. Waits for o/r#9 to merge", "fix"]] }),
+    drafts: card("drafts", { steps: [running, land(1, 4)] }),
+    own: card("own", { steps: [running, ["land", "in review", "Waits for https://github.com/o/r/pull/7 to merge", "fix"]] }),
+    due: card("due", { steps: [running, ["land", "in review", "o/r#1. Look again by: 2026-12-01", "fix"]] }),
+    optional: card("optional", { steps: [running, land(1, 5)] }),
+    required: card("required", { steps: [running, land(1, 6)] }),
+    open: card("open", { steps: [running, land(2)] }),
+    mixed: card("mixed", { steps: [running, land(1, 2)] }),
+    partly: card("partly", { steps: [running, land(3, 1)] }),
+    circular: card("circular", { steps: [["fix", "in progress", "Waits for o/r#1"], land(1)] }),
+    self: card("self", { steps: [["fix", "in progress", "Waits for o/r#8"], ["land", "in review", "o/r#1 and o/r#8. Waits for o/r#8", "fix"]] }),
+    tell: card("tell", { steps: [["gate", "in progress", "Waits for o/r#4"], ["tell-the-person", "pending", "Waits for o/r#4", "gate", "—"], ["land", "in review", "o/r#1 and o/r#4", "tell-the-person"]] }),
+    fixed: card("fixed", { steps: [["fix", "delivered", "—"], land(1)] }),
+  })
+  const oak = host("oak")
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/circular", "home/garden/due", "home/garden/fixed", "home/garden/lost", "home/garden/mixed", "home/garden/open", "home/garden/required", "home/garden/self", "home/garden/tell"])
+  assert.match(why(ready, "home/garden/lost"), /o\/r#9, closed without merging/u)
+  assert.match(why(ready, "home/garden/self"), /o\/r#8 is open/u)
+  assert.match(why(ready, "home/garden/tell"), /o\/r#4 is open/u)
+  assert.match(why(waiting, "home/garden/own"), /step land waits for step fix, while o\/r#7 is a draft/u)
+  assert.match(why(ready, "home/garden/mixed"), /o\/r#2 is open/u)
+  assert.match(why(ready, "home/garden/required"), /o\/r#6 failed a check/u)
+  for (const id of ["blocked", "draft", "optional", "partly"]) assert.match(why(waiting, `home/garden/${id}`), /step land waits for step fix, while o\/r#1 is a draft/u)
+  assert.match(why(waiting, "home/garden/drafts"), /o\/r#1 and o\/r#4 are drafts/u)
+  assert.match(oak.work("run", "home/garden/draft").stderr, /nothing to do now: .*step land waits for step fix/u)
 })
 
 test("a merged step waits as long as the step after it says", { skip }, () => {

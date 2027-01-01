@@ -60,6 +60,8 @@ A card with status `processing` or `validating` is ready when one of its open st
 - `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z`, which ends with whichever comes first
 - `Look again by: 2027-01-05T10:00Z`
 
+A draft waits for the steps it depends on, unless one of them waits for that draft or a `Look again by:` has passed. Another pull request on the same step can still need work.
+
 A GitHub cloud agent's draft, on a `copilot/` branch, is one job with the open issues its prompt says it's for (`> This is for <issue links>`), though GitHub links none of them. They wait for two hours after its last push, because the cloud agent may still be at work.
 
 A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. With auto-merge on, only a required check can stop it by failing.
