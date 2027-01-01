@@ -349,10 +349,20 @@ const dateCame = (waits, now) => (waits ?? []).some(({ at, by = at }) => by <= n
 const CAME = "its date has come"
 
 /** Tell the next worker which run to look at, even when the deadline came first. */
-function replacements(waits, { refs }) {
-  const runs = waits.map(({ ref }) => refs.get(ref)?.replacement).filter(Boolean)
+function runNote(waits, { refs, now }) {
+  const runs = waits.map(({ ref, by }) => {
+    if (!ref?.includes("/actions/runs/")) return null
+    const found = refs.get(ref)
+    if (found?.replacement) return found.replacement
+    if (by <= now && found === undefined) return `${ref} (${UNREAD})`
+    return by <= now && found?.state === "OPEN" ? ref : null
+  }).filter(Boolean)
   return runs.length ? `; see ${runs.join(" and ")}` : ""
 }
+
+/** A request to close was met, but an unmerged pull request can't fulfil a request to merge. */
+const lostMerges = (waits, { refs }) => waits.filter(({ ref, closes }) => !closes && refs.get(ref)?.__typename === "PullRequest" && refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
+const lostWait = (lost, look) => `waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself${look ? `; ${CAME}` : ""}`
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
@@ -394,7 +404,7 @@ async function judgeSteps(card, known) {
     const blockers = [...pulls, ...own].filter(({ pull }) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && stoppedBy(pull))
     let blocker = blockers.find(({ pull }) => !pull.isDraft) ?? blockers[0]
     // Whatever replaced it has to be found, and that is work.
-    const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
+    const lost = lostMerges(named ?? [], known)
     const left = await stillAhead(named ?? [], { ...known, needsWork: Boolean(blocker) || lost.length > 0 })
     // A draft alone can put a step in review before its prerequisites are done.
     if (blocker?.pull.isDraft && !look && !lost.length) {
@@ -421,14 +431,13 @@ async function judgeSteps(card, known) {
       waits.push(`${what} waits for ${left.join(" and ")}`)
       continue
     }
-    const runs = replacements(named ?? [], known)
+    const runs = runNote(named ?? [], known)
     const stopped = blocker ?? pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
     let reason
     if (lost.length > 0) {
-      reason = `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself`
-      if (look && runs) reason += `; ${CAME}`
+      reason = `${what} ${lostWait(lost, look)}`
     } else {
-      if (look && (!stopped || runs)) reason = `${what} waited, and ${CAME}`
+      if (look) reason = `${what} waited, and ${CAME}`
       else reason = id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}`
       if (stopped) reason += `: ${stopped.ref} ${stoppedBy(stopped.pull)}`
     }
@@ -473,8 +482,10 @@ async function judgeIssue(issue, pulls, known) {
   if (waits === null) return { waits: `it is labelled ${hold}` }
   const left = await stillAhead(waits, known)
   if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
-  const runs = replacements(waits, known)
-  return dateCame(waits, known.now) ? { reason: CAME + runs, look: true } : { reason: `what it waited for has come${runs}` }
+  const look = dateCame(waits, known.now)
+  const lost = lostMerges(waits, known)
+  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : "what it waited for has come"
+  return { reason: reason + runNote(waits, known), ...(look && { look }) }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
