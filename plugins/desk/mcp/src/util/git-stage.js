@@ -67,7 +67,7 @@ export const LOCK_RETRY_MS = 50
 const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 // Git names the same lock when the directory isn't writable or the disk is full.
-const INDEX_LOCK_EXISTS = /^fatal: Unable to create '(?:.*[/\\])?index\.lock': File exists\b/u
+const INDEX_LOCK_EXISTS = /^fatal: Unable to create '(?:.*[/\\])?index\.lock': File exists\b\.?/mu
 export const YIELD_ENV = "DESK_GIT_YIELD"
 
 /** True when this process is one of Desk's background writers, which give way to a person's writes. */
@@ -830,20 +830,22 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   if (!yieldsGitLock()) waitForIndex(root, spawnGit, deadline)
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
-  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS })
+  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C", LANGUAGE: "" } })
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
   // add refused for the lock did nothing: when nothing is staged at these paths it is run again, within the same wait. A refusal that may have
   // landed (something is staged, or Git cannot say) is never redispatched, and any other failure is final.
-  const refused = () => !result.error && result.status !== 0 && INDEX_LOCK_EXISTS.test(result.stderr)
+  // Keep the diagnostic, without trace output or Git's generic suggestion to remove the lock.
+  const refused = () => !result.error && result.status !== 0 && INDEX_LOCK_EXISTS.exec(result.stderr)?.[0]
   while (!yieldsGitLock() && refused() && Date.now() < deadline && stagedChanges(root, relPaths, spawnGit)?.length === 0) {
     sleepSync(LOCK_RETRY_MS)
     result = add()
   }
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
-  const lock = refused() ? indexLockPath(root, spawnGit) : null
+  const diagnostic = refused()
+  const lock = diagnostic ? indexLockPath(root, spawnGit) : null
   if (lock !== null) {
-    const { reason, clearsAt } = indexRefusal(root, lock, result.stderr)
+    const { reason, clearsAt } = indexRefusal(root, lock, diagnostic)
     return { ok: false, stderr: reason, clearsAt }
   }
   return { ok: result.status === 0, stderr: lockHeld(result) ? withBranchLockNamed(root, result.stderr) : result.stderr }

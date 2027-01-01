@@ -160,25 +160,48 @@ for (const tidy of [true, false]) test(`a repair that interrupts git add gets th
   assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
 })
 
-for (const release of [false, true]) test(`#4121: a live Desk takes the lock during git add (released before the reply: ${release})`, async t => {
+for (const holder of ["Desk", "Git", "released"]) test(`#4121: the index becomes locked during git add (${holder})`, async t => {
   yieldLock(t)
   const root = await makeDesk()
   const index = path.join(root, ".git", "index")
+  const lock = `${index}.lock`
   const spawn = (cmd, args, options) => {
     if (args[2] !== "add") return realSpawn(cmd, args, options)
-    assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
-    const result = realSpawn(cmd, args, options)
-    if (release) fsModule.unlinkSync(`${index}.lock`)
+    if (holder === "Desk") assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+    else writeFileSync(lock, "", { flag: "wx" })
+    const result = realSpawn(cmd, args, { ...options, env: { ...options.env, GIT_TRACE: "1" } })
+    if (holder === "released") fsModule.unlinkSync(lock)
+    // Older Git adds instructions for a stale lock even when the owner is still working.
+    result.stderr += "\nremove the file manually to continue.\n"
     return result
   }
   const answer = await withSpawn(spawn, () => save(root, { files: [{ path: "notes/a.md", content: "ours\n" }] }))
   assert.match(answer.next, /index\.lock.*save again/u)
-  assert.equal(existsSync(`${index}.lock`), !release)
-  if (!release) await fs.unlink(`${index}.lock`)
+  assert.doesNotMatch(JSON.stringify(answer), /remove the file manually/u)
+  assert.equal(existsSync(lock), holder !== "released")
+  if (holder !== "released") await fs.unlink(lock)
   const retry = answer.commit.route_around.steps[1]
   assert.deepEqual(retry.arguments, { paths: ["notes/a.md"], message: "ours" })
   assert.equal((await save(root, retry.arguments)).status, "committed")
   assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+})
+
+for (const holder of ["Desk", "Git"]) test(`#4121: inspect and retry the first save after ${holder} releases the lock`, async t => {
+  yieldLock(t)
+  const root = await makeDesk()
+  git(root, ["switch", "--orphan", "first"])
+  const index = path.join(root, ".git", "index")
+  if (holder === "Desk") assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  else writeFileSync(`${index}.lock`, "", { flag: "wx" })
+  const answer = await save(root, { files: [{ path: "ours.md", content: "ours\n" }] })
+  await fs.unlink(`${index}.lock`)
+  write(root, { "elsewhere.md": "theirs\n" })
+  git(root, ["add", "elsewhere.md"])
+  const [look, retry] = answer.commit.route_around.steps
+  assert.match(look.argv.map(argv => git(root, argv.slice(3))).join("\n"), /\?\? ours\.md/u)
+  assert.equal((await save(root, retry.arguments)).status, "committed")
+  assert.equal(git(root, ["ls-tree", "--name-only", "HEAD"]), "ours.md")
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]), "elsewhere.md")
 })
 
 for (const tidy of [true, false]) test(`a live repair that starts during the commit keeps its lock and HEAD (tidy: ${tidy})`, async t => {
