@@ -5,7 +5,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
-import { ackWake, connectGithub, drainsHome, pollDrain, pollDrains, readDrainStates } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { ackWake, connectGithub, drainsHome, pollDrain, pollDrains, readDrainStates, recoverDrainTarget } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 
 const REPO = "acme/widgets"
 const DRAIN = { repo: REPO, session: "58fbd57e-e371-4169-b013-2f413ab4a046", account: "maintainer" }
@@ -1645,6 +1645,37 @@ test("a failed start alerts the owner even if only a draft is waiting", async ()
   assert.match(wakes[0].message, /A draft has waited since 2026-12-27T02:11:00\.000Z/u)
   w.ack(wakes[0], "02:43")
   assert.deepEqual((await poll("02:44")).wakes, [])
+})
+
+test("mixed draft and issue refusals keep the surviving work's wait in either receipt order", async () => {
+  for (const draftFirst of [true, false]) {
+    const w = await heldDraft()
+    w.commits = [commit(null, "00:20")]
+    w.config(["h7:build", "h8:review"], { alertSession: HELPER })
+    const issue = { number: 2, title: "Fix a widget", state: "open", body: "", created_at: iso("02:06"), updated_at: iso("02:06"), comments: 0 }
+    w.delta = { issues: [issue] }
+    const { wakes } = await w.poll("02:10")
+    assert.equal(wakes.length, 2)
+    const env = { COPILOT_HOME: path.dirname(w.paths.state), XDG_STATE_HOME: path.dirname(w.paths.state) }
+    const dir = path.join(env.COPILOT_HOME, "session-state", DRAIN.session)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, `inuse.${process.pid}.lock`), "")
+    const events = path.join(dir, "events.jsonl")
+    writeFileSync(events, "")
+    utimesSync(events, at("02:10") / 1000, at("02:10") / 1000)
+    const recover = input => recoverDrainTarget({ ...input, readSetup: () => ({}), start: () => assert.fail("started before handover") })
+    for (const wake of draftFirst ? wakes.reverse() : wakes) {
+      w.ack(wake, "02:11", "session archived")
+      recover({ paths: w.paths, env, repo: REPO, now: at("02:11") })
+    }
+    w.delta = { issues: [{ ...issue, title: "Edited", state: draftFirst ? "open" : "closed", updated_at: iso("02:20") }] }
+    if (draftFirst) w.delta.issues.push({ ...w.draft, state: "closed", pull_request: {}, updated_at: iso("02:20") })
+    utimesSync(events, at("02:42") / 1000, at("02:42") / 1000)
+    const out = await pollDrains({ paths: w.paths, env, connect: async () => w.api, now: at("02:42"), ackCommand: [], recover })
+    assert.deepEqual(out.wakes.map(wake => wake.session), [HELPER])
+    const survivor = draftFirst ? "1 issue" : "A draft"
+    assert.ok(out.wakes[0].message.includes(`${survivor} has waited since 2026-12-27T02:11:00.000Z`), out.wakes[0].message)
+  }
 })
 
 test("a receipt for a draft nobody knows changes nothing", async () => {

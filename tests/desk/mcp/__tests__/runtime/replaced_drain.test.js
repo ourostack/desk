@@ -853,11 +853,27 @@ test("acknowledging a readable sibling cannot erase the unread batch's first off
   const [sibling] = (await d.poll(NOW + 3 * MINUTE)).wakes
   assert.deepEqual(sibling.events.map(event => event.number), [3])
   d.ack(sibling, NOW + 3 * MINUTE, undefined, d.next)
+  // A long-lived unread issue must not use up the history of unrelated, completed batches.
+  for (let number = 10; number < 211; number++) {
+    const state = d.state()
+    state.pending.push({ ...sibling.events[0], number })
+    writeFileSync(d.paths.state, JSON.stringify({ [REPO]: state }))
+    const [next] = (await d.poll(NOW + 3 * MINUTE)).wakes
+    d.ack(next, NOW + 3 * MINUTE, undefined, d.next)
+  }
   insist(d, "task", { prompt: "Take #4" })
+  const state = d.state()
+  state.pending.push({ ...sibling.events[0], number: 211 })
+  writeFileSync(d.paths.state, JSON.stringify({ [REPO]: state }))
+  const [fresh] = (await d.poll(NOW + 4 * MINUTE)).wakes
+  assert.match(fresh.message, /handed out work/u)
+  d.ack(fresh, NOW + 4 * MINUTE, undefined, d.next)
   hold(false)
   const [again] = (await d.poll(NOW + 4 * MINUTE)).wakes
   assert.equal(again.id, early.id)
-  assert.match(again.message, /handed out work/u)
+  assert.doesNotMatch(again.message, /handed out work/u)
+  insist(d, "task", { prompt: "Take #5" })
+  assert.match(d.toNext(await d.poll(NOW + 4 * MINUTE))[0], /handed out work/u)
   d.ack(early, NOW + 4 * MINUTE, undefined, d.next)
   d.configure({})
   d.issues.push(issue(4))

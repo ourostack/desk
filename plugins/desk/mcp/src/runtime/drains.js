@@ -3011,9 +3011,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       : ""
     const unlisted = (drain.claimAs || events.some(event => event.released)) && claimsUnlisted(drain.repo, state)
     // A batch can shrink back to an earlier ID. Its receipt may be for a version before the warning.
-    const previous = handoversOf(drain, state).length && (state.successor.batches ??= [])
-    const fresh = previous && !previous.includes(id) && previous.length < HISTORY
-    if (fresh) previous.push(id)
+    const previous = handoversOf(drain, state).length && (state.successor.batches ??= {})
+    const fresh = previous && !previous[id]
+    if (fresh) previous[id] = events.map(event => event.number)
     const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed + predecessorNews(drain, state, fresh && id) + draftNote(state, events) + (unlisted ? ` Before you start an issue, run \`gh ouro-pr status <issue link>\`: ${unlisted}.` : "")
     return { id, repo: drain.repo, session, message, replaces: wakePrefix(drain.repo), events, done: done(drain.repo, id, session) }
   }
@@ -3132,6 +3132,13 @@ function tookOver(successor, wake) {
   }
 }
 
+// A draft and an issue can both be refused in either order before the next inventory.
+function rememberWaiting(state, since, draft) {
+  const { work } = state.owed ??= { since, alerts: {}, work: {} }
+  for (const { number } of state.pending) work[number] ??= since
+  if (draft) work[`draft-${draft.number}`] ??= since
+}
+
 function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (state?.pickupPin) return { ok: true, changed: false, reason: "Shared pickup checks the issue itself. Run drains poll after posting the claim or answer." }
   if (error !== undefined && !isText(error)) throw problem("desk_drains_ack_error", "drains ack", "--error has no delivery result", "check the runner's delivery report", "retry the callback with --error and the reason, or omit --error only for confirmed delivery")
@@ -3206,11 +3213,8 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       delete state.recoverCheckpoint
       delete state.handoff
       state.targetGone = { session, at: new Date(now).toISOString(), error: gone, ...(state.unresumable?.session === session ? { unconfirmed: session } : {}) }
-      if (draft) {
-        const key = `draft-${draft.number}`
-        state.owed = { since: state.targetGone.at, alerts: {}, work: { [key]: state.targetGone.at } }
-      }
     }
+    if (gone && draft) rememberWaiting(state, state.targetGone.at, draft)
   }
   // A session told to stop took this wake just before the notice. It may do nothing with it, so its successor gets these events too.
   if (state?.targetGone && (state.handoff || state.targetGone.candidate) && !error) {
@@ -3281,7 +3285,13 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
     const delivered = new Set(events)
     state.pending = state.pending.filter(event => !delivered.has(event))
-    if (!state.pending.length && state.successor) delete state.successor.batches
+    // Only a batch made entirely of still-pending events can return after a partial delivery.
+    if (state.successor?.batches) {
+      const pending = new Set(state.pending.map(event => event.number))
+      for (const [id, numbers] of Object.entries(state.successor.batches)) {
+        if (!numbers.every(number => pending.has(number))) delete state.successor.batches[id]
+      }
+    }
   }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the events stay waiting" : "cleared the delivered events" }
 }
@@ -3369,10 +3379,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
     return save({ ok: true, changed: false, reason: "the configured drain session changed" })
   }
   // Recovery can begin in the receipt callback. Save the waiting issues before a later poll can replace their timestamps.
-  if (state.pending.length && !state.owed) {
-    const since = new Date(now).toISOString()
-    state.owed = { since, alerts: {}, work: Object.fromEntries(state.pending.map(event => [event.number, since])) }
-  }
+  if (state.pending.length) rememberWaiting(state, new Date(now).toISOString())
   const home = drainsHome({ env })
   let started = state.targetGone.candidate
   if (!started) {
