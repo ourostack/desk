@@ -105,9 +105,10 @@ export function observerHistory({ git, card, candidateCommit, workerStart, cardB
   if (workerStart !== null || !tagged.length) {
     addPaths(read(["diff", "--name-only", "--no-renames", "-z", workerStart ?? baseline, candidateCommit, "--"], "Result paths"))
   }
-  if (tagged.length) {
-    addPaths(read(["show", "--format=", "--root", "--name-only", "--diff-merges=first-parent", "--no-renames", "-z", ...tagged, "--"], "Attributed paths"))
-  }
+  const attributedPaths = tagged.length
+    ? read(["show", "--format=", "--root", "--name-only", "--diff-merges=first-parent", "--no-renames", "-z", ...tagged, "--"], "Attributed paths")
+    : ""
+  addPaths(attributedPaths)
   if (workerStart === null) {
     const unknown = landedCommits.filter(({ attribution }) => attribution === "unattributed").map(({ commit }) => commit)
     if (unknown.length) {
@@ -174,6 +175,7 @@ export function observerHistory({ git, card, candidateCommit, workerStart, cardB
     landedPatch,
     earlierPatch,
     workerPatch,
+    attributedPaths: attributedPaths.split("\0").filter(Boolean),
     notes,
     changed,
     history: {

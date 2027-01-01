@@ -33,7 +33,9 @@ When GitHub reports 50 MB or less, Desk tries a full load again once a day, when
 
 Desk uses one alarm to read the remaining notes and send waiting saves. Looking up an unread note can bring that alarm forward, but never postpone it.
 
-A desk or space that we keep holds 50 MB, history included, because a bigger one can't be rebuilt from its second copy. One network can make 20 new desks a day, and one person 20 new spaces a day and 20 in all, so a script can't fill storage that costs money every month.
+A desk or space that we keep holds 50 MB, history included. Versions of a large folder share the parts of its listing that haven't changed ([src/trees.js](src/trees.js)). A desk full of old listings makes room on its next save, before deciding whether it is full. A download still contains ordinary Git objects with the original commit IDs, so it can be larger than the store.
+
+One network can make 20 new desks a day, and one person 20 new spaces a day and 20 in all, so a script can't fill storage that costs money every month.
 
 At most 100 new people can sign up and 100 new desks can be made each day, across everyone (`NEW_A_DAY` in [src/accounts.js](src/accounts.js)). Days start at midnight UTC. Once either limit is reached, Microsoft turns newcomers away before it makes them a sign-in, with our words for when to come back. It asks [src/newcomers.js](src/newcomers.js) about each new person, and about nobody who has a sign-in, so people with a desk still get in. They can't add another way to sign in until there is room, and pressing **Add a way to sign in** says so. One network can bring 20 new people a day, so filling the day takes at least five. Someone who has a sign-in from another Ouro app but no desk is told on our own page. Slugger is told once a day for each limit ([src/news.js](src/news.js)).
 
@@ -102,4 +104,8 @@ Each look is one sign-up, and a second look a minute later is what confirms a fa
 
 ## Tests
 
-`npm ci` in `hosted` and here, then `npm test`. The tests run the real Worker in Cloudflare's local simulator with a made-up sign-in and a made-up GitHub.
+`npm ci` in `hosted`, `plugins/desk/mcp` and here, then `npm test` here. The tests run the real Worker in Cloudflare's local simulator with a made-up sign-in and a made-up GitHub. The sign-up checks use Google Chrome.
+
+Keep each test file under five minutes. Time one with `node --test --test-reporter=tap test/catch-up.test.js` and read the final `duration_ms`, which includes setup and shutdown. For a waiting save, `retry` in `test/alarms.js` checks that the desk scheduled an alarm within a minute and brings it forward in the simulator. `indexed` waits for the alarm to finish indexing without a search doing the work. Tests of the one-minute search cache itself still use elapsed time.
+
+`node --test --test-concurrency=1 --test-name-pattern="^fifty saves" test/github.test.js test/repo.test.js` times a burst of 50 saves before and after moving to the local GitHub stand-in. It checks each answer against search and Git history. The time is local, not a prediction for Cloudflare. The repository test counts object reads instead of putting a clock limit on CI.
