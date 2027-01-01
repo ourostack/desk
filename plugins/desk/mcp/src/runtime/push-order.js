@@ -40,22 +40,28 @@ const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; lives() { l
 // `waits` for one that waits its turn, `first` for one that is still looking and has a lower process number, and the process number of one that pushes.
 // - Only this account's processes count, and a waiting one must lead its own process group, as a detached worker does. The copies a shell makes of
 //   itself for `$(...)` have the same command line but don't lead a group.
-// - A suspended one (state T) is nobody to leave a save to or to wait for, even when this server started it: `not` and its number.
+// - A suspended waiter (state T) or a dead process still listed (state Z) is nobody to wait for, even when this server started it: `not` and its number.
 // - A pushing one is Node and then the path of sync-push.js, with nothing between, so an agent whose prompt quotes that command isn't waited for.
 // When several look at once, the one with the lowest number goes on and the rest look again a second later, up to 30 times in case it was suspended.
-// - `ps` on a busy Linux machine can stop early, even before its first line, and still report success (#4347). It lists by process number, so a list
-//   that has the copy of this shell that asked for it (`whole`) has every worker with a lower number. Without that it looks again, up to 5 times in a
-//   row in case the list can never be read.
+// - Linux `ps` can stop early and still report success (#4347). Seeing the copy of this shell that asked for the list (`whole`) rules out a
+//   cutoff before us, but not a missing command in the middle. During exec a live group leader can briefly read just [sh] or [node]. We can't
+//   tell whose desk it belongs to yet. In either case look again, up to 5 times in a row. A cutoff mustn't erase pushes we already saw.
 // `grep` comes first because a shell reads a pipe one byte at a time, which took seconds for the 2,000 processes of a busy Mac.
-const LOOK_THEN_WAIT = ': desk-push-look; PATH="$PATH:/usr/bin:/bin"; root=$1; branch=$2; wait=$3; shift 3; sleep "$1"; tail=" --root $root --branch $branch --debounce-ms 0"; me=$(id -u); n=0; short=0; '
-  + 'others() { LC_ALL=C.UTF-8 ps -axww -o uid= -o pid= -o pgid= -o stat= -o command= 2>/dev/null | LC_ALL=C grep -aF -- "/sync-push.js --root $root" | while read -r u p g t c; do [ "$u" = "$me" ] || continue; [ "$g" != $$ ] || [ "$p" = $$ ] || echo whole; case "$c" in '
+const LOOK_THEN_WAIT = ': desk-push-look; PATH="$PATH:/usr/bin:/bin"; root=$1; branch=$2; wait=$3; shift 3; sleep "$1"; tail=" --root $root --branch $branch --debounce-ms 0"; me=$(id -u); n=0; short=0; ids=$2; '
+  + 'others() { LC_ALL=C.UTF-8 ps -axww -o uid= -o pid= -o pgid= -o stat= -o command= 2>/dev/null | LC_ALL=C grep -aF -e "/sync-push.js --root $root" -e " [" | while read -r u p g t c; do [ "$u" = "$me" ] || continue; '
+  + 'case "$t" in Z*) echo "not$p"; continue;; esac; [ "$g" != $$ ] || [ "$p" = $$ ] || echo whole; case "$c" in '
+  + '"[sh]"|"["*node*"]") [ "$p" != "$g" ] || echo changing;; '
   + '"/bin/sh -c PATH="*"/sync-push.js$tail") case "$t" in T*) echo "not$p";; *) [ "$p" != "$g" ] || echo waits;; esac;; '
   + '"/bin/sh -c : desk-push-look;"*"/sync-push.js$tail") [ "$p" != "$g" ] || [ "$p" -ge $$ ] || echo first;; '
   + '"/bin/sh -c "*) ;; '
   + '*"/sync-push.js --root $root"|*"/sync-push.js --root $root --"*) before=${c%%"/sync-push.js --root $root"*}; node=${before%%" /"*}; node=${node##*/}; case "$before" in *" /"*" /"*) ;; *" /"*/scripts) case "$node" in *" "*) ;; *node*) echo "$p";; esac;; esac;; '
   + 'esac; done; }; '
-  + 'while :; do found=$(others); case "$found" in *waits*) exit 0;; *first*) [ "$n" -lt 30 ] || break; n=$((n+1)); short=0; sleep 1;; *whole*) break;; *) [ "$short" -lt 5 ] || break; short=$((short+1)); sleep 1;; esac; done; '
-  + 'ids=$2; for p in $found; do case "$p" in "not$2") ids=${ids#"$2"};; *[!0-9]*) ;; "$2") ;; *) ids="$ids $p";; esac; done; shift 2; exec /bin/sh -c "$wait" desk-push 0 "$ids" "$@"'
+  + 'while :; do found=$(others); case "$found" in *waits*) exit 0;; *whole*) ids=$2;; esac; '
+  + 'for p in $found; do case "$p" in not*) kept=; for i in $ids; do [ "$i" = "${p#not}" ] || kept="${kept:+$kept }$i"; done; ids=$kept;; '
+  + '*[!0-9]*) ;; *) case " $ids " in *" $p "*) ;; *) ids="${ids:+$ids }$p";; esac;; esac; done; '
+  + 'case "$found" in *first*) if [ "$n" -lt 30 ]; then n=$((n+1)); short=0; sleep 1; continue; fi;; esac; '
+  + 'case "$found" in *changing*) ;; *whole*) break;; esac; [ "$short" -lt 5 ] || break; short=$((short+1)); sleep 1; done; '
+  + 'shift 2; exec /bin/sh -c "$wait" desk-push 0 "$ids" "$@"'
 
 export const TURN_WAIT_S = 30
 export const LONGEST_WAIT_S = 3600

@@ -411,9 +411,15 @@ export class Desk extends DurableObject {
   // Waits for a turn to do `work`, or only until `done` says that what goes on before it has done it.
   #sooner(done, work) {
     return new Promise((resolve, reject) => {
-      const look = async () => { if (await done()) resolve(); };
+      const look = async () => {
+        if (await done()) {
+          this.#soon.delete(look);
+          resolve();
+        }
+      };
       this.#soon.add(look);
-      this.#next(async () => (await done()) || work()).then(resolve, reject).finally(() => this.#soon.delete(look));
+      // A push can end before our turn. Don't fetch for a search that already answered.
+      this.#next(async () => !this.#soon.has(look) || (await done()) || work()).then(resolve, reject).finally(() => this.#soon.delete(look));
     });
   }
   // A check that fails is made again in its own turn.
@@ -1106,8 +1112,9 @@ export class Desk extends DurableObject {
       };
       this.#sending = true;
       try {
-        await this.#tell();
         for (let tries = 1; ; tries += 1) {
+          // A search can arrive while a damaged commit is being rebuilt between attempts.
+          await this.#tell();
           const error = await push().then(() => null, (refused) => refused);
           if (!error) break;
           // Packing stops before GitHub can tell us it has moved on. Rebuild the waiting commits once, even if it hasn't.

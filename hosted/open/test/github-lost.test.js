@@ -5,6 +5,53 @@ import { test } from "node:test";
 import isomorphic from "isomorphic-git";
 import { service, git, edit, add, BIG, onGitHub } from "./github.js";
 
+test("named searches during recovery don't wait for the rebuilt save to reach GitHub", { timeout: 200_000 }, async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, "sam/replaying", add("a.md", "# A\n\nanteater\n"), BIG);
+  const { github } = service;
+  const { answer, state } = github;
+  assert.match((await desk.search({ note: "a.md" })).text, /anteater/);
+  state.down = true;
+  assert.match((await desk.save({ note: "a.md", add: "tapir" })).text, /isn't safely saved yet/);
+  state.down = false;
+  await service.stop();
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# A\n\nanteater\n\ntapir\n") });
+  inspect((db) => assert.equal(db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`).changes, 1));
+  await service.start();
+
+  let looks = 0;
+  let remote, searches;
+  t.after(() => { github.answer = answer; });
+  github.answer = async (request, url, body, ...rest) => {
+    // Packing fails after the first look. A remote edit arrives before Desk rebuilds the append.
+    if (url.pathname.endsWith("/info/refs") && ++looks === 2) {
+      edit(t, repository, (copy) => {
+        add("b.md", "# B\n\nbadger\n")(copy);
+        add("c.md", "# C\n\ncaribou\n")(copy);
+        add("a.md", "# A\n\nfrom GitHub\n")(copy);
+      });
+      remote = git(repository.at, "rev-parse", "main:a.md");
+    }
+    if (remote && !searches && body.includes(`want ${remote}`)) {
+      searches = Promise.all(["b.md", "c.md"].map((note) => desk.search({ note })));
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+    return answer(request, url, body, ...rest);
+  };
+  state.slow = { "git-receive-pack": 10_000 };
+  const pushing = Promise.withResolvers();
+  state.pushed = () => pushing.resolve(true);
+  t.after(() => { delete state.pushed; });
+  const sent = alarms(1);
+  assert.ok(await Promise.race([pushing.promise, sent]), "the rebuilt save started pushing");
+  assert.ok(searches, "both searches started during replay");
+  const found = await Promise.race([searches, sent]);
+  await sent;
+  assert.ok(found, "the searches answered before the push finished");
+  assert.match(found[0].text, /badger|Desk hasn't read it yet/);
+  assert.match(found[1].text, /caribou|Desk hasn't read it yet/);
+  assert.equal(show("a.md"), "# A\n\nfrom GitHub\n\ntapir");
+});
+
 for (const copy of ["exact", "wrong", "newer", "absent", "forgotten", "racing", "empty"]) test(`an unsent save loses its Git object (${copy})`, async (t) => {
   const { desk, repository, show, inspect, alarms } = await onGitHub(t, `sam/lost-${copy}`, copy === "empty" ? null : add("a.md", "# A\n\nanteater\n"), copy === "absent" ? BIG : {});
   assert.match((await desk.search({ words: "anteater" })).text, copy === "empty" ? /empty/ : /# A/);

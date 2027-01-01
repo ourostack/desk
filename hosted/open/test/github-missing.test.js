@@ -20,13 +20,22 @@ for (const refused of [false, true]) test(`two unread notes asked for by name do
   // Take the tree, but leave both tasks and the list unread.
   state.sends = 1;
   assert.match((await desk.search({ words: "everywhere" })).text, /still reading 3 of/);
+  const notes = ["track-0/task-0/task.md", "track-1/task-1/task.md"];
   const begun = Promise.withResolvers();
+  let first = true;
   let pushing = false;
-  let overlap = false;
+  let early;
+  let downloads = 0;
   t.after(() => { github.answer = answer; });
   github.answer = async (request, url, body, json, response) => {
-    if (pushing && url.pathname.endsWith("/git-upload-pack")) overlap = true;
-    if (url.pathname.endsWith("/git-receive-pack")) {
+    if (!early && url.pathname.endsWith("/info/refs")) {
+      // These searches queue while the save looks at GitHub, before it starts pushing.
+      early = Promise.all(notes.map((note) => desk.search({ note })));
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+    if (url.pathname.endsWith("/git-upload-pack") && body.includes("command=fetch")) downloads += 1;
+    if (url.pathname.endsWith("/git-receive-pack") && first) {
+      first = false;
       pushing = true;
       begun.resolve();
       await new Promise((done) => setTimeout(done, 10_000));
@@ -38,22 +47,25 @@ for (const refused of [false, true]) test(`two unread notes asked for by name do
   const saving = desk.save({ title: "Meanwhile", text: "A capybara." });
   await within(20, begun.promise);
   state.sends = Infinity;
-  const notes = ["track-0/task-0/task.md", "track-1/task-1/task.md"];
   const found = await Promise.all(notes.map(async (note) => {
     const began = Date.now();
     const { text } = await desk.search({ note });
     return { text, ms: Date.now() - began, pushing };
   }));
-  t.diagnostic(found.map(({ text, ms, pushing }) => `${ms} ms (${pushing ? "during" : "after"} push): ${text.split("\n")[0]}`).join(", "));
+  t.diagnostic(found.map(({ ms, pushing }) => `${ms} ms (${pushing ? "during" : "after"} push)`).join(", "));
+  for (const { text } of await early) assert.match(text, /Desk hasn't read it yet/);
   assert.match((await desk.search({ words: "capybara" })).text, /A capybara/);
+  assert.ok(pushing, "the earlier searches also answered during the push");
+  const next = desk.save({ title: "Next", text: "A tapir." });
   assert.match((await saving).text, refused ? /isn't safely saved yet/ : /^Saved\./);
+  assert.match((await next).text, /^Saved\./);
   github.answer = answer;
   for (const [n, { text, ms, pushing }] of found.entries()) {
     assert.match(text, new RegExp(`word${n} everywhere|Desk hasn't read it yet`));
     assert.doesNotMatch(text, /there is no note called/i);
     assert.ok(pushing && ms < 4_000, `search for ${notes[n]} took ${ms} ms`);
   }
-  assert.equal(overlap, false, "no fetch during the push");
+  assert.equal(downloads, 0, "no fetch during the push or ahead of the waiting save");
   await retry(service, id);
   await finds(desk, "word0", "word1", "milk", "capybara");
   assert.match((await desk.save({ note: notes[0], add: "- done" })).text, /^Saved\./);

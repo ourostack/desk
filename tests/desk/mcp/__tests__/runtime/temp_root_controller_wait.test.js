@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot, recordControllers, removeRootsAfterControllers, requireControllers } from "../_temp_roots.js"
+import { runHandshake } from "../launch/_mcp_handshake.js"
 import { openSession } from "../launch/_mcp_session.js"
 import { osEnv } from "../_os_env.js"
 import { processAlive, waitForProcessesGone } from "./_controller_exit.js"
@@ -20,6 +21,16 @@ function startHolder() {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
   const exited = new Promise((resolve) => child.once("exit", resolve))
   return { child, exited, stop: async () => { child.kill("SIGKILL"); await exited } }
+}
+
+// A stub MCP server: answers every request with an empty result, and exits when its input closes.
+const stub = "process.stdin.setEncoding('utf8');let b='';process.stdin.on('data',c=>{b+=c;let i;while((i=b.indexOf('\\n'))>=0){const l=b.slice(0,i);b=b.slice(i+1);if(!l.trim())continue;const m=JSON.parse(l);if(m.id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{}})+'\\n')}});process.stdin.on('end',()=>process.exit(0))"
+
+// An owner record that cannot be read: a link to a folder, which needs no special right on Windows when it is a junction.
+function writeUnreadableOwner(root) {
+  const link = path.join(root, "owner.json")
+  symlinkSync(root, link, "junction")
+  return link
 }
 
 test("teardown removes a root only after the controller recorded under it has exited", async () => {
@@ -98,8 +109,6 @@ test("recordControllers finds controllers only under owned roots that contain th
 test("a session helper records the controller while the session is alive and again as it closes", async () => {
   const root = await mkTempRoot("desk-session-record-")
   const holder = startHolder()
-  // A stub MCP server: answers initialize and tools/list, nothing else.
-  const stub = "process.stdin.setEncoding('utf8');let b='';process.stdin.on('data',c=>{b+=c;let i;while((i=b.indexOf('\\n'))>=0){const l=b.slice(0,i);b=b.slice(i+1);if(!l.trim())continue;const m=JSON.parse(l);if(m.id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{}})+'\\n')}});process.stdin.on('end',()=>process.exit(0))"
   try {
     const session = await openSession({ command: process.execPath, args: ["-e", stub], cwd: root, env: { PATH: process.env.PATH, HOME: path.join(root, "home") } })
     assert.deepEqual(session.controllers(), [], "no controller yet, so nothing is recorded")
@@ -186,4 +195,35 @@ test("a session helper returns the exit code with the stderr that arrives after 
   const { code } = await session.close()
   assert.equal(code, 1)
   assert.equal(session.stderr(), "the last line")
+})
+
+test("closing a session ends its process even when its controllers cannot be read, then reports why (#4787)", async () => {
+  const root = await mkTempRoot("desk-session-unreadable-")
+  const session = await openSession({ command: process.execPath, args: ["-e", stub], cwd: root, env: osEnv({ HOME: path.join(root, "home") }), timeoutMs: 60000 })
+  const link = writeUnreadableOwner(root)
+  try {
+    await assert.rejects(() => session.close(), /EISDIR|EPERM|EACCES/)
+    assert.equal(session.child.exitCode, 0, "the process was left running, which keeps the test file from ending")
+  } finally {
+    unlinkSync(link)
+    await session.close()
+  }
+})
+
+test("a handshake whose controllers cannot be read is rejected, with its process ended (#4787)", async () => {
+  const root = await mkTempRoot("desk-handshake-unreadable-")
+  const link = writeUnreadableOwner(root)
+  try {
+    await assert.rejects(() => runHandshake({ command: process.execPath, args: ["-e", stub], cwd: root, env: osEnv({ HOME: path.join(root, "home") }), timeoutMs: 60000 }), /EISDIR|EPERM|EACCES/)
+  } finally {
+    unlinkSync(link)
+  }
+})
+
+test("a session whose handshake fails leaves no process behind (#4787)", async () => {
+  const root = await mkTempRoot("desk-session-no-answer-")
+  const ended = path.join(root, "ended")
+  const silent = `process.stdin.resume().on('end',()=>{require('fs').writeFileSync(${JSON.stringify(ended)},'');process.exit(0)})`
+  await assert.rejects(() => openSession({ command: process.execPath, args: ["-e", silent], cwd: root, env: osEnv({ HOME: path.join(root, "home") }), timeoutMs: 200 }), /no answer to initialize/)
+  assert.equal(existsSync(ended), true, "the process was still running when openSession gave up")
 })

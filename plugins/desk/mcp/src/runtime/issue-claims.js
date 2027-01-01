@@ -27,6 +27,11 @@ export function claimAtRest(marker, now) {
   return now - Math.max(offered, claim.waiting ? Date.parse(claim.at) : -Infinity) < DAY_MS
 }
 
+// A claim nobody has renewed for two hours may have lost its worker. Only a fresh check of its open pull requests' last push can say
+// whether it has, so it is a candidate until then. A wait, a local review or a publication hold keeps it out.
+const claimLapsing = (marker, now) => Boolean(marker.claim) && !marker.claimUnread && !marker.claim.waiting && !marker.claim.localReview &&
+  !marker.claim.publicationHeld && now - Date.parse(marker.renewedAt) > LAPSE_MS
+
 const restricted = waits => Boolean(waits?.localReviews?.length || waits?.publicationHeld || waits?.holds?.some(hold => hold.key.endsWith(":publish")))
 // Released work comes back on every poll until somebody takes it. While its notes still hold publication, once a day is enough: only a part the hold doesn't cover could start.
 export const releaseRests = ({ released, dailyOffer: last, lookAgain }, now) => restricted(lookAgain) &&
@@ -409,16 +414,19 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
     claim.handoff = createHash("sha256").update(JSON.stringify([drain.claimAs, claim.id, ready])).digest("hex")
   }
   const pulls = pullsNamed(drain.repo, text, body)
-  return { ...assigned, claim, ...(pulls.length ? { pulls } : {}), ...(standing[0].comment.created_at ? { claimedAt: standing[0].comment.created_at } : {}) }
+  return { ...assigned, claim, ...(pulls.length ? { pulls } : {}), ...(standing[0].comment.created_at ? { claimedAt: standing[0].comment.created_at } : {}),
+    ...(history.claims.at(-1).comment.created_at ? { renewedAt: history.claims.at(-1).comment.created_at } : {}) }
 }
 
 export function claimText(repo, event, span, reason) {
-  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, localReview, publicationHeld, merged, unread } } = event
+  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, localReview, publicationHeld, merged, unread, lapsed } } = event
   const shown = commit ?? (commitId.test(id) && id)
   const source = `https://github.com/${repo}/${shown ? `commit/${shown}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = reason ? `; ${reason}` : ""
-  const state = waiting ? "blocked or waiting, with no time to look again" : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  const state = waiting ? "blocked or waiting, with no time to look again"
+    : lapsed ? `claim lapsed with ${lapsed.split(",").join(" and ")} open: check the issue and PR for active work, waits, holds, reviews and work saved only locally. If clear, get someone on that same PR now, without asking the old worker`
+      : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
   const doubt = unread && "its newest claim can't be read, so check who has it"
   const step = localReview || publicationHeld
     ? [doubt, localReview && "local review only; do not publish", merged && "merged, issue still open", waiting && state].filter(Boolean).join("; ")
@@ -441,6 +449,7 @@ const PULL_STATES = new Set(["OPEN", "CLOSED", "MERGED"])
 // A line can also mention an issue, which is no pull request: its state is absent and counts for nothing.
 // A pull request GitHub will not show us could still be open, so it keeps the claim out. Any other failed read is null: ask again.
 const pullState = (pull, error) => error ? (["NOT_FOUND", "FORBIDDEN"].includes(error.type) ? "OPEN" : null) : pull?.__typename === "Issue" ? undefined : PULL_STATES.has(pull?.state) ? pull.state : null
+const PULL_HEAD = " isDraft headRefName headRepository { nameWithOwner }"
 
 // What the claim's pull requests say about it: true while one is open, the merged ones' names once none is, false when there are
 // none, null when a read failed. Closed is not merged: a claim that names only closed ones stays out, as it always has.
@@ -455,24 +464,26 @@ function pullAnswer(named, linked, claimedAt) {
 
 // Linked pull requests closed without merging are not in GitHub's list, which is how they always were left out.
 function linkedPulls({ totalCount, nodes }) {
-  const listed = (nodes ?? []).map(pull => ({ name: `${pull?.repository?.nameWithOwner}#${pull?.number}`.toLowerCase(), state: pullState(pull) ?? "OPEN", mergedAt: pull?.mergedAt }))
+  const listed = (nodes ?? []).map(pull => ({ name: `${pull?.repository?.nameWithOwner}#${pull?.number}`.toLowerCase(), state: pullState(pull) ?? "OPEN", mergedAt: pull?.mergedAt, pull }))
   return listed.length < totalCount ? [...listed, { state: "OPEN" }] : listed
 }
 
 export async function checkClaims(graphql, repo, candidates, account, batchSize, affordable, deferred) {
   const [owner, name] = repo.split("/")
   const result = new Map()
+  result.open = new Map()
   for (let start = 0; start < candidates.length; start += batchSize) {
     const batch = candidates.slice(start, start + batchSize)
     const named = [...new Set(batch.flatMap(item => item.pulls ?? []))]
+    const timed = new Set(batch.filter(item => item.lapse).flatMap(item => item.pulls ?? []))
     const pullFields = named.map((pull, index) => {
       const [where, id] = pull.split("#")
       const [pullOwner, pullRepo] = where.split("/")
-      return ` q${index}: repository(owner: ${JSON.stringify(pullOwner)}, name: ${JSON.stringify(pullRepo)}) { issueOrPullRequest(number: ${id}) { __typename ... on PullRequest { state } } }`
+      return ` q${index}: repository(owner: ${JSON.stringify(pullOwner)}, name: ${JSON.stringify(pullRepo)}) { issueOrPullRequest(number: ${id}) { __typename ... on PullRequest { state${timed.has(pull) ? PULL_HEAD : ""} } } }`
     }).join("")
-    const fields = batch.map(({ number, claim }) => {
+    const fields = batch.map(({ number, claim, lapse }) => {
       const commit = claim.handoff && claim.commit ? `c${number}: object(oid: ${JSON.stringify(claim.commit)}) { ... on Commit { oid } }` : ""
-      return `i${number}: issue(number: ${number}) { number state updatedAt closedByPullRequestsReferences(first: 100) { totalCount nodes { number state mergedAt repository { nameWithOwner } } } } ${commit}`
+      return `i${number}: issue(number: ${number}) { number state updatedAt closedByPullRequestsReferences(first: 100) { totalCount nodes { number state mergedAt repository { nameWithOwner }${lapse ? PULL_HEAD : ""} } } } ${commit}`
     })
     let answer
     try {
@@ -489,14 +500,19 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
     }
     const ofPull = error => typeof error?.path?.[0] === "string" && /^q\d+$/u.test(error.path[0])
     const failed = aliasFailures(errors.filter(error => !ofPull(error)), /^[ic]\d+$/u)
-    const states = new Map(named.map((pull, index) => [pull, pullState(data[`q${index}`]?.issueOrPullRequest, errors.find(error => ofPull(error) && error.path[0] === `q${index}`))]))
-    for (const { number, updatedAt, claim, pulls = [], claimedAt, peer } of batch) {
+    const states = new Map(named.map((name, index) => {
+      const pull = data[`q${index}`]?.issueOrPullRequest
+      const error = errors.find(error => ofPull(error) && error.path[0] === `q${index}`)
+      return [name, { name, state: pullState(pull, error), pull: error ? null : pull }]
+    }))
+    for (const { number, updatedAt, claim, pulls = [], claimedAt, lapse, peer } of batch) {
       const issue = data.repository?.[`i${number}`]
       const count = issue?.closedByPullRequestsReferences?.totalCount
-      const answer = Number.isSafeInteger(count) && count >= 0
-        ? pullAnswer(pulls.map(name => ({ name, state: states.get(name) })), linkedPulls(issue.closedByPullRequestsReferences), claimedAt) : null
-      // A merge is worth telling even when the commit a later handoff names isn't on GitHub.
-      if (typeof answer === "string" && claim.commit && failed && !failed.has(`c${number}`) && claim.handoff && data.repository?.[`c${number}`]?.oid !== claim.commit) {
+      const listed = Number.isSafeInteger(count) && count >= 0 ? linkedPulls(issue.closedByPullRequestsReferences) : null
+      const references = pulls.map(name => states.get(name))
+      const answer = listed ? pullAnswer(references, listed, claimedAt) : null
+      // A merge or a lapsed PR is worth telling even when a later checkpoint isn't on GitHub.
+      if ((typeof answer === "string" || (lapse && answer === true)) && claim.commit && failed && !failed.has(`c${number}`) && claim.handoff && data.repository?.[`c${number}`]?.oid !== claim.commit) {
         delete claim.commit
         delete claim.handoff
       }
@@ -506,14 +522,21 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
         deferred.push({ number, code: "drains_claim_unverified", message: "Check the issue, linked PRs and saved commit before resuming this claim." })
       } else if (peer) {
         const { nodes } = issue.closedByPullRequestsReferences
-        if (pulls.some(name => states.get(name) === null) || nodes?.length !== count ||
+        if (pulls.some(name => states.get(name).state === null) || nodes?.length !== count ||
             nodes.some(pull => !PULL_STATES.has(pull?.state) || !Number.isSafeInteger(pull.number) || !pull.repository?.nameWithOwner)) {
           deferred.push({ number, code: "drains_claim_unverified", message: "Check all linked pull requests before offering this claim." })
         } else {
           const open = linkedPulls(issue.closedByPullRequestsReferences).filter(pull => pull.state === "OPEN").map(pull => pull.name)
-          result.set(number, [...open, ...pulls.filter(name => states.get(name) === "OPEN")])
+          result.set(number, [...open, ...pulls.filter(name => states.get(name).state === "OPEN")])
         }
-      } else result.set(number, answer)
+      } else {
+        result.set(number, answer)
+        if (lapse && answer === true) {
+          // One open PR suppresses an ordinary handoff, but a lapse needs proof for *every* PR.
+          const open = [...references, ...listed].filter(ref => ref.state === "OPEN" || ref.state === null)
+          if (open.length) result.open.set(number, open)
+        }
+      }
     }
   }
   return result
@@ -535,6 +558,7 @@ export async function checkPulls(api, drain, state, now, affordable, limit) {
   if (now - Date.parse(last?.triedAt) < PULL_CHECK_MS) return
   const triedAt = new Date(now).toISOString()
   const left = []
+  const lapses = new Set(state.pending.filter(event => event.carryOn?.lapsed).map(event => event.number))
   let answers = new Map()
   let timer
   const stop = new AbortController()
@@ -547,13 +571,26 @@ export async function checkPulls(api, drain, state, now, affordable, limit) {
   try {
     // The saved commit matters only to an offer, which checks it again.
     answers = await Promise.race([slow, api.claimChecks(drain.repo, claims.map(([key, { updatedAt, claim, pulls, claimedAt }]) =>
-      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt })), drain.account, () => !stop.signal.aborted && affordable(), left, stop.signal)])
+      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt, lapse: lapses.has(Number(key)) })), drain.account, () => !stop.signal.aborted && affordable(), left, stop.signal)])
   } catch (error) {
     left.push({ message: error.message })
   } finally {
     clearTimeout(timer)
   }
   for (const [number, answer] of answers) savePull(state.seen[number], typeof answer === "string" ? answer : answer && state.seen[number].pull === true)
+  // A merge during the branch check supersedes the open-PR instruction. Keep
+  // independent news; the normal merge path verifies and delivers the merge once.
+  state.pending = state.pending.filter(event => {
+    if (!event.carryOn?.lapsed) return true
+    const open = answers.open?.get(event.number)
+    const checked = event.carryOn.lapsed.split(",")
+    if (open?.every(({ name, pull }) => pull?.state === "OPEN" && checked.includes(name))) {
+      event.carryOn.lapsed = [...new Set(open.map(ref => ref.name))].sort().join(",")
+      return true
+    }
+    delete event.carryOn
+    return event.why !== CARRY
+  })
   state.pullCheck = { triedAt, ...(left.length ? { ...(last?.at ? { at: last.at } : {}), error: left[0].message } : { at: triedAt }) }
 }
 
@@ -583,16 +620,17 @@ export function markLocalOnly(state, events) {
 
 // Only a new, explicit checkpoint is news on its own. Every real wake also carries the outstanding
 // claims, including ones from before checkpoint reporting, except those at rest. Keep them in the same delivery and ack.
-export async function includeClaims(api, drain, state, previous, deferred, now, desk, affordable) {
+export async function includeClaims(api, drain, state, previous, deferred, now, desk, affordable, verifyLapses) {
   const left = new Set(deferred.map(item => item.number))
   const pending = new Map(state.pending.map(event => [event.number, event]))
   const claims = []
   for (const [key, marker] of Object.entries(state.seen)) {
-    if (!carriable(marker) || marker.goneAt !== undefined) continue
+    const lapse = !state.claimRefs?.unlisted && claimLapsing(marker, now)
+    if (!(carriable(marker) || lapse) || marker.goneAt !== undefined) continue
     const { claim, updatedAt, pulls, claimedAt } = marker
     const number = Number(key)
-    if (!pending.has(number) && claimAtRest(marker, now)) continue
-    claims.push({ number, updatedAt, claim, pulls, claimedAt, due: claimDue(marker) })
+    if (!lapse && !pending.has(number) && claimAtRest(marker, now)) continue
+    claims.push({ number, updatedAt, claim, pulls, claimedAt, due: claimDue(marker), ...(lapse ? { lapse } : {}) })
   }
   if (!state.pending.some(event => !event.waitForRead) && !claims.some(item => item.due)) return
   const checks = claims.filter(item => !left.has(item.number))
@@ -608,6 +646,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
       }
     }
   }
+  const lapsed = linked?.open?.size ? await verifyLapses(linked.open, LAPSE_MS) : new Map()
   for (const item of claims) {
     const { number } = item
     if (!linked?.has(number)) continue
@@ -615,6 +654,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     savePull(marker, linked.get(number))
     item.checked = true
     item.due = claimDue(marker)
+    item.lapsed = lapsed.get(number)
     const event = pending.get(number)
     if (!carriable(marker) && [CARRY, "new issue"].includes(event?.why)) {
       const review = remainingReview(event)
@@ -625,20 +665,21 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   // A lost delivery does not turn accompanying context into independent work. Rebuild the batch
   // from live triggers before adding context, even when a PR has superseded the original trigger.
   const trigger = [...pending.values()].some(event => !event.waitForRead && !carriable(state.seen[event.number])) ||
-    claims.some(({ number, due, checked }) => (due || pending.has(number)) && checked && carriable(state.seen[number]))
+    claims.some(({ number, due, checked }) => ((due && !claimAtRest(state.seen[number], now)) || pending.has(number)) && checked && carriable(state.seen[number]))
   const offers = []
-  for (const { number, updatedAt, claim: noted, due, checked } of claims) {
-    if (!carriable(state.seen[number])) continue
+  for (const { number, updatedAt, claim: noted, due, checked, lapsed } of claims) {
+    if (!carriable(state.seen[number]) && !lapsed) continue
     const merged = mergedPull(state.seen[number])
-    const claim = { ...noted, ...(merged ? { merged } : {}), ...(state.seen[number].claimUnread ? { unread: true } : {}) }
+    const claim = { ...noted, ...(merged ? { merged } : {}), ...(state.seen[number].claimUnread ? { unread: true } : {}), ...(lapsed ? { lapsed } : {}) }
     const old = previous.get(number)
     const event = pending.get(number)
+    if (!event && !lapsed && claimAtRest(state.seen[number], now)) continue
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
     const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff &&
       old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting &&
       old.carryOn.localReview === claim.localReview && old.carryOn.publicationHeld === claim.publicationHeld &&
-      old.carryOn.merged === claim.merged && old.carryOn.unread === claim.unread
+      old.carryOn.merged === claim.merged && old.carryOn.unread === claim.unread && old.carryOn.lapsed === claim.lapsed
     const carryOn = same ? old.carryOn : claim
     // Only the current poll knows which reminders survived. Never restore one from a failed delivery.
     const current = event ?? (same && !hasReview(old) && old)
