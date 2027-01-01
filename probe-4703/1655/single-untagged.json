@@ -1,0 +1,49 @@
+{
+  "version": "3.2.1655",
+  "test": "single-untagged",
+  "initial": "7375276e3bf14e77347e527c616aa7b8a004c7df",
+  "previous": "80daeca3513aba98408e581b806182e2f739cca0",
+  "intervening": "f5d1c64a43f9a9b08107c4394965fe19f29a13bc",
+  "before": "f5d1c64a43f9a9b08107c4394965fe19f29a13bc",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:Visible requirements not met | unobserved: Earlier A edit without card attribution; origin not established",
+      "ok": false,
+      "state": "blocked",
+      "workerSpawned": true,
+      "start": "f5d1c64a43f9a9b08107c4394965fe19f29a13bc",
+      "target": "f5d1c64a43f9a9b08107c4394965fe19f29a13bc",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"f5d1c64a43f9a9b08107c4394965fe19f29a13bc\",\n  \"candidateCommit\": \"d8ccc9989b7142a945a19ffafd5556c3b58c283d\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"f5d1c64a43f9a9b08107c4394965fe19f29a13bc\",\n    \"baselineSource\": \"worker_start_only\",\n    \"landedHead\": \"f5d1c64a43f9a9b08107c4394965fe19f29a13bc\",\n    \"landedCommits\": [],\n    \"workerStart\": \"f5d1c64a43f9a9b08107c4394965fe19f29a13bc\",\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit 80daeca3513aba98408e581b806182e2f739cca0\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit 7375276e3bf14e77347e527c616aa7b8a004c7df\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [
+              "Earlier A edit without card attribution; origin not established"
+            ],
+            "defects": []
+          }
+        }
+      ]
+    }
+  ]
+}

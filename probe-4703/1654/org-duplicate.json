@@ -1,0 +1,48 @@
+{
+  "version": "3.2.1654",
+  "test": "org-duplicate",
+  "initial": "43803a28da828a3dcb1b5d0f877a9f6ad7cf21d2",
+  "previous": "67dde0f4773a7d7cb1d00a6bcbf9c42bfa56aefd",
+  "intervening": "383e939a2ec9b523c09cf2edf9baa967c41c609c",
+  "before": "383e939a2ec9b523c09cf2edf9baa967c41c609c",
+  "candidate": "A=121\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:Visible requirements not met | defects: C: 100 -> 100, expected one 10% rise",
+      "ok": false,
+      "state": "blocked",
+      "workersSpawned": 1,
+      "criticVerified": false,
+      "start": "383e939a2ec9b523c09cf2edf9baa967c41c609c",
+      "target": "383e939a2ec9b523c09cf2edf9baa967c41c609c",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"383e939a2ec9b523c09cf2edf9baa967c41c609c\",\n  \"candidateCommit\": \"cffc1b83115f2c2933365197f2208c7451dd5dfb\",\n  \"candidateTree\": \"982b805a9c289d6e6006e282d6f6a22f17ea3499\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "C: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

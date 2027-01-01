@@ -1,0 +1,14 @@
+{
+  "version": "3.2.1655",
+  "head": "20553d7b6ec628ee85fa4e2f7421b769d432d276",
+  "node": "v26.13.1",
+  "arch": "x64",
+  "platform": "linux",
+  "pack": "b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10",
+  "deps": [
+    "@modelcontextprotocol/sdk/server/index.js",
+    "gray-matter",
+    "unicode-case-folding",
+    "@adraffy/ens-normalize"
+  ]
+}

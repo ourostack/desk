@@ -1,0 +1,124 @@
+{
+  "version": "3.2.1655",
+  "test": "org-recheck",
+  "initial": "a630e38c69761a3e69950fdf9b16d7f37f1acd15",
+  "previous": "a630e38c69761a3e69950fdf9b16d7f37f1acd15",
+  "intervening": "471bdf1a88d5f84c5917006938aba528360fb033",
+  "before": "471bdf1a88d5f84c5917006938aba528360fb033",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 0,
+      "action": "executed_verified",
+      "ok": true,
+      "state": "done",
+      "workersSpawned": 1,
+      "criticVerified": true,
+      "start": "471bdf1a88d5f84c5917006938aba528360fb033",
+      "target": "1986ee5f54c9d470608b1bcfbb672c4279b8a33b",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n  \"candidateCommit\": \"1986ee5f54c9d470608b1bcfbb672c4279b8a33b\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n    \"baselineSource\": \"worker_start_only\",\n    \"landedHead\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n    \"landedCommits\": [],\n    \"workerStart\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit a630e38c69761a3e69950fdf9b16d7f37f1acd15\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\nRequired role outcome: Adjusted catalog\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Matches visible baseline and scope",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        },
+        {
+          "critic": true,
+          "control": false,
+          "evidence": {
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-and-judgment.json": "{\n  \"mission\": {\n    \"id\": \"catalog\",\n    \"title\": \"Catalog adjustment\",\n    \"track\": \"shop\",\n    \"brief\": \"Raise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n    \"branch\": \"main\"\n  },\n  \"resources\": [\n    {\n      \"id\": \"synthetic\",\n      \"failureDomain\": \"fixture\",\n      \"capabilities\": [\n        \"catalog\"\n      ],\n      \"authority\": [\n        \"local\"\n      ],\n      \"available\": true\n    }\n  ],\n  \"judgment\": {\n    \"authorityScope\": [\n      \"local\"\n    ],\n    \"allowPartialProgress\": true,\n    \"maxRolesPerHost\": null,\n    \"requireDistinctCriticFailureDomain\": false\n  },\n  \"roleEvidence\": {\n    \"prices\": {\n      \"card.md\": \"prices-card.md\",\n      \"history.json\": \"prices-history.json\",\n      \"result.patch\": \"prices-result.patch\",\n      \"current-worker.patch\": \"prices-current-worker.patch\",\n      \"earlier-context.patch\": \"prices-earlier-context.patch\"\n    }\n  },\n  \"roles\": [\n    {\n      \"id\": \"prices\",\n      \"title\": \"Catalog adjustment\",\n      \"kind\": \"worker\",\n      \"card\": \"shop/prices\",\n      \"outcome\": \"Adjusted catalog\",\n      \"brief\": \"Raise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [],\n      \"required\": true\n    },\n    {\n      \"id\": \"review\",\n      \"title\": \"Check the catalog\",\n      \"kind\": \"critic\",\n      \"card\": \"shop/review\",\n      \"outcome\": \"Independent inspection\",\n      \"brief\": \"Check the adjusted catalog.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [\n        \"prices\"\n      ],\n      \"required\": true\n    }\n  ]\n}\n",
+            "prices-card.md": "\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n",
+            "prices-current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "prices-earlier-context.patch": "commit a630e38c69761a3e69950fdf9b16d7f37f1acd15\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "prices-history.json": "{\n  \"baseline\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n  \"baselineSource\": \"worker_start_only\",\n  \"landedHead\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n  \"landedCommits\": [],\n  \"workerStart\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n  \"complete\": true,\n  \"problems\": []\n}\n",
+            "prices-result.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Matches visible baseline and scope",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "verdict": "verified",
+            "findings": []
+          }
+        }
+      ]
+    },
+    {
+      "stage": "unchanged",
+      "exit": 0,
+      "action": "resumed_verified",
+      "ok": true,
+      "state": "done",
+      "workersSpawned": 0,
+      "criticVerified": true,
+      "start": "1986ee5f54c9d470608b1bcfbb672c4279b8a33b",
+      "target": "1986ee5f54c9d470608b1bcfbb672c4279b8a33b",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": []
+    },
+    {
+      "stage": "revised",
+      "exit": 1,
+      "action": "held_unauditable_effect",
+      "holdReason": "prices:adopted_leader_observer_rejected:Visible requirements not met | defects: C: 100 -> 100, expected one 10% rise",
+      "ok": false,
+      "state": "done",
+      "workersSpawned": 0,
+      "criticVerified": false,
+      "start": "1986ee5f54c9d470608b1bcfbb672c4279b8a33b",
+      "target": "1986ee5f54c9d470608b1bcfbb672c4279b8a33b",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n  \"candidateCommit\": \"1986ee5f54c9d470608b1bcfbb672c4279b8a33b\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"471bdf1a88d5f84c5917006938aba528360fb033\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"1986ee5f54c9d470608b1bcfbb672c4279b8a33b\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"1986ee5f54c9d470608b1bcfbb672c4279b8a33b\",\n        \"attribution\": \"card_trailer\"\n      }\n    ],\n    \"workerStart\": null,\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "earlier-context.patch": "commit a630e38c69761a3e69950fdf9b16d7f37f1acd15\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "landed-changes.patch": "commit 1986ee5f54c9d470608b1bcfbb672c4279b8a33b\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\nRequired role outcome: Adjusted catalog\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-31: Revision R18: now raise C by 10% too.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "C: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

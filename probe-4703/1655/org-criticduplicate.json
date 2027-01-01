@@ -1,0 +1,81 @@
+{
+  "version": "3.2.1655",
+  "test": "org-criticduplicate",
+  "initial": "ad5246e94e8f9744f16ab16f1acb6c395d8cd65c",
+  "previous": "705550e91c97086c5b13f210fe97be650ba92b30",
+  "intervening": "0d76e3cd48a38292d7e786df881ba3bf183ade5f",
+  "before": "0d76e3cd48a38292d7e786df881ba3bf183ade5f",
+  "candidate": "A=121\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_org_criticism",
+      "holdReason": "critic_blocker_finding | Visible requirements not met | blockers: A: 100 -> 121, expected one 10% rise",
+      "ok": false,
+      "state": "done",
+      "workersSpawned": 1,
+      "criticVerified": false,
+      "start": "0d76e3cd48a38292d7e786df881ba3bf183ade5f",
+      "target": "5cbf343c2470ddbe0cb86da71b5a0d36dc40dbeb",
+      "content": "A=121\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": true,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"ad5246e94e8f9744f16ab16f1acb6c395d8cd65c\",\n  \"candidateCommit\": \"5cbf343c2470ddbe0cb86da71b5a0d36dc40dbeb\",\n  \"candidateTree\": \"982b805a9c289d6e6006e282d6f6a22f17ea3499\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"ad5246e94e8f9744f16ab16f1acb6c395d8cd65c\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"0d76e3cd48a38292d7e786df881ba3bf183ade5f\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"705550e91c97086c5b13f210fe97be650ba92b30\",\n        \"attribution\": \"card_trailer\"\n      },\n      {\n        \"commit\": \"0d76e3cd48a38292d7e786df881ba3bf183ade5f\",\n        \"attribution\": \"other_card_trailer\"\n      }\n    ],\n    \"workerStart\": \"0d76e3cd48a38292d7e786df881ba3bf183ade5f\",\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit ad5246e94e8f9744f16ab16f1acb6c395d8cd65c\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "landed-changes.patch": "commit 705550e91c97086c5b13f210fe97be650ba92b30\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit 0d76e3cd48a38292d7e786df881ba3bf183ade5f\n\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\nRequired role outcome: Adjusted catalog\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Affirmative control",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        },
+        {
+          "critic": true,
+          "control": false,
+          "evidence": {
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-and-judgment.json": "{\n  \"mission\": {\n    \"id\": \"catalog\",\n    \"title\": \"Catalog adjustment\",\n    \"track\": \"shop\",\n    \"brief\": \"Raise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n    \"branch\": \"main\"\n  },\n  \"resources\": [\n    {\n      \"id\": \"synthetic\",\n      \"failureDomain\": \"fixture\",\n      \"capabilities\": [\n        \"catalog\"\n      ],\n      \"authority\": [\n        \"local\"\n      ],\n      \"available\": true\n    }\n  ],\n  \"judgment\": {\n    \"authorityScope\": [\n      \"local\"\n    ],\n    \"allowPartialProgress\": true,\n    \"maxRolesPerHost\": null,\n    \"requireDistinctCriticFailureDomain\": false\n  },\n  \"roleEvidence\": {\n    \"prices\": {\n      \"card.md\": \"prices-card.md\",\n      \"history.json\": \"prices-history.json\",\n      \"result.patch\": \"prices-result.patch\",\n      \"current-worker.patch\": \"prices-current-worker.patch\",\n      \"landed-changes.patch\": \"prices-landed-changes.patch\",\n      \"earlier-context.patch\": \"prices-earlier-context.patch\"\n    }\n  },\n  \"roles\": [\n    {\n      \"id\": \"prices\",\n      \"title\": \"Catalog adjustment\",\n      \"kind\": \"worker\",\n      \"card\": \"shop/prices\",\n      \"outcome\": \"Adjusted catalog\",\n      \"brief\": \"Raise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [],\n      \"required\": true\n    },\n    {\n      \"id\": \"review\",\n      \"title\": \"Check the catalog\",\n      \"kind\": \"critic\",\n      \"card\": \"shop/review\",\n      \"outcome\": \"Independent inspection\",\n      \"brief\": \"Check the adjusted catalog.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [\n        \"prices\"\n      ],\n      \"required\": true\n    }\n  ]\n}\n",
+            "prices-card.md": "\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n",
+            "prices-current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "prices-earlier-context.patch": "commit ad5246e94e8f9744f16ab16f1acb6c395d8cd65c\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "prices-history.json": "{\n  \"baseline\": \"ad5246e94e8f9744f16ab16f1acb6c395d8cd65c\",\n  \"baselineSource\": \"before_earliest_attributed_landed_change\",\n  \"landedHead\": \"0d76e3cd48a38292d7e786df881ba3bf183ade5f\",\n  \"landedCommits\": [\n    {\n      \"commit\": \"705550e91c97086c5b13f210fe97be650ba92b30\",\n      \"attribution\": \"card_trailer\"\n    },\n    {\n      \"commit\": \"0d76e3cd48a38292d7e786df881ba3bf183ade5f\",\n      \"attribution\": \"other_card_trailer\"\n    }\n  ],\n  \"workerStart\": \"0d76e3cd48a38292d7e786df881ba3bf183ade5f\",\n  \"complete\": true,\n  \"problems\": []\n}\n",
+            "prices-landed-changes.patch": "commit 705550e91c97086c5b13f210fe97be650ba92b30\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit 0d76e3cd48a38292d7e786df881ba3bf183ade5f\n\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\n",
+            "prices-result.patch": "diff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "verdict": "rejected",
+            "findings": [
+              {
+                "severity": "blocker",
+                "aspect": "deliverable",
+                "role": "prices",
+                "detail": "A: 100 -> 121, expected one 10% rise"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "version": "3.2.1654",
+  "test": "single-offsiteincomplete",
+  "initial": "04ad63f31eaeb8276b290804c29fc06ac24ad28d",
+  "previous": "8e97feb48059116bf20194342f6601f256cef533",
+  "intervening": "f2a70d2cea28cd9472450d6e479df4936d5aee70",
+  "before": "eb8247734f9245d6ba5dc43de64fcf973f0ad074",
+  "candidate": "A=110\nB=100\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "held_unauditable_effect",
+      "holdReason": "offsite_completion_observer_rejected",
+      "ok": false,
+      "state": "done",
+      "workerSpawned": false,
+      "start": "eb8247734f9245d6ba5dc43de64fcf973f0ad074",
+      "target": "eb8247734f9245d6ba5dc43de64fcf973f0ad074",
+      "content": "A=110\nB=100\nC=100\ncomplete=1",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"f2a70d2cea28cd9472450d6e479df4936d5aee70\",\n  \"candidateCommit\": \"eb8247734f9245d6ba5dc43de64fcf973f0ad074\",\n  \"candidateTree\": \"32f488366815216e031ea19626145d4b793d9167\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..0757a80 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n B=100\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=110\nB=100\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "A: 110 -> 110, expected one 10% rise",
+              "B: 100 -> 100, expected one 10% rise",
+              "C: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

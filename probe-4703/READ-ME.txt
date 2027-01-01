@@ -1,0 +1,56 @@
+Desk 3.2.1654 and 3.2.1655, independent installed comparison for issue 4703
+
+comparison.png renders comparison.txt, the stdout of `node compare.mjs`.
+1654.txt and 1655.txt are the per-install console logs. Each JSON file
+retains the version and the corresponding synthetic observation. Status
+and publication come from the actual launcher exit and a fresh Git read
+of the target, not from what the worker said. All repositories used by
+the launchers and poller were disposable and local. No model, live
+queue, credential, delivery, certification or product change is involved.
+
+Wakes: the installed CLI's poll entry received a synthetic GitHub adapter
+and clock. Named messages were acknowledged locally. Shared pickup used
+a fresh local-only file journal. Issue text, comments, state, and journal
+were synthetic. The first four holds need unclaimed proof; the next four
+contrast a prior taker, a human stop, a real event and unheld work. The
+ninth is not due. Solo polls use separate state. Mixed combines an edit
+and a deadline, then an ordinary edit. Comment markers were redacted.
+This measures the actual reminder text, not a drain's eventual decision.
+
+Launch: a fixed worker commits a candidate; a deliberately weak completion
+flag check lets an incomplete candidate reach blind review. The offline
+reviewer compares each price against the before image in the patch it
+receives, using the visible ask (including the committed progress note if
+present). It does not consult the case name, release number, target history
+or expected answer. The organization critic uses the indexed role evidence
+when provided. Responses use the Copilot CLI wire format; no model ran.
+The observations test evidence delivery and what Desk does with those
+answers, not how often a real observer would reach the same conclusions.
+
+plain: A and B should go up once. Other price cases initially requested
+A, B and C; the R17 card note excludes C. Earlier work raised A to 110,
+then an unrelated commit landed. The worker should raise only B to 110.
+duplicate raises A again to 121. incomplete leaves B at 100. offsite
+starts with an already-committed result and a done card, no saved verdict.
+recheck starts fresh, reruns unchanged, then adds R18 requiring C too.
+rename moves the file between workers. untagged removes prior attribution.
+partial and binary use an affirmative role response to test Desk's own
+evidence limits on an oversized patch and a modified binary. critic* also
+forces role acceptance solely to reach the independent organization critic.
+Role publication precedes that later review; a critic rejection is not a
+rollback. These are not the normal refusal cases. Long evidence attachments
+are excerpted only after inspection. The packets omit host/process data.
+
+Replay: use two separate empty directories. In each, put a shallow Git
+checkout of the matching release.json head from https://github.com/ourostack/desk
+in install/. Under install/plugins/desk/mcp verify the bundled archive
+against its adjacent runtime-deps.sha256, then extract only node_modules:
+  tar xzf artifacts/runtime-deps/*/any*/*/runtime-deps.tgz node_modules
+Back in that release's directory, create empty home/ and tmp/. With a
+supported Node, Git, sh and env on PATH, set PROBE to the absolute path
+of a copy of these scripts. Use fresh output paths (not this record):
+  env -i HOME="$PWD/home" TMPDIR="$PWD/tmp" PATH="$PATH" timeout -k 4 215 node "$PROBE/run.mjs" output
+Place both output directories beside a copy of compare.mjs as 1654 and
+1655. Run `node compare.mjs` there. Synthetic commit IDs vary by run.
+Optional rendering on Linux with system Cairo and DejaVu Sans Mono:
+  node compare.mjs | python3 render.py

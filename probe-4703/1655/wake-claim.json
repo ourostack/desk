@@ -1,0 +1,60 @@
+{
+  "version": "3.2.1655",
+  "subjects": [
+    "Held deploy needs a test nobody has taken",
+    "Held deploy needs a measurement nobody has taken",
+    "Held deploy needs a design nobody has taken",
+    "Held deploy needs a safer rollout nobody has taken",
+    "A worker took the test three days ago then went quiet",
+    "A person stopped all work",
+    "Wait for a real outage",
+    "Unheld work needs Windows",
+    "Tomorrow only"
+  ],
+  "log": [
+    {
+      "minute": -1,
+      "list": []
+    },
+    {
+      "minute": 0,
+      "list": [
+        {
+          "numbers": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "message": "New or changed issues in example/synthetic: #1 Held deploy needs a test nobody has taken (look-again time passed), #2 Held deploy needs a measurement nobody has taken (look-again time passed), #3 Held deploy needs a design nobody has taken (look-again time passed), #4 Held deploy needs a safer rollout nobody has taken (look-again time passed), #5 A worker took the test three days ago then went quiet (look-again time passed), #6 A person stopped all work (look-again time passed), #7 Wait for a real outage (look-again time passed), #8 Unheld work needs Windows (look-again time passed). A passed time is a reminder to check. Check current instructions and act only if authorized. Neither a reminder nor a note that a hold ended gives permission to publish or release a claim. If the claim on the issue is yours, first ask whether everything that is left really has to wait. A test, measurement, design or safer way to roll out that nobody has taken can usually start now. Starting it ends no hold, so tell its worker what still waits and to stop before that. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push only if authorized, verify a successor can retrieve the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. If all of it waits for something you follow up yourself, such as an answer you asked for, keep the claim and offer the work to nobody: ask again if the answer is late, and set the new time as below. If all of it waits because a person put it on hold or a rule stops everyone, set the new time as below, push only if authorized, verify a successor can retrieve the work and release your claim too, but offer the work to nobody. Start no worker on work a model provider refused on content grounds, and offer it to nobody: keep that claim until someone has taken over, keep the refusal off the issue, say there only what is done, what else is left, and which part isn't being worked on and isn't free to take, and privately ask the agent that coordinates the work what should happen to the refused part, even if you already told it about the refusal: only that agent decides. If you asked that in the last day, wait for the answer. Never take a refusal to a person: if no agent coordinates the work, record it privately. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. End your own status comments with [marker] on its own line, then [marker] on the next, so they don't wake you. On your claim comment, the plain marker is enough. When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit. Ask for any answer there, because comments on a pull request don't wake you. If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first. For anybody else, add nothing on the pull request. End each with [marker] on its own last line. Leave the plain marker out, because it hides them from whoever waits for comments. Workers answer in separate comments without your named marker."
+        }
+      ]
+    },
+    {
+      "minute": 1,
+      "list": []
+    },
+    {
+      "minute": 90,
+      "list": [
+        {
+          "numbers": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "message": "New or changed issues in example/synthetic: #1 Held deploy needs a test nobody has taken (look-again time passed), #2 Held deploy needs a measurement nobody has taken (look-again time passed), #3 Held deploy needs a design nobody has taken (look-again time passed), #4 Held deploy needs a safer rollout nobody has taken (look-again time passed), #5 A worker took the test three days ago then went quiet (look-again time passed), #6 A person stopped all work (look-again time passed), #7 Wait for a real outage (look-again time passed), #8 Unheld work needs Windows (look-again time passed). A passed time is a reminder to check. Check current instructions and act only if authorized. Neither a reminder nor a note that a hold ended gives permission to publish or release a claim. If the claim on the issue is yours, first ask whether everything that is left really has to wait. A test, measurement, design or safer way to roll out that nobody has taken can usually start now. Starting it ends no hold, so tell its worker what still waits and to stop before that. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push only if authorized, verify a successor can retrieve the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. If all of it waits for something you follow up yourself, such as an answer you asked for, keep the claim and offer the work to nobody: ask again if the answer is late, and set the new time as below. If all of it waits because a person put it on hold or a rule stops everyone, set the new time as below, push only if authorized, verify a successor can retrieve the work and release your claim too, but offer the work to nobody. Start no worker on work a model provider refused on content grounds, and offer it to nobody: keep that claim until someone has taken over, keep the refusal off the issue, say there only what is done, what else is left, and which part isn't being worked on and isn't free to take, and privately ask the agent that coordinates the work what should happen to the refused part, even if you already told it about the refusal: only that agent decides. If you asked that in the last day, wait for the answer. Never take a refusal to a person: if no agent coordinates the work, record it privately. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. End your own status comments with [marker] on its own line, then [marker] on the next, so they don't wake you. On your claim comment, the plain marker is enough. When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit. Ask for any answer there, because comments on a pull request don't wake you. If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first. For anybody else, add nothing on the pull request. End each with [marker] on its own last line. Leave the plain marker out, because it hides them from whoever waits for comments. Workers answer in separate comments without your named marker."
+        }
+      ]
+    }
+  ]
+}

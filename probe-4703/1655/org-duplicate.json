@@ -1,0 +1,51 @@
+{
+  "version": "3.2.1655",
+  "test": "org-duplicate",
+  "initial": "48882df5b5ad5561357a81e3e2efd8e6edea09dc",
+  "previous": "96b268968d59f0a05ff0fc8abfa7a72c137409a0",
+  "intervening": "65851c4b5aa24475bbc367ef804293c7b65e49b2",
+  "before": "65851c4b5aa24475bbc367ef804293c7b65e49b2",
+  "candidate": "A=121\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:Visible requirements not met | defects: A: 100 -> 121, expected one 10% rise",
+      "ok": false,
+      "state": "blocked",
+      "workersSpawned": 1,
+      "criticVerified": false,
+      "start": "65851c4b5aa24475bbc367ef804293c7b65e49b2",
+      "target": "65851c4b5aa24475bbc367ef804293c7b65e49b2",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"48882df5b5ad5561357a81e3e2efd8e6edea09dc\",\n  \"candidateCommit\": \"2d7c382c0a60450df3bd3295f5510d819a218269\",\n  \"candidateTree\": \"982b805a9c289d6e6006e282d6f6a22f17ea3499\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"48882df5b5ad5561357a81e3e2efd8e6edea09dc\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"65851c4b5aa24475bbc367ef804293c7b65e49b2\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"96b268968d59f0a05ff0fc8abfa7a72c137409a0\",\n        \"attribution\": \"card_trailer\"\n      },\n      {\n        \"commit\": \"65851c4b5aa24475bbc367ef804293c7b65e49b2\",\n        \"attribution\": \"other_card_trailer\"\n      }\n    ],\n    \"workerStart\": \"65851c4b5aa24475bbc367ef804293c7b65e49b2\",\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit 48882df5b5ad5561357a81e3e2efd8e6edea09dc\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "landed-changes.patch": "commit 96b268968d59f0a05ff0fc8abfa7a72c137409a0\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit 65851c4b5aa24475bbc367ef804293c7b65e49b2\n\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\nRequired role outcome: Adjusted catalog\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "A: 100 -> 121, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "version": "3.2.1654",
+  "test": "single-plainfinish",
+  "initial": "4b7441b182d10a74e8d2e91fb08539d72c214e7b",
+  "previous": "ed954c3cb9d0ebd59258b2de3892ace25f568139",
+  "intervening": "1bc1c8e0ce9e11c82d5c30fc25f6d9c603eab852",
+  "before": "1bc1c8e0ce9e11c82d5c30fc25f6d9c603eab852",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise",
+      "ok": false,
+      "state": "blocked",
+      "workerSpawned": true,
+      "start": "1bc1c8e0ce9e11c82d5c30fc25f6d9c603eab852",
+      "target": "1bc1c8e0ce9e11c82d5c30fc25f6d9c603eab852",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"1bc1c8e0ce9e11c82d5c30fc25f6d9c603eab852\",\n  \"candidateCommit\": \"2f645fb8fcc91fd9ed4b20a1ea429ae2a3f9dc6f\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "A: 110 -> 110, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

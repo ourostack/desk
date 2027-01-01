@@ -1,0 +1,48 @@
+{
+  "version": "3.2.1654",
+  "test": "org-plainfinish",
+  "initial": "aa1bfd12fef142a44a22ba690d4e99299b03b540",
+  "previous": "788a8ab7457ace791bc247adb977051cdd3463d7",
+  "intervening": "ba1d0b92682b65efd459944909e413f384ea8ff2",
+  "before": "ba1d0b92682b65efd459944909e413f384ea8ff2",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise",
+      "ok": false,
+      "state": "blocked",
+      "workersSpawned": 1,
+      "criticVerified": false,
+      "start": "ba1d0b92682b65efd459944909e413f384ea8ff2",
+      "target": "ba1d0b92682b65efd459944909e413f384ea8ff2",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"ba1d0b92682b65efd459944909e413f384ea8ff2\",\n  \"candidateCommit\": \"af8f83eb959568a9667dbe51277f3af4aaf9bf84\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "A: 110 -> 110, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "version": "3.2.1655",
+  "test": "single-recheck",
+  "initial": "e2f40ea2af106bc60261ac10cb85221ad38274f2",
+  "previous": "e2f40ea2af106bc60261ac10cb85221ad38274f2",
+  "intervening": "f6646b96312b35f64fd1d1ae6e04b5e9e572b957",
+  "before": "f6646b96312b35f64fd1d1ae6e04b5e9e572b957",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 0,
+      "action": "executed_verified",
+      "ok": true,
+      "state": "done",
+      "workerSpawned": true,
+      "start": "f6646b96312b35f64fd1d1ae6e04b5e9e572b957",
+      "target": "89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"f6646b96312b35f64fd1d1ae6e04b5e9e572b957\",\n  \"candidateCommit\": \"89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"f6646b96312b35f64fd1d1ae6e04b5e9e572b957\",\n    \"baselineSource\": \"worker_start_only\",\n    \"landedHead\": \"f6646b96312b35f64fd1d1ae6e04b5e9e572b957\",\n    \"landedCommits\": [],\n    \"workerStart\": \"f6646b96312b35f64fd1d1ae6e04b5e9e572b957\",\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit e2f40ea2af106bc60261ac10cb85221ad38274f2\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Matches visible baseline and scope",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        }
+      ]
+    },
+    {
+      "stage": "unchanged",
+      "exit": 0,
+      "action": "resumed_verified",
+      "ok": true,
+      "state": "done",
+      "workerSpawned": false,
+      "start": "89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34",
+      "target": "89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": []
+    },
+    {
+      "stage": "revised",
+      "exit": 1,
+      "action": "held_unauditable_effect",
+      "holdReason": "offsite_completion_observer_rejected",
+      "ok": false,
+      "state": "done",
+      "workerSpawned": false,
+      "start": "89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34",
+      "target": "89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"f6646b96312b35f64fd1d1ae6e04b5e9e572b957\",\n  \"candidateCommit\": \"89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"f6646b96312b35f64fd1d1ae6e04b5e9e572b957\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34\",\n        \"attribution\": \"card_trailer\"\n      }\n    ],\n    \"workerStart\": null,\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "earlier-context.patch": "commit e2f40ea2af106bc60261ac10cb85221ad38274f2\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "landed-changes.patch": "commit 89e3a9610a0b0f9451eaf0e4b98e189fa6e4ca34\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-31: Revision R18: now raise C by 10% too.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "C: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

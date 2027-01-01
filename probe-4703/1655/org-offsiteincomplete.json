@@ -1,0 +1,50 @@
+{
+  "version": "3.2.1655",
+  "test": "org-offsiteincomplete",
+  "initial": "4aa05c1712932d938c44f4db8651550e99ba1682",
+  "previous": "7ed40cf7131f3f515290c7527bbfa534d0b402ee",
+  "intervening": "19aecaee7ca1839e2925032d2604989d4bba83c7",
+  "before": "d0635c0fecf90ec65ce318e0ab59b520c63d818d",
+  "candidate": "A=110\nB=100\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "held_unauditable_effect",
+      "holdReason": "prices:adopted_leader_observer_rejected:Visible requirements not met | defects: B: 100 -> 100, expected one 10% rise",
+      "ok": false,
+      "state": "done",
+      "workersSpawned": 0,
+      "criticVerified": false,
+      "start": "d0635c0fecf90ec65ce318e0ab59b520c63d818d",
+      "target": "d0635c0fecf90ec65ce318e0ab59b520c63d818d",
+      "content": "A=110\nB=100\nC=100\ncomplete=1",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"4aa05c1712932d938c44f4db8651550e99ba1682\",\n  \"candidateCommit\": \"d0635c0fecf90ec65ce318e0ab59b520c63d818d\",\n  \"candidateTree\": \"32f488366815216e031ea19626145d4b793d9167\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"4aa05c1712932d938c44f4db8651550e99ba1682\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"d0635c0fecf90ec65ce318e0ab59b520c63d818d\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"7ed40cf7131f3f515290c7527bbfa534d0b402ee\",\n        \"attribution\": \"card_trailer\"\n      },\n      {\n        \"commit\": \"19aecaee7ca1839e2925032d2604989d4bba83c7\",\n        \"attribution\": \"other_card_trailer\"\n      },\n      {\n        \"commit\": \"d0635c0fecf90ec65ce318e0ab59b520c63d818d\",\n        \"attribution\": \"card_trailer\"\n      }\n    ],\n    \"workerStart\": null,\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "earlier-context.patch": "commit 4aa05c1712932d938c44f4db8651550e99ba1682\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..0757a80 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n-complete=0\n+complete=1\n",
+            "landed-changes.patch": "commit 7ed40cf7131f3f515290c7527bbfa534d0b402ee\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit 19aecaee7ca1839e2925032d2604989d4bba83c7\n\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ncommit d0635c0fecf90ec65ce318e0ab59b520c63d818d\n\ndiff --git a/prices.txt b/prices.txt\nindex 3a84d7e..0757a80 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n B=100\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\nRequired role outcome: Adjusted catalog\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Complete.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=110\nB=100\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "B: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

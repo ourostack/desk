@@ -1,0 +1,92 @@
+{
+  "version": "3.2.1654",
+  "test": "org-recheck",
+  "initial": "69a94736db00929565b3fa149dd4eb201876594f",
+  "previous": "69a94736db00929565b3fa149dd4eb201876594f",
+  "intervening": "a03e9cd63f1c6f66bd0f7e774dacb70df742488c",
+  "before": "a03e9cd63f1c6f66bd0f7e774dacb70df742488c",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 0,
+      "action": "executed_verified",
+      "ok": true,
+      "state": "done",
+      "workersSpawned": 1,
+      "criticVerified": true,
+      "start": "a03e9cd63f1c6f66bd0f7e774dacb70df742488c",
+      "target": "cb84aeac3597fdb832bfaca3e2fd1e102a36421a",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"a03e9cd63f1c6f66bd0f7e774dacb70df742488c\",\n  \"candidateCommit\": \"cb84aeac3597fdb832bfaca3e2fd1e102a36421a\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Matches visible baseline and scope",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        },
+        {
+          "critic": true,
+          "control": false,
+          "evidence": {
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-and-judgment.json": "{\n  \"mission\": {\n    \"id\": \"catalog\",\n    \"title\": \"Catalog adjustment\",\n    \"track\": \"shop\",\n    \"brief\": \"Raise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n    \"branch\": \"main\"\n  },\n  \"resources\": [\n    {\n      \"id\": \"synthetic\",\n      \"failureDomain\": \"fixture\",\n      \"capabilities\": [\n        \"catalog\"\n      ],\n      \"authority\": [\n        \"local\"\n      ],\n      \"available\": true\n    }\n  ],\n  \"judgment\": {\n    \"authorityScope\": [\n      \"local\"\n    ],\n    \"allowPartialProgress\": true,\n    \"maxRolesPerHost\": null,\n    \"requireDistinctCriticFailureDomain\": false\n  },\n  \"roles\": [\n    {\n      \"id\": \"prices\",\n      \"title\": \"Catalog adjustment\",\n      \"kind\": \"worker\",\n      \"card\": \"shop/prices\",\n      \"outcome\": \"Adjusted catalog\",\n      \"brief\": \"Raise A and B by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [],\n      \"required\": true\n    },\n    {\n      \"id\": \"review\",\n      \"title\": \"Check the catalog\",\n      \"kind\": \"critic\",\n      \"card\": \"shop/review\",\n      \"outcome\": \"Independent inspection\",\n      \"brief\": \"Check the adjusted catalog.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [\n        \"prices\"\n      ],\n      \"required\": true\n    }\n  ]\n}\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Matches visible baseline and scope",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "verdict": "verified",
+            "findings": []
+          }
+        }
+      ]
+    },
+    {
+      "stage": "unchanged",
+      "exit": 0,
+      "action": "resumed_verified",
+      "ok": true,
+      "state": "done",
+      "workersSpawned": 0,
+      "criticVerified": true,
+      "start": "cb84aeac3597fdb832bfaca3e2fd1e102a36421a",
+      "target": "cb84aeac3597fdb832bfaca3e2fd1e102a36421a",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": []
+    },
+    {
+      "stage": "revised",
+      "exit": 0,
+      "action": "resumed_verified",
+      "ok": true,
+      "state": "done",
+      "workersSpawned": 0,
+      "criticVerified": true,
+      "start": "cb84aeac3597fdb832bfaca3e2fd1e102a36421a",
+      "target": "cb84aeac3597fdb832bfaca3e2fd1e102a36421a",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": []
+    }
+  ]
+}

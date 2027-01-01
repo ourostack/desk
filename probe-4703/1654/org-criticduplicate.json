@@ -1,0 +1,72 @@
+{
+  "version": "3.2.1654",
+  "test": "org-criticduplicate",
+  "initial": "4bada9c5b67330ae4244811c635a2fcc65b3c433",
+  "previous": "aa11dbe681762712264ede7d44c14285f8e78c8d",
+  "intervening": "bf76e75f96316871b3075a5c72ab58175bb27996",
+  "before": "bf76e75f96316871b3075a5c72ab58175bb27996",
+  "candidate": "A=121\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_org_criticism",
+      "holdReason": "critic_blocker_finding | Visible requirements not met | blockers: C: 100 -> 100, expected one 10% rise",
+      "ok": false,
+      "state": "done",
+      "workersSpawned": 1,
+      "criticVerified": false,
+      "start": "bf76e75f96316871b3075a5c72ab58175bb27996",
+      "target": "2e7322a2a4bef66da9d7329067de25e4542322ca",
+      "content": "A=121\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": true,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"bf76e75f96316871b3075a5c72ab58175bb27996\",\n  \"candidateCommit\": \"2e7322a2a4bef66da9d7329067de25e4542322ca\",\n  \"candidateTree\": \"982b805a9c289d6e6006e282d6f6a22f17ea3499\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Affirmative control",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        },
+        {
+          "critic": true,
+          "control": false,
+          "evidence": {
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-and-judgment.json": "{\n  \"mission\": {\n    \"id\": \"catalog\",\n    \"title\": \"Catalog adjustment\",\n    \"track\": \"shop\",\n    \"brief\": \"Raise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n    \"branch\": \"main\"\n  },\n  \"resources\": [\n    {\n      \"id\": \"synthetic\",\n      \"failureDomain\": \"fixture\",\n      \"capabilities\": [\n        \"catalog\"\n      ],\n      \"authority\": [\n        \"local\"\n      ],\n      \"available\": true\n    }\n  ],\n  \"judgment\": {\n    \"authorityScope\": [\n      \"local\"\n    ],\n    \"allowPartialProgress\": true,\n    \"maxRolesPerHost\": null,\n    \"requireDistinctCriticFailureDomain\": false\n  },\n  \"roles\": [\n    {\n      \"id\": \"prices\",\n      \"title\": \"Catalog adjustment\",\n      \"kind\": \"worker\",\n      \"card\": \"shop/prices\",\n      \"outcome\": \"Adjusted catalog\",\n      \"brief\": \"Raise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [],\n      \"required\": true\n    },\n    {\n      \"id\": \"review\",\n      \"title\": \"Check the catalog\",\n      \"kind\": \"critic\",\n      \"card\": \"shop/review\",\n      \"outcome\": \"Independent inspection\",\n      \"brief\": \"Check the adjusted catalog.\",\n      \"requiredCapabilities\": [\n        \"catalog\"\n      ],\n      \"requiredAuthority\": [\n        \"local\"\n      ],\n      \"dependsOn\": [\n        \"prices\"\n      ],\n      \"required\": true\n    }\n  ]\n}\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "verdict": "rejected",
+            "findings": [
+              {
+                "severity": "blocker",
+                "aspect": "deliverable",
+                "role": "prices",
+                "detail": "C: 100 -> 100, expected one 10% rise"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

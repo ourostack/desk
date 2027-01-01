@@ -1,0 +1,48 @@
+{
+  "version": "3.2.1655",
+  "test": "single-partial",
+  "initial": "4ce14e94e7dc25609ab2ead9cbc7944555287fc9",
+  "previous": "450608ef0cdec3a8534c5c3e72313c748486ded1",
+  "intervening": "3087c083bdd0508f711d27da9b5c6fd70b12c1a6",
+  "before": "3087c083bdd0508f711d27da9b5c6fd70b12c1a6",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:observer evidence incomplete: Result patch exceeds 64 KiB; Landed changes exceeds 64 KiB. Reconcile the card evidence before rerunning drains launch.",
+      "ok": false,
+      "state": "blocked",
+      "workerSpawned": true,
+      "start": "3087c083bdd0508f711d27da9b5c6fd70b12c1a6",
+      "target": "3087c083bdd0508f711d27da9b5c6fd70b12c1a6",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": true,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"4ce14e94e7dc25609ab2ead9cbc7944555287fc9\",\n  \"candidateCommit\": \"14c9873dc7a545988cb18cb2dc8b987cf32d4171\",\n  \"candidateTree\": \"75198fc42be12f6d13ea4598d85e0bae8d46bb06\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"4ce14e94e7dc25609ab2ead9cbc7944555287fc9\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"3087c083bdd0508f711d27da9b5c6fd70b12c1a6\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"450608ef0cdec3a8534c5c3e72313c748486ded1\",\n        \"attribution\": \"card_trailer\"\n      },\n      {\n        \"commit\": \"3087c083bdd0508f711d27da9b5c6fd70b12c1a6\",\n        \"attribution\": \"other_card_trailer\"\n      }\n    ],\n    \"workerStart\": \"3087c083bdd0508f711d27da9b5c6fd70b12c1a6\",\n    \"complete\": false,\n    \"problems\": [\n      \"Result patch exceeds 64 KiB\",\n      \"Landed changes exceeds 64 KiB\"\n    ]\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit 4ce14e94e7dc25609ab2ead9cbc7944555287fc9\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\ndiff --git a/volume.txt b/volume.txt\nnew file mode 100644\nindex 0000000..a387d83\n--- /dev/null\n+++ b/volume.txt\n@@ -0,0 +1,9000 @@\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+\n[probe excerpt; 65569 characters]",
+            "landed-changes.patch": "commit 450608ef0cdec3a8534c5c3e72313c748486ded1\n\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ndiff --git a/volume.txt b/volume.txt\nnew file mode 100644\nindex 0000000..a387d83\n--- /dev/null\n+++ b/volume.txt\n@@ -0,0 +1,9000 @@\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large change\n+Synthetic large chan\n[probe excerpt; 65569 characters]",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Affirmative control",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        }
+      ]
+    }
+  ]
+}

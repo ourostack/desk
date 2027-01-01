@@ -1,0 +1,48 @@
+{
+  "version": "3.2.1654",
+  "test": "single-rename",
+  "initial": "9235444248b0092e9449687581a1723f5b7fc8ae",
+  "previous": "29d4801314e1491e0369fdf059deda404ea32a85",
+  "intervening": "8546459a6c3dbb373b58b3c17644610c968ce78e",
+  "before": "8546459a6c3dbb373b58b3c17644610c968ce78e",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise",
+      "ok": false,
+      "state": "blocked",
+      "workerSpawned": true,
+      "start": "8546459a6c3dbb373b58b3c17644610c968ce78e",
+      "target": "8546459a6c3dbb373b58b3c17644610c968ce78e",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"8546459a6c3dbb373b58b3c17644610c968ce78e\",\n  \"candidateCommit\": \"183792e3968b554c205000c063da549c8354eac7\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "A: 110 -> 110, expected one 10% rise",
+              "C: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

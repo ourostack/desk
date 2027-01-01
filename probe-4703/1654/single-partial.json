@@ -1,0 +1,44 @@
+{
+  "version": "3.2.1654",
+  "test": "single-partial",
+  "initial": "49a477ef7d86b42842bff6501111a7dbab1c404f",
+  "previous": "1be7a66b5e54eb64e30a84acf51ee0425bef7d48",
+  "intervening": "d34c4038a8a4d6fd558ff8ea7ae98fa422e45d73",
+  "before": "d34c4038a8a4d6fd558ff8ea7ae98fa422e45d73",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 0,
+      "action": "executed_verified",
+      "ok": true,
+      "state": "done",
+      "workerSpawned": true,
+      "start": "d34c4038a8a4d6fd558ff8ea7ae98fa422e45d73",
+      "target": "c779fe93f4eb7adf17aad8c04c62daf32e04bd45",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": true,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"d34c4038a8a4d6fd558ff8ea7ae98fa422e45d73\",\n  \"candidateCommit\": \"c779fe93f4eb7adf17aad8c04c62daf32e04bd45\",\n  \"candidateTree\": \"75198fc42be12f6d13ea4598d85e0bae8d46bb06\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Affirmative control",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        }
+      ]
+    }
+  ]
+}

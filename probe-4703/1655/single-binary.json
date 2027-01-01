@@ -1,0 +1,48 @@
+{
+  "version": "3.2.1655",
+  "test": "single-binary",
+  "initial": "bed8c6c43758014f4fa4d6ad0a7de1f2b3da9905",
+  "previous": "3454c879077e934dc5a67a8dd2a22787e7428d24",
+  "intervening": "f0eae563bb3ff9309d5f62db115d4e7d01bf0e49",
+  "before": "f0eae563bb3ff9309d5f62db115d4e7d01bf0e49",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "rejected_verification",
+      "holdReason": "observer_rejected:observer evidence incomplete: Landed changes omit earlier binary contents for an affected file. Reconcile the card evidence before rerunning drains launch.",
+      "ok": false,
+      "state": "blocked",
+      "workerSpawned": true,
+      "start": "f0eae563bb3ff9309d5f62db115d4e7d01bf0e49",
+      "target": "f0eae563bb3ff9309d5f62db115d4e7d01bf0e49",
+      "content": "A=110\nB=100\nC=100\ncomplete=0",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": true,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"bed8c6c43758014f4fa4d6ad0a7de1f2b3da9905\",\n  \"candidateCommit\": \"48a7b7790793cf5db4401c16da25c76465fd27f9\",\n  \"candidateTree\": \"9f8033a415f39ee2ab5cfba7c4765a0ed35023cb\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"bed8c6c43758014f4fa4d6ad0a7de1f2b3da9905\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"f0eae563bb3ff9309d5f62db115d4e7d01bf0e49\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"3454c879077e934dc5a67a8dd2a22787e7428d24\",\n        \"attribution\": \"card_trailer\"\n      },\n      {\n        \"commit\": \"f0eae563bb3ff9309d5f62db115d4e7d01bf0e49\",\n        \"attribution\": \"other_card_trailer\"\n      }\n    ],\n    \"workerStart\": \"f0eae563bb3ff9309d5f62db115d4e7d01bf0e49\",\n    \"complete\": false,\n    \"problems\": [\n      \"Landed changes omit earlier binary contents for an affected file\"\n    ]\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit bed8c6c43758014f4fa4d6ad0a7de1f2b3da9905\n\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n\ncommit bed8c6c43758014f4fa4d6ad0a7de1f2b3da9905\n\ndiff --git a/flag.bin b/flag.bin\nnew file mode 100644\nindex 0000000..1931cd1\nBinary files /dev/null and b/flag.bin differ\n",
+            "git-diff.patch": "diff --git a/flag.bin b/flag.bin\nindex 1931cd1..eaf36c1 100644\nBinary files a/flag.bin and b/flag.bin differ\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n-B=100\n+A=110\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "landed-changes.patch": "commit 3454c879077e934dc5a67a8dd2a22787e7428d24\n\ndiff --git a/flag.bin b/flag.bin\nindex 1931cd1..eaf36c1 100644\nBinary files a/flag.bin and b/flag.bin differ\ndiff --git a/prices.txt b/prices.txt\nindex b1f4668..3a84d7e 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit f0eae563bb3ff9309d5f62db115d4e7d01bf0e49\n\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Affirmative control",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        }
+      ]
+    }
+  ]
+}

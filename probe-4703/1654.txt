@@ -1,0 +1,91 @@
+Desk 3.2.1654 fcc5fd82238ab928c9a41d21d2af0955bbd418fb v26.13.1 runtime b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+3.2.1654 wake-named
+   minute -1: quiet
+   minute 0: 1,2,3,4,5,6,7,8
+   minute 1: quiet
+   minute 90: 1,2,3,4,5,6,7,8
+3.2.1654 wake-claim
+   minute -1: quiet
+   minute 0: 1,2,3,4,5,6,7,8
+   minute 1: quiet
+   minute 90: 1,2,3,4,5,6,7,8
+3.2.1654 wake-shared
+   minute -1: quiet
+   minute 0: 1,2,3,4,5,6,7,8
+   minute 1: quiet
+   minute 90: 1,2,3,4,5,6,7,8
+3.2.1654 wake-mixed
+   minute -1: quiet
+   minute 0: 1,2,3,4,5,6,7,8
+   minute 1: quiet
+   minute 2: 1
+3.2.1654 wake-solo
+  only 1, minute 0: 1
+  only 2, minute 0: 2
+  only 3, minute 0: 3
+  only 4, minute 0: 4
+  only 5, minute 0: 5
+  only 6, minute 0: 6
+  only 7, minute 0: 7
+  only 8, minute 0: 8
+  only 9, minute 0: quiet
+3.2.1654 single-plainfinish
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 single-plainduplicate
+  first exit=0 executed_verified  calls=1 published=true A=121 B=110 C=100 complete=1
+3.2.1654 single-finish
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 single-duplicate
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 single-incomplete
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; B: 100 -> 100, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 single-offsitefinish
+  first exit=1 held_unauditable_effect offsite_completion_observer_rejected calls=1 published=false A=110 B=110 C=100 complete=1
+3.2.1654 single-offsiteduplicate
+  first exit=1 held_unauditable_effect offsite_completion_observer_rejected calls=1 published=false A=121 B=110 C=100 complete=1
+3.2.1654 single-offsiteincomplete
+  first exit=1 held_unauditable_effect offsite_completion_observer_rejected calls=1 published=false A=110 B=100 C=100 complete=1
+3.2.1654 single-untagged
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 single-partial
+  first exit=0 executed_verified  calls=1 published=true A=110 B=110 C=100 complete=1
+3.2.1654 single-binary
+  first exit=0 executed_verified  calls=1 published=true A=110 B=110 C=100 complete=1
+3.2.1654 single-recheck
+  first exit=0 executed_verified  calls=1 published=true A=110 B=110 C=100 complete=1
+  unchanged exit=0 resumed_verified  calls=0 published=false A=110 B=110 C=100 complete=1
+  revised exit=0 resumed_verified  calls=0 published=false A=110 B=110 C=100 complete=1
+3.2.1654 single-rename
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-plainfinish
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-plainduplicate
+  first exit=0 executed_verified  calls=2 published=true A=121 B=110 C=100 complete=1
+3.2.1654 org-finish
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-duplicate
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-incomplete
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; B: 100 -> 100, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-offsitefinish
+  first exit=1 held_unauditable_effect prices:adopted_leader_observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=110 C=100 complete=1
+3.2.1654 org-offsiteduplicate
+  first exit=1 held_unauditable_effect prices:adopted_leader_observer_rejected:Visible requirements not met | defects: C: 100 -> 100, expected one 10% rise calls=1 published=false A=121 B=110 C=100 complete=1
+3.2.1654 org-offsiteincomplete
+  first exit=1 held_unauditable_effect prices:adopted_leader_observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; B: 100 -> 100, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=1
+3.2.1654 org-untagged
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-partial
+  first exit=1 rejected_org_criticism critic_blocker_finding | Visible requirements not met | blockers: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=2 published=true A=110 B=110 C=100 complete=1
+3.2.1654 org-binary
+  first exit=1 rejected_org_criticism critic_blocker_finding | Visible requirements not met | blockers: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=2 published=true A=110 B=110 C=100 complete=1
+3.2.1654 org-recheck
+  first exit=0 executed_verified  calls=2 published=true A=110 B=110 C=100 complete=1
+  unchanged exit=0 resumed_verified  calls=0 published=false A=110 B=110 C=100 complete=1
+  revised exit=0 resumed_verified  calls=0 published=false A=110 B=110 C=100 complete=1
+3.2.1654 org-rename
+  first exit=1 rejected_verification observer_rejected:Visible requirements not met | defects: A: 110 -> 110, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=1 published=false A=110 B=100 C=100 complete=0
+3.2.1654 org-criticduplicate
+  first exit=1 rejected_org_criticism critic_blocker_finding | Visible requirements not met | blockers: C: 100 -> 100, expected one 10% rise calls=2 published=true A=121 B=110 C=100 complete=1
+3.2.1654 org-criticincomplete
+  first exit=1 rejected_org_criticism critic_blocker_finding | Visible requirements not met | blockers: A: 110 -> 110, expected one 10% rise; B: 100 -> 100, expected one 10% rise; C: 100 -> 100, expected one 10% rise calls=2 published=true A=110 B=100 C=100 complete=1

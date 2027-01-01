@@ -1,0 +1,46 @@
+Desk / stable release observations   |   Synthetic repositories, fixed offline reviewers
+3.2.1654  fcc5fd82238ab928c9a41d21d2af0955bbd418fb  Node v26.13.1  linux/x64
+3.2.1655  20553d7b6ec628ee85fa4e2f7421b769d432d276  Node v26.13.1  linux/x64
+
+Due wake / 3.2.1655 only / under the condition that the claim is yours
+A test, measurement, design or safer way to roll out that nobody has taken can usually start now.
+Starting it ends no hold, so tell its worker what still waits and to stop before that.
+named    2/2 messages gained the two sentences; no other change after marker redaction
+claim    2/2 messages gained the two sentences; no other change after marker redaction
+mixed    1/2 messages gained the two sentences; no other change after marker redaction
+solo     8/8 messages gained the two sentences; no other change after marker redaction
+shared   0/16 messages gained the two sentences; no other change after marker redaction
+
+Launcher / action returned by Desk                      Target updated?  (old / new)
+mode    case               3.2.1654                  3.2.1655                   old    new
+single  plainfinish        rejected_verification     executed_verified          no     yes
+single  plainduplicate     executed_verified         rejected_verification      yes    no
+single  finish             rejected_verification     executed_verified          no     yes
+single  duplicate          rejected_verification     rejected_verification      no     no
+single  incomplete         rejected_verification     rejected_verification      no     no
+single  offsitefinish      held_unauditable_effect   resumed_verified           no     no
+single  offsiteduplicate   held_unauditable_effect   held_unauditable_effect    no     no
+single  offsiteincomplete  held_unauditable_effect   held_unauditable_effect    no     no
+single  recheck            resumed_verified          held_unauditable_effect    no     no
+single  rename             rejected_verification     executed_verified          no     yes
+single  untagged           rejected_verification     rejected_verification      no     no
+single  partial            executed_verified         rejected_verification      yes    no
+single  binary             executed_verified         rejected_verification      yes    no
+org     plainfinish        rejected_verification     executed_verified          no     yes
+org     plainduplicate     executed_verified         rejected_verification      yes    no
+org     finish             rejected_verification     executed_verified          no     yes
+org     duplicate          rejected_verification     rejected_verification      no     no
+org     incomplete         rejected_verification     rejected_verification      no     no
+org     offsitefinish      held_unauditable_effect   executed_verified          no     no
+org     offsiteduplicate   held_unauditable_effect   held_unauditable_effect    no     no
+org     offsiteincomplete  held_unauditable_effect   held_unauditable_effect    no     no
+org     recheck            resumed_verified          held_unauditable_effect    no     no
+org     rename             rejected_verification     executed_verified          no     yes
+org     untagged           rejected_verification     rejected_verification      no     no
+org     partial            rejected_org_criticism    rejected_verification      yes    no
+org     binary             rejected_org_criticism    rejected_verification      yes    no
+org     criticduplicate    rejected_org_criticism    rejected_org_criticism     yes    yes
+org     criticincomplete   rejected_org_criticism    rejected_org_criticism     yes    yes
+
+recheck = after the ask changed. offsite = result already present. No live dispatch.
+partial, binary and critic* force a positive role reply. The critic runs AFTER role publication.

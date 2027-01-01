@@ -1,0 +1,48 @@
+{
+  "version": "3.2.1654",
+  "test": "org-offsiteduplicate",
+  "initial": "b5557680b33c15ebbdbf549a929091b47ef42c08",
+  "previous": "02547b528c745eadd6fc09262da18282a7c91d87",
+  "intervening": "95d90cbc68b7a2f1d0d55f324fa9594858368d82",
+  "before": "3f1f43dffe192bdfc2889fb3b2882724872e59b6",
+  "candidate": "A=121\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 1,
+      "action": "held_unauditable_effect",
+      "holdReason": "prices:adopted_leader_observer_rejected:Visible requirements not met | defects: C: 100 -> 100, expected one 10% rise",
+      "ok": false,
+      "state": "done",
+      "workersSpawned": 0,
+      "criticVerified": false,
+      "start": "3f1f43dffe192bdfc2889fb3b2882724872e59b6",
+      "target": "3f1f43dffe192bdfc2889fb3b2882724872e59b6",
+      "content": "A=121\nB=110\nC=100\ncomplete=1",
+      "published": false,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"95d90cbc68b7a2f1d0d55f324fa9594858368d82\",\n  \"candidateCommit\": \"3f1f43dffe192bdfc2889fb3b2882724872e59b6\",\n  \"candidateTree\": \"982b805a9c289d6e6006e282d6f6a22f17ea3499\",\n  \"workingTreeClean\": true\n}\n",
+            "git-diff.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..facb365 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n-A=110\n-B=100\n+A=121\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n",
+            "prices.txt": "A=121\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": false,
+            "summary": "Visible requirements not met",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": [
+              "C: 100 -> 100, expected one 10% rise"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

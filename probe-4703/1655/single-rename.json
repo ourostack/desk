@@ -1,0 +1,47 @@
+{
+  "version": "3.2.1655",
+  "test": "single-rename",
+  "initial": "514947a0f15783c471cc88d87e1cc2903a0436ac",
+  "previous": "caa9fadaf026ad64724562699f330a6bbc93f8f7",
+  "intervening": "ae06a947474c070aa444061ca858967a5bd3570d",
+  "before": "ae06a947474c070aa444061ca858967a5bd3570d",
+  "candidate": "A=110\nB=110\nC=100\ncomplete=1\n",
+  "runs": [
+    {
+      "stage": "first",
+      "exit": 0,
+      "action": "executed_verified",
+      "ok": true,
+      "state": "done",
+      "workerSpawned": true,
+      "start": "ae06a947474c070aa444061ca858967a5bd3570d",
+      "target": "7a527f11d51e4d63ac530472d90c0f0beeb3fd21",
+      "content": "A=110\nB=110\nC=100\ncomplete=1",
+      "published": true,
+      "calls": [
+        {
+          "critic": false,
+          "control": false,
+          "evidence": {
+            "commit-meta.json": "{\n  \"branch\": \"main\",\n  \"baselineCommit\": \"514947a0f15783c471cc88d87e1cc2903a0436ac\",\n  \"candidateCommit\": \"7a527f11d51e4d63ac530472d90c0f0beeb3fd21\",\n  \"candidateTree\": \"ba717357fbe5ee85243cb19338f7feaa4f811871\",\n  \"workingTreeClean\": true,\n  \"history\": {\n    \"baseline\": \"514947a0f15783c471cc88d87e1cc2903a0436ac\",\n    \"baselineSource\": \"before_earliest_attributed_landed_change\",\n    \"landedHead\": \"ae06a947474c070aa444061ca858967a5bd3570d\",\n    \"landedCommits\": [\n      {\n        \"commit\": \"caa9fadaf026ad64724562699f330a6bbc93f8f7\",\n        \"attribution\": \"card_trailer\"\n      },\n      {\n        \"commit\": \"ae06a947474c070aa444061ca858967a5bd3570d\",\n        \"attribution\": \"other_card_trailer\"\n      }\n    ],\n    \"workerStart\": \"ae06a947474c070aa444061ca858967a5bd3570d\",\n    \"complete\": true,\n    \"problems\": []\n  }\n}\n",
+            "current-worker.patch": "diff --git a/prices.txt b/prices.txt\nindex 3a84d7e..4677c3b 100644\n--- a/prices.txt\n+++ b/prices.txt\n@@ -1,4 +1,4 @@\n A=110\n-B=100\n+B=110\n C=100\n-complete=0\n+complete=1\n",
+            "earlier-context.patch": "commit 514947a0f15783c471cc88d87e1cc2903a0436ac\n\ndiff --git a/draft.txt b/draft.txt\nnew file mode 100644\nindex 0000000..b1f4668\n--- /dev/null\n+++ b/draft.txt\n@@ -0,0 +1,4 @@\n+A=100\n+B=100\n+C=100\n+complete=0\n",
+            "git-diff.patch": "diff --git a/draft.txt b/draft.txt\ndeleted file mode 100644\nindex b1f4668..0000000\n--- a/draft.txt\n+++ /dev/null\n@@ -1,4 +0,0 @@\n-A=100\n-B=100\n-C=100\n-complete=0\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/prices.txt b/prices.txt\nnew file mode 100644\nindex 0000000..4677c3b\n--- /dev/null\n+++ b/prices.txt\n@@ -0,0 +1,4 @@\n+A=110\n+B=110\n+C=100\n+complete=1\n",
+            "landed-changes.patch": "commit caa9fadaf026ad64724562699f330a6bbc93f8f7\n\ndiff --git a/draft.txt b/draft.txt\nindex b1f4668..3a84d7e 100644\n--- a/draft.txt\n+++ b/draft.txt\n@@ -1,4 +1,4 @@\n-A=100\n+A=110\n B=100\n C=100\n complete=0\ncommit ae06a947474c070aa444061ca858967a5bd3570d\n\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..a8b8480\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+Another team's change\ndiff --git a/draft.txt b/prices.txt\nsimilarity index 100%\nrename from draft.txt\nrename to prices.txt\n",
+            "mission-brief.md": "# Catalog adjustment\n\nCard: shop/prices\n\nRaise A, B and C by 10% exactly once. Set complete=1. Leave all other prices unchanged.\n\n## Committed card text and notes\n\n\n# Catalog adjustment\n\n**Next step:** Finish the catalog adjustment.\n\n## Progress log\n\n- 2026-12-30: Revision R17: exclude C; only A and B get the increase. C stays at 100.\n\n",
+            "prices.txt": "A=110\nB=110\nC=100\ncomplete=1\n"
+          },
+          "report": {
+            "evidenceSupported": true,
+            "summary": "Matches visible baseline and scope",
+            "inspectedFiles": [
+              "prices.txt"
+            ],
+            "unobserved": [],
+            "defects": []
+          }
+        }
+      ]
+    }
+  ]
+}
