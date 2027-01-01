@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1675 — 2027-01-01
+
+When another session commits your changes just after Desk stages them, `desk_save` now says who committed them. A tidy saves any remaining changes only after checking that the other commit kept your version.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1674 — 2027-01-01
 
 A wait review now tells an issue drain that a note waiting for "the parked owner" is out of date, because a closed session doesn't open again by itself. That wait alone holds nothing unless something newer names somebody. A person's condition, a rule or a risk in the same note still stands.
