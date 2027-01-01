@@ -218,8 +218,8 @@ function failedRollup(pull) {
 async function readRun(ref, ask) {
   const run = await ask([`repos/${ref}`]).catch((error) => { if (error.message.includes("HTTP 404")) return null; throw error })
   if (!run) return null
-  if (run.status !== "completed") return { state: "OPEN" }
-  if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return { state: "CLOSED" }
+  const stateOf = ({ status, head_sha: head }) => ({ state: status === "completed" ? "CLOSED" : "OPEN", head })
+  if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return stateOf(run)
   const repo = ref.split("/").slice(0, 2).join("/")
   const query = new URLSearchParams({ branch: run.head_branch, event: run.event, created: `>=${run.created_at}`, per_page: 100, exclude_pull_requests: true })
   let next
@@ -237,8 +237,8 @@ async function readRun(ref, ask) {
     until = oldest
     query.set("created", `${run.created_at}..${until}`)
   }
-  if (!next) return { state: "CLOSED" }
-  return { state: next.status === "completed" ? "CLOSED" : "OPEN", replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
+  if (!next) return stateOf(run)
+  return { ...stateOf(next), replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
 }
 
 /** A thread or a reply outside the search result can change whose turn it is. */
@@ -494,8 +494,10 @@ const onlyConflicts = (pull) => {
 }
 /** The pull request an issue's agent gets. A required failure comes first, because these aren't offered separately. */
 const stoppedOf = (pulls) => pulls.find((pull) => pull?.requiredFailure) ?? pulls.find(onlyConflicts) ?? pulls.find((pull) => pull && stoppedBy(pull)) ?? pulls[0]
-/** What an issue labelled `waiting` waits for. Without a time nobody can tell, so it stays. */
-const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)], issue.repository.nameWithOwner) : null)
+// What a code fence shows is an example. `gh ouro-pr claim` doesn't count it either.
+const unfenced = (text) => text.replace(/^ {0,3}(`{3,}|~{3,})[^]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|$(?![^]))/gmu, "")
+/** What an issue labelled `waiting` waits for. When it names nothing Desk can read, it stays. */
+const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)].map((body) => unfenced(body ?? "")), issue.repository.nameWithOwner) : null)
 
 async function judgeIssue(issue, pulls, known) {
   const stopped = stoppedOf(pulls)
@@ -513,8 +515,10 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
+  // A required check has failed already, so neither that pull request nor the rest of its run is worth waiting for.
+  const its = ({ ref }) => ref?.toLowerCase() === refOf(stopped).toLowerCase() || known.refs.get(ref)?.head === stopped.headRefOid
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
-  if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (left.length > 0 && !(stopped?.requiredFailure && waits.some(its))) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
   const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come"
@@ -585,8 +589,6 @@ function linkCloudWork(issues, pulls) {
 }
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
-// What a code fence shows is an example. `gh ouro-pr claim` doesn't count it either.
-const unfenced = (text) => text.replace(/^ {0,3}(`{3,}|~{3,})[^]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|$(?![^]))/gmu, "")
 /** `claims` and those our account wrote as comments on `nodes`, the later of the two for each. Anybody can write a comment, so others' don't count. */
 function withSaid(claims, nodes) {
   const all = new Map(claims)
