@@ -298,9 +298,9 @@ async function ahead(wait, { refs, now, env, branch, own = [], needsWork }) {
   const found = refs.get(ref)
   if (found === undefined) return `${ref} (${UNREAD})`
   if (found === null) return null
-  // The work's own pull request that stopped is work to do, so there's nothing to wait for. One that fixes an issue is that issue's own, whoever opened it.
+  // The work's own pull request that stopped is work to do, so there's nothing to wait for. `own` is what else counts as its own.
   if (found.state === "OPEN") {
-    if (found.headRefName !== branch && !own.includes(found)) return ref
+    if (found.headRefName !== branch && !own.some((pull) => refOf(pull).toLowerCase() === ref.toLowerCase())) return ref
     const stopped = stoppedBy(found)
     if (stopped === null && !automatic(found)) return needsWork ? null : `${ref}, which ${going(found)}`
     return stopped === undefined ? `${ref} (${UNREAD})` : stopped ? null : ref
@@ -406,6 +406,8 @@ async function judgeSteps(card, known) {
 const labelsOf = (node) => node.labels.nodes.map(({ name }) => name)
 /** What people wrote on it. What a bot says about it is nobody working on it. */
 const saidByPeople = (node) => (node.comments?.nodes ?? []).filter(({ author }) => author?.__typename !== "Bot")
+/** Its last push, or the last thing a person wrote on it. */
+const touched = (node) => Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...saidByPeople(node).map(({ updatedAt }) => updatedAt)].filter(Boolean).map(Date.parse))
 /** A pull request whose work is done and that only has to be fitted to main again. */
 const onlyConflicts = (pull) => {
   const committed = pull?.commits.nodes[0]?.commit.committedDate
@@ -435,8 +437,15 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
-  const left = await stillAhead(waits, { ...known, own: pulls })
-  if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  // A pull request that was to merge itself and stopped is the issue's work again, whoever opened it, once nobody has touched either for two hours. Claims are judged on their own, and the worker asking may have just written one.
+  const finished = pulls.filter((pull) => pull && stoppedBy(pull) && (automatic(pull) || onlyConflicts(pull)))
+  const unclaimed = (node) => ({ ...node, comments: { nodes: (node.comments?.nodes ?? []).filter(({ body }) => !body.includes("ouro-claim")) } })
+  const quiet = Math.max(...[issue, ...finished].map(unclaimed).map(touched)) + BUSY_MS
+  const left = await stillAhead(waits, { ...known, own: quiet > known.now ? [] : finished })
+  if (left.length > 0) {
+    const dates = [dateAhead(waits, known.now), finished.length > 0 && quiet > known.now && quiet].filter(Boolean)
+    return { waits: `it waits for ${left.join(" and ")}`, at: dates.length > 0 ? Math.min(...dates) : undefined }
+  }
   if (dateCame(waits, known.now)) return { reason: CAME, look: true }
   return { reason: stopped && stoppedBy(stopped) ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come" }
 }
@@ -508,8 +517,6 @@ const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(nam
 function activity(claims, now) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
   const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim)
-  // Its last push or comment.
-  const touched = (node) => Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...saidByPeople(node).map(({ updatedAt }) => updatedAt)].filter(Boolean).map(Date.parse))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
   const busy = (node) => {
     const at = touched(node) + BUSY_MS
@@ -523,7 +530,7 @@ function activity(claims, now) {
     return message.includes("ouro-claim:") && ours(message, id) && sinceClaim >= 0 && sinceClaim < BUSY_MS
   }
   const cloudBusy = (id, cloud) => cloud.filter((pull) => !pushedByOurs(id, pull)).map(busy).find(Boolean)
-  return { ours, touched, busy, cloudBusy }
+  return { ours, busy, cloudBusy }
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
@@ -602,7 +609,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
-  const { ours, touched, busy, cloudBusy } = activity(claims, now)
+  const { ours, busy, cloudBusy } = activity(claims, now)
   const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // A claim on an issue holds its pull request too, and the other way round.
   const claimed = (id, refs) => refs.map((ref) => {
