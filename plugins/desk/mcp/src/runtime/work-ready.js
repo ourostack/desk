@@ -88,7 +88,9 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
       rmSync(root, { recursive: true, force: true })
     }
   }
-  return { git, read, withCards }
+  /** When something in a card's folder was last published. */
+  const changedAt = (card) => Number(git(["log", "-1", "--no-renames", "--format=%ct", tracked, "--", card]).stdout) * 1000
+  return { git, read, withCards, changedAt }
 }
 
 /** Why nothing may run now, or null: a person's stop, published on one of the desks. */
@@ -358,9 +360,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const desks = config.desks.map((desk) => openDesk(desk, env))
   const stopped = stopOf(desks)
   for (const [index, desk] of config.desks.entries()) {
-    const { git, withCards } = desks[index]
+    const { git, withCards, changedAt } = desks[index]
     const found = await withCards((root) => rankedCards(root, { env, now }))
-    cards.push(...found.cards.map((card) => ({ ...card, id: `${desk.name}/${card.path}` })))
+    cards.push(...found.cards.map((card) => ({ ...card, id: `${desk.name}/${card.path}`, changed: () => changedAt(card.path) })))
     for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) (seat.live ? seats : left).set(ref, seat)
   }
   if (read) Object.assign(github, { ...notRead(), at: now })
@@ -387,10 +389,14 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     for (const dep of card.waits_on) goesFirst(cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep)))
   }
   for (const [card, { names = [] }] of judged) if (names.some((name) => red.has(name.toLowerCase()))) goesFirst(card)
-  const placeOfCard = (card) => ({ group: first.has(card) ? -1 : card.asked_at === null ? 4 : 0, place: -(card.asked_at ?? 0) })
+  const nearest = (a, b) => a.group - b.group || a.place - b.place
+  // An issue can be an ask too, and the card that has it then stands in its place.
+  const wanted = new Map(issues.filter((issue) => labelsOf(issue).includes("asked-for")).map((issue) => [refOf(issue).toLowerCase(), { group: 0, place: -Date.parse(sinceOf(issue)) }]))
+  const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
+  const placeOfCard = (card) => orWanted({ group: first.has(card) ? -1 : card.asked_at === null ? 4 : 0, place: -(card.asked_at ?? 0) }, held(card))
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
-  const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard(card) })).filter(({ group }) => group <= 0).sort((a, b) => a.group - b.group || a.place - b.place)
+  const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard(card) })).filter(({ group }) => group <= 0).sort(nearest)
   for (const { card, ...place } of asking) for (const { ref } of rowsOf(card).flatMap(({ waits }) => waits ?? [])) if (ref && !places.has(ref.toLowerCase())) places.set(ref.toLowerCase(), { ...place, card })
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
 
@@ -406,11 +412,15 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
   // A takeover names the worker before it too, so only the marker says whose a claim is.
   const ours = (claim, node) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(refOf(node))}`, "u").test(claim)
+  // Its last push or comment. What a bot says about it is nobody working on it.
+  const touched = (node) => {
+    const people = (node.comments?.nodes ?? []).filter(({ author }) => author?.__typename !== "Bot").map(({ updatedAt }) => updatedAt)
+    return Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...people].filter(Boolean).map(Date.parse))
+  }
+  const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
   const busy = (node) => {
-    // Its last push or comment. What a bot says about it is nobody working on it.
-    const people = (node.comments?.nodes ?? []).filter(({ author }) => author?.__typename !== "Bot").map(({ updatedAt }) => updatedAt)
-    const at = Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...people].filter(Boolean).map(Date.parse)) + BUSY_MS
+    const at = touched(node) + BUSY_MS
     const claim = claims.get(refOf(node))?.message ?? node.comments?.nodes.findLast(({ body }) => body.includes("ouro-claim:"))?.body
     return at > now && !ours(claim, node) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
@@ -420,7 +430,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     return at > now && message.includes("ouro-claim:") && !ours(message, node) && { waits: `somebody claimed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   const items = [
-    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard(card), asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
+    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
       const own = [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(id))]
@@ -428,11 +438,12 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || claimed(issue) || (issue.assignees.totalCount > 0 && busy(issue)) || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
-      return { id, title: issue.title, ...placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
+      const place = orWanted(placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3), [id])
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
-      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), 3), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(pull) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : "it merges by itself" }) }
+      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), 3), changed: changed(pull), created: pull.createdAt, print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(pull) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : "it merges by itself" }) }
     }),
   ]
   const prints = new Map(items.map(({ id, print }) => [id, hashOf(print)]))
@@ -440,7 +451,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const ready = []
   const waiting = []
   let at = Infinity
-  for (const { id, title, group, place = 0, created = "", reason, waits, asks = [], at: date = Infinity } of items) {
+  for (const { id, title, group, place = 0, changed, created = "", reason, waits, asks = [], at: date = Infinity } of items) {
     const ref = `refs/seats/${hashOf(id)}`
     const seat = seats.get(ref)
     // Work whose agent was cut off goes on at once, but when that happened before, too, something about it may be why.
@@ -452,12 +463,13 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) waiting.push({ id, title, reason: why })
-    else ready.push({ id, title, reason: same >= 2 ? `${reason}. The last ${same} tries got no further` : reason, group, place, created, cut: cut && cuts === 0 })
+    else ready.push({ id, title, reason: same >= 2 ? `${reason}. The last ${same} tries got no further` : reason, group, place, changed, created, cut: cut && cuts === 0 })
   }
   // Work whose last worker got no further lets the others go first.
   const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
-  // Asks of the same date take turns.
-  const turn = ({ id, group }) => (group <= 0 ? memory[id]?.ended ?? 0 : 0)
+  // Asks of the same date take turns. What other machines' agents did shows in what they published.
+  const turns = new Map(ready.filter((item) => item.group <= 0 && ready.some((other) => other !== item && nearest(other, item) === 0)).map((item) => [item, Math.max(memory[item.id]?.ended ?? 0, item.changed())]))
+  const turn = (item) => turns.get(item) ?? 0
   ready.sort((a, b) => a.group - b.group || b.cut - a.cut || ended(a) - ended(b) || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
   return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), waiting, problems, at, prints }
 }
