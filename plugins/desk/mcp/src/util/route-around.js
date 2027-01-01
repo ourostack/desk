@@ -152,7 +152,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null, reason = "" }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null, overtaken = false, reason = "" }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
@@ -184,7 +184,9 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     const proof = captureId === null || checkArchive ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
     if (publicationDeferred()) return localFinish(check, argvFor(true), proof, newer)
     if (checkArchive) return {
-      summary: "Git refused to stage the archive. Check that nothing else changed the task, then let task_archive finish it.",
+      summary: overtaken
+        ? "Another commit changed the task's folders first, and Desk could not confirm it was only the matching archived log. Check that nothing else changed the task, then let task_archive finish it."
+        : "Git refused to stage the archive. Check that nothing else changed the task, then let task_archive finish it.",
       steps: [
         { step: `Check the captured move on ${capture.branch}. ${READS_ONLY} Exit 0: the move is already committed. Exit 3: go on. ${STOP}`, argv: check },
         { step: `Only on exit 3, run task_archive in this checkout on ${capture.branch}. It checks the moved files before staging them. If it reports archive_pending, preserve the files and report its reason.`, tool: "task_archive", arguments: unstagedArchive },
@@ -316,8 +318,10 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   const readback = committed.readback === "absent" ? "absent" : "unknown"
   const capture = committed.capture ?? null
   // Recorded for every captured change, so the background worker can finish it. A route names the record only for a card or a change too long for a command line.
-  const recorded = capture === null || committed.archiveRetry ? null : recordCapture({ root, paths, message, capture, deskRoot })
-  const captureId = recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null
+  // An overtaken archive already has Desk's record of its move, which its check needs.
+  const { archiveCheck = null } = committed
+  const recorded = capture === null || committed.archiveRetry || archiveCheck ? null : recordCapture({ root, paths, message, capture, deskRoot })
+  const captureId = archiveCheck?.captureId ?? (recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null)
   const retried = recorded !== null && !publicationDeferred() && finishesSavesLater(deskRoot)
   if (retried) void import("../runtime/sync-worker.js").then(({ retrySaves }) => retrySaves({ root: deskRoot }))
   return {
@@ -325,7 +329,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
     ...(retried ? { meanwhile: MEANWHILE } : {}),
-    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry, reason: committed.stderr }),
+    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry, unstagedArchive: archiveCheck?.task ?? null, overtaken: archiveCheck !== null, reason: committed.stderr }),
   }
 }
 

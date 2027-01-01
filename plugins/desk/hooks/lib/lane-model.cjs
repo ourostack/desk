@@ -7,6 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { succession, expectedSetup, matchesSetup } = require("../../mcp/src/runtime/successor-setup.cjs");
 
+const { replacedNote, HELD } = require("../../mcp/src/runtime/replaced-drain.cjs");
+
 const DEFAULT_LANE_MODE = "autopilot";
 const SESSION_TOOL = /(?:^|[^a-z_])(?:create_session|open_issue_session|open_pr_session|archive_session)$/u;
 
@@ -59,6 +61,13 @@ function laneDefaults({ env = process.env, homeDir = os.homedir() } = {}) {
 
 /** Unrecognized tools and unreadable inputs pass through. */
 function decide(payload, options = {}) {
+  const replaced = isRecord(payload) ? replacedNote(payload, { home: path.join(path.dirname(configFile(options)), "drains") }) : null;
+  if (replaced?.hold) return { permissionDecision: "deny", permissionDecisionReason: `${replaced.note} ${HELD}` };
+  const result = laneDecision(payload, options);
+  return replaced ? { ...result, additionalContext: [replaced.note, result.additionalContext].filter(Boolean).join("\n\n") } : result;
+}
+
+function laneDecision(payload, options) {
   try {
     if (!isRecord(payload) || !isSessionTool(payload.toolName)) return {};
     let args = payload.toolArgs;

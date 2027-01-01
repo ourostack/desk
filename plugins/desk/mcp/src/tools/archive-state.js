@@ -390,11 +390,15 @@ async function publishExpected(git, files, expected, message, move, before) {
         }
       } else if (!rewroteCard) committed.archiveRetry = retry
     }
+    // The recheck couldn't answer (a busy Mac's Git can time out): HEAD has moved, so the plain finish could only answer unknown. The archive check reads Desk's record, which excuses the card this call wrote.
+    else if (retry === undefined) committed.archiveCheck = { captureId: move.recordId, task: { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } }
   }
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
 
 // A log-only winner can leave the exact move staged. Use the retry's own checks before recommending it; never relax the hand finish.
+// Null when the checks found something else changed; undefined when Git couldn't answer them.
+const GIT_UNANSWERED = "task_archive: Check that Git works in this desk"
 async function matchingLogRetry(git, move) {
   try {
     const { root, spawnGit } = git
@@ -406,8 +410,9 @@ async function matchingLogRetry(git, move) {
     await retry.atUse()
     if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null
     return { head: current, branch: git.branch, log, saved: saved[0], paths: retry.git.scope.filter(file => !retry.linkedFiles.has(file)), track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
-  } catch {
-    return null
+  } catch (error) {
+    // Only Git failing to answer leaves the question open. Any other refusal found something the archive must not take in.
+    return String(error.message).startsWith(GIT_UNANSWERED) ? undefined : null
   }
 }
 const unchangedSince = (git, before, file) =>
@@ -1037,8 +1042,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   // A moved file keeps every version, because the index or an interrupted write can still hold an earlier one.
   function record({ paths = git?.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
     if (!git?.head) return null
+    // A source-only ignore rule can make the same evidence look newly untracked at the destination.
+    const ignored = Object.fromEntries([...ignoredNames].map(name => [name, snapshot.get(name)?.hash]))
     recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, id: recordId,
-      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines], found: [...found] } })
+      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines], found: [...found], ignored } })
     return recordId
   }
   // Returns how to take the entry back, for a write that then isn't made: the last one recorded has to be the last one written.

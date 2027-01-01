@@ -263,6 +263,25 @@ for (const stop of ["push", "last push", "error"]) test(`a fold that stops after
   assert.doesNotMatch(JSON.stringify(result.kept_task ?? {}), /default branch|desk_push/u)
 })
 
+test("a create sent again after a refused push says it isn't saved, and the call it gives puts it in the pull request", async t => {
+  const { lane, origin, call } = fixture(t)
+  let refuse = true
+  const spawn = childProcess.spawnSync
+  const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
+    refuse && args?.includes("push") ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const ask = { track: "track", slug: "quiet-boiler", title: "The boiler is quiet" }
+  assert.ok((await call("task_create", ask)).commit.status)
+  refuse = false
+  const twice = await call("task_create", ask)
+  assert.equal(twice.status, "already_there", JSON.stringify(twice))
+  const saved = await call("desk_save", JSON.parse(/desk_save (\{.*\})\.$/u.exec(twice.not_saved)[1]))
+  assert.equal(saved.desk_push, "pull_request", JSON.stringify(saved))
+  assert.match(git(origin, "show", `${branch}:track/quiet-boiler/task.md`), /The boiler is quiet/u)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
 test("a rename whose update isn't pushed doesn't say the whole call was", async t => {
   const { call } = fixture(t)
   let pushes = 0

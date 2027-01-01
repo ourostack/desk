@@ -15,6 +15,9 @@ import { validateWriteSegment } from "../util/paths.js"
 
 export const DESK_READY_FIELDS = ["track", "limit", "include_paused"]
 
+/** A step only a person's own agent can do, because a worker talks to nobody. */
+export const TELL = "tell-the-person"
+
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 
@@ -64,8 +67,7 @@ function extractDependencies(data, rows, defaultTrack) {
   // A `## Steps` row whose evidence points to `task:<track>/<slug>` is a delegated dependency.
   for (const row of rows ?? []) {
     if (SETTLED.includes(row.state)) continue
-    const match = /\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/iu.exec(row.evidence)
-    if (match) deps.add(match[1])
+    for (const [, ref] of row.evidence.matchAll(/\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/giu)) deps.add(ref)
   }
   return [...deps]
 }
@@ -78,22 +80,40 @@ async function readCard(deskRoot, item) {
     const text = await readFile(path.join(deskRoot, cardPath(item), "task.md"), "utf8")
     const { data, content } = parseFrontmatter(text)
     const rows = readSteps(content).rows ?? null
-    return { text, rows, next: nextStepText(content), asked: askedFor(content), deps: extractDependencies(data, rows, item.track) }
+    return { text, rows, next: nextStepText(content), asked: askedFor(content), operators: data.initiated_by === "operator", created: Date.parse(data.created) || 0, deps: extractDependencies(data, rows, item.track) }
   } catch {
-    return { text: null, rows: null, next: null, asked: { open: [], quotes: [] }, deps: [] }
+    return { text: null, rows: null, next: null, asked: { on: 0, open: [], quotes: [] }, deps: [] }
   }
 }
 
-/** The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row. */
-export function openRows({ rows, next }) {
+/**
+ * The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row.
+ * A merged step waits for its release. When it says no wait itself and every step after it does, those stand for it, so their waits count.
+ */
+export function openRows({ rows, next, repos }) {
   if (rows === null) return [{ id: null, state: "pending", evidence: next ?? "", repo: null }]
   const ready = readyOf(rows)
-  return rows.filter((row) => !SETTLED.includes(row.state) && (row.state !== "pending" || ready.includes(row.id)))
+  const known = new Map(rows.map((row) => [row.id, row]))
+  const waits = (row) => readWait(row.evidence, row.repo ?? repos[0]?.name).waits !== null
+  const passed = (id) => {
+    const row = known.get(id)
+    return SETTLED.includes(row.state) || (row.state === "merged" && !waits(row) && row.depends_on.every(passed))
+  }
+  const standsIn = (row) => ["pending", "blocked"].includes(row.state) && waits(row) && row.depends_on.every(passed)
+  const followed = ({ id }) => {
+    const after = rows.filter((row) => row.id !== TELL && !SETTLED.includes(row.state) && row.depends_on.includes(id))
+    return after.length > 0 && after.every((row) => standsIn(row) || (row.state === "merged" && followed(row)))
+  }
+  return rows.filter((row) => {
+    if (row.state === "pending") return ready.includes(row.id) || standsIn(row)
+    return !SETTLED.includes(row.state) && (row.state !== "merged" || waits(row) || !followed(row))
+  })
 }
 
-function buildReason(item) {
+function buildReason(item, asked) {
   const parts = []
   if (item.asked_for > 0) parts.push(`${item.asked_for} asked for`)
+  else if (asked) parts.push("part of what was asked for")
   if (item.blocks_count > 0) parts.push(`unblocks ${item.blocks_count} task${item.blocks_count === 1 ? "" : "s"}`)
   if (item.ready_steps.length > 0) parts.push(`${item.ready_steps.length} ready step${item.ready_steps.length === 1 ? "" : "s"}`)
   if (item.status) parts.push(`status ${item.status}`)
@@ -130,9 +150,10 @@ function validateInput(values) {
 }
 
 /**
- * Every unfinished card as `{ ...task, path, text, rows, next, asked, waits_on, blocks, ready_steps, date }`, the ones to take first in front.
+ * Every unfinished card as `{ ...task, path, text, rows, next, asked, waits_on, blocks, ready_steps, date, asked_at }`, the ones to take first in front.
  * `waits_on` are the unfinished cards it waits for, `blocks` those that wait for it, `ready_steps` the steps to take now, and `date` when the
- * first step that waits for a date can go on, when nothing else on the card can.
+ * first step that waits for a date can go on, when nothing else on the card can. `asked_at` is when a person last asked for it or for a card that
+ * waits for it (when the card was made, if it doesn't say), and null when nobody did.
  */
 export async function rankedCards(deskRoot, { env, includePauseReason = false, person = null, now = Date.now() }) {
   const listing = await activeTasks(deskRoot, { env, includePauseReason })
@@ -149,16 +170,16 @@ export async function rankedCards(deskRoot, { env, includePauseReason = false, p
   }
 
   // Build active-task lookup and reverse blocking graph across the desk.
-  const activeKeys = new Set(allActive.map((item) => taskKey(item.desk, item.track, item.slug)))
+  const active = new Map(allActive.map((item) => [taskKey(item.desk, item.track, item.slug), item]))
   const blocksByKey = new Map()
 
   await Promise.all(allActive.map(async (item) => {
     const key = taskKey(item.desk, item.track, item.slug)
-    const { deps, ...card } = await readCard(deskRoot, item)
-    Object.assign(item, card, { path: cardPath(item) })
+    const { deps, operators, created, ...card } = await readCard(deskRoot, item)
+    Object.assign(item, card, { path: cardPath(item), asked_at: card.asked.open.length > 0 || operators ? card.asked.on || created : null })
     item.waits_on = deps.filter((dep) => {
       const depKey = item.desk ? `${item.desk}:${dep}` : dep
-      return depKey !== key && activeKeys.has(depKey)
+      return depKey !== key && active.has(depKey)
     })
     for (const dep of item.waits_on) {
       const depKey = item.desk ? `${item.desk}:${dep}` : dep
@@ -174,8 +195,19 @@ export async function rankedCards(deskRoot, { env, includePauseReason = false, p
   }))
   for (const item of allActive) item.blocks = [...new Set(blocksByKey.get(taskKey(item.desk, item.track, item.slug)) ?? [])].sort()
 
+  // What an asked-for card waits for is asked for just as much.
+  const lift = ({ desk, status, waits_on, asked_at }) => {
+    for (const dep of asked_at === null || status === "paused" ? [] : waits_on) {
+      const item = active.get(desk ? `${desk}:${dep}` : dep)
+      if ((item.asked_at ?? -1) >= asked_at) continue
+      item.asked_at = asked_at
+      lift(item)
+    }
+  }
+  allActive.forEach(lift)
+
   allActive.sort((a, b) => {
-    const askedCmp = (b.asked.open.length > 0 ? 1 : 0) - (a.asked.open.length > 0 ? 1 : 0)
+    const askedCmp = (b.asked_at ?? -1) - (a.asked_at ?? -1)
     if (askedCmp !== 0) return askedCmp
     if (b.blocks.length !== a.blocks.length) return b.blocks.length - a.blocks.length
     const aHasReadySteps = a.ready_steps.length > 0 ? 1 : 0
@@ -240,7 +272,7 @@ export async function desk_ready({ deskRoot, input = {}, person = null, env = pr
       blocks_count: item.blocks.length,
       blocks: item.blocks,
     }
-    entry.reason = buildReason(entry)
+    entry.reason = buildReason(entry, item.asked_at !== null)
     candidates.push(entry)
   }
 

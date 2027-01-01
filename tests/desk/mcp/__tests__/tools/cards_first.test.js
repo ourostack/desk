@@ -401,6 +401,7 @@ for (const [name, body, words, steps = [{ id: "a", state: "blocked", reason: "Th
   ["a table of the person's own", `Sam wants this:\n\n${TABLE}`, ["Sam wants this", "| green | 2 |"]],
   ["only a table of the person's own", TABLE, ["| green | 2 |"]],
   ["text around a Resources table", RESOURCES, ["Mind the ladder", "back on Friday"]],
+  ["a quoted file", "Sam's list:\n\n```\n# Fence\n```", ["```\n# Fence\n```"]],
   ["a Steps section Desk can't read", `## Steps\n\n${TABLE}`, ["**Steps**", "| green | 2 |"], null],
 ]) {
   test(`every word reaches the card by fold, from a body with ${name}`, async () => {
@@ -422,6 +423,15 @@ for (const [name, body, words, steps = [{ id: "a", state: "blocked", reason: "Th
     if (body === RESOURCES) assert.match(answer.stayed_behind, /`## Resources`/u)
   })
 }
+
+test("a finished card that says nothing is left to do gives way to what was asked", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  const file = await card(here, "house/noise", { title: "Boiler is quiet", status: "done" })
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Look again on Monday.", "None. This task is done and waits on nobody."))
+  await call(here, "task_update", (await call(here, "task_create", NEW, env)).cards_already_there.cards[0].update, env)
+  assert.match((await readFront(file)).content, /^\*\*Next step:\*\* Asked for again on \d{4}-\d\d-\d\d: see why it isn't done, or what didn't hold, before going on\.$/mu)
+})
 
 test("a fold says what stays on the folded card alone", async () => {
   const here = await desk()
@@ -549,6 +559,21 @@ test("a fold whose older card isn't committed stops with the new card live; `all
   const answer = await TOOL_IMPLS.task_update({ deskRoot: here, input: { ...found.update, allow_dirty: true }, env, spawnGit: noCommit, schedulePush() {} })
   assert.match(answer.next, /Then send the same call again: quiet-boiler is still a card of its own\.$/u)
   assert.ok(await exists(path.join(here, "house/quiet-boiler/task.md")))
+})
+
+test("the same call after a save that failed says the card isn't committed, and the call it gives commits it", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  await card(here, "garden/fence", { title: "The fence is painted" })
+  commitAll(here)
+  await task_create({ deskRoot: here, input: NEW, env, spawnGit: noCommit, schedulePush() {} })
+  const twice = await call(here, "task_create", NEW, env)
+  await call(here, "desk_save", JSON.parse(/desk_save (\{.*\})\.$/u.exec(twice.not_saved)[1]), env)
+  assert.equal((await call(here, "task_create", NEW, env)).not_saved, undefined)
+  assert.match((await task_create({ deskRoot: here, input: { ...NEW, slug: "other" }, env, spawnGit: noCommit, schedulePush() {} })).path, /other/u)
+  const there = await desk()
+  const both = await registered([["home", there], ["house", here]])
+  assert.match((await call(there, "task_create", { ...NEW, slug: "other", desk: here }, both)).not_saved, /\}, from a session on that desk\.$/u)
 })
 
 test("code that asks for the focus under a taken name is told which card to focus", async () => {

@@ -23,6 +23,7 @@ A JSON file on each machine:
   "host": "oak",
   "desks": [{ "name": "home", "repo": "https://github.com/example/desk.git", "branch": "main", "local": "~/desk" }],
   "issues": "org:example -repo:example/archive",
+  "claims": "refs/ouro-claims/",
   "watch": ["~/desk/.git/logs/HEAD"],
   "room": ["sh", "/opt/room.sh"],
   "agent": ["copilot", "--yolo", "--no-ask-user", "-p", "{brief}"],
@@ -36,6 +37,7 @@ A JSON file on each machine:
 | `host` | This machine's name. Each machine needs its own. |
 | `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
+| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. An issue or pull request somebody claimed less than two hours ago then waits. Left out: claims aren't read. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
 | `agent` | The agent. `{brief}` is one argument with [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
@@ -50,16 +52,19 @@ These times can be set too, in seconds: `debounceSeconds` (5, from an event to t
 A card with status `processing` or `validating` is ready when one of its open steps, or its next step when it has no steps, can be done now. To make it wait, end the step's evidence or the next step with one of these:
 
 - `Waits for owner/repo#12 to merge`, `to close`, or `to be released in v2-*`
+- `Waits for https://github.com/owner/repo/actions/runs/34`, which ends with the run, however it ended
 - `Waits for 2027-01-05`
 - several of them joined by `and`, which ends when all of them are over
 - `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z`, which ends with whichever comes first
 - `Look again by: 2027-01-05T10:00Z`
 
-A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its text or comments. Without a date it waits until the label is gone. An assigned issue, or a pull request of yours that no card names, that changed in the last two hours is left to whoever changed it.
+A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. With auto-merge on, only a required check can stop it by failing. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. A `merged` step is ready, because somebody has to see it released, unless it ends with one of the lines above, or every step that depends on it does: then the card waits for that. A step called `tell-the-person` is for whoever talks to that person, so a card with nothing else left waits. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its text or comments. Without a date it waits until the label is gone. An assigned issue, or a pull request of yours that no card names, is left alone for two hours after the last push or comment that wasn't a bot's. A reopened issue counts as new from the moment it was reopened, here and in the order.
 
-Cards with an open item under `## Asked for` come first, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first. Work whose agent was killed or told to stop goes first in its group, because it is half done, and work whose agent ended by itself goes last. Work whose agents were cut off twice in a row or more waits `retrySeconds` first, twice as long each time.
+Cards somebody asked for come first: those with an open item under `## Asked for`, or with `initiated_by: operator`. So do issues labelled `asked-for`: whoever files an issue because a person asked for it sets that label, and a card that has the issue takes its place. The newest ask leads, by the date on an open item or the last dated line above it, such as `- **28 December 2026, 7:38pm, Robin:** "..."` (in this machine's own time, unless it says `Z` or `UTC`), and otherwise by when the card was made. An issue counts from when it was made or last reopened. Asks with the same date take turns: the one that changed longest ago goes first, by what was last published in the card's folder, or on the issue and its pull request, or by when its last agent on this machine ended if that is later. Anybody's edit counts, and an agent on another machine counts once it has published something. An issue or card that an asked-for card waits for takes its place, and so does a card that one of its open steps points to with `task:<track>/<slug>`. Before all of them goes a card, asked for or not, with a step to do now that names an open issue labelled `fixes-main`, because a red main stops everybody. Then come issues whose `Look again by:` has passed, because a look is quick, then issues labelled `priority`, `fixes-main` or `bug` and those without any label, which nobody has sorted yet, then other issues and stopped pull requests, then the other cards. Issues go newest first. Work whose agent was killed or told to stop goes first in its group, because it is half done, and work whose last agent got no further goes last. Work whose agents were cut off twice in a row or more waits `retrySeconds` first, twice as long each time.
 
-An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready.
+An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready, and one that an asked-for card waits for stays ready though another card's step names it.
+
+Once an agent's machine has a card, it judges that card once more from what's published, and starts no agent when there's nothing to do any more. The agent is told what there is to do on it now. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
 
 ## Stop everything
 

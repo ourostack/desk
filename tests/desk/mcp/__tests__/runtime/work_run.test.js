@@ -159,6 +159,17 @@ test("the agent is ended when the card is done or asks for something else, not f
   assert.equal(await seen.ended, 1)
   assert.match(seen.text, /card is done/u)
   assert.match(oak.work("run", ID).stderr, /published card is done/u)
+  // One that saved that itself and is still writing its last words. Desk asks it to archive the card too.
+  for (const [id, last] of [[ID, "garden/shed"], ["home/desks/robin/garden/shed", "desks/robin/garden/_archive/shed"]]) {
+    const first = id.replace("home/", "")
+    writeFileSync(file, "")
+    publish({ [`${first}/task.md`]: OPEN })
+    seen = oak.start("run", id, "--", "node", "-e", `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500)); ${ticking(file)[2]}`)
+    await until(() => read(file), { say: () => seen.text })
+    publish({ [`${first}/task.md`]: null, [`${last}/task.md`]: card("shed", { status: "done" }) })
+    assert.equal(await seen.ended, 0, seen.text)
+    assert.doesNotMatch(seen.text, /Stopped/u)
+  }
 })
 
 test("an issue or pull request is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {
@@ -207,8 +218,7 @@ test("work nobody can start is refused with what's wrong", { skip }, () => {
   assert.match(say(host("elm", { claim: ["/no/such/claim"] }), "o/r#1"), /no\/such\/claim/u)
   const ash = host("ash", { agent: ["/no/such/agent"] }).work("run", ID)
   assert.equal(ash.status, 1)
-  assert.match(ash.stderr, /no\/such\/agent/u)
-  assert.match(ash.stdout, /exit code 127/u)
+  assert.match(ash.stderr, /couldn't be started, because the program \/no\/such\/agent didn't run: .*ENOENT/u)
   assert.equal(refs(), "")
   renameSync(desk, `${desk}.away`)
   assert.match(say(oak, ID), /nobody can tell who has it/u)
@@ -276,4 +286,37 @@ test("a worker stays until what its agent saved last is published, and otherwise
     assert.match(run.stdout, said)
     assert.match(host("elm", { retrySeconds: 30 }).ready().waiting[0].reason, /retry at/u)
   }
+})
+
+test("the brief says why the agent was opened, and that the one before went silent", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: card("shed", { next: "Water it. Look again by: 2026-12-02" }) })
+  const oak = host("oak", { agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  assert.match(oak.work("run", ID).stdout, /opened:\*\* the next step waited, and its date has come\.\n/u)
+  assert.match(oak.work("run", ID, "--reason", "the next step can be done. The last 3 tries got no further").stdout, /opened:\*\* the next step waited, and its date has come\. The last 3 tries got no further\.\n/u, "what the card says now counts")
+  assert.match(oak.work("run", "o/r#1", "--reason", "it costs $& now").stdout, /opened:\*\* it costs \$& now\.\n/u)
+  assert.match(oak.work("run", "o/r#1").stdout, /opened:\*\* somebody started you by hand\.\n/u)
+  const file = path.join(dir, "ticks")
+  const first = oak.start("run", ID, "--", ...ticking(file))
+  await until(() => read(file), { say: () => first.text })
+  first.child.kill("SIGKILL")
+  const next = await until(() => { const run = oak.work("run", ID); return run.status === 0 && run.stdout })
+  assert.match(next, /its date has come\. The worker before you went silent\.\n/u)
+})
+
+test("no agent starts on a card that only waits, and one that was finished leaves no marker, however its agent ended", { skip }, () => {
+  const { dir, host, publish, refs, desk } = world()
+  publish({ shed: card("shed", { next: "Water it. Waits for 2099-01-05" }) })
+  const oak = host("oak", { agent: ["node", "-e", "console.log('ran')"] })
+  const run = oak.work("run", ID)
+  assert.match(run.stderr, /nothing to do now: the next step waits for 2099/u)
+  assert.doesNotMatch(run.stdout, /ran/u)
+  assert.equal(refs(), "")
+  publish({ shed: OPEN })
+  const local = path.join(dir, "local")
+  spawnSync("git", ["clone", "-q", desk, local])
+  const done = `cd '${local}' && sed -i.old 's/^status: .*/status: done/' garden/shed/task.md && git -c user.name=T -c user.email=t@example.invalid commit -qam done && git push -q`
+  const slow = host("elm", { heartbeatSeconds: 60, staleSeconds: 600 })
+  assert.match(slow.work("run", ID, "--", "sh", "-c", `${done}; kill -9 $$`).stdout, /its agent was killed/u)
+  assert.equal(refs(), "")
 })

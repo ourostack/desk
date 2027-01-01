@@ -331,6 +331,3 @@ export function operatorNames(deskRoot, { spawnGitConfig = spawnSync, env = proc
   names.push(...ghLogins({ env, platform, homeDir }))
   return [...new Set(names.map(kebabCase).filter((name) => name !== ""))]
 }
-
-/** A title as it is compared with another: its letters and digits only, in any case. Empty for one with neither. */
-export const titleKey = (title) => String(title ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "")

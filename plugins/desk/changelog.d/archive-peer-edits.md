@@ -1,0 +1,1 @@
+If another writer edits a task after it moves, the recovery command `task_archive` gives you now stops and names the file. It checks both the old folder and the archive, even when Desk has already committed the matching log. The edit and the staged move stay in place.

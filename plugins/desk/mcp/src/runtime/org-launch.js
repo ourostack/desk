@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import * as os from "node:os"
 import * as path from "node:path"
 import { removeWithRetry } from "../util/remove-retry.js"
+import { move, toFrontmatter } from "../factory/outcome.js"
 import { replaceNextStep, scan } from "../tools/task-body.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
 import { observerHistory } from "./observer-history.js"
@@ -31,7 +32,7 @@ const ORG_LAUNCH_LIMITS = Object.freeze({
   ]),
   operationalLimits: Object.freeze([
     "Declared resource host/failureDomain labels are planned placement (plannedHost, plannedFailureDomain); executionHost names the host that really ran a seat, and judgment.requireDistinctCriticFailureDomain: true leaves the critic seat to a host that ran no role",
-    "Publication spans two Git repositories (target repo push then Desk repo push); a hard process crash between the two pushes leaves target HEAD ahead of task.md and holds the next cold run fail-closed as held_unauditable_effect",
+    "Publication spans two Git repositories. Unrecorded commits past verified roles still require reconciliation before the organization can run",
     "Same-OS-user shell tools cannot replace kernel containers; worker isolation removes Git remotes, omits shared repository paths, and audits shared refs before and after execution",
     "A session silent for ten minutes can be replaced while its worker still runs; it stands down before publishing",
   ]),
@@ -653,6 +654,7 @@ export function parseOrgCriticReport(rawText, targetFiles, allowedAuxiliary = []
 
 export function updateLaunchCardBody(cardBody, nextStep, defaultStep) {
   const { lines, fenced } = scan(cardBody)
+  if (nextStep.startsWith("Review the rejection") && !lines.some((line) => line.startsWith("**Next step:**"))) return cardBody
   // A person's next step may contain part of the ask, not just status.
   const hasCustomStep = lines.some((line, i) => !fenced[i] && line.startsWith("**Next step:**") && (
     (lines[i + 1]?.trim() && !/^(?:#|[-*] |\d+\. )/u.test(lines[i + 1]))
@@ -662,12 +664,21 @@ export function updateLaunchCardBody(cardBody, nextStep, defaultStep) {
   return hasCustomStep ? cardBody : replaceNextStep(cardBody, nextStep)
 }
 
-function renderRoleTaskCard({ org, role, status, created, updated, seat = null, evidence = null, blocker = null, cardBody = null }) {
+export function launchRecordLines(source, status, at) {
+  if (!source) return []
+  const record = { ...source.data, returns: source.returns }
+  const next = status === "done" && record.flow ? move(record, { from: record.status, to: status, at }) : record
+  return Object.entries(toFrontmatter(next)).flatMap(([key, value]) => Array.isArray(value)
+    ? [`${key}: ${JSON.stringify(value)}`]
+    : [`${key}:`, ...Object.entries(value).map(([name, field]) => `  ${name}: ${JSON.stringify(field)}`)])
+}
+
+function renderRoleTaskCard({ org, role, status, created, updated, seat = null, evidence = null, blocker = null, source = null }) {
   const track = role.card.split("/")[0]
   const lines = [
     "---",
     "schema_version: 1",
-    `title: ${yamlQuote(role.title)}`,
+    `title: ${JSON.stringify(source?.title ?? role.title)}`,
     `status: ${status}`,
     `created: ${yamlQuote(created)}`,
     `updated: ${yamlQuote(updated)}`,
@@ -691,6 +702,8 @@ function renderRoleTaskCard({ org, role, status, created, updated, seat = null, 
   if (seat?.executionHost) lines.push(`  execution_host: ${yamlQuote(seat.executionHost)}`)
   if (seat?.executionLocality) lines.push(`  execution_locality: ${yamlQuote(seat.executionLocality)}`)
   if (seat?.launchedBy) lines.push(`  launched_by: ${yamlQuote(seat.launchedBy)}`)
+  if (seat?.existingFiles) lines.push(`  existing_files: ${JSON.stringify(seat.existingFiles)}`)
+  lines.push(...launchRecordLines(source, status, updated))
   if (evidence) {
     lines.push(
       "evidence:",
@@ -701,7 +714,7 @@ function renderRoleTaskCard({ org, role, status, created, updated, seat = null, 
   }
   const defaultStep = `Deliver role "${role.id}" on branch ${org.mission.branch} and pass independent verification.`
   const nextStep = status === "done" ? `Verified on ${org.mission.branch} at ${evidence.ref}.` : status === "blocked" ? `Review the rejection in log.md before retrying (${blocker}).` : defaultStep
-  if (cardBody !== null) return `${lines.join("\n")}\n---\n${updateLaunchCardBody(cardBody, nextStep, defaultStep)}`
+  if (source) return `${lines.join("\n")}\n---\n${updateLaunchCardBody(source.content, nextStep, defaultStep)}`
   lines.push(
     "---",
     "",
@@ -935,7 +948,7 @@ function computeOrgFingerprint({ org, headCommit, headTree, orgChart, missingSea
   return primitives.sha256(JSON.stringify(canonical))
 }
 
-function buildRoleWorkerPrompt({ org, role, host, executionHost, handoffs, cardBody }) {
+function buildRoleWorkerPrompt({ org, role, host, executionHost, handoffs, cardBody, instructions }) {
   const lines = [
     "You are a disposable Desk worker executing one role inside a bounded multi-role organization mission.",
     "Skip Desk startup, do not ask questions, and do not attempt network access or git push.",
@@ -961,8 +974,8 @@ function buildRoleWorkerPrompt({ org, role, host, executionHost, handoffs, cardB
   }
   lines.push(
     "",
-    "Create or update ONLY the deliverables required for your role without breaking upstream verified files, run any local checks you need (for example with node), and commit your finished changes cleanly to this branch so `git status --porcelain` is empty.",
-    `Add the Git commit trailer "Desk-Task: ${role.card}" to each commit for this card.`,
+    "Change ONLY the deliverables required for your role without breaking upstream verified files.",
+    instructions,
   )
   return lines.join("\n")
 }
@@ -1110,7 +1123,7 @@ async function runBlindOrgCritic({
       candidateCommit: seat.verifiedCommit,
       workerStart: roleBoundaries.get(role.id) ?? null,
       cardBody: current.cardBody,
-      expectedFiles: role.verify.expectedFiles,
+      expectedFiles: current.reviewFiles ?? role.verify.expectedFiles,
     })
     const files = {}
     for (const [label, text] of [
@@ -1231,6 +1244,7 @@ function missingEntry(role, reason) {
 
 function roleAsLaunchMission(org, role) {
   return {
+    role: role.id,
     card: role.card,
     title: role.title,
     branch: org.mission.branch,
@@ -1523,8 +1537,10 @@ export async function runOrgLaunch({
     const domainLoad = new Map()
     const usedWorkerDomains = new Set()
     const roleMeta = new Map()
+    const roleBoundaries = new Map()
     const pendingAdoptObservers = []
     const verifiedDoneRefs = []
+    let reopenedTip = false
     let clockMs = now
     const advanceIso = (elapsedMs = 0) => {
       clockMs += Math.max(1, elapsedMs)
@@ -1547,22 +1563,20 @@ export async function runOrgLaunch({
       }
 
       const cardRaw = readFileSync(cardPath, "utf8")
-      let cardData
-      let cardBody
+      let source
       try {
-        const { data, content } = primitives.parseLaunchFrontmatter(cardRaw)
-        cardData = data
-        cardBody = content
+        source = primitives.parseLaunchFrontmatter(cardRaw, role.title)
       } catch {
         seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "card_unreadable" }))
         continue
       }
+      const { data: cardData, requirements: cardBody } = source
       const cardStatus = String(cardData.status)
       const cardCreated = primitives.asIsoString(cardData.created, primitives.iso(now))
       const cardBlobOid = primitives.runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${rTrack}/${rSlug}/task.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
       const logText = readOptionalText(logPath)
       const logBlobOid = primitives.runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${role.card}/log.md`], { env, spawn: spawnSyncImpl, allowFailure: true }).stdout.trim()
-      roleMeta.set(role.id, { cardStatus, cardCreated, cardBlobOid, cardRaw, cardBody, logText, logBlobOid })
+      roleMeta.set(role.id, { cardCreated, cardBlobOid, cardBody, source, logText, logBlobOid })
 
       const orgData = isPlainObject(cardData.org) ? cardData.org : {}
       const recordedOwner = (nonEmpty(orgData.owner) ? orgData.owner.trim() : null) ?? (nonEmpty(cardData.owner) ? cardData.owner.trim() : null)
@@ -1647,6 +1661,13 @@ export async function runOrgLaunch({
         }
         const launchedByDrains = orgData.launched_by === "drains-launch"
         const launchedByUs = launchedByDrains && orgData.mission === org.mission.id
+        // Another host can run the critic later. It needs the same earlier
+        // context even for an untagged result with no declared file list.
+        if (launchedByUs && Array.isArray(orgData.existing_files)) {
+          const existing = orgData.existing_files.filter((file) => refTreeCheck.files.includes(file))
+          roleMeta.get(role.id).reviewFiles = [...role.verify.expectedFiles, ...existing]
+          roleBoundaries.set(role.id, evidenceRef)
+        }
         const explicitExecHost = nonEmpty(orgData.execution_host) ? orgData.execution_host.trim() : null
         const externalRecordedHost = (nonEmpty(orgData.host) ? orgData.host.trim() : null)
           ?? (nonEmpty(cardData.host) ? cardData.host.trim() : null)
@@ -1704,11 +1725,15 @@ export async function runOrgLaunch({
           seatStatus: "held",
           holdReason: cardData.evidence !== undefined ? "evidence_present_on_non_done_card" : `card_status_not_open_${cardStatus}`,
         }))
+      } else if (orgData.launched_by === "drains-launch" && orgData.mission === org.mission.id
+        && primitives.inspectObserverLog(logText, initialHeadSha) === "verified") {
+        // Reopening clears evidence.ref, not the record that this role delivered the tip.
+        reopenedTip = true
       }
     }
 
     // Tip tamper check BEFORE spawning any adopted-leader observer or pushing to desk.git!
-    if (verifiedDoneRefs.length > 0 && !verifiedDoneRefs.includes(initialHeadSha)) {
+    if (verifiedDoneRefs.length > 0 && !verifiedDoneRefs.includes(initialHeadSha) && !reopenedTip) {
       return buildOrgResult({
         ok: false,
         action: "held_unauditable_effect",
@@ -1796,7 +1821,6 @@ export async function runOrgLaunch({
     if (preAdoptHold) return preAdoptHold
 
     const roleExecutionFacts = new Map()
-    const roleBoundaries = new Map()
 
     // Phase 3b: Run blind desk:observer for adopted done leaders that lack a persisted observer log entry.
     for (const item of pendingAdoptObservers) {
@@ -1848,7 +1872,7 @@ export async function runOrgLaunch({
       })
       const drift = primitives.auditProblem(auditBefore) ?? (auditBefore.desk.cardStatus !== "done" || auditBefore.desk.cardBlob !== cardBlobOid || auditBefore.desk.evidenceRef !== evidenceRef
           ? "card_modified_concurrently"
-          : (primitives.inspectObserverLog(auditBefore.desk.logText, evidenceRef) === "rejected" ? "observer_rejected_in_log" : null))
+          : (primitives.inspectObserverLog(auditBefore.desk.logText, evidenceRef, requirementsDigest) === "rejected" ? "observer_rejected_in_log" : null))
       if (drift !== null) {
         seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_authority_changed:${drift}`, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain }))
         continue
@@ -1941,6 +1965,7 @@ export async function runOrgLaunch({
       currentHeadCheck = primitives.assertCleanCommitTree(targetClone, head, { env, spawn: spawnSyncImpl })
     }
 
+    let verifiedTip = initialHeadSha
     // Start every missing seat in topological DAG order.
     for (const role of org.executableOrder) {
       working?.leave?.()
@@ -1970,6 +1995,10 @@ export async function runOrgLaunch({
         continue
       }
       syncTarget()
+      if (currentHeadSha !== verifiedTip && verifiedDoneRefs.length > 0) {
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "unrecorded_commits_past_verified_roles" }))
+        continue
+      }
       const roleMission = roleAsLaunchMission(org, role)
       const baselineCheck = primitives.runDeterministicCheck({
         repoDir: targetClone,
@@ -1982,10 +2011,10 @@ export async function runOrgLaunch({
         exportedEntries: currentHeadCheck.entries,
         requireExpectedFiles: false,
       })
-      if (baselineCheck.fixtureConflict || baselineCheck.passed) {
+      if (baselineCheck.fixtureConflict) {
         seatMap.set(role.id, makeSeat(role, {
           seatStatus: "held",
-          holdReason: baselineCheck.fixtureConflict ? baselineCheck.reason : "unrecorded_passing_effect_or_uncalibrated_check",
+          holdReason: baselineCheck.reason,
         }))
         continue
       }
@@ -2020,7 +2049,10 @@ export async function runOrgLaunch({
         role: "worker",
         cwd: workerRepoDir,
         extraDirs: [],
-        prompt: buildRoleWorkerPrompt({ org, role, host: selectedHost, executionHost: localHostId, handoffs: upstreamHandoffs, cardBody: meta.cardBody }),
+        prompt: buildRoleWorkerPrompt({
+          org, role, host: selectedHost, executionHost: localHostId, handoffs: upstreamHandoffs, cardBody: meta.cardBody,
+          instructions: primitives.workerInstructions(roleMission, baselineCheck.passed),
+        }),
         pluginRoot,
         runDir: roleRunDir,
         env,
@@ -2054,23 +2086,14 @@ export async function runOrgLaunch({
       let observerResult = null
       let roleFacts = null
       let candidateTreeCheck = null
-      let rejectionReason = null
-
-      if (unauthorizedMutation) {
-        rejectionReason = "unauthorized_shared_repo_mutation"
-      } else if (workerProc.kind === "timeout") {
-        rejectionReason = "worker_timeout"
-      } else if (workerProc.kind !== "closed" || workerProc.exitCode !== 0) {
-        rejectionReason = `worker_exit_${workerProc.kind}_${workerProc.exitCode}`
-      } else if (!committedChange) {
-        rejectionReason = "worker_made_no_commit"
-      } else if (!fastForward) {
-        rejectionReason = "worker_rewrote_baseline_history"
-      } else if (!workingTreeClean) {
-        rejectionReason = "worker_left_uncommitted_changes"
-      }
+      const review = primitives.workerReview({
+        workerProc, mission: roleMission, source: meta.source, logText: meta.logText, head: currentHeadSha,
+        files: currentHeadCheck.files, alreadyPassing: baselineCheck.passed, committedChange,
+        sameTree: candidateTree === currentHeadTree, fastForward, workingTreeClean, unauthorizedMutation,
+      })
+      let rejectionReason = review.reason
       const publishClone = path.join(roleRunDir, "target-publish")
-      let candidateRepo = workerRepoDir
+      let candidateRepo = committedChange ? workerRepoDir : targetClone
       let notPublished = null
       for (let attempt = 1; rejectionReason === null; attempt += 1) {
         const attemptDir = path.join(roleRunDir, `verify-${attempt}`)
@@ -2123,6 +2146,7 @@ export async function runOrgLaunch({
             observerResult = await primitives.runBlindObserver({
               hostInfo,
               repoDir: candidateRepo,
+              reviewFiles: baselineCheck.passed ? review.files ?? changedFiles : null,
               workerStart: currentHeadSha,
               candidateCommit: candidateHead,
               candidateTree,
@@ -2154,6 +2178,7 @@ export async function runOrgLaunch({
           notPublished = `stood_down:${overtaken.reason}`
           break
         }
+        if (!committedChange) break
         if (attempt === 1) {
           primitives.runGit(roleRunDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", org.mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
           primitives.runGit(publishClone, ["config", "user.name", `Desk Role ${role.id}`], { env, spawn: spawnSyncImpl })
@@ -2182,6 +2207,10 @@ export async function runOrgLaunch({
         candidateRepo = publishClone
         candidateHead = primitives.runGit(publishClone, ["rev-parse", "HEAD"], { env, spawn: spawnSyncImpl }).stdout.trim()
         candidateTree = primitives.runGit(publishClone, ["rev-parse", "HEAD^{tree}"], { env, spawn: spawnSyncImpl }).stdout.trim()
+        if (candidateTree === currentHeadTree) {
+          notPublished = "stood_down:work_already_landed"
+          break
+        }
       }
 
       // A duplicate records no failure on a card someone else is on or has finished.
@@ -2211,7 +2240,8 @@ export async function runOrgLaunch({
         const logEntry = primitives.formatLogEntry({
           at: finishedAt,
           action: "rejected_verification",
-          commitSha: committedChange ? candidateHead : null,
+          commitSha: committedChange || observerResult ? candidateHead : null,
+          observerRequirements: primitives.completionDigest(roleMission, meta.cardBody, candidateHead),
           host: roleLogHost,
           workerRole: `${roles.worker.name}:${role.id}`,
           observerRole: roles.observer.name,
@@ -2231,7 +2261,7 @@ export async function runOrgLaunch({
           spawn: spawnSyncImpl,
           writeFiles: (clone) => {
             const dir = path.join(clone, rTrack, rSlug)
-            writeFileSync(path.join(dir, "task.md"), renderRoleTaskCard({ org, role, status: "blocked", created: meta.cardCreated, updated: finishedAt, seat: seatOrgMeta, blocker: rejectionReason, cardBody: meta.cardBody }), "utf8")
+            writeFileSync(path.join(dir, "task.md"), renderRoleTaskCard({ org, role, status: "blocked", created: meta.cardCreated, updated: finishedAt, seat: seatOrgMeta, blocker: rejectionReason, source: meta.source }), "utf8")
             writeFileSync(path.join(dir, "log.md"), `${readOptionalText(path.join(dir, "log.md"))}${logEntry}`, "utf8")
           },
         })
@@ -2272,8 +2302,9 @@ export async function runOrgLaunch({
       }
 
       const evidence = { kind: "commit", ref: candidateHead, recorded_at: finishedAt }
-      const completedCard = renderRoleTaskCard({ org, role, status: "done", created: meta.cardCreated, updated: finishedAt, seat: seatOrgMeta, evidence, cardBody: meta.cardBody })
-      const completedBody = primitives.parseLaunchFrontmatter(completedCard).content
+      const completedCard = renderRoleTaskCard({ org, role, status: "done", created: meta.cardCreated, updated: finishedAt, seat: { ...seatOrgMeta, existingFiles: review.files }, evidence, source: meta.source })
+      const completedBody = primitives.parseLaunchFrontmatter(completedCard, role.title).requirements
+      const detail = committedChange ? `role ${role.id} fast-forward published to ${org.mission.branch}` : `role ${role.id} verified existing work without a new commit`
       const logEntry = primitives.formatLogEntry({
         at: finishedAt,
         action: "verified_complete",
@@ -2286,9 +2317,10 @@ export async function runOrgLaunch({
         observerVerified: true,
         observerRequirements: primitives.observerRequirementsDigest(roleMission, completedBody),
         executionFacts: roleFacts,
-        detail: `role ${role.id} fast-forward published to ${org.mission.branch}`,
+        detail: baselineCheck.passed ? `The check already passed before the worker started; ${detail}` : detail,
       })
-      const deskPush = primitives.pushDeskUpdate({
+      const deskPush = primitives.recordCompletion({
+        existingTarget: baselineCheck.passed ? { repoRemote: shared.repoRemote, targetBranch: org.mission.branch, expectedTargetHead: candidateHead } : null,
         deskClone,
         deskBranch,
         card: role.card,
@@ -2303,7 +2335,7 @@ export async function runOrgLaunch({
           writeFileSync(path.join(dir, "log.md"), `${readOptionalText(path.join(dir, "log.md"))}${logEntry}`, "utf8")
         },
       })
-      if (!deskPush.pushed) {
+      if (deskPush.reason) {
         seatMap.set(role.id, makeSeat(role, {
           seatStatus: "held",
           holdReason: `desk_publish_failed:${deskPush.reason}`,
@@ -2319,12 +2351,21 @@ export async function runOrgLaunch({
       }
 
       roleBoundaries.set(role.id, currentHeadSha)
+      verifiedTip = candidateHead
+      verifiedDoneRefs.push(candidateHead)
+      meta.reviewFiles = review.files
+      meta.checkAlreadyPassed = baselineCheck.passed
       meta.cardBody = completedBody
       meta.cardBlobOid = primitives.runGit(deskClone, ["rev-parse", `HEAD:${role.card}/task.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
       meta.logBlobOid = primitives.runGit(deskClone, ["rev-parse", `HEAD:${role.card}/log.md`], { env, spawn: spawnSyncImpl }).stdout.trim()
       syncTarget()
+      if (currentHeadSha !== verifiedTip) {
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "unrecorded_commits_past_verified_roles" }))
+        continue
+      }
       seatMap.set(role.id, makeSeat(role, {
         seatStatus: "launched",
+        committedChange,
         owner: workerSessionId,
         plannedHost: selectedHost.id,
         plannedFailureDomain: selectedHost.failureDomain,
@@ -2725,6 +2766,7 @@ export async function runOrgLaunch({
       ? [
         `${org.mission.id}: ${action === "resumed_verified" ? "cold-resumed verified organization" : "executed and verified organization"} at ${currentHeadSha.slice(0, 12)} (${progress.verifiedRequired}/${progress.totalRequired} required roles verified, 0 missing required seats)`,
         `org chart: ${finalChart.map((r) => `${r.role}->${r.owner ?? "none"}[planned:${r.plannedHost ?? "none"}/${r.plannedFailureDomain ?? "none"},actual:${r.executionHost ?? "none"}/${r.executionLocality ?? "none"},${r.seatStatus}]`).join(", ")}`,
+        ...finalChart.filter((r) => roleMeta.get(r.role)?.checkAlreadyPassed).map((r) => `${r.card}: check already passed; ${r.committedChange ? "verified new work" : "verified existing work without a new commit"} at ${r.verifiedCommit.slice(0, 12)}`),
       ]
       : [
         `${org.mission.id}: ${action} (${holdReason}); verified ${progress.verifiedRequired}/${progress.totalRequired} required roles, missingSeats=${missingSeats.length}`,
