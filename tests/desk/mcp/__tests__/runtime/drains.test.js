@@ -5854,7 +5854,7 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
     if (events.includes(local)) assert.match(message, /Local waits: #8[^]*For these issues, do not publish\./u, name)
     if (offer.pickupHeld) assert.match(message, /Do not start these issues from this wake[^.]*\. Opening a reviewed change's pull request, as said above, isn't starting its issue\./u, name)
     // The literal error from a tool that couldn't sign in must not also read as a refusal that stands.
-    assert.doesNotMatch(message, /A refusal from a tool, sandbox or permission check still stands: do not/u, name)
+    assert.doesNotMatch(message, /check still stands: do not work around it\. (?!The app's pull request tool failing as described below is not a refusal\.)/u, name)
   }
   const quiet = {
     unpublished: local,
@@ -5862,7 +5862,7 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
     heldClaim: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), waiting: true, publicationHeld: true } },
     localReview: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), localReview: true } },
   }
-  for (const [name, offer] of Object.entries(quiet)) assert.doesNotMatch(wakeMessage(DRAIN.repo, [offer], owner.claimAs), /opening its pull request is your step/u, name)
+  for (const [name, offer] of Object.entries(quiet)) assert.doesNotMatch(wakeMessage(DRAIN.repo, [offer], owner.claimAs), /opening its pull request is your step|Opening a reviewed change's pull request/u, name)
 })
 
 test("a wake with new issues says how to claim them and what to do with finished work", async () => {
@@ -5891,7 +5891,8 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
-    "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands, but the app's pull request tool failing as described below is not one: do not work around a refusal.",
+    "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal.",
+    "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check. An app's pull request tool that couldn't sign in hasn't refused.",
     "If you give the work up, hand it on the same way.",
   ]) assert.ok(wake.message.includes(said), said)
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
