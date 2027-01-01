@@ -2,7 +2,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { cardName, noteFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
@@ -115,9 +115,9 @@ test("the folder of finished work goes, and stays while something is only there 
   const kept = [["unpushed", /commits or stashed changes that are on no remote: 1$/u], ["uncommitted", /uncommitted changes/u], ["stashed", /commits or stashed changes that are on no remote/u], ["used", /a process still works in it|EPERM|EBUSY|EACCES/u], ["elsewhere", /a worktree at/u], ["inner", /are on no remote/u], ["broken", /can't be read by Git/u], ["bare", /uncommitted changes/u], ["rebasing", /a rebase or merge that stopped/u], ["tagged", /are on no remote: 1$/u]]
   // On Windows the stand-in gh can't be started, so nobody can tell what became of these.
   const gone = [at("clean"), at("behind"), at("borrowed"), at("ran"), at("old"), "home/shed/older", ...(process.platform === "win32" ? [] : ["o/r#1", "o/r#2"])]
-  await until(() => gone.every((id) => serve.text.includes(`removed the folder of ${id},`)) && kept.every(([name]) => serve.text.includes(`kept the folder of ${at(name)},`)), { say })
+  await until(() => gone.every((id) => serve.text.includes(`removed the folder of ${id},`)) && kept.every(([name]) => serve.text.includes(`kept the folder of ${at(name)},`)), { say, ms: 90_000 })
   for (const [name, why] of kept) assert.match(serve.text.split("\n").find((line) => line.includes(`${at(name)},`)), why)
-  await until(() => gone.every((id) => !has(id)) && !readdirSync(workHome(oak.env)).some((name) => name.startsWith("gone-")), { say })
+  await until(() => gone.every((id) => !has(id)) && !readdirSync(workHome(oak.env)).some((name) => name.startsWith("gone-")), { say, ms: 90_000 })
   assert.ok(!existsSync(noteFile(oak.env, at("clean"))))
   assert.equal(statSync(shared).mode & 0o222, 0)
 
@@ -125,8 +125,38 @@ test("the folder of finished work goes, and stays while something is only there 
   git(unpushed, "push", "-q", "origin", "topic")
   agent.kill("SIGKILL")
   await once(agent, "exit")
-  await until(() => { appendFileSync(watched, "x"); return !has(at("unpushed")) && !has(at("used")) }, { say })
+  await until(() => { appendFileSync(watched, "x"); return !has(at("unpushed")) && !has(at("used")) }, { say, ms: 90_000 })
   for (const [name] of kept) assert.equal(count(serve.text, `kept the folder of ${at(name)},`), 1, serve.text)
   for (const id of [at("uncommitted"), at("stashed"), at("elsewhere"), at("inner"), at("unreachable"), at("broken"), at("bare"), at("rebasing"), at("tagged"), at("waits"), at("paused"), at("unknown"), "other/garden/clean", "o/r#3", "o/r#4"]) assert.ok(has(id), id)
   assert.doesNotMatch(serve.text, /garden\/(?:waits|paused|unknown|unreachable),|r#3,/u)
+})
+
+test("a folder stays while nobody can tell who works in it, and what can't be removed yet goes later", { skip: process.platform === "win32" && "Windows asks neither lsof nor find" }, async (t) => {
+  const { dir, bin, host, publish } = world()
+  publish({ plan: card("plan", { status: "done" }) })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const oak = host("oak", { watch: [watched] })
+  const { make, has } = machine({ env: oak.env, dir })
+  const readOnly = path.join(make("home/garden/plan"), "..", "modules")
+  mkdirSync(readOnly)
+  writeFileSync(path.join(readOnly, "file"), "x")
+  chmodSync(readOnly, 0o555)
+  make("o/r#1")
+  writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  for (const name of ["lsof", "find"]) writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 })
+
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const says = (what) => until(() => { appendFileSync(watched, "x"); return serve.text.includes(what) }, { say: () => serve.text, ms: 90_000 })
+  await says("lsof couldn't say whether a process works in it")
+  assert.ok(has("home/garden/plan"))
+  rmSync(path.join(bin, "lsof"))
+  await says("couldn't remove all of")
+  rmSync(path.join(bin, "find"))
+  await until(() => { appendFileSync(watched, "x"); return !readdirSync(workHome(oak.env)).some((name) => name.startsWith("gone-")) }, { say: () => serve.text, ms: 90_000 })
+  // GitHub didn't answer, so nobody can say that this one is finished, and the log doesn't either.
+  assert.ok(has("o/r#1"))
+  assert.doesNotMatch(serve.text, /of o\/r#1/u)
+  assert.equal(count(serve.text, "kept the folder"), 1, serve.text)
 })

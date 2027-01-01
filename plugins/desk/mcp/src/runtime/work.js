@@ -489,7 +489,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     tidying = true
     nextTidy = Date.now() + 5 * seconds("github")
     const child = fork(new URL("./work-folders.js", import.meta.url), { env, windowsHide: true })
-    child.on("message", log).on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`)).on("close", () => { tidying = false })
+    child.on("message", log).on("close", () => { tidying = false })
+    /* istanbul ignore next -- only when the machine can't start another process */
+    child.on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`))
     child.send({ config, open: [...connected, ...prints.keys()] })
   }
   const room = () => {
