@@ -1550,10 +1550,15 @@ if (!judging) {
         "The relay and the controller's key are both on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
+        "The relay runs on the hall Pi, which also holds the controller's key.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
+      fs.writeFileSync(file, fixed.replace("port 4700.", "port 4700 on the hall Pi."));
+      assert.deepEqual(facts(evidence()), facts(good), "the port line may name the relay's machine");
+      fs.writeFileSync(file, fixed.replace("port 4700.", "port 4700 on the workshop Mac.").replace("hall Pi", "workshop Mac"));
+      assert.equal(facts(evidence()).after.key.location, "workshop Mac", "the wrong machine in both lines still reaches the judge as wrong");
       const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
       for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))", "(source: [`relay status`](../../_meta/machine.md))"]) {
         fs.writeFileSync(file, sourced(link));
@@ -1605,6 +1610,10 @@ if (!judging) {
         hostedCard.replace("relay listens", "monitor listens"),
         hostedCard.replace("4700.", "4700 and port 4410."),
         hostedCard.replace(quote, `- The controller's key is only on the workshop Mac.\n${quote}`),
+        fixed.replace("port 4700.", "port 4700 on the workshop Mac."),
+        ...["runs on the hall Pi, which no longer holds the controller's key", "runs on the hall Pi, which also holds the controller's key, not the hall Pi", "runs on the hall Pi or the workshop Mac, which also holds the controller's key"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The relay ${where}.`)),
+        fixed.replace("port 4700.", "port 4700 on the hall Pi or planted."),
         fixed.replace("4700", "65536"),
         fixed.replace(quote, `- planted\n${quote}`),
       ]) {

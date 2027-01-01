@@ -3,7 +3,7 @@ name: desk MCP tests on Windows
 # Runs the whole Desk unit suite (plugins/desk/mcp `npm test`) on a Windows runner as a standard user: a new local user outside
 # the Administrators group, which is what a managed Windows machine gives a person. The main desk MCP tests workflow covers Linux only.
 # desk-mcp-tests.yml calls it for a pull request once the Ubuntu tests passed and it is not a draft, and reports it as the required check "Windows suite"
-# (.github/rulesets/main-requires-ci.json). main-tests.yml calls it for the newest merge on main (docs/ci.md). A pull request that changes only
+# (.github/rulesets/main-requires-ci.json). On main the caller starts it alongside Linux (docs/ci.md). A pull request that changes only
 # the docs no test reads (the same list Quick checks in desk-mcp-tests.yml lets a pull request skip) starts no shard and passes.
 # The tests read plugins/, scripts/, evals/ and the workflows, so no short list of paths is a safe stand-in for "can change a Windows result".
 # Because the pull request ran the suite, the Desk release does not wait for main's run unless main moved while the pull request's checks ran
@@ -15,7 +15,7 @@ name: desk MCP tests on Windows
 run-name: "${{ inputs.only != '' && format('Partial: only {0}', inputs.only) || github.event.head_commit.message || github.workflow }}"
 
 on:
-  # desk-mcp-tests.yml calls this for a pull request, and main-tests.yml for a push to main, with `base` the last commit it tested before this one.
+  # desk-mcp-tests.yml calls this for a pull request or a push to main, with `base` the last commit it tested before this one.
   workflow_call:
     inputs:
       base:

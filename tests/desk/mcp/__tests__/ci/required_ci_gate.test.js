@@ -122,15 +122,18 @@ test("only the required skill check rejects missing or stale receipts; Windows s
   assert.match(stale.stderr, /reviewedSourceFingerprint does not match/u)
 })
 
-test("the CI gate job waits for every other job in its workflow, except the main-health report that waits for it and the Windows suite with a required check of its own", () => {
+test("the CI gate waits for every test except the Windows suite with its own verdict, and records the PR's actual checkout", () => {
   const { jobs } = workflow("desk-mcp-tests.yml")
   const gate = jobs["ci-gate"]
   assert.equal(gate.name, "CI gate")
   const after = Object.keys(jobs).filter((id) => [jobs[id].needs ?? []].flat().includes("ci-gate"))
   assert.deepEqual(after, ["report-main-health"])
-  assert.deepEqual([...gate.needs].sort(), Object.keys(jobs).filter((id) => !["ci-gate", "windows", "windows-suite-result", ...after].includes(id)).sort())
+  assert.deepEqual([...gate.needs].sort(), Object.keys(jobs).filter((id) => !["ci-gate", "windows", "windows-suite-result", "main-windows", "release-checks", "start-release", ...after].includes(id)).sort())
   assert.equal(gate.if, UNLESS_CANCELLED, "it runs after a failed or skipped job, which would otherwise count as passing")
   assert.deepEqual(gate.permissions, {})
+  const marker = gate.steps.at(-1)
+  assert.equal(marker.name, "Tested pull request ${{ github.event.number }} on main at merge ${{ github.sha }}")
+  assert.equal(marker.if, "github.event_name == 'pull_request' && github.base_ref == 'main'")
 })
 
 // Runs the gate's own shell step against a made-up `needs` result, the way its Linux runner would. Windows has no reliable bash on PATH
@@ -186,7 +189,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
   // A copy of the code that couldn't be kept mustn't stop the suite, because each job then checks out for itself.
-  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
+  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy", "release-checks", "start-release"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
   for (const part of ["!cancelled()", "github.event_name == 'pull_request'", "!github.event.pull_request.draft", "needs.quick-checks.outputs.code == 'true'", "needs.desk-mcp-tests.result == 'success'", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"]) assert.ok(condition.includes(part), part)
