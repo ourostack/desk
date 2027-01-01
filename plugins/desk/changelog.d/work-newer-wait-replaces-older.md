@@ -1,1 +1,0 @@
-- Desk's `work`: an issue's newest `Waits for …` comment now replaces an older one together with its `Look again by:`, and a `Look again by:` that had already passed when the comment was written. A worker used to start as soon as the older wait was over, found nothing to do yet and stopped again.

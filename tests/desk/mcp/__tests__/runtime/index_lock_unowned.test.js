@@ -15,7 +15,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { hasUnstagedWork, unstagedFiles, withLocksNamed } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
-import { unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
+import { lockIndex, unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { changedNames, readOnlyEnv, unchanged } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
 
 // An index lock that names nobody (#4101): Desk's reads never leave one, and a save that meets one says what to do and leaves it alone.
@@ -58,7 +58,7 @@ async function gitHoldingLock(desk, command) {
     writeFileSync(path.join(desk, "new", "a.md"), "a\n")
     spawnSync("mkfifo", [path.join(desk, "new", ".gitignore")])
   } else {
-    git(desk, ["config", "filter.hold.clean", "if test -e .git/index.lock; then : > .git/held; while test -e .git/held; do sleep 0.1; done; fi; cat"])
+    git(desk, ["config", "filter.hold.clean", "if test -e .git/index.lock; then : > .git/held; n=600; while test -e .git/held && test $n -gt 0; do sleep 0.1; n=$((n-1)); done; fi; cat"])
     mkdirSync(path.join(desk, ".git", "info"), { recursive: true })
     writeFileSync(path.join(desk, ".git", "info", "attributes"), "held.md filter=hold\n")
     newTime(desk)
@@ -98,7 +98,7 @@ for (const command of ["status", "diff"]) test(`#4101: a save after a killed \`g
   const { reason } = refused.commit
   assert.match(reason, /index\.lock', an empty file last changed \d+ seconds? ago, at /u)
   assert.ok(reason.includes(mtime.toISOString()), reason)
-  assert.match(reason, /look again in a minute\. If it is still there, run lsof -a -c git -d cwd, .*move that file out of the \.git folder\.$/u)
+  assert.match(reason, /look again in a minute\. If it is still there, run lsof -a -c git -d cwd, .*move that file out of the \.git folder\./u)
   assert.equal(lstatSync(lockOf(desk)).ino, ino)
   assert.equal(readFileSync(path.join(desk, "saved.md"), "utf8"), "saved.md\n")
 
@@ -108,17 +108,24 @@ for (const command of ["status", "diff"]) test(`#4101: a save after a killed \`g
   assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved.md\n")
 })
 
-test("#4101: a running Git's index lock is left alone, and the save goes in once that Git is done", { skip: windows && "the content filter needs a POSIX shell" }, async () => {
+test("#4101 #4121: a running Git keeps its lock and the suggested retry saves the file after Git finishes", { skip: windows && "the content filter needs a POSIX shell" }, async () => {
   const desk = await fresh()
   const running = await gitHoldingLock(desk, "diff")
-  assert.equal(running.holds, true)
-  const { ino } = lstatSync(lockOf(desk))
-  assert.notEqual((await saveTo(desk, "saved.md")).status, "committed")
-  assert.equal(lstatSync(lockOf(desk)).ino, ino)
-  await running.finish()
+  let refused
+  try {
+    assert.equal(running.holds, true)
+    const { ino } = lstatSync(lockOf(desk))
+    refused = await saveTo(desk, "saved.md")
+    assert.equal(refused.status, "commit_failed")
+    assert.equal(lstatSync(lockOf(desk)).ino, ino)
+  } finally {
+    await running.finish()
+  }
   assert.equal(existsSync(lockOf(desk)), false)
-  const saved = await saveTo(desk, "saved.md")
+  assert.match(refused.next, /index\.lock.*save again/u)
+  const saved = await finishSteps(desk, refused.commit.route_around)
   assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved.md\n")
 })
 
 test("#4101: after the lock, the steps commit what each tool wrote, once, and keep an edit made since", async () => {
@@ -130,7 +137,8 @@ test("#4101: after the lock, the steps commit what each tool wrote, once, and ke
   const saved = await saveTo(desk, "saved.md")
   const track = await track_create({ ...quiet, input: { slug: "locked", title: "Locked", scope: "A made-up track." } })
   unlinkSync(lockOf(desk))
-  for (const answer of [saved, track]) assert.match(answer.next ?? answer.commit.next, /run (?:commit\.)?route_around\.steps now, in order/u)
+  assert.match(saved.next, /index\.lock.*save again.*commit\.route_around\.steps/u)
+  assert.match(track.next ?? track.commit.next, /run (?:commit\.)?route_around\.steps now, in order/u)
   writeFileSync(path.join(desk, "saved.md"), "saved.md\nadded by another session\n")
   for (const answer of [saved, track]) assert.equal((await finishSteps(desk, routeOf(answer))).status, "committed")
   assert.match(git(desk, ["show", "HEAD:saved.md"]), /added by another session/u)
@@ -142,6 +150,49 @@ test("#4101: after the lock, the steps commit what each tool wrote, once, and ke
   assert.equal((await finishSteps(desk, routeOf(updated))).status, "committed")
   assert.equal(git(desk, ["show", "HEAD:locked/job/task.md"]).split("Only once.").length, 2)
   assert.equal(git(desk, ["status", "--porcelain", "--", "locked", "saved.md"]).trim(), "")
+})
+
+test("#4121: a running Desk keeps its lock and the retry saves the file without repeating the write", async () => {
+  const desk = await fresh()
+  assert.equal(lockIndex(path.join(desk, ".git", "index"), `moving this checkout to ${git(desk, ["rev-parse", "HEAD"]).trim()}`), "locked")
+  const { ino } = lstatSync(lockOf(desk))
+  const refused = await saveTo(desk, "saved.md")
+  assert.equal(refused.status, "commit_failed")
+  assert.equal(lstatSync(lockOf(desk)).ino, ino)
+  assert.ok(refused.commit.reason.includes(`Desk process ${process.pid}`), refused.commit.reason)
+  assert.match(refused.next, /index\.lock.*save again/u)
+  assert.deepEqual(refused.commit.route_around.steps[1].arguments, { paths: ["saved.md"], message: "save saved.md" })
+  unlinkSync(lockOf(desk))
+  writeFileSync(path.join(desk, "saved.md"), "saved.md\nadded while waiting\n")
+  assert.equal((await finishSteps(desk, refused.commit.route_around)).status, "committed")
+  assert.equal(git(desk, ["show", "HEAD:saved.md"]), "saved.md\nadded while waiting\n")
+})
+
+test("#4121: a deletion also gets a usable retry when Git holds the lock", async () => {
+  const desk = await fresh()
+  unlinkSync(path.join(desk, "held.md"))
+  writeFileSync(lockOf(desk), "")
+  const refused = await desk_save({ deskRoot: desk, input: { message: "delete it", paths: ["held.md"] }, schedulePush: () => {} })
+  unlinkSync(lockOf(desk))
+  assert.match(refused.next, /index\.lock.*save again/u)
+  const route = refused.commit.route_around
+  for (const [command, ...args] of route.steps[0].argv) assert.equal(spawnSync(command, args).status, 0, args.join(" "))
+  assert.equal((await finishSteps(desk, route)).status, "committed")
+  assert.equal(git(desk, ["ls-tree", "--name-only", "HEAD", "held.md"]), "")
+})
+
+test("#4121: a save that may not write to .git isn't told to save again", { skip: windows || process.getuid() === 0 }, async () => {
+  const desk = await fresh()
+  const { mode } = lstatSync(path.join(desk, ".git"))
+  chmodSync(path.join(desk, ".git"), 0o555)
+  try {
+    const refused = await saveTo(desk, "saved.md")
+    assert.match(refused.commit.reason, /index\.lock': Permission denied/u)
+    assert.doesNotMatch(refused.next, /save again/u)
+    assert.ok(refused.commit.route_around.held)
+  } finally {
+    chmodSync(path.join(desk, ".git"), mode)
+  }
 })
 
 test("#4101: the advice fits the lock and the system, and a lock that names a Desk gets none", async () => {

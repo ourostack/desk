@@ -576,15 +576,15 @@ function retrySave(deskRoot, paths, message, reason, { tidy = false, clearsAt } 
   const route = heldFileRouteFor({ dir: deskRoot, names: paths, message, change: "your changes" })
   if (route.publication_deferred) return commitNotMade(failedCommit(reason, route))
   const after = clearsAt ? new Date(clearsAt).toISOString() : null
-  const wait = after ? `A stopped Desk's Git may still be writing. Wait until ${after}. ` : clearsAt === null ? "Wait for Desk to finish with the index. " : ""
+  const wait = after ? `A stopped Desk's Git may still be writing. Wait until ${after}. ` : clearsAt === null ? "Wait until index.lock is gone. " : ""
   const advice = "Check the files and save again with only the paths you changed."
   const [look, save] = route.steps
   route.summary = `${reason} ${wait}${advice}`
   look.step = after
     ? `${wait}Check your files on disk, including new files. Git may still show old versions or deletions from before the repair. Don't undo those differences by hand: desk_save finishes the repair before it stages anything.`
-    : `${wait}Compare the index and working tree with HEAD. Read any new files too.`
+    : `${wait}Check the staged and unstaged changes. Read any new files too.`
   const git = (...args) => ["git", "-C", deskRoot, ...args, "--", ...paths]
-  look.argv = [git("diff", "--cached", "HEAD"), git("diff", "HEAD"), git("status", "--porcelain", "--untracked-files=all")]
+  look.argv = [git("diff", "--cached"), git("diff"), git("status", "--porcelain", "--untracked-files=all")]
   save.step = "Save again with just your changes. If anyone else has edits in a folder, replace it in paths with the exact files you changed. Leave any file with someone else's edits alone."
   save.arguments = { paths, message, ...(tidy ? { tidy } : {}) }
   const next = after
@@ -639,9 +639,6 @@ function keepSaveContext(answer, retry, { input, person, statusContext, deskRoot
   const desk = statusContext?.desk ?? input.desk
   if (desk !== undefined) retry.desk = desk
   if (input.tidy === true) retry.tidy = true
-  const status = route.steps[0].argv.find(argv => argv[3] === "status")
-  if (!status.includes("--untracked-files=all")) status.splice(status.indexOf("--"), 0, "--untracked-files=all")
-  retry.paths = retry.paths.map(name => name || ".")
   const files = input.files === undefined ? [] : filesInput(input.files)
   if (person && !input.content_home) {
     const selected = new Set(retry.paths.map(name => path.posix.normalize(name)))
