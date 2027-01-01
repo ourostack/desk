@@ -356,7 +356,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       let size = 0;
       for (const { path } of sql.exec("SELECT path FROM files WHERE path LIKE '/git/objects/%' AND typeof(data) = 'blob' GROUP BY path HAVING sum(length(data)) BETWEEN ? AND ?", MIN_LOOSE, MOST).toArray()) {
         const data = files.read(path);
-        const ids = trees.compact(path, data);
+        const ids = trees.compact(path, data, true);
         if (!ids) continue;
         files.put(path, ids);
         if ((size += data.byteLength) >= LOT) {

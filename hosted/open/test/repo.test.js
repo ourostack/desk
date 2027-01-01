@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { deflateSync, inflateSync } from "node:zlib";
+import { sha1 } from "../src/pack.js";
 import { openRepo } from "../src/repo.js";
 
 let clock = 1_798_000_000;
@@ -278,6 +280,38 @@ test("a folder that is damaged where it is kept isn't taken for what it was", as
   const [root, inside] = [desk.git("rev-parse", "main:"), desk.git("rev-parse", "main:a")];
   desk.store.exec("UPDATE files SET data = (SELECT data FROM files WHERE path = ?) WHERE path = ?", pathOf(inside), pathOf(root));
   await assert.rejects(desk.repo.files(first), /is damaged/);
+});
+
+test("old versions of a small folder share space even beside a loose object cut off mid-write", async (t) => {
+  const store = sql();
+  const repo = openRepo(store);
+  const objects = new Map();
+  const put = (oid, data) => store.exec("INSERT INTO files VALUES (?, 0, ?, ?)", `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`, `/git/objects/${oid.slice(0, 2)}`, data);
+  const entries = Array.from({ length: 45 }, (_, n) => Buffer.concat([Buffer.from(`100644 file-${100 + n}.md\0`), Buffer.from(sha1(String(n)), "hex")]));
+  for (let version = 0; version < 100; version += 1) {
+    const body = Buffer.concat(entries);
+    const tree = Buffer.concat([Buffer.from(`tree ${body.length}\0`), body]);
+    const oid = sha1(tree);
+    objects.set(oid, tree);
+    put(oid, deflateSync(tree));
+    entries[20].set(Buffer.from(sha1(`change ${version}`), "hex"), entries[20].length - 20);
+  }
+  const cut = deflateSync(Buffer.concat(entries)).subarray(0, -1);
+  put("0".repeat(40), cut);
+  const errors = t.mock.method(console, "error", () => {});
+  const size = () => store.exec("SELECT (SELECT sum(length(data)) FROM files) + (SELECT coalesce(sum(length(data)), 0) FROM pieces) AS bytes").one().bytes;
+  const before = size();
+  await repo.compact();
+  assert.equal(errors.mock.calls[0].arguments[0].code, "Z_BUF_ERROR");
+  assert.ok(size() < before / 2);
+  for (const [path, read] of openRepo(store).folder("main")) {
+    if (!path.startsWith("objects/")) continue;
+    const oid = path.slice(8).replace("/", "");
+    if (oid === "0".repeat(40)) assert.deepEqual(Buffer.from(read()), cut);
+    else assert.deepEqual(inflateSync(read()), objects.get(oid));
+    objects.delete(oid);
+  }
+  assert.equal(objects.size, 0);
 });
 
 for (const part of [true, false]) test(`an imported folder held ${part ? "in part" : "whole"} keeps its other files through saves, undo and replacement`, async (t) => {

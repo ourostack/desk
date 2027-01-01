@@ -72,7 +72,7 @@ test("a desk full of old folder listings makes room on the next save and downloa
   for (let batch = 0; batch < 8; batch += 1) {
     const next = await Promise.all(Array.from({ length: 50 }, (_, i) => {
       const n = batch * 50 + i;
-      return sam.save({ title: `Plans ${n * 7919}`, text: `Orchard ${n}`, folder: "notes/2027-01" });
+      return sam.save({ title: `果樹園の計画と収穫の時期について書いた作業記録と次回の打ち合わせ用の連絡事項 ${n * 7919}`, text: `Orchard ${n}`, folder: "notes/2027-01" });
     }));
     for (const saved of next) assert.match(saved.text, /^Saved\./);
     saves.push(...next);
@@ -85,6 +85,7 @@ test("a desk full of old folder listings makes room on the next save and downloa
     service.damage("Orchard 0", (db) => {
       const used = () => db.prepare("SELECT (page_count - freelist_count) * page_size AS bytes FROM pragma_page_count, pragma_freelist_count, pragma_page_size").get().bytes;
       const compact = used();
+      assert.ok(compact < 3_000_000, `400 short notes with long UTF-8 names used ${compact} bytes`);
       for (const { path } of db.prepare("SELECT path FROM files WHERE typeof(data) = 'text'").all()) {
         db.prepare("UPDATE files SET data = ? WHERE path = ?").run(readFileSync(join(before, path.slice("/git/".length))), path);
       }
