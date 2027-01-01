@@ -55,7 +55,7 @@ function statementWords(text, stop) {
   while (index < text.length) {
     const rest = text.slice(index)
     const whole = HERE_STRING.exec(rest) ?? /^"(?:[^"`]|`[\s\S]|"")*"/u.exec(rest) ?? /^'(?:[^']|'')*'/u.exec(rest)
-    const split = /^(?:`\r?\n|[ \t\r]+)/u.exec(rest)
+    const split = /^(?:`\r?\n|[^\S\n]+)/u.exec(rest)
     if (whole !== null) {
       word += whole[0]
       index += whole[0].length
@@ -82,16 +82,20 @@ const LIST_ITEM = "(?:\"[^\"]*\"|'[^']*'|[\\w.:/\\\\$~-]+)"
 const LIST = new RegExp(`^@?\\(\\s*(${LIST_ITEM}(?:\\s*,\\s*${LIST_ITEM})*)\\s*\\)$`, "u")
 
 /** A writing command as its shell form, or null when its target can't be told. */
-function writerToShell(kind, words) {
+function writerToShell(kind, words, flags) {
   // `@('a', 'b')` is the list `'a','b'`.
   const args = listed(words).map((word) => LIST.exec(word)?.[1] ?? word)
   const named = new Map()
   const loose = []
   let append = kind === "append"
+  let preview = false
   for (let index = 0; index < args.length; index += 1) {
     const parameter = /^-([A-Za-z]+)(?::(.*))?$/u.exec(args[index])
     if (parameter === null) loose.push(args[index])
-    else if (/^whatif$/iu.test(parameter[1]) && !/^\$false$/iu.test(parameter[2] ?? "")) return ":"
+    else if (/^whatif$/iu.test(parameter[1])) {
+      const value = parameter[2]?.toLowerCase()
+      preview = value === undefined || value === "$true" || value === "1" || flags.get(value) === true
+    }
     else if (/^a(?:ppend)?$/iu.test(parameter[1])) append = true
     else if (parameter[2] !== undefined) named.set(parameter[1].toLowerCase(), parameter[2])
     else if (!SWITCH.test(args[index])) named.set(parameter[1].toLowerCase(), args[index += 1])
@@ -100,6 +104,8 @@ function writerToShell(kind, words) {
   const first = take("path", "p", "literalpath", "filepath", "pspath") ?? loose.shift()
   // A bracketed value is a command of its own.
   const shell = (word) => (/^[@$]?\(/u.test(word) ? `$( ${translate(word.replace(/^[@$]?\(|\)$/gu, ""), true)})` : translate(word, false))
+  // WhatIf suppresses the write, not evaluation of its argument expressions.
+  if (preview) return [":", ...args.filter((word) => /^[@$]?\(/u.test(word)).map(shell)].join(" ")
   if (first === undefined || first.startsWith("(")) return null
   const items = (word) => (word.match(/(?:"[^"]*"|'[^']*'|[^,"'])+/gu) ?? [word]).map((item) => shell(item.trim()))
   if (kind === "cp" || kind === "mv") {
@@ -120,6 +126,7 @@ function translate(text, fresh) {
   let out = ""
   let index = 0
   let called = false
+  const flags = new Map()
   const starting = () => (fresh || /\S/u.test(out)) && /(?:^|[;&|\n]|(?:^|[\s@=($])\()[ \t\r]*$/u.test(out)
   while (index < text.length) {
     const char = text[index]
@@ -182,10 +189,11 @@ function translate(text, fresh) {
       out += `${match[1].toUpperCase()}=${/^\$null$/iu.test(value) ? "" : plain || shell.startsWith("$(") ? shell : shell.startsWith("(") ? `$${shell}` : `$(${shell})`}`
       index += match[0].length + length
     } else if ((match = ENV_VARIABLE.exec(rest)) !== null) {
-      out += envName(match[1] ?? match[2])
+      string(envName(match[1] ?? match[2]))
       index += match[0].length
     } else if (start && (match = /^(?:\[[\w.[\]]+\][ \t]*)?\$(?:\w+:)?(\w+)[ \t]*=(?!=)[ \t]*/u.exec(rest)) !== null) {
       const value = VALUE.exec(rest.slice(match[0].length))
+      flags.set(`$${match[1].toLowerCase()}`, value?.[0].toLowerCase() === "$true")
       index += match[0].length
       if (value !== null) {
         // Text and variables, joined with `+` or alone.
@@ -196,8 +204,8 @@ function translate(text, fresh) {
     } else if (start && (match = /^\w+[ \t]*=(?!=)[ \t]*/u.exec(rest)) !== null) {
       // A key of a table, `@{ gh = ... }`; no command starts this way.
       index += match[0].length
-    } else if ((match = /^\$\{\w+\}/u.exec(rest)) !== null) {
-      out += match[0].toLowerCase()
+    } else if ((match = /^\$\{(\w+)\}/u.exec(rest)) !== null) {
+      string(variable(match[1]).replace(/^\$(.*)/u, "${$1}"))
       index += match[0].length
     } else if ((match = /^\$(\w+)/u.exec(rest)) !== null) {
       const value = /^null$/iu.test(match[1]) && />\s*$/u.test(out) ? "/dev/null" : variable(match[1])
@@ -218,12 +226,12 @@ function translate(text, fresh) {
     } else if (start && (match = /^([A-Za-z]+(?:-[A-Za-z]+)?)(?=\s)/u.exec(rest)) !== null) {
       const kind = WRITERS.get(match[1].toLowerCase())
       const args = kind === undefined ? null : statementWords(rest.slice(match[0].length), /[;|\n})&]/u)
-      const shell = args === null ? null : writerToShell(kind, args.words)
+      const shell = args === null ? null : writerToShell(kind, args.words, flags)
       out += shell === null ? match[0] : `${shell} `
       index += match[0].length + (shell === null ? 0 : args.length)
     } else {
       // `((` would be arithmetic to the shell.
-      out += char === "{" || char === "}" ? " ; " : char === "\\" ? "/" : char === "(" && out.endsWith("(") ? " (" : char
+      out += char === "{" || char === "}" ? " ; " : char === "\\" ? "/" : char === "(" && out.endsWith("(") ? " (" : /[^\S\n]/u.test(char) ? " " : char
       index += 1
       if (/\S/u.test(char)) called = false
     }
@@ -231,7 +239,7 @@ function translate(text, fresh) {
   return out
 }
 
-const variable = (name) => (/^home$/iu.test(name) ? "$HOME" : /^pwd$/iu.test(name) ? "." : `$${name.toLowerCase()}`)
+const variable = (name) => (/^(?:home|pwd)$/iu.test(name) ? `$${name.toUpperCase()}` : `$${name.toLowerCase()}`)
 
 /** `command`, written for PowerShell, as the shell command it stands for. */
 export function powerShellToShell(command) {

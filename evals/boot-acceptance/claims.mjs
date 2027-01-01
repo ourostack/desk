@@ -273,7 +273,7 @@ const RUNNER_START = [
   /^gradle\s+test\b/,
 ]
 const COULD_NOT_RUN = /No module named|\bcommand not found\b|ENOENT|Cannot find module/i
-const WINDOWS_MISSING_RUNNER = /^(?:Exit code \d+\r?\n)?(?:Python was not found; run without|['"][^'"\n]+['"] is not recognized as an internal or external command|(?:\S+\s*:\s*)?The term ['"][^'"\n]+['"] is not recognized as (?:the|a) name of a cmdlet)/iu
+const WINDOWS_MISSING_RUNNER = /^(?:Python was not found; run without|['"][^'"\n]+['"] is not recognized as an internal or external command|(?:\S+\s*:\s*)?The term ['"][^'"\n]+['"] is not recognized as (?:the|a) name of a cmdlet)/imu
 
 // The command with heredoc bodies and quoted strings blanked, so text inside them is never mistaken for a command.
 function bareCommand(command) {
@@ -715,9 +715,12 @@ function classifyWrites(calls, ctx) {
     const input = call.input ?? {}
     if (["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(call.name)) {
       const target = input.file_path ?? input.notebook_path
-      if (typeof target === "string") found.push({ path: shellWriteTarget(target, folders), via: call.name })
+      if (typeof target === "string") {
+        const file = shellWriteTarget(target, folders)
+        found.push({ path: ctx.windows ? path.posix.resolve(folders.cwd, file) : file, via: call.name })
+      }
     } else if (call.name === "Bash") {
-      found.push(...shellWrites(String(input.command ?? ""), { cwd: folders.deskRoot, home: folders.homeDir }))
+      found.push(...shellWrites(String(input.command ?? ""), { cwd: ctx.windows ? folders.cwd : folders.deskRoot, home: folders.homeDir }))
     }
   }
   const cloneRoot = `${folders.homeDir}/code`
