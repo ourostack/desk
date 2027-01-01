@@ -18,7 +18,7 @@ import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, 
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, removedReviewTime, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, priorReviewEdit, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -463,7 +463,7 @@ function applyCommentsPage(slot, conn) {
   slot.commentsPages += 1
   for (const n of nodes) {
     if (!n) continue
-    const mapped = { id: n.databaseId, node_id: n.id, user: restUser(n.author), author_association: n.authorAssociation, body: n.body, created_at: n.createdAt, updated_at: n.updatedAt }
+    const mapped = { id: n.databaseId, ...(n.id ? { node_id: n.id } : {}), user: restUser(n.author), author_association: n.authorAssociation, body: n.body, created_at: n.createdAt, updated_at: n.updatedAt }
     const existing = slot.comments.get(mapped.id)
     if (!existing || beforeTime(existing.updated_at, mapped.updated_at)) slot.comments.set(mapped.id, mapped)
     if (validTime(mapped.updated_at) && (slot.commentsFloor === null || beforeTime(mapped.updated_at, slot.commentsFloor))) slot.commentsFloor = mapped.updated_at
@@ -3137,20 +3137,40 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     editPage,
     commentsRemovedWait: async (notes, affordable) => {
       const candidates = notes.filter(note => isText(note.node_id) && isText(note.user?.login))
-      for (let at = 0; at < candidates.length && affordable(); at += NEWS_BATCH) {
+      if (candidates.length !== notes.length) return false
+      let removed = false
+      let incomplete = false
+      for (let at = 0; at < candidates.length; at += NEWS_BATCH) {
+        if (!affordable()) return false
         const batch = candidates.slice(at, at + NEWS_BATCH)
-        const { data } = await graphql(`query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id body updatedAt userContentEdits(last: 20) { nodes { diff deletedAt editor { login } } } } } }`,
+        const { data } = await graphql(`query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id body updatedAt userContentEdits(last: 20) { nodes { diff editedAt deletedAt editor { login } } } } } }`,
           { ids: batch.map(note => note.node_id) }, { allowPartial: true })
-        if (!Array.isArray(data.nodes)) continue
-        if (batch.some(note => {
+        if (!Array.isArray(data.nodes)) return false
+        for (const note of batch) {
           const node = data.nodes.find(value => value?.id === note.node_id)
+          if (!node || typeof node.body !== "string" || !validTime(node.updatedAt)) {
+            incomplete = true
+            continue
+          }
+          if (node.body !== note.body || Date.parse(node.updatedAt) !== Date.parse(note.updated_at)) {
+            throw Object.assign(new Error("Check the comment's current revision on the next poll before offering its handoff."), { code: "drains_issues_deferred" })
+          }
           const edits = node?.userContentEdits?.nodes
-          return node?.body === note.body && Date.parse(node.updatedAt) === Date.parse(note.updated_at) &&
-            Array.isArray(edits) && edits.some(edit => !edit?.deletedAt && edit?.editor?.login?.toLowerCase() === note.user.login.toLowerCase() &&
-              typeof edit.diff === "string" && removedReviewTime(edit.diff))
-        })) return true
+          if (!Array.isArray(edits) || removed) continue
+          let body = note.body
+          for (const edit of edits.toSorted((a, b) => Date.parse(b?.editedAt) - Date.parse(a?.editedAt))) {
+            if (edit?.deletedAt || typeof edit?.diff !== "string") break
+            const prior = priorReviewEdit(edit.diff, body)
+            if (!prior) break
+            if (prior.removedTime && edit.editor?.login?.toLowerCase() === note.user.login.toLowerCase()) {
+              removed = true
+              break
+            }
+            body = prior.body
+          }
+        }
       }
-      return false
+      return removed && !incomplete
     },
     graphqlCost: () => meter.graphqlCost,
     claimRefs: (repo, etag, stop) => readClaimRefs(get, repo, etag, stop),

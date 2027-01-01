@@ -84,11 +84,43 @@ function waitLines(body) {
   return found
 }
 
-export function removedReviewTime(diff) {
-  const lines = diff.split(/\r?\n/u).filter(line => line.startsWith(" ") || (line.startsWith("-") && !line.startsWith("--- ")))
-  const old = lines.map(line => line.slice(1)).join("\n").replace(/<!--[\s\S]*?(?:-->|$)/gu, comment => comment.replace(/[^\n]/gu, ""))
-  return waitLines(old).some(wait =>
-    wait.time && !wait.key && !wait.invalidHold && lines[wait.index].startsWith("-"))
+/** Read the old, complete Markdown, not just the hunk (which may start inside a fence). */
+export function priorReviewEdit(diff, body) {
+  const current = body.split(/\r?\n/u)
+  const old = []
+  const removed = new Set()
+  let at = 0
+  let end = 0
+  let oldEnd = 0
+  let hunk = false
+  for (const line of diff.replace(/\r\n/gu, "\n").replace(/\n$/u, "").split("\n")) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line)
+    if (header) {
+      if (at !== end || old.length !== oldEnd) return null
+      const oldCount = Number(header[2] ?? 1)
+      const count = Number(header[4] ?? 1)
+      const start = Number(header[3]) - (count ? 1 : 0)
+      if (start < at || start + count > current.length) return null
+      old.push(...current.slice(at, start))
+      if (old.length !== Number(header[1]) - (oldCount ? 1 : 0)) return null
+      oldEnd = old.length + oldCount
+      at = start
+      end = start + count
+      hunk = true
+    } else if (hunk && /^[ +\-]/u.test(line)) {
+      const kind = line[0]
+      const text = line.slice(1)
+      if (kind !== "-" && (at >= end || current[at++] !== text)) return null
+      if (kind === "-") removed.add(old.length)
+      if (kind !== "+") old.push(text)
+    } else if (hunk && line !== "\\ No newline at end of file") return null
+  }
+  if (!hunk || at !== end || old.length !== oldEnd) return null
+  old.push(...current.slice(at))
+  const previous = old.join("\n")
+  const indexed = withoutFences(previous).replace(/<!--[\s\S]*?(?:-->|$)/gu, comment => comment.replace(/[^\n]/gu, ""))
+  return { body: previous, removedTime: waitLines(indexed).some(wait =>
+    wait.time && !wait.key && !wait.invalidHold && removed.has(wait.index)) }
 }
 
 const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()

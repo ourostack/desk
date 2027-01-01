@@ -2739,18 +2739,29 @@ test("a cold quiet handoff recognizes removal of a timer without a label change"
   const reply = { ...statusComment(70, T(4)), node_id: "fixture-comment", created_at: T(1),
     body: `The ready part can start on another machine.\n${DRAIN_STATUS_MARKER}` }
   const later = { ...reply, id: 71, node_id: "later-comment", updated_at: T(5), body: `A corrected link.\n${DRAIN_STATUS_MARKER}` }
-  const diff = "-Waiting for hardware.\n-Look again by: 2026-11-14T06:00Z\n+The ready part can start on another machine."
-  const spelling = "-Old spelling.\n+New spelling."
-  for (const [source, removed] of [[diff, true], [spelling, false], [" ```\n-Look again by: 2026-11-14T06:00Z\n ```", false]]) {
-    const notes = removed ? [reply, later] : [reply]
+  const timer = "Look again by: 2026-11-14T06:00Z"
+  const diff = `@@ -1,2 +1 @@\n-Waiting for hardware.\n-${timer}\n+The ready part can start on another machine.`
+  const spelling = "@@ -1 +1 @@\n-An incorrect link.\n+A corrected link."
+  const fenced = { ...reply, body: `\`\`\`\nexample before\nexample after\n\`\`\`\n${DRAIN_STATUS_MARKER}` }
+  const htmlExample = { ...reply, body: `\`\`\`\n<!--\n\`\`\`\n${reply.body}` }
+  for (const [note, source, removed, changed] of [
+    [reply, diff, true, false],
+    [later, spelling, false, false],
+    [fenced, `@@ -3 +2,0 @@\n-${timer}`, false, false],
+    [htmlExample, `@@ -4,2 +4 @@\n-Waiting for hardware.\n-${timer}\n+The ready part can start on another machine.`, true, false],
+    [reply, diff, false, true],
+    [reply, diff, false, "missing"],
+  ]) {
+    const notes = removed || changed ? [note, later] : [note]
     const row = { ...issue(7, T(5)), state: "open", labels: [], assignees: [], comments: notes.length }
     const w = await world([row], { comments: { 7: notes } })
     const connection = await connectGithub(DRAIN.account, { login: DRAIN.account, spawn: () => ({ status: 0, stdout: "tok" }),
       fetchImpl: async (url, init) => {
         assert.equal(new URL(url).pathname, "/graphql")
         assert.deepEqual(JSON.parse(init.body).variables.ids, notes.map(note => note.node_id))
-        return Response.json({ data: { nodes: notes.map(note => ({ id: note.node_id, body: note.body, updatedAt: note.updated_at,
-          userContentEdits: { nodes: [{ diff: note === reply ? source : spelling, editor: note.user }] },
+        return Response.json({ data: { nodes: notes.map((snapshot, index) => changed === "missing" && index === 1 ? null : ({ id: snapshot.node_id,
+          body: changed && index === 1 ? "Stop: I am putting this work on hold." : snapshot.body, updatedAt: snapshot.updated_at,
+          userContentEdits: { nodes: [{ diff: index === 0 ? source : spelling, editedAt: snapshot.updated_at, editor: snapshot.user }] },
         })) } })
       } })
     w.api.commentsRemovedWait = connection.commentsRemovedWait
