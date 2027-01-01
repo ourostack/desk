@@ -1,6 +1,5 @@
 // A save or log entry whose commit was cut off is tried again until it lands, never holds the checkout behind, and is named while it waits (#3731).
 
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
@@ -25,6 +24,8 @@ import { finishCommit } from "../../../../../plugins/desk/mcp/src/util/finish-co
 import { grownLogs } from "../../../../../plugins/desk/mcp/src/util/log-growth.js"
 import { CAPTURE_DIR, waitingCaptures } from "../../../../../plugins/desk/mcp/src/util/capture-record.js"
 
+// The tests, given to `test` one by one: a Windows machine needs them in several files (waiting_saves_part1.test.js and on).
+export function tests(test) {
 const LOG = "tasks/ship/log.md"
 const CARD = "tasks/ship/task.md"
 const cutOff = () => ({ status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }) })
@@ -963,3 +964,4 @@ test("a cut-off save still finishes after the worker committed its log entry and
   await commit(root, place, "changed\n", "somebody changes the place")
   assert.equal(finishCommit(save).state, "held")
 })
+}

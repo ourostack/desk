@@ -4,7 +4,7 @@ import { count } from "./accounts.js";
 import { inUse } from "./in-use.js";
 import { ACCOUNT, go, show, startAgain } from "./html.js";
 import { fromGithub, GITHUB } from "./move.js";
-import { newcomer } from "./newcomers.js";
+import { knowsCheck, newcomer } from "./newcomers.js";
 import { people } from "./people.js";
 import { privacy, terms } from "./policies.js";
 import { ask, cameBack, front, start, toSignIn } from "./signin.js";
@@ -37,6 +37,8 @@ async function answer(request, env) {
       return cameBack(request, env);
     case `GET ${GITHUB}`:
       return fromGithub(request, env);
+    case "GET /newcomer":
+      return knowsCheck(request, env);
     case "POST /newcomer":
       return newcomer(request, env);
     case "POST /start":

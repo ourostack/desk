@@ -1,0 +1,157 @@
+// A made-up desk on a local bare repository, a stand-in `gh` that answers from a JSON file, and `work` run as its own process.
+import { spawn, spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { once } from "node:events"
+import { tmpdir } from "node:os"
+import * as path from "node:path"
+import { after } from "node:test"
+import { setTimeout as sleep } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
+import { removeTree } from "../_remove_tree.js"
+
+export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
+const owned = []
+const children = []
+after(async () => {
+  // Asked first, because only a process that ends by itself reports what it covered.
+  const left = children.filter((child) => child.exitCode === null && child.signalCode === null)
+  for (const child of left) child.kill("SIGTERM")
+  await Promise.race([Promise.all(left.map((child) => once(child, "exit"))), sleep(5000)])
+  for (const child of left) child.kill("SIGKILL")
+  for (const dir of owned) await removeTree(dir)
+})
+
+function git(cwd, args) {
+  const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8", windowsHide: true })
+  if (run.status !== 0) throw new Error(run.stderr)
+  return run.stdout.trim()
+}
+
+// Answers searches from `issues` and `pulls`, a query by number from `refs`, and a comparison from `compare`.
+const GH = `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require("node:fs")
+const world = JSON.parse(readFileSync(${JSON.stringify("@WORLD@")}, "utf8"))
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify("@WORLD@.log")}, args.join(" ").slice(0, 60).replaceAll("\\n", " ") + (args.at(-1).startsWith("q=") ? args.at(-1) : "") + "\\n")
+if (world.slow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, world.slow)
+const query = args.find((arg) => arg.startsWith("query=")) ?? ""
+if (world.down) { console.error("no network"); process.exit(1) }
+if (query.includes("search(")) {
+  if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
+  const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
+  const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
+  console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query) {
+  if (world.noRefs) { console.error("502"); process.exit(1) }
+  const data = {}
+  const errors = []
+  for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{issueOrPullRequest\\(number:(\\d+)\\)/g)) {
+    if (world.unsure?.includes(owner + "/" + name + "#" + number)) errors.push({ type: "FORBIDDEN", path: [alias] })
+    else if (!world.refs[owner + "/" + name + "#" + number]) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
+    data[alias] = { issueOrPullRequest: world.refs[owner + "/" + name + "#" + number] ?? null, releases: { nodes: world.releases ?? [] } }
+  }
+  console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
+  if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
+} else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
+`
+
+export const pull = (ref, extra = {}) => {
+  const [nameWithOwner, number] = ref.split("#")
+  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
+}
+export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } = {}) => {
+  const [nameWithOwner, number] = ref.split("#")
+  return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => ({ body })) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
+}
+
+/** A card's text. `steps` are `[id, state, evidence]`. */
+export const card = (slug, { status = "processing", steps, next, asked = "", outcome = "" } = {}) => `---
+schema_version: 1
+title: ${slug}
+status: ${status}
+track: garden
+created: 2026-12-01T00:00:00Z
+updated: 2026-12-01T00:00:00Z
+---
+
+${next ? `**Next step:** ${next}\n` : ""}
+## Outcome
+
+${outcome || "It works."}
+
+## Asked for
+
+${asked}
+
+${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence]) => `| ${id} | — | o/r | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
+
+export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds: 0.3, heartbeatSeconds: 0.6, staleSeconds: 4, retrySeconds: 1.5, retryMaxSeconds: 6, githubSeconds: 0.5 }
+
+export function world(state = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "work-"))
+  owned.push(dir)
+  git(dir, ["init", "-q", "--bare", "-b", "main", "desk.git"])
+  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowFilter", "true"])
+  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowAnySHA1InWant", "true"])
+  git(dir, ["clone", "-q", "desk.git", "seed"])
+  const seed = path.join(dir, "seed")
+  const bin = path.join(dir, "bin")
+  mkdirSync(bin)
+  const file = path.join(dir, "github.json")
+  writeFileSync(path.join(bin, "gh"), GH.replaceAll("@WORLD@", file))
+  chmodSync(path.join(bin, "gh"), 0o755)
+  const github = (next) => writeFileSync(file, JSON.stringify({ issues: [], pulls: [], refs: {}, ...next }))
+  github(state)
+  /** Publishes cards, `{ slug: text | null }`. A key with a slash is any other file. */
+  const publish = (cards) => {
+    for (const [slug, text] of Object.entries(cards)) {
+      const file = slug.includes("/") ? slug : `garden/${slug}/task.md`
+      mkdirSync(path.dirname(path.join(seed, file)), { recursive: true })
+      if (text === null) git(seed, ["rm", "-q", file])
+      else writeFileSync(path.join(seed, file), text)
+    }
+    git(seed, ["add", "-A"])
+    git(seed, ["commit", "-q", "-m", "cards"])
+    git(seed, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  }
+  /** One machine: `work(...)` runs a command to its end, `start(...)` gives the running process and what it printed so far. */
+  const host = (name, extra = {}) => {
+    const home = path.join(dir, name)
+    mkdirSync(home, { recursive: true })
+    const config = path.join(home, "work.json")
+    const values = { host: name, desks: [{ name: "home", repo: path.join(dir, "desk.git"), branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
+    writeFileSync(config, JSON.stringify(values))
+    const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, "state"), TMPDIR: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
+    const argv = ([command, ...args]) => {
+      const cut = args.indexOf("--")
+      const at = cut < 0 ? args.length : cut
+      return [RUN, "work", command, ...args.slice(0, at), "--config", config, ...args.slice(at)]
+    }
+    const work = (...args) => spawnSync(process.execPath, argv(args), { cwd: home, env, encoding: "utf8", timeout: 60_000 })
+    const start = (...args) => {
+      const more = typeof args.at(-1) === "object" ? args.pop() : {}
+      const child = spawn(process.execPath, argv(args), { cwd: home, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] })
+      children.push(child)
+      const seen = { child, text: "", ended: new Promise((resolve) => child.on("close", (code) => resolve(code))) }
+      for (const from of [child.stdout, child.stderr]) from.on("data", (data) => { seen.text += data })
+      return seen
+    }
+    const ready = () => {
+      const run = work("ready", "--json")
+      if (run.status !== 0) throw new Error(run.stderr + run.stdout)
+      return JSON.parse(run.stdout)
+    }
+    return { home, config, work, start, ready }
+  }
+  const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
+  return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
+}
+
+export async function until(what, { ms = 20_000, say = () => "" } = {}) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) {
+    const got = await what()
+    if (got) return got
+  }
+  throw new Error(`it never happened: ${what}\n${say()}`)
+}
+export const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "")

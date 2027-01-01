@@ -1055,10 +1055,13 @@ let setupGitConfig = null;
 
 function setupGitEnvironment() {
   if (setupGitConfig === null) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"));
+    // The standalone evidence reader has no helper modules; its temp folder is inside the case scratch.
+    const directory = require.main === module
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"))
+      : require("./skill-evals-scratch.cjs").processScratch("skill-eval-gitconfig-");
+    if (require.main === module) process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
     setupGitConfig = path.join(directory, "gitconfig");
     fs.writeFileSync(setupGitConfig, isolatedGitConfig);
-    process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
   }
   // Ambient GIT_* variables (a template dir, injected config, or a GIT_DIR from a hook that runs these tests) outrank the config file.
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
@@ -2018,7 +2021,13 @@ function bootResult({ directory }) {
     const { id, reason, ambiguity } = onlySession(directory);
     if (id === undefined) return { status: "unknown", reason: ambiguity ?? reason };
     const results = "config/state/ouroboros-skills/desk/boot-results";
-    const name = sha256(`s:${id}`).slice(0, 32);
+    let name = sha256(`s:${id}`).slice(0, 32);
+    if (fs.lstatSync(path.join(directory, results, `${name}.current`), { throwIfNoEntry: false })) {
+      const attempt = boundedText(directory, `${results}/${name}.current`, 16);
+      if (!/^[a-f0-9]{16}$/u.test(attempt)) return { status: "unknown", reason: "unreadable" };
+      name += `.${attempt}`;
+    }
+    if (fs.lstatSync(path.join(directory, results, `${name}.retired`), { throwIfNoEntry: false })) return { status: "unknown", reason: "unreadable" };
     if (!fs.lstatSync(path.join(directory, results, `${name}.txt`), { throwIfNoEntry: false })) return { status: "missing" };
     const text = boundedText(directory, `${results}/${name}.txt`, maxBootBytes);
     if (text === null) return { status: "unknown", reason: "unreadable" };

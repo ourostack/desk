@@ -936,7 +936,7 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     "desk-native-windows", "macos-checks", "unused-code",
   ])
   assert.equal(tests.jobs["ci-gate"].name, "CI gate")
-  assert.equal(tests.jobs["ci-gate"].if, "${{ always() }}")
+  assert.equal(tests.jobs["ci-gate"].if, "${{ !cancelled() || github.event_name != 'pull_request' }}")
   const release = stepNamed(releaseWorkflow().workflow.jobs.build, "Build and check the release").run
   assert.match(release, /scripts\/build-and-check-release\.sh --skip-release-tests --stage "\$RELEASE_STAGE"$/mu)
   assert.doesNotMatch(release, /--dry-run/u)
