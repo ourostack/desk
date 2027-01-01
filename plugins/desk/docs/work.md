@@ -56,7 +56,7 @@ These times can be set too, in seconds: `debounceSeconds` (5, from an event to t
 A card with status `processing` or `validating` is ready when one of its open steps, or its next step when it has no steps or all of them are settled, can be done now. To make it wait, end the step's evidence or the next step with one of these:
 
 - `Waits for owner/repo#12 to merge`, `to close`, or `to be released in v2-*`
-- `Waits for https://github.com/owner/repo/actions/runs/34`, which ends with the run, however it ended
+- `Waits for https://github.com/owner/repo/actions/runs/34` ends when the run finishes. If GitHub cancelled it, Desk follows the next run of the same workflow, event and branch, repeating through cancellations. A cancellation with no such run ends the wait.
 - `Waits for 2027-01-05`
 - several of them joined by `and`, which ends when all of them are over
 - `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z`, which ends with whichever comes first

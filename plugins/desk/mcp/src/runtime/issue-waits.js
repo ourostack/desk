@@ -31,7 +31,7 @@ function legacyPublicationWait(before, after) {
 }
 
 const HOLD_REVIEW = "hold ended"
-export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
+export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private while publication is still held. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
 export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you."
 // Only for a drain, which holds its claims with `gh ouro-pr`. A shared pickup has its own markers.
