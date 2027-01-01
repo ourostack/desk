@@ -221,7 +221,7 @@ async function search({ words, note, status, space: called }, context) {
     ...answers.filter(({ long }) => words?.trim() && long?.length).map(({ place, long }) => `Too long to look inside, or damaged, so these may have it too:\n${lines(place, long)}`),
     ...answers.filter(({ filling }) => filling).map(({ place, filling }) => `Desk is still reading ${filling} of the notes ${place.handle ? `in ${place.title}` : "on their desk"}, so it didn't look in all of them. Search again in a minute.`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
-    ...answers.flatMap(({ place, held = [] }) => held.map(({ name, version, superseded }) => `Desk couldn't send ${from(place, name)} (version ${version}) because it lost that save's text. Tell them which version is missing. ${superseded ? "A later change replaced it. Don't restore the old version." : "If they have a copy, save it as a new note with desk_save."}`)),
+    ...answers.flatMap(({ place, held = [] }) => held.map(({ name, version, superseded }) => `Desk couldn't send ${from(place, name)} (version ${version}) because it lost that save's text. Tell them which version is missing. ${superseded ? "A later change replaced it. Don't restore the old version." : "If they have a copy, save it as a new note with desk_save, with the title and text exactly as they were."}`)),
     ...forThem(answers),
   ];
   const say = (...parts) => [...parts, ...after].filter(Boolean).join("\n\n");

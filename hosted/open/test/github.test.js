@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import isomorphic from "isomorphic-git";
 import { browser, connect, person, startService } from "./service.js";
@@ -45,7 +45,7 @@ function edit(t, { at }, change, ...push) {
   change(copy);
   git(copy, "push", "-q", ...push, "origin", "main");
 }
-const add = (path, text) => (copy) => { writeFileSync(join(copy, path), text); git(copy, "add", "."); git(copy, "commit", "-qm", "From my computer"); };
+const add = (path, text) => (copy) => { mkdirSync(dirname(join(copy, path)), { recursive: true }); writeFileSync(join(copy, path), text); git(copy, "add", "."); git(copy, "commit", "-qm", "From my computer"); };
 const minuteLater = () => new Promise((resolve) => setTimeout(resolve, 61_000));
 
 test("a desk moves to its owner's GitHub with all its history, and Claude saves there from then on", async (t) => {
@@ -232,7 +232,7 @@ test("a lost desk comes back from GitHub, and changes there turn up within a min
   await service.start();
   assert.match((await desk.search({ words: "key" })).text, /blue pot/);
   // Its owner took a commit back there, and wrote another.
-  edit(t, repository, (copy) => { git(copy, "checkout", "-q", "--orphan", "again"); git(copy, "branch", "-M", "main"); add("notes/2026-12/spare-key.md", "# Spare key\n\nWith Jo now.\n")(copy); }, "--force");
+  edit(t, repository, (copy) => { git(copy, "checkout", "-q", "--orphan", "again"); git(copy, "branch", "-M", "main"); add(git(copy, "ls-files", "*spare-key.md"), "# Spare key\n\nWith Jo now.\n")(copy); }, "--force");
   await minuteLater();
   const found = await desk.search({ words: "key" });
   assert.match(found.text, /With Jo now/);

@@ -119,6 +119,9 @@ export class Desk extends DurableObject {
     }
     this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL, status TEXT, marks TEXT NOT NULL DEFAULT '{}')");
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
+    // Everything about a note that comes after its text in the row, without reading through every text to get there. Each search and save needs that.
+    this.sql.exec("CREATE INDEX IF NOT EXISTS notes_brief ON notes (version, name, status, marks)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS notes_for ON notes (lower(json_extract(marks, '$.for'))) WHERE lower(json_extract(marks, '$.for')) IS NOT NULL");
     // Notes the commit `indexed` has that search doesn't have yet, or only as they were.
     this.sql.exec("CREATE TABLE IF NOT EXISTS due (path TEXT PRIMARY KEY, oid TEXT NOT NULL)");
     // What their repository said it doesn't have, since when, and when to ask for it again.
@@ -199,7 +202,7 @@ export class Desk extends DurableObject {
   }
 
   #forThem(root, shared, me = null) {
-    const [whose, who] = shared ? ["lower(json_extract(marks, '$.for')) = lower(?2)", me] : ["substr(name, 1, length(?2)) = ?2", root + INBOX];
+    const [whose, who] = shared ? ["lower(json_extract(marks, '$.for')) = lower(?2)", me] : ["name BETWEEN ?2 AND ?2 || char(1114111)", root + INBOX];
     const told = this.sql.exec(`SELECT name, title, status, marks FROM notes WHERE ${HERE} AND ${whose} AND status IS NOT 'done' ORDER BY id LIMIT ?3`, root, who, TOLD).toArray().map(this.#shown(root));
     const likes = shared ? undefined : this.#note(root + LIKES)?.body.trim();
     return { told, ...(likes && { likes: likes.slice(0, LIKED), more: likes.length > LIKED }) };
@@ -416,7 +419,7 @@ export class Desk extends DurableObject {
   #shown = (root) => (note) => ({ ...note, marks: JSON.parse(note.marks ?? "{}"), name: nameOf(note.name, root), saved: this.sql.exec("SELECT name AS who, at FROM saved WHERE path = ?", note.name).toArray()[0] });
   #note = (path) => this.sql.exec("SELECT name, title, body, version, marks FROM notes WHERE name = ?", path).toArray()[0];
   // The last changed first. A card says when that was, for a desk whose history isn't all here.
-  #names = (root, status = "") => this.sql.exec(`SELECT notes.name, title, status, marks${status && ", body"} FROM notes LEFT JOIN saved ON saved.path = notes.name WHERE ${HERE} AND ${WANTED} ORDER BY coalesce(saved.at, json_extract(marks, '$.at'), 0) DESC, id DESC LIMIT ?3`, root, status, status ? TO_DO : LISTED).toArray().map(({ body, ...note }, at) => ({ ...this.#shown(root)(note), next: body && at < NEXT ? nextOf(body) : undefined }));
+  #names = (root, status = "") => this.sql.exec(`SELECT notes.name, title, status, marks${status && ", body"} FROM (SELECT notes.id AS best, coalesce(saved.at, json_extract(marks, '$.at'), 0) AS last FROM notes INDEXED BY notes_brief LEFT JOIN saved ON saved.path = notes.name WHERE ${HERE} AND ${WANTED} ORDER BY last DESC, best DESC LIMIT ?3) JOIN notes ON notes.id = best ORDER BY last DESC, best DESC`, root, status, status ? TO_DO : LISTED).toArray().map(({ body, ...note }, at) => ({ ...this.#shown(root)(note), next: body && at < NEXT ? nextOf(body) : undefined }));
 
   // Its answer when nothing changed, or else what says how it ended once it is `sent`.
   async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared, tracked }) {
@@ -464,8 +467,8 @@ export class Desk extends DurableObject {
     const saved = content && { title: titleOf(content), body: content, version: blob.slice(0, 12) };
     const id = this.ctx.storage.transactionSync(() => {
       this.#index(path, saved);
-      // Whoever has the lost text saves it again, there or as a new note. It is safe then, and the first save must not be made as well.
-      if (blob) this.sql.exec("DELETE FROM held WHERE sending = 0 AND blob = ? AND (path = ? OR ?)", blob, path, Number(!old));
+      // Whoever has the lost text saves it again, there or as a new note. It is safe then, and the first save must not be made as well. The same text in someone else's folder is another note.
+      if (blob) this.sql.exec("DELETE FROM held WHERE sending = 0 AND blob = ?1 AND (path = ?2 OR (?3 AND substr(path, 1, length(?4)) = ?4))", blob, path, Number(!old), root);
       this.sql.exec("UPDATE held SET superseded = ? WHERE superseded = 0 AND path = ?", Date.now(), path);
       this.sql.exec("DELETE FROM changes WHERE sent = 1 AND at < ?", Date.now() - REPEAT);
       this.#credit(path, by, Date.now());
@@ -1041,8 +1044,11 @@ export class Desk extends DurableObject {
     if (!this.#fact("left") && !this.#due()) {
       // A lost text can still turn up here. The longer that takes, the less often this looks, down to once a day.
       const { since } = this.sql.exec("SELECT min(at) AS since FROM held WHERE superseded = 0").one();
-      if (since === null) await this.ctx.storage.deleteAlarm();
-      else await this.ctx.storage.setAlarm(Date.now() + Math.min(DAY, Math.max(10 * RETRY, Date.now() - since)));
+      // Saves in the meantime don't put it off.
+      let next = since === null ? null : Number(this.#fact("seek"));
+      if (since !== null && next <= Date.now()) next = Date.now() + Math.min(DAY, Math.max(10 * RETRY, Date.now() - since));
+      this.#fact("seek", next && String(next));
+      await (next ? this.ctx.storage.setAlarm(next) : this.ctx.storage.deleteAlarm());
     }
     return true;
   }
