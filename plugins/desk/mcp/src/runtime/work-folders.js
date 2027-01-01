@@ -62,7 +62,8 @@ async function onlyIn(folder, env, remotes) {
     const not = there.flatMap(lines).map((line) => `^${line.split("\t")[0]}\n`).join("")
     const list = (how) => git(["rev-list", how, "--ignore-missing", "--stdin", ...tips], not)
     // A main that has moved on since isn't known here, and neither is that it has the old one in it.
-    const fetch = (remote, ref) => ask("fetch", "-q", "--no-tags", "--no-write-fetch-head", remote, ref)
+    // Only brings commits in: without the empty refmap, a clone's own fetch rules could overwrite a branch.
+    const fetch = (remote, ref) => ask("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", remote, ref)
     if (list("-1")) for (const remote of lines(names)) fetch(remote, "HEAD")
     // Nor is the newest commit of a pull request that went on elsewhere. GitHub keeps those for good, also without their branch.
     for (let last, newest; (newest = list("-1")) && newest !== last; last = newest) {
