@@ -2,21 +2,24 @@
 // or `to be released in v2-*`), `Waits for https://github.com/owner/repo/actions/runs/34` to end, `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
 // A wait Desk can't read is no wait: the work is ready, and whoever takes it does it or puts the wait in words Desk can read.
 
+import { linkTargets, withoutPullRequestCitations } from "./card-links.js"
+
 const TIME = String.raw`(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?))?(?: ?(?:Z|UTC))?`
 const LOOK_AGAIN = new RegExp(String.raw`\blook again by:? ${TIME}(?![\w:+])`, "giu")
 const DATE = new RegExp(`^${TIME}$`, "iu")
 const REF = /([\w.-]+\/[\w.-]+)?#(\d+)/gu
+const githubRefs = (text) => text.replace(/<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#][^\s,;>)]*(?<![.!?]))?>?(?=[\s.,;)!?]|$)/gu, "$1#$2")
 const REF_WAIT = /^([\w.-]+\/[\w.-]+)?#(\d+)(?: to (?:be )?(?:merged?|(closed?)|(released) in (\S+)))?$/iu
 
 const RUN = /^<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/actions\/runs\/\d+)(?:[/?#][^\s>]*)?>?(?: to (?:end|finish))?$/iu
 
 const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
-const plain = (text) => text
-  .replace(/\s*\(was: .*\)$/su, "")
-  .replace(/\[[^\]]*\]\(([^)\s]+)\)/gu, "$1")
-  .replace(/<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#][^\s,;>)]*(?<![.!?]))?>?(?=[\s.,;)!?]|$)/gu, "$1#$2")
+const plain = (text) => linkTargets(text.replace(/\s*\(was: .*\)$/su, ""))
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
-const refsOf = (text, repo) => [...text.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
+const refsOf = (text, repo) => {
+  const refs = githubRefs(withoutPullRequestCitations(text))
+  return [...refs.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
+}
 
 /** The last `Look again by:` in `text`, in milliseconds, and where it begins and ends, or null. */
 function lookAgain(text) {
@@ -36,7 +39,7 @@ export function readWait(text, repo) {
   const words = plain(text ?? "")
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
   const waitsFor = (said) => {
-    const waits = /^waits for (.+?)\.?$/iu.exec(said)?.[1].split(/,? and |, /u).map((part) => {
+    const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((part) => {
       const date = DATE.exec(part)
       if (date) return Number.isNaN(timeOf(date)) ? null : { at: timeOf(date) }
       const run = RUN.exec(part)
