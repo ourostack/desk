@@ -78,7 +78,7 @@ const LAUNCH_LIMITS = Object.freeze({
   operationalLimits: Object.freeze([
     "Publication spans two Git repositories (target repo push then Desk repo push); a hard process crash between the two pushes leaves the target commit ahead of task.md and causes the next cold run to hold fail-closed as held_unauditable_effect with the landed commit SHA named for operator reconciliation",
     "Same-OS-user shell tools cannot replace kernel containers; worker isolation removes Git remotes, omits shared repository paths, and audits shared repository refs before and after execution",
-    "Two hosts that start one seat in the same moment can both run its worker for a while; the later one stands down before publishing, and only a fast-forward of the commit it started from is ever published",
+    "A session silent for ten minutes can be replaced while its worker still runs; it stands down before publishing, and only a fast-forward of the commit it started from is ever published",
   ]),
 })
 
@@ -3103,7 +3103,7 @@ export async function runLaunch({
     const workerFactsSummary = summarizeExecutionFacts(workerFacts)
     const finishedAt = iso(now + workerProc.elapsedMs + (observerResult?.process.elapsedMs ?? 0))
 
-    // 8. A live session that started this seat first, or one that already changed its card, owns its outcome, so this duplicate publishes nothing.
+    // 8. A session that replaced this one, or one that already changed its card, owns its outcome, so this duplicate publishes nothing.
     const overtaken = unauthorizedSharedMutation ? null : seat.overtaken()
     if (overtaken) {
       return notStarted(overtaken, "stood_down", {

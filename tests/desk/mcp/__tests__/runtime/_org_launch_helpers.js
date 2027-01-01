@@ -374,5 +374,5 @@ export function showSession(deskBare, seat, { session = "other-session", host = 
   const record = JSON.stringify({ seat, session, host, pid, startedAt, lastActivityAt })
   const id = ["-c", "user.name=Other", "-c", "user.email=other@example.invalid"]
   const commit = runGit(deskBare, [...id, "commit-tree", "HEAD^{tree}", "-m", record], { bare: true })
-  runGit(deskBare, ["update-ref", `refs/seats/${createHash("sha256").update(seat).digest("hex").slice(0, 16)}/${session}`, commit], { bare: true })
+  runGit(deskBare, ["update-ref", `refs/seats/${createHash("sha256").update(seat).digest("hex")}`, commit], { bare: true })
 }
