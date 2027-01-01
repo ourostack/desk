@@ -244,7 +244,9 @@ The next full poll checks all open issues. A wake puts your claims first, with t
 **When another worker's claim lapses, a named drain offers the issue once, even if nobody edits it.** The next poll checks a hand-out after half an hour if no worker has started. Otherwise it checks after more than two hours without a claim, renewal or push. Desk rereads the issue, discussion and claims in git, and checks pushes to branches named with `Branch:` and to open pull requests named on the claim, linked by GitHub or referencing the issue in their body. An unreadable check isn't evidence that the work is free. A hold, local review or separate assignment keeps it out, and so does a wait written anywhere but in a claim. A wait in the claim of somebody who has lost the issue since no longer counts. The claim's own wait keeps it until two hours after its time, if its first line names one thing:
 
 - `Waiting for #12`, or the link of an issue, pull request or workflow run. It counts only while that is open.
-- `Waiting for a release:`, `Waiting for a person:`, `Waiting for a date:` or `Waiting for something outside GitHub:`, with what it is.
+- `Waiting for a release:`, `Waiting for a person:`, `Waiting for a date:` or `Waiting for something outside GitHub:`, with what it is. On a public issue, give a person's role, not their name.
+
+`Waiting on` counts the same as `Waiting for`.
 
 Moving the time needs a new line `Checked: <what you looked at, and why it still isn't there>`, or the earlier time stands. Any other wait in the claim, such as one for its own worker, keeps nothing. A wait written before 12:00 UTC on 2 January 2027 keeps the issue out as it did then. `gh ouro-pr` follows the same rules.
 

@@ -62,8 +62,8 @@ const LOOK_MS = 3_600_000
 
 // From when a wait keeps a claim only by the rules of keptWaits, as waits_strict_from in tools/ouro-pr/ouro-pr.sh in ourostack/.github. One written before keeps the issue out as it did.
 const STRICT_FROM = Date.parse("2027-01-02T12:00:00Z")
-const WAITS_FOR = /^waiting for (?:\[#\d+\]\()?(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|actions\/runs)\/|([\w.-]+\/[\w.-]+)?#)(\d+)(?=$|[\s).,;:])/iu
-const WAITS_UNTIL = /^waiting for (?:a (?:release|person|date)|something outside github): *\S/iu
+const WAITS_FOR = /^waiting (?:for|on) (?:\[#\d+\]\()?(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|actions\/runs)\/|([\w.-]+\/[\w.-]+)?#)(\d+)(?=$|[\s).,;:])/iu
+const WAITS_UNTIL = /^waiting (?:for|on) (?:a (?:release|person|date)|something outside github): *\S/iu
 
 /** What one text of a claim says it waits for, until when, and what was checked. */
 function claimWait(text, at) {
@@ -79,15 +79,17 @@ function claimWait(text, at) {
 
 /** The waits that may keep a holder's claims, by the rules `gh ouro-pr` and the PR clock follow: the first line names one thing, and a later
  * time counts only with a "Checked:" line these claims never had. A thing is still to be looked at: it counts only while it's open. */
-function keptWaits(history) {
+function keptWaits(history, own) {
   let most = 0
   const checked = new Set()
   const now = []
   const texts = history.flatMap(({ comment, text }) => [...(comment.was ?? []), { ...claimWait(text, comment.updated_at), newest: true }])
   for (const { at, until, counts, checks, thing, newest } of texts.sort((a, b) => a.at - b.at)) {
-    if (at < STRICT_FROM || (counts && (!most || checks.some(line => !checked.has(line))))) most = Math.max(most, until)
+    const real = counts && !own({ thing })
+    if (at < STRICT_FROM) most = Math.max(most, until)
+    else if (until && real && (!most || until <= most || checks.some(line => !checked.has(line)))) most = until
     for (const line of checks) checked.add(line)
-    if (newest && until && counts) now.push({ until, ...(thing ? { thing } : {}) })
+    if (newest && until && real) now.push({ until, ...(thing ? { thing } : {}) })
   }
   return most ? now.map(wait => ({ ...wait, until: Math.min(wait.until, most) })) : []
 }
@@ -150,7 +152,7 @@ export const claimsUnlisted = (repo, state) => state?.claimRefs?.unlisted
 
 // Only what an earlier text of a claim waited for and had checked is kept of it.
 const earlierWaits = ({ was = [], body, updated_at }) => {
-  const { thing, ...wait } = claimWait(body, updated_at)
+  const wait = claimWait(body, updated_at)
   return wait.until || wait.checks.length ? [...was, wait] : was
 }
 
@@ -398,15 +400,20 @@ export const branchesIn = (repo, texts) => texts.flatMap(text => [
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
+// What a claim itself waits for is judged by its own rules, and counts only for whoever has the issue, so it's left out of what keeps
+// the issue from everybody. A hold in it still does, wherever it stands, and so does a time in anybody else's note.
+function waitsElsewhere(drain, issue, claims, replies, waits) {
+  const strict = claims.filter(item => Date.parse(item.comment.updated_at) >= STRICT_FROM)
+  const judged = new Set(strict.map(item => item.comment))
+  return { judged, hold: strict.some(({ text }) => /^ {0,3}Hold:/mu.test(text)),
+    others: judged.size ? issueWaits(issue, replies.filter(reply => !judged.has(reply)), drain.account, undefined, trustedIssueNotes(drain, replies)) : waits }
+}
+
 function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySource) {
   const { comment } = history.at(-1)
   const login = comment.user?.login?.toLowerCase()
-  // What a claim itself waits for is judged by its own rules, and counts only for whoever has the issue, so here it's left out of what keeps
-  // the issue from everybody. A hold in it still does, wherever it stands, and so does a time in anybody else's note.
-  const strict = claims.filter(item => Date.parse(item.comment.updated_at) >= STRICT_FROM)
-  if (strict.some(({ text }) => /^ {0,3}Hold:/mu.test(text))) return null
-  const judged = new Set(strict.map(item => item.comment))
-  const others = judged.size ? issueWaits(issue, replies.filter(reply => !judged.has(reply)), drain.account, undefined, trustedIssueNotes(drain, replies)) : waits
+  const { judged, hold, others } = waitsElsewhere(drain, issue, claims, replies, waits)
+  if (hold) return null
   if (!login || issue.state !== "open" || !Array.isArray(issue.assignees) || !Array.isArray(issue.labels) ||
       issue.assignees.some(who => who?.login?.toLowerCase() !== login) ||
       issue.labels.some(label => held.test(label?.name ?? label) || /^(?:drain:\s*)?(?:paused|hold)\b/iu.test(label?.name ?? label)) ||
@@ -437,7 +444,7 @@ function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySou
   const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)),
     earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined
   const own = ({ thing }) => thing?.kind === "issue" && thing.number === issue.number && (!thing.repo || thing.repo === drain.repo.toLowerCase())
-  const kept = keptWaits(history).filter(wait => !own(wait)).map(({ until, thing }) => ({ until, ...(thing ? { thing: { ...thing, repo: thing.repo || drain.repo.toLowerCase() } } : {}) }))
+  const kept = keptWaits(history, own).map(({ until, thing }) => ({ until, ...(thing ? { thing: { ...thing, repo: thing.repo || drain.repo.toLowerCase() } } : {}) }))
   return { id: comment.id, since, renewed, due, assignment, branches, pulls, ...(kept.length ? { waits: kept } : {}) }
 }
 
@@ -474,8 +481,9 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
     const comment = history.released
     if (!provable(comment, issue) || !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at))) return { claimed: true }
     const pause = issueStops(issue, everyComment, progressNotes(comments, claims), bodySource)
-    const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
-      (waits.times && !waits.pickupOpen) || waits.problem || waits.labels?.length || pause.held || issue.labels?.some(label => held.test(label?.name ?? label))
+    const { hold, others } = waitsElsewhere(drain, issue, claims, everyComment, waits)
+    const releaseHeld = hold || issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
+      (others.times && !others.pickupOpen) || others.problem || waits.labels?.length || pause.held || issue.labels?.some(label => held.test(label?.name ?? label))
     return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
       ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
   }

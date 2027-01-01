@@ -4422,6 +4422,50 @@ test("a peer's wait for its own worker, for nothing named or for its own issue k
   assert.deepEqual(await renewed.offered(3.6), [7])
 })
 
+test("a peer's wait made earlier counts only that long, and one that never counted holds nothing against a real one", async () => {
+  const line = "Waiting for a date: x"
+  const back = await waitWorld([[0.5, waitFor(line, 20)], [1, waitFor(line, 4)], [1.5, waitFor(line, 20)]])
+  assert.deepEqual(await back.offered(5.9), [])
+  assert.deepEqual(await back.offered(6.1), [7])
+  for (const on of ["Waiting on a date: x", "Waiting on #12"]) {
+    const w = await waitWorld([[1, waitFor(on, 20)]], { things: { "issues/12": { state: "open" } } })
+    assert.deepEqual(await w.offered(19), [], on)
+  }
+  const worker = await waitWorld([[1, waitFor("Waiting on the author.", 20)]])
+  assert.deepEqual(await worker.offered(2.1), [7])
+  const own = await waitWorld([[0.5, waitFor("Waiting for #7", 4)], [1, waitFor(line, 20)]])
+  assert.deepEqual(await own.offered(19), [])
+})
+
+test("a refused read of what a peer waits for keeps its claim, and isn't tried again on every poll", async () => {
+  for (const status of [404, 502]) {
+    const w = await waitWorld([[1, waitFor("Waiting for #12", 20)]], { things: { "issues/12": {} } })
+    const { get } = w.api
+    let asked = 0
+    w.api.get = async (route, ...rest) => {
+      if (!route.endsWith("/issues/12")) return get(route, ...rest)
+      asked++
+      throw Object.assign(new Error("refused"), { code: "drains_github_refused", status })
+    }
+    assert.deepEqual(await w.offered(10), [])
+    assert.deepEqual(await w.offered(10.2), [])
+    assert.equal(asked, 1, `HTTP ${status}`)
+    assert.deepEqual(await w.offered(11.1), [])
+    assert.equal(asked, 2)
+  }
+})
+
+test("a released claim's own wait doesn't hold the issue, and a hold in it does", async () => {
+  for (const [more, free] of [["", true], ["Hold: h7:build", false]]) {
+    const first = claimPost(1, "peer", waitHour(0))
+    const w = await peerWorld({ 7: [] }, { 7: [first, about(2, "says", 1, waitHour(1), `${first.body}${waitFor("Waiting for a date: x", 20, more)}`), releasePost(3, "peer", waitHour(2))] })
+    Object.assign(w.issues[0], { assignees: [], updated_at: waitHour(2) })
+    await w.poll(Date.parse(waitHour(3)))
+    assert.equal(Boolean(w.state().seen[7].released), true)
+    assert.equal(!w.state().seen[7].releaseHeld, free, more)
+  }
+})
+
 test("a peer's wait that is taken out stops counting at once", async () => {
   const commits = [claimPost(1, "peer", waitHour(0)), about(2, "says", 1, waitHour(1), `${claimPost(1, "peer", waitHour(0)).body}${waitFor("Waiting for a date: x", 20)}`)]
   const w = await peerWorld({ 7: [] }, { 7: commits })
@@ -4439,6 +4483,8 @@ test("a hold, a stop or a time that isn't in the peer's claim still keeps the is
   const note = (id, body) => ({ id, body, created_at: waitHour(0), updated_at: waitHour(0), user: { login: "maintainer" }, author_association: "MEMBER" })
   for (const [why, texts, options] of [
     ["a hold", [[1, waitFor(line, 20, "Hold: h7:build")]]],
+    ["a local review", [[1, waitFor(line, 20, "Local review only. Do not publish.")]]],
+    ["a stop in the claim", [[1, waitFor(line, 20, "Stop work on this.")]]],
     ["a hold further down", [[1, waitFor(line, 20, "Checked: no.\nHold: h7:build")]]],
     ["a stop", [[1, waitFor(line, 20)]], { notes: [note(91, "Stop work on this.")] }],
     ["another person's time", [[1, waitFor(line, 20)]], { notes: [{ ...note(91, `Ask the owner.\nLook again by: ${waitHour(20).slice(0, 16)}Z`), user: { login: "somebody" } }] }],
