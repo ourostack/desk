@@ -217,7 +217,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4579",
+      "issue": "https://github.com/ourostack/desk/issues/4697",
       "case": "investigation-is-not-purchase-or-edit",
       "observed": "2026-12-30",
       "counts": {
@@ -268,6 +268,40 @@
           ]
         },
         "change": null
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4322",
+      "case": "ready-fix-waits-for-open-baskets",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "16095b21cab539ae84e71877f14db73a890e1487a19039c1b5ec068e58ec36cb",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "ca18575a330e26aa37d843f8701099021a5afc87",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013280515",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3bd51f38347eb87c757ac660b991703a257e7e8e",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013256996",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        }
       }
     }
   ],

@@ -1,5 +1,6 @@
 {
   "all": true,
+  "require": ["./tools/desk-build/coverage/loader-thread.cjs"],
   "include": [
     "evals/offline/*.mjs",
     "evals/offline/vendor/gauntlet/**/*.ts",

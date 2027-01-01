@@ -189,7 +189,7 @@
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.0/index.html",
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.1/index.html"
   ],
-  "reviewedSourceFingerprint": "abdcb3be5e625c1b6bf7493ccfc7206e61cfc7b77791afc42764bca8266948f1",
+  "reviewedSourceFingerprint": "a6914a6927352e2c205a748217eb46ea62f10296a83a46a4b09da439181fab12",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4295",
@@ -300,7 +300,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4579",
+      "issue": "https://github.com/ourostack/desk/issues/4696",
       "case": "note-peer-hold",
       "observed": "2026-12-30",
       "counts": {

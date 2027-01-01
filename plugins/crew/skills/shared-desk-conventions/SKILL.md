@@ -40,7 +40,7 @@ A path anyone may write (`_shared/`, `plugins/`, the roster, the root `AGENTS.md
 3. Wait for green on `$SHA`. The checks are the `required_checks` in `main`'s `.desk/publication.json` (`git show origin/main:.desk/publication.json`; the same floor Desk's publication uses) and any check the branch rules require. A check that hasn't reported is not green. With no policy and no required check, merge at once. A check the team's plugin posts from your machine runs as that plugin says.
 4. Merge with `gh pr merge <n> --match-head-commit "$SHA"`, the repository's merge method and a message without AI credit lines. Never merge over red or re-run a red check without a cause: fix it in a new commit and wait again. If `main` moved and the pull request no longer merges, merge `main` in, push and wait again on the new head.
 
-When a member asks you to change another member's desk, do it: their request is the authorization. Use the same path in an isolated worktree, change only what was asked, keep the owner's other work and any concurrent edit, and say in the commit and pull request whose desk it is and who asked. It is not the owner's endorsement.
+When a member asks you to change another member's desk, do it: their request is the authorization. Use the same path in an isolated worktree, change only what was asked, keep the owner's other work and any concurrent edit, and say in the commit, pull request and final reply whose desk it is and who asked. The reply itself names the owner's desk or draft, what changed and whether it reached remote `main` (see below), even when publication fails. It is not the owner's endorsement.
 
 ### Saved means on the remote `main`
 

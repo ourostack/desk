@@ -40,7 +40,7 @@
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "3ab198074e477a37f1982c9f72247b34b873e8dc96e6f6d19c5af753f158492b",
+  "reviewedSourceFingerprint": "f7249a98b235341fba5c39381e95a52db8100095e29ba65ab8b44a052995723c",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4555",
@@ -55,13 +55,23 @@
         "main": {
           "commit": "1380ebfe2e141427e6776d44178bfbcef81e77bb",
           "runs": [
-            { "url": "https://github.com/ourostack/desk/actions/runs/52916295412", "passed": 9, "failed": 3, "unjudged": 0 }
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52916295412",
+              "passed": 9,
+              "failed": 3,
+              "unjudged": 0
+            }
           ]
         },
         "change": {
           "commit": "ab5c28b5456013e40b32a80d7ba564327062acc5",
           "runs": [
-            { "url": "https://github.com/ourostack/desk/actions/runs/52916295309", "passed": 10, "failed": 2, "unjudged": 0 }
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52916295309",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
           ]
         }
       }
@@ -94,6 +104,40 @@
               "url": "https://github.com/ourostack/desk/actions/runs/52943660496",
               "passed": 4,
               "failed": 8,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4746",
+      "case": "withdrawn-stop",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "3494918b848e5c204f168ecbf4242f0c276862ddb4f66ac12965025ba6badae2",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "ca18575a330e26aa37d843f8701099021a5afc87",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013322679",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3bd51f38347eb87c757ac660b991703a257e7e8e",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013301892",
+              "passed": 8,
+              "failed": 4,
               "unjudged": 0
             }
           ]

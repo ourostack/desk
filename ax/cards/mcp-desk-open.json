@@ -16,7 +16,7 @@
     {
       "id": "mcp:open desk_save",
       "group": "desk-open-notes",
-      "when": "A person asks their Claude to remember, change or forget something on their private hosted desk at my.ouro.bot, or in a space they share there",
+      "when": "A person asks their Claude to remember, change or forget something on their private hosted desk at my.ouro.bot or in a space they share there, or to archive, restore or move a task on their whole desk",
       "effect": "write",
       "errors": [
         {
@@ -43,6 +43,16 @@
           "code": "needs-track",
           "means": "On a desk the Desk plugin also keeps, something to do came without the track it belongs to, so nothing was saved.",
           "fix": "Call desk_save again with the track it fits best, from the ones named, as folder."
+        },
+        {
+          "code": "task-blocked",
+          "means": "The task can't move from this connection or without risking another file or link. Nothing moved.",
+          "fix": "Check the card or file named in the reply on the whole desk before trying again."
+        },
+        {
+          "code": "move-retry",
+          "means": "Desk couldn't confirm a whole task move against the latest repository copy.",
+          "fix": "Call desk_save again in a minute with the same inputs. Don't copy and forget the task."
         },
         {
           "code": "mixed-change",
