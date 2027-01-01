@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { appendFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { card, issue, read, until, world } from "./_work_helpers.js"
+import { card, issue, read, redPull, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -55,6 +55,32 @@ test("serve opens one worker per ready card while there's room, and again when o
   for (const file of [oak.config, script]) utimesSync(file, new Date(), new Date())
   assert.equal(await next.ended, 0)
   assert.equal(count(next.text, "ended itself"), 1)
+})
+
+test("serve leaves an optional failure alone across polls and after the worker for a required failure ends", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ a: card("a", { steps: [["land", "in review", "https://github.com/o/r/pull/1"]] }) })
+  const checks = (conclusion) => github({
+    refs: { "o/r#1": redPull("o/r#1") },
+    checks: { "o/r#1": [{ isRequired: false, conclusion: "FAILURE" }, { isRequired: true, conclusion: "SUCCESS" }, { isRequired: true, conclusion: "SUCCESS" }, { isRequired: true, conclusion }] },
+  })
+  checks(null)
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { watch: [watched] }).start("serve")
+  const events = setInterval(() => appendFileSync(watched, "x"), 300)
+  t.after(async () => { clearInterval(events); serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  const polls = () => count(asked(), "query=query{a0:")
+  await until(() => polls() >= 3, { say })
+  assert.doesNotMatch(serve.text, /opened/u)
+  checks("FAILURE")
+  await until(() => serve.text.includes("ended home/garden/a: exit 0"), { say })
+  assert.match(serve.text, /opened home\/garden\/a: .*failed a check/u)
+  checks("SUCCESS")
+  const before = polls()
+  await until(() => polls() >= before + 5, { say })
+  assert.equal(count(serve.text, "opened "), 1, serve.text)
 })
 
 test("work that gets no further waits longer each time, and says so", { skip }, async (t) => {
