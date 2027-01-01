@@ -63,7 +63,7 @@ Before any fan-out, the root identifies dependencies, write sets, exclusive reso
 
 Every child brief carries the outcome, scope, authority, source, write set, dependencies, success evidence, prohibited actions, cleanup and return contract, because children are not assumed to rerun startup hooks. A child gains no new authority and no new durable task identity. A child's early-return framing is input, not authority; re-dispatch it or finish in the root, which retains final accountability.
 
-Every brief for a change that builds or fixes something asks: "How would a person first notice this broke? Add the check that notices first." A fix's pull request names that check on its `Caught by:` line, which `gh ouro-pr` requires. When it touches something people or agents use, the brief carries what "Every seat" settled and asks for the walk's evidence back.
+Every brief for a change that builds or fixes something asks: "How would a person first notice this broke? Add the check that notices first." A fix's pull request names that check on its `Caught by:` line, which `gh ouro-pr` requires. When it touches something people or agents use, the brief carries what "Every seat" settled and asks for the walk's evidence back. Include [how much checking](#choosing-and-briefing-agents) in the brief, even when you arrange the review yourself.
 
 Every child brief carries one line `Desk-Task: <track>/<slug>` naming the task the child's work serves, or `Desk-Task: none` when it serves none: the factory credits a child's work to a task only through that line or the task the parent held when it spawned the child. No hook adds or checks the line on any host: the line in the brief is the whole mechanism, so copy it into every brief. A child that dispatches its own child copies the line from its own brief.
 
@@ -163,13 +163,13 @@ Choose effort per task: start medium, lower for easily checked work, higher for 
 
 When the operator has recorded a model preference for a kind of work (for example, one model for design), run that work on it, delegating to a child on that model when yours differs; the root may still plan and orchestrate. The preference outranks the tiering above for that work.
 
-A brief gives the goal and why, acceptance evidence and real limits (time, permissions, concurrent changes). Leave the method open except where order matters. Pass the original drawing, screenshot or sketch by attachment or accessible path; ask the child to open it and flag conflicts, not rely on a description. Include root-cause fixes within the authorized repositories.
+A brief gives the goal and why, acceptance evidence and real limits (time, permissions, concurrent changes). Leave the method to the builder. Don't list build steps in order unless the order matters. Pass the original drawing, screenshot or sketch by attachment or accessible path; ask the child to open it and flag conflicts, not rely on a description. Include root-cause fixes within the authorized repositories.
 
 Say how much checking the work needs:
 
 - **Ordinary:** targeted tests once, full suite once at the end (both in CI on a shared machine, `git-hygiene`); rerun only for changes, failures or unresolved concerns.
 - **Migrations or hard-to-reproduce bugs:** name risks and check as needed.
-- **Visible work:** fresh reviewer, fixes, then another fresh reviewer; two look-and-wording rounds at most. Required checks, defect fixes and affected re-review still stand.
+- **Look and wording:** when the work includes design or wording, even for a small build, put this in the brief: "I'll arrange two rounds of review for look and wording, no more. Each round gets a new reviewer who didn't build it. Fix valid findings after each round. The second round ends the look and wording review, not required checks, defect fixes or review of those fixes."
 
 Brief children meeting other agents to weigh objections on evidence: correct valid findings; answer disproven ones with evidence and carry on. Human instructions, required approvals and tool safeguards still stand: tell the person about a valid finding they block, and tell the agent you're doing so.
 

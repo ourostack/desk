@@ -1,0 +1,1 @@
+Even for a small build, the brief now tells the builder who will review the look and wording and when to stop: two rounds, each with a fresh reviewer who didn't build it. That limit doesn't cut short checks or the review of defect fixes.
