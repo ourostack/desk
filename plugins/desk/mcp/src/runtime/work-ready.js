@@ -256,11 +256,12 @@ async function readReviews(pull, ask) {
 }
 
 /** Puts what GitHub says of `names` in `refs`, workflow runs too. What couldn't be read stays out. */
-async function readInto(refs, names, env, attempt, ask = (args, options) => gh(args, env, options)) {
+async function readInto(refs, names, env, attempt, { ask = (args, options) => gh(args, env, options), checkOnly } = {}) {
   const runs = names.filter((name) => !name.includes("#"))
   for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env, undefined, ask))) refs.set(ref, found)
   // Searches and direct reads share the verdict until the next GitHub poll.
-  for (const pull of refs.values()) {
+  for (const [ref, pull] of refs) {
+    if (checkOnly && !checkOnly.has(ref)) continue
     if (pull?.__typename !== "PullRequest" || pull.state !== "OPEN" || pull.mergeQueueEntry || pull.mergeable === "CONFLICTING") continue
     if (isTheirs(pull) && pull.reviewsRead === undefined) {
       pull.reviewsRead = false
@@ -364,11 +365,11 @@ async function released({ ref, tag }, found, ask) {
 /** Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. */
 export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
   const refs = new Map()
-  const names = new Set(pending.map(({ ref }) => ref))
+  const targets = new Set(pending.map(({ ref }) => ref))
   const reviewed = (ref) => reviews.some((name) => name.toLowerCase() === ref.toLowerCase())
-  if ([...names].some(reviewed)) for (const name of reviews) names.add(name)
-  // An unread review can't turn another into the sole review. Keep answers for the other waits when one lookup fails.
-  await readInto(refs, [...names], undefined, async (read) => read().catch(() => []), ask)
+  // Count other reviews, but don't let their pages or checks consume the wait's budget.
+  const names = [...targets].some(reviewed) ? [...new Set([...targets, ...reviews])] : [...targets]
+  await readInto(refs, names, undefined, (read) => read().catch(() => []), { ask, checkOnly: targets })
   const branch = workerCard && cardName(workerCard)
   const alone = reviews.every((ref) => refs.has(ref)) && soleReview(reviews, refs)
   for (const wait of pending) {

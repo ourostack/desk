@@ -170,15 +170,15 @@ test("a partial GitHub answer neither singles out a review nor keeps an unrelate
   const review = "Review o/widgets#1 and o/other#2."
   const { root } = await newCard(undefined, { steps: [
     { id: "both", state: "in review", evidence: `${review} Waits for o/widgets#1 to merge` },
-    { id: "closed", state: "in review", evidence: `${review} Waits for o/shop#3 to close` },
+    { id: "closed", state: "in review", evidence: `Review o/widgets#1 for o/shop#3. Waits for o/shop#3 to close` },
   ] })
   const pull = { __typename: "PullRequest", state: "OPEN", mergeable: "CONFLICTING" }
   const entry = (issueOrPullRequest) => ({ issueOrPullRequest, releases: { nodes: [] } })
   const gh = async (args) => {
-    if (args.includes("--paginate")) throw new Error("offline")
+    if (args.includes("--paginate")) return new Promise(() => {})
     if (args.join(" ").includes("number:3")) {
       const other = { ...pull, mergeable: "MERGEABLE", repository: { viewerPermission: "READ" }, reviewThreads: { pageInfo: { hasNextPage: true } } }
-      return { code: 0, stdout: JSON.stringify({ data: { a0: entry({ __typename: "Issue", state: "CLOSED" }), a1: entry(other), a2: entry(pull) } }) }
+      return { code: 0, stdout: JSON.stringify({ data: { a0: entry({ __typename: "Issue", state: "CLOSED" }), a1: entry(other) } }) }
     }
     return { code: 1, stdout: JSON.stringify({ data: { a0: entry(pull), a1: entry(pull) }, errors: [{ type: "FORBIDDEN", path: ["a1", "releases"] }] }) }
   }
