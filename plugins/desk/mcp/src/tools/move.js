@@ -143,9 +143,11 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const logged = await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")
   const told = logged.includes(hide(history))
   // `told` only says the log has its entry: the card's own save can have been refused after it. So the steps and next step go by the card as it is.
-  const has = new Set((told ? readSteps(keeper.card.content).rows ?? [] : []).map(({ id }) => id))
+  // Only the very same row was carried: one that shares just its name is the older card's own, and is still named.
+  const row = ({ id, state, repo, depends_on, evidence }) => JSON.stringify([id, state, repo, depends_on, evidence])
+  const has = new Set((told ? readSteps(keeper.card.content).rows ?? [] : []).map(row))
   // One the call itself puts on the kept card needs no mention.
-  const asked = (readSteps(card.content).rows ?? []).filter(({ id }) => id !== rest.step?.id && !has.has(id))
+  const asked = (readSteps(card.content).rows ?? []).filter((step) => step.id !== rest.step?.id && !has.has(row(step)))
   const { steps: carriedSteps, ...notAdded } = stepsFor(keeper.card.content, asked, { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track: target.track, slug: target.slug })
   const words = wordsOf(card.content)
   const entry = [

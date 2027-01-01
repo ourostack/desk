@@ -247,9 +247,9 @@ test("a fold sent again after the older card's save was refused still puts the s
   assert.equal((await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8")).match(/was folded into this task/gu).length, 1)
 })
 
-for (const refused of ["save", "move"]) test(`a fold sent again after a refused ${refused} names the steps it didn't add, and the log has them`, async () => {
+for (const refused of ["save", "move"]) for (const own of ["bleed", "valve"]) test(`a fold sent again after a refused ${refused} names the steps it didn't add, and the log has them, when the older card's own step is ${own}`, async () => {
   const { root, worktree } = await fixture({ policy: false, track: true })
-  const steps = (id) => `\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| ${id} | - | - | pending | - |\n`
+  const steps = (id, state, evidence) => `\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| ${id} | - | - | ${state} | ${evidence} |\n`
   const publish = async (file, text) => {
     await fs.appendFile(path.join(root, file), text)
     git(root, ["commit", "-qam", `Change ${file}`])
@@ -257,13 +257,13 @@ for (const refused of ["save", "move"]) test(`a fold sent again after a refused 
   }
   const sync = () => { git(worktree, ["fetch", "-q", "origin"]); git(worktree, ["merge", "-q", "--no-edit", "origin/main"]) }
   const keeper = "track/keeper/task.md"
-  await publish("track/existing/task.md", steps("valve"))
-  if (refused === "move") await publish(keeper, steps("bleed"))
+  await publish("track/existing/task.md", steps("valve", "blocked", "still leaks"))
+  if (refused === "move") await publish(keeper, steps(own, "in progress", "new seal"))
   sync()
   const fold = (spawnGit = spawnSync) => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, spawnGit, schedulePush() {} })
   if (refused === "move") await assert.rejects(fold((command, args, options) => args[2] === "mv" ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)))
   else {
-    await publish(keeper, steps("bleed"))
+    await publish(keeper, steps(own, "in progress", "new seal"))
     assert.ok((await fold()).commit?.status)
     git(worktree, ["restore", "--staged", "--worktree", "--", keeper])
     sync()
@@ -271,7 +271,7 @@ for (const refused of ["save", "move"]) test(`a fold sent again after a refused 
   const again = await fold()
   assert.match(again.kept_task.steps_not_added, /^valve: /u)
   const log = await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8")
-  assert.equal(log.match(/not added to this task's own: valve/gu).length, 1)
+  assert.equal(log.match(/not added to this task's own: valve \(blocked; still leaks\)/gu).length, 1)
   assert.equal(log.match(/was folded into this task/gu).length, 1)
 })
 
