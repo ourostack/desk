@@ -18,7 +18,7 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, holderOf, overtakePushes, watchPushes } from "./work-push.js"
-import { asksOf, cardName, goneWorker, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workerFile, workHome } from "./work-ready.js"
+import { asksOf, cardName, endedFile, endedWorker, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -183,7 +183,6 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     child.on("error", noop)
     const posix = process.platform !== "win32"
     guarded.watch(child.pid)
-    if (release && !seat) noteWorker(env, id, worker, process.pid, child.pid)
     serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
@@ -313,6 +312,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       return left.status === 0 && left.stdout === ""
     }
     const closed = new Promise((resolve) => child.on("close", resolve))
+    let left = false
     const code = await new Promise((resolve) => child.on("exit", async (exit) => {
       over = Date.now()
       asking?.abort()
@@ -334,7 +334,12 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       if (cut && place && !lost) try { cut = readCard().works } catch { /* then it stays marked */ }
       // Whatever it started ends with it, Desk's own push too, so only now. What it still had to say comes first.
       signal("KILL")
-      setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref()
+      setTimeout(() => {
+        // Something it started still holds its output, so it may still be at work.
+        left = true
+        child.stdout.destroy()
+        child.stderr.destroy()
+      }, 1000).unref()
       await closed
       resolve(exit ?? 1)
     }))
@@ -342,6 +347,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     for (const name of names) signals.off(name, told)
     const ms = over - started
     if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
+    if (release && !seat && !left) try { writeStates(endedFile(env, id), { worker }) } catch { /* the claim then has to lapse first */ }
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
   } catch (error) {
@@ -356,9 +362,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   }
 }
 
-const noteWorker = (env, id, worker, ...pids) => writeStates(workerFile(env, id), { worker, pids })
-
-/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note. Gives it back if the fresh look finds no work. */
+/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Gives it back if the fresh look finds no work. */
 function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
@@ -368,12 +372,11 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   }
   let done = run(config.claim)
   const named = done.said.match(/[\w.-]+-(?:card|alone)-[0-9a-f]{12}-[0-9a-f]{4}(?![\w-])/gu) ?? []
-  const gone = seat ? null : goneWorker(env, id)
-  const holder = named.find((name) => (seat ? name !== worker && name.includes(cardName(id)) : name === gone))
+  const ended = seat ? null : endedWorker(env, id)
+  const holder = named.find((name) => (seat ? name !== worker && name.includes(cardName(id)) : name === ended))
   if (!done.ok && holder && config.takeOver) done = run(config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
-  if (!seat) noteWorker(env, id, worker, process.pid)
   return () => {
     const standard = config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
     const release = config.release ?? (standard && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "nothing was started"])

@@ -2,11 +2,10 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as http from "node:http"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { processGone } from "../../../../../plugins/desk/mcp/src/runtime/process-gone.js"
 import { issue, read, until, world } from "./_work_helpers.js"
 
 const posix = process.platform !== "win32"
@@ -42,10 +41,14 @@ else {
 `)
   // Writes again and again, so its file's time is when it ended or was paused.
   writeFileSync(at("agent.mjs"), `
-import { existsSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 const file = ${JSON.stringify(at("beat-"))} + process.argv[2].split("#")[1]
-writeFileSync(file + ".pid", String(process.pid))
-setInterval(() => existsSync(file + ".end") ? process.exit(0) : writeFileSync(file, "x"), 50)
+setInterval(() => {
+  if (!existsSync(file + ".end")) return writeFileSync(file, "x")
+  if (readFileSync(file + ".end", "utf8")) spawn(process.execPath, ["-e", "setTimeout(() => {}, 4000)"], { detached: true, stdio: "inherit", windowsHide: true })
+  process.exit(0)
+}, 50)
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
   const agent = (id) => [process.execPath, at("agent.mjs"), id]
@@ -60,7 +63,7 @@ setInterval(() => existsSync(file + ".end") ? process.exit(0) : writeFileSync(fi
     const last = () => existsSync(file) && statSync(file).mtimeMs
     await until(last, { say: () => run.text })
     const asked = () => read(at(`claim-${id}.json.asked`)).length
-    return { run, last, asked, pid: Number(read(`${file}.pid`)), works: async () => { const from = last(); await sleep(500); return last() > from }, claim: (state) => claim(id, state), ended: async () => { await until(() => run.child.exitCode !== null, { say: () => run.text }); return run.ended }, end: () => writeFileSync(`${file}.end`, "") }
+    return { run, again: () => open(id), last, asked, beats: file, works: async () => { const from = last(); await sleep(500); return last() > from }, claim: (state) => claim(id, state), ended: async () => { await until(() => run.child.exitCode !== null, { ms: 90_000, say: () => run.text }); return run.ended }, end: () => writeFileSync(`${file}.end`, "") }
   }
   return { start, run: open, file: (id) => at(`claim-${id}.json`) }
 }
@@ -135,6 +138,8 @@ test("on every system, an agent that can't be paused after a sleep is ended once
     assert.ok(took[0] >= 20_000 && took[0] < 29_000, String(took[0]))
     assert.ok(took[1] >= 30_000 && took[1] < 59_000, String(took[1]))
     for (const one of [refused, dropping]) assert.match(one.run.text, /nobody could tell who has its claim/u)
+    const next = refused.again()
+    await until(refused.works, { say: () => next.text })
     await sleep(Math.max(0, woke + 45_000 - Date.now()))
   }
   for (const one of posix ? all : [offline]) {
@@ -144,34 +149,42 @@ test("on every system, an agent that can't be paused after a sleep is ended once
   }
 })
 
-test("on every system, a machine without desks goes on with its own work once its earlier worker and that one's agent are gone", async () => {
+test("on every system, a machine without desks goes on with its own work once it saw the earlier agent end, and not before", async () => {
   const { start, run, file } = box({ staleSeconds: 3600 })
+  const who = () => JSON.parse(read(file(7))).who
   const one = await start(7)
   const refused = async () => {
+    const before = who()
     const next = run(7)
     assert.equal(await next.ended, 1)
-    assert.match(next.text, /couldn't be claimed: held by oak-alone-/u)
+    assert.match(next.text, new RegExp(`couldn't be claimed: held by ${before}`, "u"))
+  }
+  const goesOn = async () => {
+    const before = who()
+    const next = run(7)
+    await until(() => who() !== before, { say: () => next.text })
+    await until(one.works, { say: () => next.text })
+    return next
+  }
+  const end = async (worker, how) => {
+    writeFileSync(`${one.beats}.end`, how)
+    assert.equal(await worker.ended, 0, worker.text)
+    rmSync(`${one.beats}.end`)
   }
   await refused()
-  process.kill(one.run.child.pid, "SIGKILL")
-  await one.run.ended
-  if (!posix) {
-    // There an agent outlives a killed run.
-    assert.equal(await one.works(), true)
-    await refused()
-    process.kill(one.pid, "SIGKILL")
-  }
-  await until(() => processGone(one.pid))
-  const before = JSON.parse(read(file(7))).who
-  const next = run(7)
-  await until(() => JSON.parse(read(file(7))).who !== before, { say: () => next.text })
-  await until(one.works, { say: () => next.text })
+  await end(one.run, "")
+  const second = await goesOn()
+  // What it started still has its output, and may still be at work.
+  await end(second, "leaves something")
+  await refused()
 
-  // Somebody else's claim stays theirs.
-  one.end()
-  assert.equal(await next.ended, 0, next.text)
+  // Nobody saw the agent of a killed run end.
+  one.claim({ who: undefined })
+  const third = await goesOn()
+  process.kill(third.child.pid, "SIGKILL")
+  await third.ended
+  await refused()
+
   one.claim({ who: "elm-alone-0123456789ab-0000" })
-  const other = run(7)
-  assert.equal(await other.ended, 1)
-  assert.match(other.text, /held by elm-alone/u)
+  await refused()
 })

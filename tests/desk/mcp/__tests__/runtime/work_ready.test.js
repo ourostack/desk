@@ -1,10 +1,9 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, judgeAgain, lookAt, notRead, readConfig, workerFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, endedFile, judgeAgain, lookAt, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -299,22 +298,20 @@ test("a card goes on when its date has come, its card is done or what it names i
   assert.match(why(waiting, "home/garden/after"), /it waits for garden\/came/u)
 })
 
-test("without a desk, a claim of this machine's own worker holds an issue only while that worker or its agent is there", { skip }, () => {
+test("without a desk, a claim of this machine's own worker holds an issue until that worker was seen to end", { skip }, () => {
   const { host, github } = world()
   const claim = (worker) => ({ committedDate: new Date().toISOString(), message: `<!-- ouro-claim: ${worker} -->` })
   const mine = `box-alone-${cardName("o/r#1").slice(5)}-0a1b`
   github({ issues: [issue("o/r#1")], claims: { "o/r#1": claim(mine) } })
-  const box = host("box", { issues: "org:o", desks: [], claims: "refs/ouro-claims/" })
-  const gone = spawnSync(process.execPath, ["-e", "0"]).pid
-  const free = (worker, ...pids) => {
-    mkdirSync(workHome(box.env), { recursive: true })
-    writeFileSync(workerFile(box.env, "o/r#1"), JSON.stringify({ worker, pids }))
+  const free = (worker, takeOver) => {
+    const box = host("box", { issues: "org:o", desks: [], claims: "refs/ouro-claims/", takeOver })
+    if (worker) writeStates(endedFile(box.env, "o/r#1"), { worker })
     return box.ready().ready.length === 1
   }
-  assert.equal(box.ready().ready.length, 0, "nobody knows that worker here")
-  assert.equal(free(mine, gone, process.pid), false)
-  assert.equal(free(mine.replace("0a1b", "0a1c"), gone), false)
-  assert.equal(free(mine, gone, gone), true)
+  assert.equal(free(null, ["true"]), false)
+  assert.equal(free(mine.replace("0a1b", "0a1c"), ["true"]), false)
+  assert.equal(free(mine, ["true"]), true)
+  assert.equal(free(mine), false, "without takeOver, run would only be refused")
 })
 
 test("an issue whose pull request stopped is ready and says why", { skip }, () => {

@@ -12,7 +12,6 @@ import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { drainsHome, readStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
-import { processGone } from "./process-gone.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
 
@@ -25,13 +24,9 @@ const BUSY_MS = 2 * 3_600_000
 
 export const workHome = (env) => path.join(path.dirname(drainsHome({ env })), "work")
 export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
-/** Where a machine without desks notes which of its workers claimed `id` last, with the process ids of that worker and its agent. */
-export const workerFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
-/** The worker noted there once it and its agent are gone, or null. An id that another process has by now counts as still there, and then the claim has to lapse. */
-export function goneWorker(env, id) {
-  const { worker, pids } = readStates(workerFile(env, id))
-  return worker && pids.every(processGone) ? worker : null
-}
+/** Where a machine without desks notes the last worker on `id` that it saw end, its agent included. One that was killed leaves no note, because its agent may live on. */
+export const endedFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
+export const endedWorker = (env, id) => readStates(endedFile(env, id)).worker
 /** What a program that failed had to say. */
 export const saidBy = ({ stderr, error, status }) => [stderr, error?.message, `exit ${status}`].find(Boolean).trim()
 /** How long work waits after `fails` tries in a row that got no further. */
@@ -439,7 +434,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
     if (cloud.length) {
       const claims = prefix ? await readClaims([issue, ...cloud.map(refOf)], prefix, env, worker).catch(() => null) : []
       if (!claims) return { waits: UNREAD }
-      const hold = activity(new Map(claims), now).cloudBusy(issue, cloud)
+      const hold = activity(new Map(claims), now, new Map([[issue, endedWorker(env, issue)]])).cloudBusy(issue, cloud)
       if (hold) return hold
     }
     return judgeIssue(found, own, { refs, now, env, branch })
@@ -467,10 +462,9 @@ function linkCloudWork(issues, pulls) {
 }
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
-function activity(claims, now, gone = new Map()) {
+function activity(claims, now, ended) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
-  const by = (claim, id, kind) => new RegExp(`ouro-claim(-release)?: \\S*${kind}${cardName(id).slice("card".length)}`, "u").test(claim)
-  const ours = (claim, id) => by(claim, id, "card") || `${claim}`.includes(`ouro-claim: ${gone.get(id)} `)
+  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || `${claim}`.includes(`ouro-claim: ${ended.get(id)} `)
   // Its last push or comment.
   const touched = (node) => Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...saidByPeople(node).map(({ updatedAt }) => updatedAt)].filter(Boolean).map(Date.parse))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
@@ -483,7 +477,7 @@ function activity(claims, now, gone = new Map()) {
   const pushedByOurs = (id, pull) => {
     const { committedDate, message = "" } = claims.get(id) ?? {}
     const sinceClaim = touched(pull) - Date.parse(committedDate)
-    return message.includes("ouro-claim:") && by(message, id, "(card|alone)") && sinceClaim >= 0 && sinceClaim < BUSY_MS
+    return message.includes("ouro-claim:") && ours(message, id) && sinceClaim >= 0 && sinceClaim < BUSY_MS
   }
   const cloudBusy = (id, cloud) => cloud.filter((pull) => !pushedByOurs(id, pull)).map(busy).find(Boolean)
   return { ours, touched, busy, cloudBusy }
@@ -565,8 +559,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
-  const gone = new Map(config.desks.length > 0 ? [] : issues.map((issue) => [refOf(issue), goneWorker(env, refOf(issue))]))
-  const { ours, touched, busy, cloudBusy } = activity(claims, now, gone)
+  const over = new Map(config.desks.length === 0 && config.takeOver ? issues.map((issue) => [refOf(issue), endedWorker(env, refOf(issue))]) : [])
+  const { ours, touched, busy, cloudBusy } = activity(claims, now, over)
   const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // A claim on an issue holds its pull request too, and the other way round.
   const claimed = (id, refs) => refs.map((ref) => {
