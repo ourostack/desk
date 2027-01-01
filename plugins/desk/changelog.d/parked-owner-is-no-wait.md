@@ -1,0 +1,1 @@
+A wait review now tells an issue drain that a note waiting for "the parked owner" is out of date, because a closed session doesn't open again by itself. That wait alone holds nothing unless something newer names somebody. A person's condition, a rule or a risk in the same note still stands.

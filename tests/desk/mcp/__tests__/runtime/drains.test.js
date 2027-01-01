@@ -3191,7 +3191,7 @@ test("every review of a wait says once what a hold's source is", () => {
   for (const events of [[due], [ended], [stopped], [local], [unpublished], [lapsed], [reviewed], [ownLapsed], [due, stopped], [due, ended, stopped, local, unpublished]]) {
     const message = wakeMessage(DRAIN.repo, events)
     assert.equal(message.match(/A hold needs a source outside you/gu)?.length, 1, JSON.stringify(events))
-    assert.match(message, /an order to others.*doesn't say a person asked for it.*never an order.*it ends when that issue or pull request closes, merged or not/u)
+    assert.match(message, /an order to others.*doesn't say a person asked for it.*never an order.*it ends when that issue or pull request closes, merged or not.*"the parked owner" is out of date.*a person's condition, a rule or a risk in the same note still stands/u)
   }
   assert.match(wakeMessage(DRAIN.repo, [local]), /keep the source private/iu)
   assert.doesNotMatch(wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "new issue" }]), /A hold needs a source/u)
