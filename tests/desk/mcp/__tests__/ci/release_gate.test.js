@@ -13,13 +13,21 @@ const SHA = "a".repeat(40)
 const parent = "c".repeat(40)
 const prHead = "b".repeat(40)
 const run = (conclusion, extra = {}) => ({ event: "push", head_branch: "main", head_sha: SHA, status: "completed", conclusion, created_at: "2026-11-14T02:00:00Z", ...extra })
-const prRun = (base) => run("success", { id: 70, event: "pull_request", head_sha: prHead, run_started_at: "2026-11-14T01:00:05Z",
+const tested = "4".repeat(40)
+const tree = "5".repeat(40)
+const repository = { full_name: REPO }
+const prRun = (base) => run("success", { id: 70, run_attempt: 1, path: ".github/workflows/desk-mcp-tests.yml", event: "pull_request", head_sha: prHead, head_branch: "topic", repository, head_repository: repository, run_started_at: "2026-11-14T01:00:05Z",
   pull_requests: [{ number: 7, base: { ref: "main", sha: base }, head: { sha: prHead } }] })
 
-const windowsJob = (conclusion) => ({ name: "Windows suite", conclusion })
+let sequence = 0
+const job = (name, extra = {}) => ({ id: ++sequence, name, run_id: 70, run_attempt: 1, head_sha: prHead, status: "completed", conclusion: "success", ...extra })
+const windowsJob = (conclusion) => job("Windows suite", { conclusion })
+const marker = { name: `Tested pull request 7 on main at merge ${tested}`, conclusion: "success", status: "completed" }
+const ci = job("CI gate", { steps: [marker] })
+const merge = { sha: tested, parents: [{ sha: parent }, { sha: prHead }], commit: { tree: { sha: tree } } }
 
 // Return a clean timestamp window even if a queued run names an older base.
-function fakeApi({ prs, prRuns = [prRun(parent)], jobs = [windowsJob("success")], mainRuns = {}, compare = {} }) {
+function fakeApi({ prs, prRuns = [prRun(parent)], jobs = [windowsJob("success"), ci], mainRuns = {}, compare = {}, testedCommit = merge, count = jobs.length }) {
   return (route) => {
     if (route.includes("/compare/")) {
       const status = compare[route.split("/compare/")[1].split("...")[0]]
@@ -28,14 +36,16 @@ function fakeApi({ prs, prRuns = [prRun(parent)], jobs = [windowsJob("success")]
     }
     if (route.includes("/pulls")) return prs
     if (route.includes("event=pull_request")) return { workflow_runs: route.includes("/desk-mcp-tests.yml/") ? prRuns : [] }
-    if (route.includes("/actions/runs/70/jobs?")) return { jobs: jobs.slice(100 * (Number(/&page=(\d+)/u.exec(route)[1]) - 1)).slice(0, 100) }
-    if (route.endsWith(`/commits/${SHA}`)) return { sha: SHA, parents: [{ sha: parent }] }
+    if (/\/actions\/runs\/70\/(?:attempts\/\d+\/)?jobs\?/u.test(route)) return { total_count: count, jobs: jobs.slice(100 * (Number(/&page=(\d+)/u.exec(route)[1]) - 1)).slice(0, 100) }
+    if (route.endsWith(`/commits/${SHA}`)) return { sha: SHA, parents: [{ sha: parent }], commit: { tree: { sha: tree } } }
+    if (route.endsWith(`/commits/${tested}`)) return testedCommit
     if (route.includes("/commits?")) return []
     const workflow = /workflows\/([^/]+)\/runs/u.exec(route)[1]
-    return { workflow_runs: mainRuns[workflow] ?? [] }
+    const list = mainRuns[workflow] ?? []
+    return { workflow_runs: list, total_count: list.length }
   }
 }
-const mergedPr = [{ number: 7, merged_at: "2026-11-14T01:10:00Z", merge_commit_sha: SHA, head: { sha: "b".repeat(40) } }]
+const mergedPr = [{ number: 7, merged_at: "2026-11-14T01:10:00Z", merge_commit_sha: SHA, head: { sha: prHead, ref: "topic", repo: repository }, base: { ref: "main", repo: repository } }]
 const green = { "desk-mcp-tests.yml": [run("success")], "desk-windows-suite.yml": [run("success")] }
 const decide = (options) => gate({ repo: REPO, head: SHA, event: "push", redMain: () => [], ...options })
 
@@ -46,7 +56,7 @@ test("a merge whose pull request was tested against the main it landed on is rel
 
 test("when another change landed on main while the pull request's checks ran, the release holds until main's own runs passed", () => {
   const queued = prRun("d".repeat(40))
-  for (const proof of [{ prRuns: [queued] }, { prRuns: [{ ...prRun(parent), pull_requests: [] }] }]) {
+  for (const proof of [{ prRuns: [queued] }, { prRuns: [{ ...prRun(parent), pull_requests: [] }], jobs: [windowsJob("success")] }]) {
     assert.equal(decide({ api: fakeApi({ prs: mergedPr, ...proof }) }).release, false, "a clean timestamp window cannot prove which base the PR tested")
   }
   assert.equal(decide({ api: fakeApi({ prs: mergedPr, prRuns: [queued], mainRuns: green }) }).release, true, "main's own runs passed on the combination")
@@ -55,11 +65,202 @@ test("when another change landed on main while the pull request's checks ran, th
 
 test("a pull request run counts only when its Windows suite passed, so a draft's run releases nothing", () => {
   const judge = (jobs) => decide({ api: fakeApi({ prs: mergedPr, jobs }) }).release
-  const others = Array.from({ length: 130 }, (_, index) => ({ name: `Windows / shard ${index}`, conclusion: "success" }))
+  const others = [ci, ...Array.from({ length: 130 }, (_, index) => job(`Windows / shard ${index}`))]
   assert.equal(judge([...others, windowsJob("success")]), true, "a full run has more than one page of jobs")
   assert.equal(judge([...others, { name: "Windows suite starts when this is ready", conclusion: "success" }]), false)
   for (const conclusion of ["failure", "cancelled", "skipped", null]) assert.equal(judge([windowsJob(conclusion)]), false, String(conclusion))
   assert.equal(judge([]), false)
+})
+
+// After #4766 merged, run 53119913153 still had both verdicts and the tested merge still existed, but pull_requests was [].
+test("a merged PR with no remaining run association ships only the tree tested on its actual parent", () => {
+  const source = { ...prRun(parent), pull_requests: [] }
+  const judge = (options) => decide({ api: fakeApi({ prs: mergedPr, prRuns: [source], ...options }) }).release
+  assert.equal(judge({}), true)
+  const later = { ...source, id: 71, created_at: "2026-11-14T03:00:00Z", conclusion: "failure" }
+  assert.equal(judge({ prRuns: [{ ...later, head_branch: "other" }, source] }), true, "an unrelated branch shares the head")
+  assert.equal(judge({ prRuns: [{ ...later, pull_requests: [{ number: 8, base: { ref: "release" } }] }, source] }), true)
+  const api = fakeApi({ prs: mergedPr, prRuns: [source] })
+  assert.equal(decide({ api: route => {
+    if (!route.includes("event=pull_request")) return api(route)
+    assert.match(route, /&branch=topic&/u)
+    return route.endsWith("page=1") ? { workflow_runs: Array(100).fill({ ...later, head_branch: "other" }) } : api(route)
+  } }).release, true)
+  assert.equal(judge({ prRuns: [later, source] }), false, "the same branch's newer failure supersedes the pass")
+  for (const testedCommit of [
+    { ...merge, parents: [{ sha: SHA }, { sha: prHead }] }, { ...merge, parents: [{ sha: parent }, { sha: SHA }] },
+    { ...merge, commit: { tree: { sha: SHA } } }, { ...merge, sha: parent }, { ...merge, parents: [] },
+  ]) assert.equal(judge({ testedCommit }), false)
+  for (const extra of [{ status: "queued" }, { run_attempt: 2 }, { head_sha: SHA }, { path: ".github/workflows/other.yml" }, { head_repository: { full_name: "fork/r" } }])
+    assert.equal(judge({ prRuns: [{ ...source, ...extra }] }), false)
+  for (const extra of [{ name: marker.name.replace("7", "8") }, { conclusion: "skipped" }, { status: "queued" }])
+    assert.equal(judge({ jobs: [windowsJob("success"), { ...ci, steps: [{ ...marker, ...extra }] }] }), false)
+  assert.equal(judge({ count: 3 }), false)
+})
+
+const running = run(null, { status: "in_progress", id: 70, run_attempt: 2, path: ".github/workflows/main-tests.yml", repository, head_repository: repository })
+const mainJob = (name, extra) => job(name, { head_sha: SHA, run_attempt: 2, ...extra })
+const mac = mainJob("Linux / macOS checks", { status: "queued", conclusion: null })
+const ready = mainJob("Linux / Release checks")
+const win = mainJob("Linux / Main Windows / Windows suite")
+const passed = [ready, win, mac]
+const early = (options = {}, overrides = {}) => decide({ api: fakeApi({
+  prs: [], mainRuns: { "main-tests.yml": [running] }, jobs: passed, ...options,
+}), ...overrides })
+
+test("a moved base can ship after both suites, before the Mac and its dependent jobs finish", () => {
+  assert.equal(early().sha, SHA)
+  assert.deepEqual(early().watch, [`70:2:${SHA}:ready`])
+  assert.equal(early({ mainRuns: { "main-tests.yml": [{ ...running, status: "queued" }] } }).release, true, "GitHub can say queued while only the Mac is queued")
+  assert.equal(early({ jobs: [ready, win, { ...mac, status: "in_progress" }] }).release, true)
+  assert.equal(early({}, { event: "workflow_dispatch" }).release, false, "a requested stage still needs a full pass")
+  assert.equal(early({}, { redMain: () => [{ label: "red", shas: [SHA] }] }).release, false)
+  const red = early({ compare: { [SHA]: "identical" } }, { redMain: () => [{ label: "red", shas: [SHA] }] })
+  assert.equal(red.release, false, "an early pass cannot clear even a carried failure")
+  assert.deepEqual(red.stale, [])
+  const tip = "8".repeat(40)
+  assert.equal(early({}, { head: tip, candidates: () => [SHA] }).sha, SHA, "release the tested ancestor, not a newer untested merge")
+  assert.equal(early({}, { current: SHA, event: "confirm" }).release, true, "post-build confirmation")
+})
+
+test("a missing or mixed verdict, a bad last page, or anything but the Mac still pending blocks early release", () => {
+  for (const patch of [{ status: "completed", conclusion: "cancelled" }, { run_attempt: 3 }, { head_sha: parent }, { event: "workflow_dispatch", display_title: "Full" }, { path: "other" }, { repository: { full_name: "fork/r" } }])
+    assert.equal(early({ mainRuns: { "main-tests.yml": [{ ...running, ...patch }] } }).release, false)
+  for (const jobs of [[ready, mac], [win, mac], [ready, win], [...passed, win], [ready, win, { ...mac, status: "unknown" }],
+    [ready, { ...win, run_id: 9 }, mac], [ready, { ...win, head_sha: parent }, mac], [ready, { ...win, run_attempt: 1 }, mac],
+    [...passed, mainJob("Linux / other", { status: "queued", conclusion: null })],
+    ...["failure", "cancelled", "skipped", null].map(conclusion => [ready, win, { ...mac, status: "completed", conclusion }]),
+  ]) assert.equal(early({ jobs }).release, false, JSON.stringify(jobs))
+  const large = [...passed, ...Array.from({ length: 210 }, (_, i) => mainJob(`Linux / shard ${i}`))]
+  assert.equal(early({ jobs: large }).release, true)
+  assert.equal(early({ jobs: large, count: 214 }).release, false)
+  large.at(-1).conclusion = "failure"
+  assert.equal(early({ jobs: large }).release, false)
+  assert.equal(early({ mainRuns: { "main-tests.yml": [running], "desk-windows-suite.yml": [run("failure", { created_at: "2026-11-14T03:00:00Z" })] } }).release, false)
+})
+
+test("a late Mac failure blocks the next verified PR before the issue opens", () => {
+  const prior = { ...running, head_sha: parent, id: 61 }
+  const api = fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [prior] } })
+  const result = decide({ api: route => route.includes("/runs/61/attempts/2/jobs") ?
+    { total_count: 1, jobs: [{ ...mac, head_sha: parent, run_id: 61, status: "completed", conclusion: "failure" }] } : api(route) })
+  assert.equal(result.release, false)
+  assert.match(result.reason, /macOS checks failed/u)
+})
+
+test("confirmation cannot reuse a cancelled or superseded attempt or a late job failure", () => {
+  for (const change of [{ run_attempt: 3, status: "queued" }, { status: "completed", conclusion: "cancelled" }, { status: "unknown" }]) {
+    const api = fakeApi({ mainRuns: { "main-tests.yml": [running] }, jobs: passed })
+    const verdict = decide({ event: "confirm", current: SHA, api: route => route.includes("&event=push") ?
+      { total_count: 1, workflow_runs: [{ ...running, ...change }] } : api(route) })
+    assert.equal(verdict.release, false)
+  }
+  let read = 0
+  const api = fakeApi({ mainRuns: { "main-tests.yml": [running] }, jobs: passed })
+  assert.equal(decide({ event: "confirm", current: SHA, api: route => route.includes("/attempts/2/jobs") && ++read === 2 ?
+    { total_count: 3, jobs: [ready, win, { ...mac, status: "completed", conclusion: "cancelled" }] } : api(route) }).release, false)
+})
+
+test("neither shortcut jumps a pending main failure on page two, even with a short job response", () => {
+  const skipped = Array.from({ length: 100 }, (_, id) => run("skipped", { id: id + 100, head_sha: "d".repeat(40) }))
+  const prior = { ...running, head_sha: parent, id: 61, status: "queued" }
+  for (const usePr of [true, false]) {
+    for (const name of ["Linux / macOS checks", "Linux / Quick checks"]) {
+      for (const count of [1, 2]) {
+        const api = fakeApi(usePr ? { prs: mergedPr } : { prs: [], mainRuns: { "main-tests.yml": [running] }, jobs: passed })
+        const verdict = decide({ api: route => {
+          if (route.includes("&event=push&page=1")) return { total_count: 101, workflow_runs: usePr ? skipped : [running, ...skipped.slice(1)] }
+          if (route.includes("&event=push&page=2")) return { total_count: 101, workflow_runs: [prior] }
+          if (route.includes("/runs/61/attempts/2/jobs")) return { total_count: count, jobs: [mainJob(name, { run_id: 61, head_sha: parent, conclusion: "failure" })] }
+          return api(route)
+        } })
+        assert.equal(verdict.release, false)
+        assert.match(verdict.reason, /failed|Incomplete/u)
+      }
+    }
+  }
+})
+
+test("confirmation keeps earlier watches, and a superseded or cancelled watched attempt stops the push", () => {
+  const previous = [`70:2:${SHA}:ready`]
+  const tip = "e".repeat(40)
+  const pending = { ...running, id: 71, head_sha: tip }
+  const mainRuns = { "main-tests.yml": [{ ...running, status: "completed", conclusion: "success" }, pending] }
+  const fixture = fakeApi({ mainRuns })
+  const judge = (initial, jobs = [{ ...mac, run_id: 71, head_sha: tip }], count = jobs.length) => decide({
+    event: "confirm", current: tip, sinceProof: () => [tip], previous,
+    api: route => {
+      if (route.endsWith("/runs/70")) return initial
+      if (route.includes("runs/71/attempts/2/jobs")) return { total_count: count, jobs }
+      return fixture(route)
+    },
+  })
+  const done = mainRuns["main-tests.yml"][0]
+  assert.deepEqual(judge(done).watch, [...previous, `71:2:${tip}:mac`])
+  for (const change of [{ run_attempt: 3 }, { conclusion: "cancelled" }, { status: "unknown" }])
+    assert.equal(judge({ ...done, ...change }).release, false)
+  assert.equal(judge(done, [], 1).release, false)
+  assert.equal(judge(done, [{ ...mac, run_id: 71, head_sha: tip, status: "completed", conclusion: "cancelled" }]).release, false)
+})
+
+test("short or repeated pages do not establish that earlier main runs are healthy", () => {
+  const api = fakeApi({ prs: [], mainRuns: { "main-tests.yml": [running] }, jobs: passed })
+  const page = [running, ...Array.from({ length: 99 }, (_, id) => run("skipped", { id: id + 100, head_sha: parent }))]
+  for (const first of [[running], page]) {
+    const verdict = decide({ api: route => route.includes("&event=push") ?
+      { total_count: 101, workflow_runs: route.endsWith("page=1") ? first : [page.at(-1)] } : api(route) })
+    assert.equal(verdict.release, false)
+  }
+})
+
+test("a newer passing Windows dispatch does not delay a ready run, but a failed Linux job in a full dispatch holds a PR", () => {
+  const dispatch = run("success", { id: 60, event: "workflow_dispatch", display_title: "Full", created_at: "2026-11-14T03:00:00Z" })
+  for (const suite of ["desk-windows-suite.yml", "desk-mcp-tests.yml"]) {
+    assert.equal(early({ mainRuns: { "main-tests.yml": [running], [suite]: [dispatch] } }).release, true)
+  }
+  const linux = { ...dispatch, id: 60, run_attempt: 1, status: "in_progress", conclusion: null, repository, head_repository: repository, path: ".github/workflows/desk-mcp-tests.yml" }
+  const api = fakeApi({ prs: mergedPr, mainRuns: { "desk-mcp-tests.yml": [linux] } })
+  const check = (quick, mac) => {
+    const jobs = [mainJob("Quick checks", { run_id: 60, run_attempt: 1, conclusion: quick })]
+    if (mac) jobs.push(mainJob("macOS checks", { run_id: 60, run_attempt: 1, status: mac === "queued" ? mac : "completed", conclusion: mac === "queued" ? null : mac }))
+    return decide({ api: route => route.includes("/runs/60/") ? { total_count: jobs.length, jobs } : api(route) }).release
+  }
+  assert.equal(check("failure", "queued"), false)
+  for (const mac of [null, "skipped", "failure", "queued", "success"]) assert.equal(check("success", mac), mac === "queued" || mac === "success")
+})
+
+test("a queued first attempt proves nothing and never becomes a required watch for an exact PR", () => {
+  const initial = { ...running, status: "queued", run_attempt: 1 }
+  const result = decide({ api: fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [initial] } }) })
+  assert.equal(result.release, true)
+  assert.deepEqual(result.watch, [])
+})
+
+test("a parent dispatch failure holds a later PR; a short page cannot conceal the latest dispatch", () => {
+  const dispatch = run("failure", { id: 60, head_sha: parent, event: "workflow_dispatch", display_title: "Full", created_at: "2026-11-14T03:00:00Z" })
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [run("success", { id: 70, head_sha: parent })], "desk-mcp-tests.yml": [dispatch] } }) }).release, false)
+  const api = fakeApi({ prs: [], mainRuns: { "main-tests.yml": [running] }, jobs: passed })
+  const partial = Array.from({ length: 100 }, (_, id) => ({ ...dispatch, id, head_sha: SHA, display_title: "Partial: one shard" }))
+  assert.throws(() => decide({ api: route => route.includes("desk-windows-suite.yml") ? {
+    total_count: 101, workflow_runs: route.endsWith("page=1") ? partial : [],
+  } : api(route) }), /Incomplete workflow_runs/u)
+  const pr = fakeApi({ prs: mergedPr })
+  for (const conclusion of ["failure", "success"]) {
+    const result = decide({ api: route => route.includes("desk-windows-suite.yml") && route.includes("event=workflow_dispatch") ? {
+      total_count: 101, workflow_runs: route.endsWith("page=1") ? partial : [{ ...dispatch, id: 101, conclusion }],
+    } : pr(route) })
+    assert.equal(result.release, conclusion === "success")
+  }
+})
+
+test("a newer Windows-only success cannot cover a Mac failure between the proof and the tip", () => {
+  const tip = "e".repeat(40)
+  const api = fakeApi({ prs: [], mainRuns: {
+    "main-tests.yml": [running, run("success", { head_sha: parent })],
+    "desk-windows-suite.yml": [run("success", { event: "workflow_dispatch", display_title: "Full", created_at: "2026-11-14T03:00:00Z" })],
+  }, jobs: [ready, win, { ...mac, status: "completed", conclusion: "failure" }] })
+  assert.equal(decide({ head: tip, candidates: () => [SHA, parent], api }).release, false)
+  assert.equal(decide({ head: parent, event: "confirm", current: tip, sinceProof: () => [tip, SHA], api }).release, false)
 })
 
 test("a commit no pull request's passing checks cover is released only after main's runs passed on it", () => {
@@ -255,7 +456,9 @@ test("a requested release on a release commit whose run replaced the merge's own
   const tip = "f".repeat(40)
   const judge = (own, merge) => decide({
     event: "workflow_dispatch", releases: [tip],
-    api: fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [...own.map((extra) => run("success", { head_sha: tip, id: 2, ...extra })), run(merge, { id: 1 })] } }),
+    api: fakeApi({ prs: mergedPr, jobs: [{ ...mac, head_sha: tip }], mainRuns: {
+      "main-tests.yml": [...own.map((extra) => ({ ...running, ...run("success", { head_sha: tip, ...extra }) })), run(merge, { id: 1 })],
+    } }),
   })
   assert.equal(judge([{}], "cancelled").sha, tip)
   assert.equal(judge([{ conclusion: "failure" }], "success").release, false, "a failed release commit is not stepped over")

@@ -3026,3 +3026,186 @@ test("alertOnly false or absent leaves the wake byte for byte as before, and ale
   assert.equal("alertOnly" in plain, false)
   assert.throws(() => parseScheduleConfig(JSON.stringify({ schedules: [{ ...WATCHDOG, alertOnly: "yes" }] }), "f"), /schedules\[0\]\.alertOnly is not true or false/u)
 })
+
+// Two stores standing in for two hosts: their own config and state, one claims folder they share.
+async function sharedWorld(schedules, gate) {
+  const root = await mkTempRoot("desk-schedule-claims-")
+  const claims = path.join(root, "claims")
+  const store = (name) => {
+    const dir = path.join(root, name)
+    mkdirSync(dir)
+    const paths = { config: path.join(dir, "schedules.json"), state: path.join(dir, "schedules-state.json"), claims }
+    writeFileSync(paths.config, JSON.stringify({ schedules }))
+    return {
+      paths,
+      poll: (at) => pollSchedules({ paths, now: at, clock: () => at, ackCommand: ["node", "drains.js"], ...(gate ? { gate } : {}) }),
+      ack: (name, wake, at, error) => ackSchedule({ paths, name, wake, error, now: at }),
+    }
+  }
+  return { a: store("a"), b: store("b") }
+}
+
+const iso = (at) => new Date(at).toISOString()
+
+test("two runners sharing a claims folder offer a due run once, and the other counts its next run from that delivery", async () => {
+  const { a, b } = await sharedWorld([WATCHDOG])
+  await a.poll(NOW)
+  await b.poll(NOW)
+  const due = NOW + 60 * MIN
+  const first = await a.poll(due)
+  const second = await b.poll(due)
+  assert.equal(first.wakes.length, 1)
+  assert.deepEqual(second.wakes, [])
+  assert.match(second.status[0], /claimed by another runner since 2026-11-14T13:00:00.000Z/u)
+  a.ack("watchdog", first.wakes[0].id, due + MIN)
+  assert.deepEqual((await b.poll(due + 5 * MIN)).wakes, [])
+  assert.equal(readScheduleStates(b.paths.state).watchdog.lastSentAt, iso(due + MIN))
+  // From the command line too: the printed acknowledgement carries the claims folder, so its receipt reaches the claim.
+  const env = { ...process.env, XDG_STATE_HOME: path.join(path.dirname(a.paths.claims), "xdg") }
+  const cliPoll = async (store, at) => JSON.parse((await cli(["schedule", "poll", "--config", store.paths.config, "--state", store.paths.state, "--claims", store.paths.claims], { env, now: () => at })).out).wakes
+  const next = due + 61 * MIN
+  const both = [...await cliPoll(b, next), ...await cliPoll(a, next)]
+  assert.equal(both.length, 1)
+  assert.deepEqual(both[0].done.slice(-2), ["--claims", a.paths.claims])
+  const [file, ...argv] = both[0].done
+  const acked = spawnSync(file, argv, { encoding: "utf8", env })
+  assert.equal(acked.status, 0, acked.stderr)
+  assert.equal(typeof JSON.parse(readFileSync(path.join(a.paths.claims, "schedule-claims.json"), "utf8")).watchdog.sent, "string")
+})
+
+test("an acknowledgement that lands while the runner's own poll is still working stays in the shared claim", async () => {
+  const GATED = { name: "aaa-gated", session: SESSION, prompt: "Check.", everyMinutes: 60, whenEveryMinutes: 1, when: ["node", "check.mjs"] }
+  let during = () => {}
+  const gate = async () => {
+    during()
+    return { exit: 1, stdout: "", stderr: "" }
+  }
+  const { a, b } = await sharedWorld([GATED, WATCHDOG], gate)
+  await a.poll(NOW)
+  await b.poll(NOW)
+  const due = NOW + 60 * MIN
+  const wake = (await a.poll(due)).wakes.find((item) => item.name === "watchdog")
+  during = () => {
+    during = () => {}
+    assert.equal(a.ack("watchdog", wake.id, due + 2 * MIN).changed, true)
+  }
+  assert.deepEqual((await a.poll(due + 2 * MIN)).wakes, [])
+  assert.equal(JSON.parse(readFileSync(path.join(a.paths.claims, "schedule-claims.json"), "utf8")).watchdog.sent, iso(due + 2 * MIN))
+  assert.deepEqual((await b.poll(due + 10 * MIN)).wakes, [])
+  assert.equal(readScheduleStates(b.paths.state).watchdog.lastSentAt, iso(due + 2 * MIN))
+})
+
+test("a runner that loses the race for a claim stands down, then takes the winner's delivery instead of sending", async () => {
+  const GATED = { name: "aaa-gated", session: SESSION, prompt: "Check.", everyMinutes: 60, whenEveryMinutes: 1, when: ["node", "check.mjs"] }
+  let during = async () => {}
+  const gate = async () => {
+    const run = during
+    during = async () => {}
+    await run()
+    return { exit: 1, stdout: "", stderr: "" }
+  }
+  const { a, b } = await sharedWorld([GATED, WATCHDOG], gate)
+  await a.poll(NOW)
+  await b.poll(NOW)
+  const due = NOW + 60 * MIN
+  let first
+  during = async () => { first = (await a.poll(due)).wakes.find((item) => item.name === "watchdog") }
+  const lost = await b.poll(due)
+  assert.equal(first.name, "watchdog")
+  assert.deepEqual(lost.wakes, [])
+  assert.match(lost.status[1], /claimed by another runner/u)
+  a.ack("watchdog", first.id, due + MIN)
+  const later = due + 121 * MIN
+  during = async () => {
+    const [next] = (await a.poll(later)).wakes.filter((item) => item.name === "watchdog")
+    a.ack("watchdog", next.id, later)
+  }
+  assert.deepEqual((await b.poll(later)).wakes, [])
+  assert.equal(readScheduleStates(b.paths.state).watchdog.lastSentAt, iso(later))
+})
+
+test("a runner that stops polling gives up its claim after the lease, and its late receipt leaves the new claim alone", async () => {
+  const { a, b } = await sharedWorld([WATCHDOG])
+  const claim = () => JSON.parse(readFileSync(path.join(a.paths.claims, "schedule-claims.json"), "utf8")).watchdog
+  await a.poll(NOW)
+  await b.poll(NOW)
+  const due = NOW + 60 * MIN
+  const first = (await a.poll(due)).wakes[0]
+  assert.deepEqual((await b.poll(due + 119 * MIN)).wakes, [])
+  const [takeover] = (await b.poll(due + 3 * 60 * MIN)).wakes
+  assert.notEqual(takeover.id, first.id)
+  assert.equal(a.ack("watchdog", first.id, due + 181 * MIN).changed, true)
+  assert.equal(claim().wake, takeover.id)
+  assert.equal(claim().sent, undefined)
+  assert.deepEqual((await a.poll(due + 4 * 60 * MIN + 2 * MIN)).wakes, [])
+  const [back] = (await a.poll(due + 5 * 60 * MIN + 2 * MIN)).wakes
+  assert.equal(claim().wake, back.id)
+  assert.deepEqual((await b.poll(due + 5 * 60 * MIN + 3 * MIN)).wakes, [])
+  assert.equal(b.ack("watchdog", takeover.id, due + 5 * 60 * MIN + 4 * MIN).changed, false)
+})
+
+test("a claims file that is not a JSON object stops the poll, and one damaged mid-poll sends nothing", async () => {
+  const GATED = { name: "aaa-gated", session: SESSION, prompt: "Check.", everyMinutes: 60, whenEveryMinutes: 1, when: ["node", "check.mjs"] }
+  const file = () => path.join(a.paths.claims, "schedule-claims.json")
+  const gate = async () => {
+    mkdirSync(a.paths.claims, { recursive: true })
+    writeFileSync(file(), "[]")
+    return { exit: 1, stdout: "", stderr: "" }
+  }
+  const { a } = await sharedWorld([GATED, WATCHDOG], gate)
+  await a.poll(NOW)
+  assert.deepEqual((await a.poll(NOW + 60 * MIN)).wakes, [])
+  await assert.rejects(a.poll(NOW + 61 * MIN), /desk_schedules_claims_invalid/u)
+})
+
+test("a lost receipt is settled from the shared claim, and a report older than one check is never replayed", async () => {
+  const TOKEN = { name: "token", session: SESSION, prompt: "Renew the release token.", everyMinutes: 60, when: ["node", "check-token.mjs"] }
+  let report = { exit: 0, stdout: "The release token expires in 72 hours.", stderr: "" }
+  const gate = async () => report
+  const due = NOW + 60 * MIN
+  const afterExpiry = due + 73 * 60 * MIN
+
+  // The runner delivered and its receipt reached the claim, but its own state write was lost.
+  const landed = await sharedWorld([TOKEN], gate)
+  await landed.a.poll(NOW)
+  await landed.b.poll(NOW)
+  const warning = (await landed.a.poll(due)).wakes[0]
+  assert.match(warning.message, /expires in 72 hours/u)
+  const before = readFileSync(landed.a.paths.state, "utf8")
+  assert.equal(landed.a.ack("token", warning.id, due).changed, true)
+  writeFileSync(landed.a.paths.state, before)
+  report = { exit: 1, stdout: "", stderr: "" }
+  assert.deepEqual((await landed.a.poll(afterExpiry)).wakes, [])
+  assert.equal(readScheduleStates(landed.a.paths.state).token.lastSentAt, iso(due))
+  assert.deepEqual((await landed.b.poll(afterExpiry)).wakes, [])
+
+  // No record of the result anywhere: the runner checks again instead of resending the expired warning.
+  report = { exit: 0, stdout: "The release token expires in 72 hours.", stderr: "" }
+  const lost = await sharedWorld([TOKEN], gate)
+  await lost.a.poll(NOW)
+  await lost.b.poll(NOW)
+  const original = (await lost.a.poll(due)).wakes[0]
+  report = { exit: 0, stdout: "The release token expired an hour ago.", stderr: "" }
+  const [fresh] = (await lost.a.poll(afterExpiry)).wakes
+  assert.notEqual(fresh.id, original.id)
+  assert.doesNotMatch(fresh.message, /72 hours/u)
+  assert.match(fresh.message, /expired an hour ago/u)
+  assert.deepEqual((await lost.b.poll(afterExpiry)).wakes, [])
+})
+
+test("an archived destination with no owner is reported by every runner sharing the claim, not only the one that hit it", async () => {
+  const OWNED = { ...WATCHDOG, name: "owned", alertSession: "0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f" }
+  const { a, b } = await sharedWorld([WATCHDOG, OWNED])
+  await a.poll(NOW)
+  await b.poll(NOW)
+  const due = NOW + 60 * MIN
+  for (const wake of (await a.poll(due)).wakes) a.ack(wake.name, wake.id, due + MIN, `session ${SESSION} is archived`)
+  const blocked = await a.poll(due + 5 * MIN)
+  assert.match(blocked.status[0], /No owner available/u)
+  assert.deepEqual(blocked.wakes.map((wake) => wake.session), [OWNED.alertSession])
+  const other = await b.poll(due + 10 * MIN)
+  assert.equal(other.errors.length, 1)
+  assert.match(other.errors[0].error, new RegExp(`^Schedule "watchdog" is blocked on another runner\\. Session ${SESSION}: archived\\. No owner was told\\. Change the session in schedules\\.json to a live successor\\. Set alertSession on the schedule to a reachable owner\\.$`, "u"))
+  assert.equal(other.status[0], other.errors[0].error)
+  assert.deepEqual(other.wakes, [])
+})

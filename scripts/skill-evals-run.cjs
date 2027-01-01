@@ -43,6 +43,7 @@ const readerLimitMs = 60000;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts, plugins and models without starting a model or writing files.
+With --changed, it also reads GitHub for open pull requests sharing suites; this advisory never blocks a run.
 --no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
 --one-attempt gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs --keep, and each keep folder takes one such run: starting again there is refused, whether or not the first run reached a verdict.
@@ -1055,10 +1056,13 @@ let setupGitConfig = null;
 
 function setupGitEnvironment() {
   if (setupGitConfig === null) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"));
+    // The standalone evidence reader has no helper modules; its temp folder is inside the case scratch.
+    const directory = require.main === module
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"))
+      : require("./skill-evals-scratch.cjs").processScratch("skill-eval-gitconfig-");
+    if (require.main === module) process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
     setupGitConfig = path.join(directory, "gitconfig");
     fs.writeFileSync(setupGitConfig, isolatedGitConfig);
-    process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
   }
   // Ambient GIT_* variables (a template dir, injected config, or a GIT_DIR from a hook that runs these tests) outrank the config file.
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
@@ -2618,13 +2622,6 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
   });
 }
 
-function findEntry(entries, root, target, fail) {
-  const wanted = path.resolve(root, target);
-  const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}; looked in ${path.join(root, "evals")}; give a suite id or a file from evals/`);
-  return entry;
-}
-
 function selectCases(entries, requested) {
   if (requested === null) return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases }));
   const available = new Set(entries.flatMap(({ suite }) => suite.cases.map(({ id }) => id)));
@@ -2862,6 +2859,7 @@ async function stopAbandoned(directory, isolated) {
 }
 
 async function runCommand(args, api) {
+  const { findEntry } = require("./skill-evals.cjs");
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
   const startedAt = Date.now();
@@ -2878,22 +2876,10 @@ async function runCommand(args, api) {
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
-    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
+    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(root, options.target, corpus.entries)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
-    let file = path.resolve(inputRoot, options.target);
-    if (!fs.existsSync(file)) {
-      try {
-        file = findEntry(api.loadSuites(inputRoot), inputRoot, options.target, api.fail).file;
-      } catch (error) {
-        try {
-          api.readJson(file);
-        } catch (fileError) {
-          api.fail(`${fileError.message}; ${error.message}; looked in ${path.join(inputRoot, "evals")}`);
-        }
-      }
-    }
-    const suite = api.readJson(file);
+    const { file, suite } = findEntry(inputRoot, options.target);
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
     const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];
@@ -2906,6 +2892,7 @@ async function runCommand(args, api) {
   }
   if (entries.length === 0) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
+    if (options.changed && options.dryRun) console.log(require("./skill-evals-overlap.cjs").overlapAdvice(entries, root).join("\n"));
     markHostedRound(options, "no-suites");
     return;
   }
@@ -2929,6 +2916,7 @@ async function runCommand(args, api) {
       const plugins = pluginDirectories(entry.suite, pluginsRoot).map((directory) => path.relative(pluginsRoot, directory).replaceAll(path.sep, "/"));
       console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}; plugins: ${plugins.join(", ") || "none"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
+    if (options.changed) console.log(require("./skill-evals-overlap.cjs").overlapAdvice(entries, root).join("\n"));
     return;
   }
   if (options.isolated) {

@@ -16,6 +16,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import {
   isGitRepository,
+  gitRepositoryState,
   hasUnstagedWork,
   stagePaths,
   commitPaths,
@@ -73,6 +74,37 @@ test("isGitRepository fails safe to false when the spawned command throws", asyn
   const throwing = () => { throw new Error("spawn ENOENT") }
   assert.equal(isGitRepository(root, throwing), false)
 })
+
+test("a successful Git query can confirm a folder is outside a work tree", async () => {
+  const root = await mkTempRoot("desk-git-stage-outside-")
+  assert.deepEqual(gitRepositoryState(root, () => ({ status: 0, stdout: "false\n", stderr: "" })), { state: "not_git" })
+})
+
+test("a failed repository query reports when its metadata cannot be inspected", { skip: process.platform === "win32" ? "Windows can report a missing path instead of ENOTDIR" : false }, async () => {
+  const root = await mkTempRoot("desk-git-stage-inaccessible-")
+  const file = path.join(root, "not-a-directory")
+  await fs.writeFile(file, "file")
+  const result = gitRepositoryState(file, () => ({
+    status: 128,
+    stdout: "",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git",
+  }))
+  assert.equal(result.state, "unreadable")
+  assert.match(result.reason, /ENOTDIR/u)
+})
+
+for (const [result, reason] of [
+  [{ status: null, error: { message: "process could not start" } }, /process could not start/u],
+  [{ status: null, error: {} }, /Git process failed/u],
+  [{ status: null, stdout: "", stderr: "" }, /status none without stderr/u],
+]) {
+  test(`a failed repository query reports ${reason}`, async () => {
+    const root = await mkTempRoot("desk-git-stage-failed-")
+    const answer = gitRepositoryState(root, () => result)
+    assert.equal(answer.state, "unreadable")
+    assert.match(answer.reason, reason)
+  })
+}
 
 test("a read-only repository observation retries a transient lock with the same bounded command", () => {
   const before = process.env[YIELD_ENV]

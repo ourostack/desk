@@ -122,15 +122,18 @@ test("only the required skill check rejects missing or stale receipts; Windows s
   assert.match(stale.stderr, /reviewedSourceFingerprint does not match/u)
 })
 
-test("the CI gate job waits for every other job in its workflow, except the main-health report that waits for it and the Windows suite with a required check of its own", () => {
+test("the CI gate waits for every test except the Windows suite with its own verdict, and records the PR's actual checkout", () => {
   const { jobs } = workflow("desk-mcp-tests.yml")
   const gate = jobs["ci-gate"]
   assert.equal(gate.name, "CI gate")
   const after = Object.keys(jobs).filter((id) => [jobs[id].needs ?? []].flat().includes("ci-gate"))
   assert.deepEqual(after, ["report-main-health"])
-  assert.deepEqual([...gate.needs].sort(), Object.keys(jobs).filter((id) => !["ci-gate", "windows", "windows-suite-result", ...after].includes(id)).sort())
+  assert.deepEqual([...gate.needs].sort(), Object.keys(jobs).filter((id) => !["ci-gate", "windows", "windows-suite-result", "main-windows", "release-checks", "start-release", ...after].includes(id)).sort())
   assert.equal(gate.if, UNLESS_CANCELLED, "it runs after a failed or skipped job, which would otherwise count as passing")
   assert.deepEqual(gate.permissions, {})
+  const marker = gate.steps.at(-1)
+  assert.equal(marker.name, "Tested pull request ${{ github.event.number }} on main at merge ${{ github.sha }}")
+  assert.equal(marker.if, "github.event_name == 'pull_request' && github.base_ref == 'main'")
 })
 
 // Runs the gate's own shell step against a made-up `needs` result, the way its Linux runner would. Windows has no reliable bash on PATH
@@ -177,11 +180,16 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   const { windows } = jobs
   assert.ok(on.pull_request.types.includes("ready_for_review"), "marking a draft ready starts the suite it went without")
   assert.equal(windows.uses, "./.github/workflows/desk-windows-suite.yml")
-  assert.deepEqual(windows.with, { "judged-by-caller": true }, "a pull request runs every file")
+  assert.deepEqual(windows.with, {
+    "judged-by-caller": true,
+    shards: "${{ needs.quick-checks.outputs.windows-shards }}",
+    "shard-list": "${{ needs.quick-checks.outputs.windows-shard-list }}",
+    "checkout-copy": jobs["checkout-copy"].steps.at(-1).with.name,
+  }, "a pull request runs every file")
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
   // A copy of the code that couldn't be kept mustn't stop the suite, because each job then checks out for itself.
-  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
+  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy", "release-checks", "start-release"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
   for (const part of ["!cancelled()", "github.event_name == 'pull_request'", "!github.event.pull_request.draft", "needs.quick-checks.outputs.code == 'true'", "needs.desk-mcp-tests.result == 'success'", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"]) assert.ok(condition.includes(part), part)
@@ -192,15 +200,36 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   }
 })
 
+test("the shards start without the scope job when the caller has counted them, and never without a count", () => {
+  const quick = workflow("desk-mcp-tests.yml").jobs["quick-checks"]
+  const count = quick.steps.find((step) => step.id === "windows-shards")
+  const { on, jobs } = workflow("desk-windows-suite.yml")
+  assert.equal(count.run, jobs.scope.steps.find((step) => step.id === "shards").run, "both count the same way")
+  assert.equal(count.if, undefined, "a skipped count would leave the suite without its shards")
+  assert.equal(quick.outputs["windows-shards"], "${{ steps.windows-shards.outputs.shards }}")
+  assert.equal(quick.outputs["windows-shard-list"], "${{ steps.windows-shards.outputs.shard-list }}")
+  for (const input of ["shards", "shard-list", "checkout-copy"]) assert.equal(on.workflow_call.inputs[input].default, "")
+
+  const suite = jobs["windows-suite"]
+  const holds = (condition, { shards, result = "skipped", code, cancelled = false }) => Function("inputs", "needs", "cancelled", `return Boolean(${condition.replace(/^\$\{\{|\}\}$/gu, "")})`)({ shards }, { scope: { result, outputs: { code } } }, () => cancelled)
+  assert.equal(holds(jobs.scope.if, { shards: "98" }), false)
+  assert.equal(holds(jobs.scope.if, { shards: "" }), true, "main and a dispatch count their own")
+  assert.equal(holds(suite.if, { shards: "98" }), true)
+  assert.equal(holds(suite.if, { shards: "98", cancelled: true }), false)
+  assert.equal(holds(suite.if, { shards: "", result: "success", code: "true" }), true)
+  assert.equal(holds(suite.if, { shards: "", result: "success", code: "false" }), false)
+  assert.equal(holds(suite.if, { shards: "", result: "failure", code: "true" }), false, "a count that failed starts nothing")
+})
+
 test("the required Windows check passes only when every Windows test passed or only docs changed", { skip: process.platform === "win32" && "runs on Linux only" }, () => {
   const job = workflow("desk-mcp-tests.yml").jobs["windows-suite-result"]
   assert.equal(job.name, WINDOWS_NAME)
   assert.equal(job.if, UNLESS_CANCELLED, "GitHub counts a skipped required check as passed")
   assert.deepEqual(job.needs, ["quick-checks", "windows"])
-  const verdict = (env) => spawnSync("bash", ["-e", "-c", job.steps[0].run], { encoding: "utf8", env: { ...process.env, EVENT: "pull_request", DRAFT: "false", QUICK: "success", CODE: "true", SCOPE: "true", ...env } })
+  const verdict = (env) => spawnSync("bash", ["-e", "-c", job.steps[0].run], { encoding: "utf8", env: { ...process.env, EVENT: "pull_request", DRAFT: "false", QUICK: "success", CODE: "true", SHARDS: "2", ...env } })
   assert.equal(verdict({ WINDOWS: "success" }).status, 0)
   assert.equal(verdict({ WINDOWS: "skipped", CODE: "false" }).status, 0, "docs only")
-  for (const env of [{ WINDOWS: "failure" }, { WINDOWS: "cancelled" }, { WINDOWS: "" }, { WINDOWS: "success", SCOPE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "false" }]) assert.equal(verdict(env).status, 1, JSON.stringify(env))
+  for (const env of [{ WINDOWS: "failure" }, { WINDOWS: "cancelled" }, { WINDOWS: "" }, { WINDOWS: "success", SHARDS: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "false" }]) assert.equal(verdict(env).status, 1, JSON.stringify(env))
   const waited = verdict({ WINDOWS: "skipped" })
   assert.equal(waited.status, 1)
   assert.match(waited.stdout, /did not start, because a job they wait for failed or was cancelled/u)
@@ -214,12 +243,11 @@ test("the required Windows check judges the shards' results with the same steps 
   const verdict = called.jobs["windows-suite-result"]
   assert.equal(verdict.if, "${{ always() && !inputs.judged-by-caller }}", "main and a dispatch still get the called suite's verdict")
   assert.equal(called.on.workflow_call.inputs["judged-by-caller"].default, false)
-  assert.deepEqual(called.on.workflow_call.outputs, { code: { value: "${{ jobs.scope.outputs.code }}" }, shards: { value: "${{ jobs.scope.outputs.shards }}" } })
-  const judged = "!cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.outputs.code == 'true'"
+  const judged = "!cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped'"
   const expected = verdict.steps.slice(1).map((step) => {
     const extra = step.if.replace("needs.scope.outputs.code == 'true'", "")
     const copy = { ...step, if: `\${{ ${judged}${extra} }}` }
-    if (copy.run) copy.run = copy.run.replace("${{ needs.scope.outputs.shards }}", "${{ needs.windows.outputs.shards }}").replace('"$ONLY_FILES"', '""')
+    if (copy.run) copy.run = copy.run.replace("${{ needs.scope.outputs.shards }}", "${{ needs.quick-checks.outputs.windows-shards }}").replace('"$ONLY_FILES"', '""')
     delete copy.env
     return copy
   })
