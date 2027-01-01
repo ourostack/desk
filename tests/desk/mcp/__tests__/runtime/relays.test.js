@@ -1161,6 +1161,21 @@ test("strict: a renamed workflow's failure clears once the base is force-pushed 
   }
 })
 
+test("strict: a renamed workflow's failure stays cleared when the base moves on past the rewritten tip its replacement judged", async () => {
+  for (const rewritten of [false, true]) {
+    const five = "5".repeat(40), six = "6".repeat(40)
+    const w = await brokenLine()
+    w.base.sha = six
+    w.history.unshift({ ...w.push(15, five, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" })
+    w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=[56]{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    w.world.on("GET", /\/compare\/2{40}\.\.\.[56]{40}/u, () => ({ status: rewritten ? "diverged" : "ahead" }))
+    w.world.on("GET", /\/compare\/5{40}\.\.\.6{40}/u, () => ({ status: "ahead" }))
+    w.world.on("GET", /\/compare\/5{40}\.\.\.2{40}/u, () => ({ status: rewritten ? "diverged" : "behind" }))
+    assert.deepEqual((await w.poll()).errors, [], String(rewritten))
+    assert.deepEqual(w.turn(), ["7/update-branch"], String(rewritten))
+  }
+})
+
 test("strict: a renamed workflow's replacement is judged by history, not by which workflow's runs were read first", async () => {
   const five = "5".repeat(40)
   for (const [yFirst, yOld, expected] of [[true, true, "17/update-branch"], [false, true, "17/update-branch"], [true, false, "7/update-branch"], [false, false, "7/update-branch"]]) {

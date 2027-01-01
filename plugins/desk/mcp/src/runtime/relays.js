@@ -803,15 +803,17 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     }
   }
   // A workflow whose file is gone from the branch (renamed, say) can't keep it red once a workflow of the same name has answered in its place:
-  // on its newest red commit or one built on it, never from before the break. On a base rewritten past that commit, only a result on the new tip answers.
+  // on its newest red commit or one built on it, never from before the break. On a base rewritten past that commit, a result on the new
+  // history counts: the tip itself, or a commit the tip is built on that the old red commit never contained.
   const answersFor = async failure => {
-    const after = async sha => sha === failure.tip || await cached(ctx, state, `/repos/${repo}/compare/${failure.tip}...${sha}?per_page=1&page=1`, body => body.status === "ahead")
-    const rewritten = !(await after(tip))
+    const contains = async (older, newer) => older === newer || await cached(ctx, state, `/repos/${repo}/compare/${older}...${newer}?per_page=1&page=1`, body => body.status === "ahead")
+    const rewritten = !(await contains(failure.tip, tip))
+    const answers = async sha => rewritten ? sha === tip || (await contains(sha, tip) && !(await contains(sha, failure.tip))) : contains(failure.tip, sha)
     for (const name of strict.requiredWorkflows.filter(name => workflowNamed(failure, name))) {
       let found = false
       for (const run of verdicts) {
         if (run.workflowId === failure.id || !workflowNamed(run, name)) continue
-        if ((found = rewritten ? run.sha === tip : await after(run.sha))) break
+        if ((found = await answers(run.sha))) break
       }
       if (!found) return false
     }
