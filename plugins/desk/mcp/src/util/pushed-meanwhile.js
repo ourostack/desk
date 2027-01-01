@@ -19,6 +19,27 @@ const recordPath = (gitDir, file) => path.join(gitDir, FOLDER, `${createHash("sh
 
 export const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
 
+// A move deletes the old name even when the remote deleted it too. The ordinary save check would
+// see agreement there and miss the resurrection at the new name. Keep the commit with each path so
+// the answer can name an archive even if another push followed it.
+export function movedMeanwhile(git, folders, base, onto) {
+  const log = git(["--literal-pathspecs", "log", "--full-history", "--sparse", "--diff-merges=first-parent", "--topo-order",
+    "--no-show-signature", "--format=%H", "--name-status", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", `${base}..${onto}`, "--", ...folders])
+  if (log.status !== 0) return null
+  const changes = new Map()
+  const parts = log.stdout.split("\0")
+  let commit
+  // With renames disabled each one-letter status is followed by exactly one literal path.
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i].length === onto.length) commit = parts[i]
+    else {
+      const file = parts[++i]
+      if (!changes.has(file)) changes.set(file, commit)
+    }
+  }
+  return changes
+}
+
 // Three notes for each file, in this worktree only: `published`, what Desk published from here, newest first, `sent`, what it has tried to publish
 // since, which may have landed without an answer, and `offered`, what a refused save said to take in.
 function recordOf(gitDir, file) {

@@ -8,6 +8,7 @@ import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { resolveDeskRootWithSource } from "../util/paths.js"
 import { readToolCommits, recordToolCommit } from "../util/tool-commits.js"
+import { movedMeanwhile } from "../util/pushed-meanwhile.js"
 import { runner } from "./deliver.js"
 import { batchPaths, publicationClient, publicationDifferences, publicationPolicy, repository } from "./pr-publication.js"
 import { isStateBranchName } from "./state-branch.js"
@@ -134,6 +135,16 @@ function checkBeforePush({ read, git, gh, save, resuming }) {
   const { tip } = snapshot
   if (tip !== baseHead) {
     requireSafe(fetchBase(git, base) && git(["merge-base", "--is-ancestor", baseHead, tip]).status === 0, remote)
+    // A file added on the base is not in the PR's changed paths. Include the complete folders,
+    // also when a saved publication is resumed.
+    if (save.movedFolders) {
+      const changes = movedMeanwhile(git, save.movedFolders, baseHead, tip)
+      requireSafe(changes, `Compare the moved folders with ${base}: Git could not read their history.`)
+      if (changes.size) {
+        const file = [...changes.keys()].find(name => name.endsWith("/task.md")) ?? changes.keys().next().value
+        requireSafe(false, `Run git show --stat ${changes.get(file)}: ${file} changed on ${base}. Keep the staged move and reconcile it with that change before moving the folder.`)
+      }
+    }
     const touched = batchPaths(git, parent, head)
     const scope = cardScope(touched ?? [])
     if (touched?.length && publicationDifferences(git, head, tip, scope)?.length === 0) alreadyRemote()
@@ -259,8 +270,8 @@ function prepare(root, binding, env) {
   }
   const lane = { head, base, landed: [], publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
     leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
-  function publish(top, commit) {
-    const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }
+  function publish(top, commit, movedFolders) {
+    const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior, movedFolders }
     const stopped = (error, recoverable) => {
       const alreadyRemote = error.code === "desk_worktree_already_remote"
       return { ok: false, readback: alreadyRemote ? "unknown" : "absent", publication: commit, beforePush: publication, recoverable, linkedRoot: root,
