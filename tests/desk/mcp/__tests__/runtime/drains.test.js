@@ -3483,11 +3483,40 @@ for (const claimAs of [undefined, owner.claimAs]) {
     }
   })
 
+  test(`a release read before its own unassignment is offered once that lands (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    const row = w.issues[0]
+    // `gh ouro-pr release` comments first and unassigns after it, and a poll can come between the two.
+    row.assignees = [{ login: "previous-worker" }]
+    w.events = async () => [lifecycle("assigned", T(0), "reader", { assignee: { login: "previous-worker" } })]
+    assert.deepEqual((await w.run(60)).wakes, [], "still assigned, so not offered yet")
+    row.assignees = []
+    row.updated_at = T(4)
+    w.events = async () => [lifecycle("assigned", T(0), "reader", { assignee: { login: "previous-worker" } }), lifecycle("unassigned", T(4), "reader", { assignee: { login: "previous-worker" } })]
+    w.api.changedIssues = async () => ({ issues: [row] })
+    const { wakes } = await w.run(180)
+    assert.equal(wakes[0]?.events[0].released?.id, w.notes[7][1].id)
+  })
+
+  test(`an issue an older Desk hid after that race is offered once it is read again (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    const state = w.state()
+    Object.assign(state.seen[7], { releaseAssigned: true, releaseHeld: true })
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+    const row = w.issues[0]
+    row.updated_at = T(4)
+    w.events = async () => [lifecycle("unassigned", T(4), "reader", { assignee: { login: "previous-worker" } })]
+    w.api.changedIssues = async () => ({ issues: [row] })
+    const { wakes } = await w.run(180)
+    assert.equal(wakes[0]?.events[0].released?.id, w.notes[7][1].id)
+  })
+
   test(`assignment and ordinary unassignment cannot revive an old release (${claimAs ?? "unnamed"})`, async () => {
     const w = await releasedWorld(claimAs)
     const [offer] = (await w.run(60)).wakes
     const row = w.issues[0]
     row.assignees = [{ login: "next-worker" }]
+    w.events = async () => [lifecycle("assigned", T(3), "reader", { assignee: { login: "next-worker" } })]
     assert.deepEqual((await w.run(120)).wakes, [])
     assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: offer.id, now: NOW + 120_000 }).changed, false)
     row.assignees = []
@@ -5287,7 +5316,8 @@ for (const drain of [DRAIN, owner]) {
         const w = await gitWorld([unassigned(8, T(0))], { 9: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(1))] }, {}, drain)
         await w.poll()
         w.listChanges()
-        w.issues.push(unassigned(9, T(1), extra))
+        w.issues.push(unassigned(9, T(2), extra))
+        if (hold === "assigned") w.events = async (_, number) => number === 9 ? [{ id: 2, event: "assigned", created_at: T(2), actor: { login: "person" }, assignee: { login: "sam" }, assigner: { login: "person" } }] : []
         const readAgain = failReads(w)
         if (way !== "read") assert.deepEqual(await toldBy(w), [], `${hold}, ${way}`)
         if (way === "a refusal after it") {
@@ -5305,6 +5335,20 @@ for (const drain of [DRAIN, owner]) {
       const after = hold === "assigned" ? [[[9, "unassigned sam"]], []] : [[[9, "title or body edited"]], [[9, "released"]]]
       for (const [way, news] of Object.entries(told)) assert.deepEqual(news, after, `${hold}, ${way}`)
     }
+  })
+
+  test(`somebody assigned in the same second as a release kept in git keeps it from being offered (${who})`, async () => {
+    const w = await gitWorld([unassigned(8, T(0))], { 9: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(1))] }, {}, drain)
+    await w.poll()
+    w.listChanges()
+    const event = (id, name, at) => ({ id, event: name, created_at: at, actor: { login: "person" }, assignee: { login: "sam" }, assigner: { login: "person" } })
+    w.issues.push(unassigned(9, T(1), { assignees: [{ login: "sam" }] }))
+    w.events = async (_, number) => number === 9 ? [event(1, "assigned", T(1))] : []
+    assert.deepEqual(await toldBy(w), [])
+    w.issues[1] = { ...w.issues[1], assignees: [], updated_at: T(5) }
+    w.events = async (_, number) => number === 9 ? [event(1, "assigned", T(1)), event(2, "unassigned", T(5))] : []
+    const told = [await toldBy(w), await toldBy(w)].flat()
+    assert.ok(told.every(([, why]) => why !== "released"), JSON.stringify(told))
   })
 
   test(`released work isn't offered while its claims can't be read, and is again once it's known to be free (${who})`, async () => {
