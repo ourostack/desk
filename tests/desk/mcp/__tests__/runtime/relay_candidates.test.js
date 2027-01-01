@@ -98,7 +98,7 @@ function fakeGithub({ passes = () => true } = {}) {
     head: { sha: pull.head, ref: `work/${pull.number}`, repo: { full_name: REPO } }, base: { ref: "main", sha: pull.from, repo: { full_name: REPO } },
   })
   const runBody = (run) => ({ id: run.id, workflow_id: run.workflow ?? 1, name: run.workflow === 2 ? "xray" : "ci", path: `.github/workflows/${run.workflow === 2 ? "xray" : "ci"}.yml`, head_sha: run.sha, head_branch: run.branch, event: run.kind, run_number: run.id, run_attempt: run.tries ?? 1, run_started_at: iso(run.at), updated_at: iso(stateOf(run).status === "completed" && Number.isFinite(run.took) ? run.at + run.took : run.at), html_url: `https://github.test/runs/${run.id}`, ...stateOf(run) })
-  const jobsOf = (run) => [{ id: run.id, name: run.workflow === 2 ? "xray" : "test", started_at: iso(run.at), ...(world.jobOf?.(run) ?? {}), ...(world.jobOf?.(run) ? {} : world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
+  const jobsOf = (run) => [...(world.extraJobs?.(run) ?? []), { id: run.id, name: run.workflow === 2 ? "xray" : "test", started_at: iso(run.at), ...(world.jobOf?.(run) ?? {}), ...(world.jobOf?.(run) ? {} : world.early?.(run) ? { status: "completed", conclusion: "failure" } : stateOf(run)) }]
   const shaOf = (name) => (commits.has(name) ? name : refs.get(decodeURIComponent(name)))
   const compare = (from, to) => {
     const [a, b] = [shaOf(from), shaOf(to)]
@@ -887,6 +887,7 @@ test("together: a skipped matrix or called workflow, an unfilled name and a late
     matrix: (run) => (onBranch(run) ? skipped : passed("xray (14)")),
     called: (run) => (onBranch(run) ? skipped : passed("xray / scan")),
     unfilled: (run) => (onBranch(run) ? { ...skipped, name: "Scan (${{ matrix.os }})" } : passed("Scan (mac)")),
+    "called from a matrix": (run) => (onBranch(run) ? { ...skipped, name: "Scan (${{ matrix.os }})" } : passed("Scan (mac) / run")),
     "second run": (run) => (onBranch(run) || run.second ? skipped : passed("xray")),
   }
   for (const [name, jobOf] of Object.entries(cases)) {
@@ -904,6 +905,30 @@ test("together: a skipped matrix or called workflow, an unfilled name and a late
     await run(world, poll, 100)
     assert.deepEqual(landed(world), [], name)
   }
+})
+
+test("together: a job that both the pull request and the test branch skip keeps nobody out, whatever it's called", async () => {
+  for (const name of ["${{ matrix.target }}", "te${{ matrix.t }}", "deploy", "deploy (${{ matrix.t }})"]) {
+    const world = fakeGithub()
+    world.open(1, { a: "new" })
+    world.open(2, { b: "new" })
+    world.push({ base: "1" })
+    world.extraJobs = (run) => [{ id: run.id + 1000, name, started_at: null, status: "completed", conclusion: "skipped" }]
+    const poll = await machine(world, { ...RELAY, skippedPasses: true })
+    await run(world, poll, 45)
+    assert.deepEqual(landed(world), [1, 2], name)
+    assert.deepEqual(world.untested, [])
+  }
+})
+
+test("together: a skipped job the base added keeps nobody out while the jobs that passed still run", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" })
+  world.push({ base: "1" })
+  world.extraJobs = (run) => (run.branch.startsWith("desk-relay/") ? [{ id: run.id + 1000, name: "te${{ matrix.t }}", started_at: null, status: "completed", conclusion: "skipped" }] : [])
+  const poll = await machine(world, { ...RELAY, skippedPasses: true })
+  await run(world, poll, 45)
+  assert.deepEqual(landed(world), [1])
 })
 
 test("together: a job the base renamed counts under its new name", async () => {

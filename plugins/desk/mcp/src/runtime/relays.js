@@ -1724,22 +1724,29 @@ async function candidateWorkflows(ctx, state, relay, candidate, runs) {
 }
 
 /**
- * The jobs skipped on the test branch that stand for one that passed on the pull request: they tested nothing of the changes together. GitHub
- * names a skipped matrix or called workflow without its parts (`scan` for `scan (14)`), or with the expression it never filled in. It lists
- * every job it skips, so one that is merely gone was renamed or removed by a change, and the jobs there now are the ones that count.
+ * The jobs that passed on the pull request and were skipped on the test branch: they tested nothing of the changes together. GitHub names a
+ * skipped matrix or called workflow without its parts (`scan` for `scan (14)`), or with the expression it never filled in, so a skip is
+ * held against a passed job that didn't run here and that its name could stand for. One the pull request skipped as well says nothing. A job
+ * that is gone with no skip in its place was renamed or removed by a change, and the jobs there now are the ones that count.
  */
 async function untestedJobs(ctx, state, relay, run, jobs, own) {
-  const skipped = jobs.filter((job) => SKIPPED_PASSES.has(job.conclusion) && !jobNamed(job.name, relay.strict.advisoryJobs)).map((job) => job.name)
-  if (skipped.length === 0) return []
-  const passed = []
+  const counts = (job) => !jobNamed(job.name, relay.strict.advisoryJobs)
+  const skippedIn = (list) => new Set(list.filter((job) => SKIPPED_PASSES.has(job.conclusion) && counts(job)).map((job) => job.name))
+  const skipped = skippedIn(jobs)
+  if (skipped.size === 0) return []
+  const ran = new Set(jobs.filter((job) => !SKIPPED_PASSES.has(job.conclusion)).map((job) => job.name))
+  const untested = new Map()
   for (const other of own.filter(({ workflowId }) => workflowId === run.workflowId)) {
-    for (const job of (await readJobs(ctx, state, relay.repo, other.id)).jobs) if (job.conclusion === "success") passed.push(job.name)
+    const before = (await readJobs(ctx, state, relay.repo, other.id)).jobs
+    const alreadySkipped = skippedIn(before)
+    const gone = before.filter((job) => job.conclusion === "success" && counts(job) && !ran.has(job.name)).map((job) => job.name)
+    for (const name of skipped) if (!alreadySkipped.has(name)) {
+      const filled = name.replace(/\$\{\{.*?\}\}/gu, "*")
+      const job = gone.find((passed) => [filled, `${filled} (*`, `${filled} / *`].some((pattern) => globPattern(pattern).test(passed)))
+      if (job) untested.set(name, job)
+    }
   }
-  const standsFor = (name) => {
-    const filled = globPattern(name.replace(/\$\{\{.*?\}\}/gu, "*"))
-    return passed.find((job) => filled.test(job) || job.startsWith(`${name} (`) || job.startsWith(`${name} / `))
-  }
-  return skipped.map((name) => [name, standsFor(name)]).filter(([, job]) => job).map(([name, job]) => `${run.name} job ${job} ran on the pull request but was skipped on the test branch${name === job ? "" : ` as ${name}`}`)
+  return [...untested].map(([name, job]) => `${run.name} job ${job} ran on the pull request but was skipped on the test branch${name === job ? "" : ` as ${name}`}`)
 }
 
 /** Judges a candidate whose runs have all ended: `strictChecks`, the workflows only the pull request named, and that every job which passed on the pull request ran here too. */
