@@ -172,8 +172,10 @@ export function world(state = {}) {
     }
     const ready = () => {
       const run = work("ready", "--json")
-      if (run.status !== 0) throw new Error(run.stderr + run.stdout)
-      return JSON.parse(run.stdout)
+      const said = run.stdout.startsWith("{") && JSON.parse(run.stdout)
+      // It ends with 1 when it couldn't read everything.
+      if (!said?.ready || run.status !== (said.problems ? 1 : 0)) throw new Error(run.stderr + run.stdout)
+      return said
     }
     return { home, config, env, work, start, ready }
   }

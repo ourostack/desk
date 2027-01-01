@@ -18,12 +18,14 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, holderOf, overtakePushes, watchPushes } from "./work-push.js"
-import { asksOf, cardName, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, cardName, goneWorker, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workerFile, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
 // A beat comes every second, so a longer time between two means that the machine was asleep.
 const ASLEEP_MS = 30_000
+// How often it's asked again whose the work is while that isn't known.
+const RETRY_MS = 5000
 const ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/u
 
 const parseCard = loadFrontmatterParser()
@@ -181,6 +183,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     child.on("error", noop)
     const posix = process.platform !== "win32"
     guarded.watch(child.pid)
+    if (release && !seat) noteWorker(env, id, worker, process.pid, child.pid)
     serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
@@ -220,9 +223,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       signal(on ? "STOP" : "CONT")
     }
     still = false
-    const taken = (reason) => {
+    const taken = (reason, halfway) => {
       lost = true
-      stop(reason)
+      stop(reason, halfway)
       signal("KILL")
     }
     // Without a desk, only the claim says whether the work is still this worker's.
@@ -241,15 +244,39 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       // Not read, or from before a sleep: a later beat asks again.
       if (!now || over || slept()) return
       // Its own pull request may have closed it. But after a sleep that may have been somebody else's.
-      if (now.who === worker || (now.closed && !now.who && !still)) return pause(false)
+      if (now.who === worker || (now.closed && !now.who && !still)) {
+        unsure = 0
+        return pause(false)
+      }
       taken(now.who ? `another worker has it now (${now.who})` : "nobody has its claim any more")
+    }
+    // An agent that can't be paused goes on after a sleep. It may while GitHub can't be reached, because then it can do no harm there either.
+    // But GitHub can also answer without saying whose the work is, for example when our allowance is used up. `unsure` is how long it has, in all.
+    let unsure = 0
+    let triedAt = started
+    let trying = false
+    /* istanbul ignore next -- Windows only, and coverage is measured on Linux */
+    const reach = async () => {
+      const since = Math.min(Date.now() - triedAt, 2 * RETRY_MS)
+      triedAt = Date.now()
+      trying = true
+      const reached = await fetch(config.reach, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(RETRY_MS) }).then(() => true, () => false)
+      trying = false
+      if (!reached || !still || over || slept()) return
+      unsure += since
+      if (unsure >= config.unsureSeconds * 1000) taken(`nobody could tell who has its claim after this machine slept, though GitHub could be reached for ${config.unsureSeconds} seconds`, true)
     }
     const beat = () => {
       const now = Date.now()
       const woke = claimed && slept()
       beaten = now
-      if (woke) pause(true)
-      if (claimed && !over && (woke || (!asking && Math.abs(now - askedAt) >= (still ? 5000 : stale)))) ask()
+      if (woke) {
+        pause(true)
+        triedAt = now
+      }
+      /* istanbul ignore next -- Windows only, and coverage is measured on Linux */
+      if (!posix && claimed && still && !over && !trying && now - triedAt >= RETRY_MS) reach()
+      if (claimed && !over && (woke || (!asking && Math.abs(now - askedAt) >= (still ? RETRY_MS : stale)))) ask()
       const late = () => { if (seat && Math.abs(Date.now() - shown) > 0.8 * stale) pause(true) }
       late()
       if (seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
@@ -329,7 +356,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   }
 }
 
-/** Takes the claim, taking over from a worker the seat showed to be gone. Gives it back if the fresh look finds no work. */
+const noteWorker = (env, id, worker, ...pids) => writeStates(workerFile(env, id), { worker, pids })
+
+/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note. Gives it back if the fresh look finds no work. */
 function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
@@ -338,10 +367,13 @@ function claim({ id, config, worker, folder, env, seat, err }) {
     return { ok: done.status === 0, said: `${done.stdout}${done.stderr}`.trim() }
   }
   let done = run(config.claim)
-  const holder = done.said.match(new RegExp(`[\\w.-]+-${cardName(id)}-[0-9a-f]{4}(?![\\w-])`, "gu"))?.find((name) => name !== worker)
-  if (!done.ok && holder && seat && config.takeOver) done = run(config.takeOver, { holder, why: "Its agent has ended: nobody is on its seat." })
+  const named = done.said.match(/[\w.-]+-(?:card|alone)-[0-9a-f]{12}-[0-9a-f]{4}(?![\w-])/gu) ?? []
+  const gone = seat ? null : goneWorker(env, id)
+  const holder = named.find((name) => (seat ? name !== worker && name.includes(cardName(id)) : name === gone))
+  if (!done.ok && holder && config.takeOver) done = run(config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
+  if (!seat) noteWorker(env, id, worker, process.pid)
   return () => {
     const standard = config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
     const release = config.release ?? (standard && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "nothing was started"])
@@ -541,10 +573,10 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
       defineCommand({
         name: "ready", readOnly: true, effect: "private", flags: CONFIG, output: "what is ready, in order, and what the rest waits for",
         summary: "Print what a worker could start on now, in order, and what everything else waits for. Starts nothing.",
-        text: ({ ready, waiting }) => [`${ready.length} ready`, ...ready.map(({ id, reason }) => `  ${id}: ${reason}`), `${waiting.length} waiting`, ...waiting.map(({ id, reason }) => `  ${id}: ${reason}`)].join("\n"),
+        exit: ({ problems }) => (problems ? "error" : "ok"),
+        text: ({ ready, waiting, problems = [] }) => [`${ready.length} ready${problems.length > 0 ? ", and there may be more:" : ""}`, ...problems.map((problem) => `  ${problem}`), ...ready.map(({ id, reason }) => `  ${id}: ${reason}`), `${waiting.length} waiting`, ...waiting.map(({ id, reason }) => `  ${id}: ${reason}`)].join("\n"),
         run: async (input) => {
           const { ready, waiting, problems } = await lookAt({ config: readConfig(input.config), env, memory: readStates(path.join(workHome(env), "serve.json")) })
-          for (const problem of problems) io.stderr.write(`${problem}\n`)
           return { ready, waiting, ...(problems.length > 0 && { problems }) }
         },
       }),

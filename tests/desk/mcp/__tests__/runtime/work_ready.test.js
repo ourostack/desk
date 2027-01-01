@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { readdirSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, judgeAgain, lookAt, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, judgeAgain, lookAt, notRead, readConfig, workerFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -246,11 +247,12 @@ test("work ready says so when GitHub gives fewer than it counts", { skip }, () =
   const oak = host("oak", { issues: "org:o" })
   // One closed while the search ran is no reason to say anything.
   github({ missing: 1, issues: [issue("o/r#1")] })
-  assert.equal(oak.work("ready").stderr, "")
+  assert.equal(oak.work("ready").status, 0)
   github({ missing: 6, issues: [issue("o/r#1")] })
   const run = oak.work("ready")
   assert.match(run.stdout, /o\/r#1/u)
-  assert.match(run.stderr, /1 of 7/u)
+  assert.match(run.stdout, /1 of 7/u)
+  assert.equal(run.status, 1)
 })
 
 test("a published _meta/work-stopped.md stops everything, and taking it away starts it again", { skip }, () => {
@@ -297,6 +299,24 @@ test("a card goes on when its date has come, its card is done or what it names i
   assert.match(why(waiting, "home/garden/after"), /it waits for garden\/came/u)
 })
 
+test("without a desk, a claim of this machine's own worker holds an issue only while that worker or its agent is there", { skip }, () => {
+  const { host, github } = world()
+  const claim = (worker) => ({ committedDate: new Date().toISOString(), message: `<!-- ouro-claim: ${worker} -->` })
+  const mine = `box-alone-${cardName("o/r#1").slice(5)}-0a1b`
+  github({ issues: [issue("o/r#1")], claims: { "o/r#1": claim(mine) } })
+  const box = host("box", { issues: "org:o", desks: [], claims: "refs/ouro-claims/" })
+  const gone = spawnSync(process.execPath, ["-e", "0"]).pid
+  const free = (worker, ...pids) => {
+    mkdirSync(workHome(box.env), { recursive: true })
+    writeFileSync(workerFile(box.env, "o/r#1"), JSON.stringify({ worker, pids }))
+    return box.ready().ready.length === 1
+  }
+  assert.equal(box.ready().ready.length, 0, "nobody knows that worker here")
+  assert.equal(free(mine, gone, process.pid), false)
+  assert.equal(free(mine.replace("0a1b", "0a1c"), gone), false)
+  assert.equal(free(mine, gone, gone), true)
+})
+
 test("an issue whose pull request stopped is ready and says why", { skip }, () => {
   const { host, github } = world()
   github({ issues: [issue("o/r#1", { pulls: [{ number: 70, repository: { nameWithOwner: "o/r" } }] })], refs: { "o/r#70": pull("o/r#70", { mergeable: "CONFLICTING" }) } })
@@ -304,12 +324,18 @@ test("an issue whose pull request stopped is ready and says why", { skip }, () =
   assert.match(why(box.ready().ready, "o/r#1"), /o\/r#70 for it has a conflict/u)
 })
 
-test("one thing wrong is said once, and a config that can't be read says what to pass", { skip }, () => {
+test("what couldn't be read is said once, where the count is, and a config that can't be read says what to pass", { skip }, () => {
   const { host, publish, github } = world()
   publish({ a: card("a", { next: "Water it. Waits for o/r#1 to close" }) })
   github({ down: true })
   const oak = host("oak", { issues: "org:o" })
-  assert.equal(oak.work("ready").stderr.match(/no network/gu).length, 1)
+  const unread = oak.work("ready")
+  assert.match(unread.stdout, /^0 ready, and there may be more:\n  .*no network.*\n1 waiting\n/u)
+  assert.equal(`${unread.stdout}${unread.stderr}`.match(/no network/gu).length, 1)
+  assert.equal(unread.status, 1)
+  const lost = host("elm", { desks: [{ name: "home", repo: "/nowhere.git", branch: "main" }] }).work("ready")
+  assert.match(lost.stderr, /\/nowhere\.git can't be reached/u)
+  assert.ok(lost.status > 0)
   writeFileSync(oak.config, "{")
   const run = oak.work("ready")
   assert.equal(run.status, 2)
