@@ -36,6 +36,7 @@ function snapshotApi(w) {
   return {
     login: "maintainer",
     openIssues: async () => listing(w.issues),
+    claimRefs: async () => ({ refs: {} }),
     seedListing: async (_, from) => {
       const issues = listing(!from && w.firstListing ? w.firstListing : w.issues)
       const observed = issues.length ? new Date(Math.max(...issues.map(issue => Date.parse(issue.updated_at))) + 1000).toISOString() : at(-1)
@@ -183,7 +184,7 @@ test("a timed-out pickup verification leaves the first offer available to the ne
 test("two stalled repositories cannot use the time needed to verify a shared pickup", async t => {
   const w = await localQueue()
   w.configure(repo, w.binding, ["one", "two"].map(session => ({ session, repo: `example/${session}`, account: "other" })))
-  w.other = { login: "other", openIssues: async () => [] }
+  w.other = { login: "other", claimRefs: async () => ({ refs: {} }), openIssues: async () => [] }
   await w.poll(0, receipts)
   w.set(1)
   const [offer] = (await w.poll(1, receipts)).pickups
@@ -211,7 +212,7 @@ test("a named checkpoint cannot replace a damaged shared observer while another 
   const w = await localQueue()
   await w.poll(0, receipts)
   w.configure(repo, w.binding, [{ repo: "example/other", session: "named", account: "other" }])
-  w.other = { login: "other", openIssues: async () => {
+  w.other = { login: "other", claimRefs: async () => ({ refs: {} }), openIssues: async () => {
     writeFileSync(w.paths.state, "{")
     return []
   } }

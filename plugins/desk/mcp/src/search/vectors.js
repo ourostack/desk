@@ -48,6 +48,9 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     statements = {
       has: db.prepare("SELECT 1 FROM vectors WHERE model = ? AND text_hash = ?"),
       get: db.prepare("SELECT embedding FROM vectors WHERE model = ? AND text_hash = ?"),
+      hashes: db.prepare("SELECT text_hash FROM vectors WHERE model = ? ORDER BY text_hash").pluck(),
+      // The unary plus keeps SQLite off the hash index: in the file's own order the rows are read once, one after another, and not at 100,000 places.
+      all: db.prepare("SELECT text_hash, embedding FROM vectors WHERE +model = ?"),
       insert: db.prepare("INSERT OR IGNORE INTO vectors (model, text_hash, embedding) VALUES (?, ?, ?)"),
     }
   }
@@ -90,6 +93,11 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
     }
   }
 
+  function vectorOf(hash) {
+    const row = read("get", hash)
+    return row === undefined ? undefined : toFloat32(row.embedding)
+  }
+
   try {
     open()
   } catch (error) {
@@ -100,10 +108,56 @@ export function openVectorStore(stateDir, model, { now = Date.now } = {}) {
   return {
     vectors: {
       has: (hash) => read("has", hash) !== undefined,
-      get(hash) {
-        const row = read("get", hash)
-        return row === undefined ? undefined : toFloat32(row.embedding)
-      },
+      get: vectorOf,
+    },
+    /** Those of `hashes`, in ascending order, with no vector. Both lists are read side by side: looking each one up took seconds on a large desk, with the server answering nothing else. */
+    missing(hashes) {
+      try {
+        return repairing(() => {
+          const absent = []
+          const stored = statements.hashes.iterate(model)
+          let next = stored.next()
+          for (const hash of hashes) {
+            while (!next.done && next.value < hash) next = stored.next()
+            if (next.done || next.value !== hash) absent.push(hash)
+          }
+          stored.return()
+          return absent
+        })
+      } catch {
+        // A damaged file that cannot be replaced yet: some of its rows can still be read one at a time.
+        return hashes.filter((hash) => read("has", hash) === undefined)
+      }
+    },
+    /** How close each stored text is to `query`, as a function from its hash to a number, or undefined without a vector. */
+    scores(query) {
+      const closeness = (vector) => {
+        let sum = 0
+        for (let i = 0; i < query.length; i++) sum += query[i] * vector[i]
+        return sum
+      }
+      try {
+        const found = repairing(() => {
+          const scores = new Map()
+          for (const row of statements.all.iterate(model)) scores.set(row.text_hash, closeness(toFloat32(row.embedding)))
+          return scores
+        })
+        return (hash) => found.get(hash)
+      } catch {
+        return (hash) => {
+          const vector = vectorOf(hash)
+          return vector === undefined ? undefined : closeness(vector)
+        }
+      }
+    },
+    /** Changes whenever a vector may have been added or lost, by this session or another. Null while a repair has no file open. */
+    get version() {
+      try {
+        return `${replacements}:${db.version()}`
+      } catch {
+        // A damaged or closed file: the read that follows replaces or opens it.
+        return null
+      }
     },
     /** How often a damaged file was replaced since this store opened: vectors saved before that may be gone. */
     get replacements() {

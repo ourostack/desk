@@ -86,7 +86,7 @@ import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
 import { spawnGitAsync } from "./spawn-git-async.js"
-import { staleCheckoutWarning } from "./sync-worker.js"
+import { heldBackWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
@@ -1721,7 +1721,7 @@ export async function bootOnce({
     }
   }
 
-  const checkoutWarning = sync === null && !headless ? staleCheckoutWarning({ root: root.path, env }) : sync?.checkout_warning
+  const checkoutWarning = sync === null && !headless ? heldBackWarning({ root: root.path, env }) : sync?.checkout_warning
   const syncProblem = checkoutWarning ? `sync: ${checkoutWarning}` : syncDegradation(sync)
   if (syncProblem !== null) degraded.push(syncProblem)
   let lastSyncAt = null

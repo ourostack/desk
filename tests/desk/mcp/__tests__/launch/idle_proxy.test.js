@@ -38,13 +38,14 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   let spawns = 0
 
   const launchTokens = []
-  function launchChild(token, binding, stalls) {
+  function launchChild(token, binding, stalls, owed) {
     launchTokens.push(token)
     spawns += 1
     if (failSpawnAt.includes(spawns)) throw new Error(`spawn ${spawns} failed`)
     const child = new EventEmitter()
     child.binding = binding
     child.stalls = stalls
+    child.owed = owed
     child.written = []
     child.ended = false
     child.killed = []
@@ -786,7 +787,9 @@ async function resumedAfter(h, first, message = PING) {
   return next
 }
 
-const delivered = (child, message) => child.written.filter((line) => JSON.stringify(line) === JSON.stringify(message)).length
+// A call that was held carries for how long, which is not the host's.
+const asSent = (line) => JSON.stringify(line, (key, value) => key === "_meta" ? undefined : value)
+const delivered = (child, message) => child.written.filter((line) => asSent(line) === JSON.stringify(message)).length
 
 test("the next child gets only the authenticated desk binding, even with no declared focus", async () => {
   const h = harness({ ipc: true })
@@ -829,6 +832,102 @@ test("a server stuck starting is replaced once its calls are answered, and a cal
   assert.equal(delivered(next, CALL(4)), 1)
   assert.deepEqual(h.children.map((child) => child.stalls), [0, 1])
   assert.equal(h.sees().filter((message) => message.error).length, 0)
+})
+
+const lists = (child) => child.written.filter((line) => line.method === "tools/list").length
+
+test("a stuck server's replacement starts and is told what is owed, with no message waiting for it (#4474)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  const first = h.last()
+  first.hello()
+  await h.host(CALL(2))
+  const owed = { start: HOUR, calls: [["a-call", HOUR]] }
+  first.ipc("stalled", { owed })
+  answer(first, 2)
+  await h.flush()
+  first.ipc("snapshot-result", { id: ipcOps(first, "snapshot")[0].id, snapshot: { declared: false } })
+  first.leave(0)
+  await h.flush()
+  assert.equal(h.children.length, 2, "an agent told to try again later finds a start under way")
+  const next = h.last()
+  assert.deepEqual([next.stalls, next.owed], [1, owed])
+  next.say({ jsonrpc: "2.0", id: RESUME, result: {} })
+  next.hello()
+  await h.flush()
+  assert.equal(lists(next), 1, "the tool list is what makes a server start its admission")
+  next.ipc("starting", { waiting: true, until: HOUR / 4, owed })
+  next.say({ jsonrpc: "2.0", id: next.written.find((line) => line.method === "tools/list").id, result: { tools: [] } })
+  await h.flush()
+  await h.advance(HOUR / 4 - 1)
+  assert.equal(ipcOps(next, "snapshot").length, 0)
+  await h.advance(1)
+  assert.equal(ipcOps(next, "snapshot").length, 1, "kept until the time the server gave")
+})
+
+test("a server that crashes while it is kept for a refused call is started again once by itself (#4474)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  const first = h.last()
+  first.hello()
+  await h.host(CALL(2))
+  const owed = { start: 0, calls: [["a-call", HOUR]] }
+  first.ipc("starting", { waiting: true, until: HOUR / 4, owed })
+  answer(first, 2)
+  await h.flush()
+  first.leave(null, "SIGKILL")
+  await h.flush()
+  assert.equal(h.children.length, 2)
+  const second = h.last()
+  assert.deepEqual(second.owed, owed)
+  second.say({ jsonrpc: "2.0", id: RESUME, result: {} })
+  second.hello()
+  await h.flush()
+  second.ipc("restore-result", { id: ipcOps(second, "restore")[0].id, outcome: "unknown" })
+  assert.equal(lists(second), 1)
+  second.ipc("starting", { waiting: true, until: HOUR / 4, owed })
+  second.say({ jsonrpc: "2.0", id: "desk-idle-proxy-list", result: { tools: [] } })
+  await h.flush()
+  second.leave(null, "SIGKILL")
+  await h.flush()
+  assert.equal(h.children.length, 2, "one that keeps crashing waits for the host")
+  await h.host(CALL(3))
+  assert.equal(h.children.length, 3)
+  assert.deepEqual(h.exits, [])
+})
+
+test("a replacement that crashes before it says what it owes is started again (#4474)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  const first = h.last()
+  first.hello()
+  await h.host(CALL(2))
+  const owed = { start: 0, calls: [["a-call", HOUR]] }
+  first.ipc("stalled", { owed })
+  answer(first, 2)
+  await h.flush()
+  first.leave(0)
+  await h.flush()
+  assert.equal(h.children.length, 2)
+  h.last().leave(null, "SIGKILL")
+  await h.flush()
+  assert.equal(h.children.length, 3)
+  assert.deepEqual(h.last().owed, owed)
+})
+
+test("a stuck step that ends before its last call is answered keeps its server (#4474)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  h.last().hello()
+  await h.host(CALL(2))
+  h.last().ipc("stalled", { owed: { start: HOUR, calls: [] } })
+  h.last().ipc("starting", { waiting: true, until: HOUR * 5, owed: { start: HOUR, calls: [] } })
+  answer(h.last(), 2)
+  await h.flush()
+  assert.equal(ipcOps(h.last(), "snapshot").length, 0)
+  await h.advance(HOUR / 2)
+  assert.equal(ipcOps(h.last(), "snapshot").length, 1, "and never for more than 30 minutes")
+  assert.equal(h.children.length, 1)
 })
 
 test("a server that turned a call away while starting is kept for a retry sent after the idle time, then goes idle as usual (#4199)", async () => {
@@ -1112,7 +1211,7 @@ test("a server that gives up on a restore by itself is told the focus is unknown
   assert.equal(next.ended, false)
 })
 
-test("a restore answered at 9999 ms releases the host's messages; one not answered at 10000 ms retires the server and holds them until it is gone", async () => {
+test("a restore not answered at 10000 ms leaves the server starting: it gets the host's messages once and a note that the focus is unknown (#4474)", async () => {
   const quick = harness({ ipc: true })
   const first = await idleWithFocus(quick)
   const next = await resumedAfter(quick, first)
@@ -1120,60 +1219,53 @@ test("a restore answered at 9999 ms releases the host's messages; one not answer
   await quick.advance(RESTORE - 1)
   next.ipc("restore-result", { id: ipcOps(next, "restore")[0].id, outcome: "restored" })
   assert.equal(delivered(next, PING), 1)
+  assert.equal(ipcOps(next, "restore").length, 1, "nothing is unknown")
 
   const h = harness({ ipc: true })
-  const old = await idleWithFocus(h)
-  const retiring = await resumedAfter(h, old)
-  retiring.hello()
+  const slow = await resumedAfter(h, await idleWithFocus(h), CALL(9))
+  slow.hello()
   await h.advance(RESTORE - 1)
-  assert.equal(retiring.ended, false)
+  assert.equal(delivered(slow, CALL(9)), 0)
   await h.advance(1)
-  assert.equal(retiring.ended, true, "retired at 10000 ms")
-  assert.equal(ipcOps(retiring, "abort").length, 1, "and told to stop")
-  assert.equal(delivered(retiring, PING), 0)
-  await h.advance(RETIRED - RESTORE - 1)
+  assert.equal(delivered(slow, CALL(9)), 1)
+  assert.deepEqual(slow.written.find((line) => line.id === 9).params._meta, { "desk/heldMs": RESTORE }, "the server learns how much of the host's limit is gone")
+  const [asked, note] = ipcOps(slow, "restore")
+  assert.deepEqual([note.unknown, note.snapshot], ["restore_timeout", undefined])
+  assert.match(h.stderr.join(""), /focus handoff restore_timeout/u)
+  await h.advance(RESTORE)
+  slow.ipc("restore-result", { id: asked.id, outcome: "restored" })
+  slow.ipc("restore-result", { id: note.id, outcome: "unknown" })
+  answer(slow, 9)
+  await h.flush()
+  assert.deepEqual([slow.ended, slow.killed, h.children.length, delivered(slow, CALL(9))], [false, [], 2, 1])
+  assert.equal(h.sees().filter((message) => message.id === 9).length, 1)
+})
+
+test("a server retired for a failed channel is killed at 13000 ms, and its replacement gets the held messages once", async () => {
+  const h = harness({ ipc: true })
+  const retiring = await resumedAfter(h, await idleWithFocus(h), CALL(9))
+  retiring.hello()
+  await h.advance(1000)
+  retiring.emit("disconnect")
+  assert.equal(retiring.ended, true)
+  await h.advance(RETIRED - 1000 - 1)
   assert.deepEqual(retiring.killed, [])
   await h.advance(1)
-  assert.deepEqual(retiring.killed, ["SIGKILL"], "killed at 13000 ms from the replay reply: one deadline")
+  assert.deepEqual(retiring.killed, ["SIGKILL"], "one deadline, from the replay reply")
   assert.equal(h.children.length, 2, "no replacement while the retired server is still there")
-  retiring.ipc("restore-result", { id: ipcOps(retiring, "restore")[0].id, outcome: "restored" })
-  assert.equal(h.children.length, 2, "a late answer from the retired server is dropped")
   retiring.leave(null, "SIGKILL")
   await h.flush()
   const replacement = h.last()
   assert.equal(h.children.length, 3)
-  assert.equal(delivered(retiring, PING), 0, "never delivered to the retired server")
   replacement.say({ jsonrpc: "2.0", id: RESUME, result: {} })
   replacement.hello()
   await h.flush()
-  const note = ipcOps(replacement, "restore")[0]
-  assert.equal(note.unknown, "restore_timeout")
+  const [note] = ipcOps(replacement, "restore")
   assert.equal(note.snapshot, undefined)
-  assert.equal(delivered(replacement, PING), 0)
+  assert.equal(delivered(replacement, CALL(9)), 0)
   replacement.ipc("restore-result", { id: note.id, outcome: "unknown" })
-  assert.equal(delivered(replacement, PING), 1, "delivered once, to the replacement")
-  assert.equal(delivered(retiring, PING), 0)
-})
-
-test("a retired server that leaves on its own after its stdin closes releases the held messages to a replacement before the kill", async () => {
-  const h = harness({ ipc: true })
-  const old = await idleWithFocus(h)
-  const retiring = await resumedAfter(h, old, CALL(9))
-  retiring.hello()
-  await h.advance(RESTORE)
-  assert.equal(retiring.ended, true)
-  retiring.leave(0)
-  await h.flush()
-  const replacement = h.last()
-  assert.notEqual(replacement, retiring)
-  assert.equal(delivered(retiring, CALL(9)), 0)
-  assert.equal(h.sent.filter(Boolean).some((line) => /"id":9/u.test(line)), false, "a queued call gets no ended error")
-  replacement.say({ jsonrpc: "2.0", id: RESUME, result: {} })
-  replacement.hello()
-  await h.flush()
-  replacement.ipc("restore-result", { id: ipcOps(replacement, "restore")[0].id, outcome: "unknown" })
-  assert.equal(delivered(replacement, CALL(9)), 1)
-  assert.deepEqual(h.killed ?? [], [])
+  assert.deepEqual([delivered(retiring, CALL(9)), delivered(replacement, CALL(9))], [0, 1])
+  assert.equal(h.sees().some((message) => message.id === 9), false, "a held call gets no ended error")
 })
 
 test("a failed or closed private channel after a restore was sent retires the server at once; before one was sent it only ends the wait", async () => {
@@ -1185,6 +1277,11 @@ test("a failed or closed private channel after a restore was sent retires the se
   await sendFails.flush()
   assert.equal(next.ended, true, "a restore that could not be sent leaves the server unproven")
   assert.equal(delivered(next, PING), 0)
+  next.ipc("binding", { binding: "from-a-retired-server" })
+  next.leave(0)
+  await sendFails.flush()
+  assert.notEqual(sendFails.last(), next)
+  assert.notEqual(sendFails.last().binding, "from-a-retired-server", "nothing a retired server says still counts")
 
   const closed = harness({ ipc: true })
   const old = await idleWithFocus(closed)
@@ -1286,7 +1383,7 @@ test("the host's reply to a request the server made is delivered during the hold
   await h.flush()
   await h.host({ jsonrpc: "2.0", id: "s1", result: { roots: [] } })
   assert.equal(delivered(held, { jsonrpc: "2.0", id: "s1", result: { roots: [] } }), 1, "not stranded behind the hold")
-  await h.advance(RESTORE)
+  held.emit("disconnect")
   assert.equal(held.ended, true)
   held.leave(0)
   await h.flush()
@@ -1355,6 +1452,20 @@ test("the host's stream ending during the hold, or a signal, ends the server wit
   await h.flush()
   assert.deepEqual(h.exits, [0])
   assert.equal(h.timers.size, 0)
+})
+
+test("a channel that closes after the host left during a restore does not move the server's kill deadline", async () => {
+  const h = harness({ ipc: true })
+  const held = await resumedAfter(h, await idleWithFocus(h))
+  held.hello()
+  h.stdin.emit("end")
+  held.emit("disconnect")
+  await h.advance(GRACE)
+  assert.deepEqual(held.killed, ["SIGKILL"])
+  assert.equal(h.timers.size, 0, "one deadline, and nothing left waiting after it")
+  held.leave(null, "SIGKILL")
+  await h.flush()
+  assert.deepEqual(h.exits, [0])
 })
 
 // A generation that cannot hand its focus over still served calls: a capable successor learns the prior focus is unknown, never that there was none.
@@ -1484,7 +1595,7 @@ test("the record of retired server requests is cleared once it grows past a thou
   await h.flush()
   held.hello()
   await h.flush()
-  await h.advance(RESTORE)
+  held.emit("disconnect")
   held.leave(0)
   await h.flush()
   const second = h.last()
@@ -1492,7 +1603,7 @@ test("the record of retired server requests is cleared once it grows past a thou
   second.hello()
   second.say({ jsonrpc: "2.0", id: "x1", method: "roots/list" })
   await h.flush()
-  await h.advance(RESTORE)
+  second.emit("disconnect")
   second.leave(0)
   await h.flush()
   await h.host({ jsonrpc: "2.0", id: "r5", result: {} })
@@ -1619,11 +1730,12 @@ test("a host that ends its stream while a server is being ended does not cancel 
   const old = await idleWithFocus(h)
   const retiring = await resumedAfter(h, old)
   retiring.hello()
-  await h.advance(RESTORE)
+  await h.flush()
+  retiring.emit("disconnect")
   assert.equal(retiring.ended, true)
   h.stdin.end()
   await h.flush()
-  await h.advance(RETIRED - RESTORE - 1)
+  await h.advance(RETIRED - 1)
   assert.deepEqual(retiring.killed, [])
   await h.advance(1)
   assert.deepEqual(retiring.killed, ["SIGKILL"], "the total 13000 ms retirement deadline survives the host's end")
@@ -1680,8 +1792,10 @@ test("onSpawnError detaches listeners with a plain stdout object and ignores err
     onSpawnError: (error, lines) => spawnErrors.push([error.message, lines]),
   })
   assert.equal(p1.error, null)
+  stdin1.write('{"jsonrpc":')
   child1.emit("error", new Error("ENOENT"))
   assert.deepEqual(spawnErrors, [["ENOENT", []]])
+  assert.equal(stdin1.read(), '{"jsonrpc":', "what was read but not yet handled is left for whoever answers next")
   assert.equal(signals1.listenerCount("SIGTERM"), 0)
 
   // A second child emitting error without pid does not trigger onSpawnError (only the initial spawn does).
@@ -2447,6 +2561,7 @@ test("native: a broken index.js under idle-proxy still answers initialize, tools
     mkdirSync(mcp, { recursive: true })
     copyFileSync(bootstrapPath, path.join(mcp, "bootstrap.cjs"))
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "call-outcomes.cjs"), path.join(mcp, "call-outcomes.cjs"))
     writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(mcp, "index.js"), "import './src/missing-file.js'\n")
     const child = spawn(process.execPath, [path.join(mcp, "bootstrap.cjs")], {
@@ -2501,6 +2616,7 @@ test("native: a broken newer sibling session copy falls back to the bundled copy
     mkdirSync(brokenMcp, { recursive: true })
     copyFileSync(bootstrapPath, path.join(ownMcp, "bootstrap.cjs"))
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(ownMcp, "idle-proxy.cjs"))
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "call-outcomes.cjs"), path.join(ownMcp, "call-outcomes.cjs"))
     writeFileSync(path.join(ownPlugin, "plugin.json"), JSON.stringify({ name: "desk", repository: "https://github.com/ourostack/desk", version: "3.2.1022" }))
     writeFileSync(path.join(ownMcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", toolProtocol: 1, type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(ownMcp, "index.js"), [

@@ -24,6 +24,28 @@ test("a file without frontmatter is all content", () => {
   assert.deepEqual(parseFrontmatterLite(""), { data: {}, content: "", matter: "" })
 })
 
+test("a cold launcher sees the same return reasons, including a folded refusal", () => {
+  const text = [
+    "---",
+    "returns:",
+    '  - "2026-12-16T01:00:00Z done processing changed_ask after_delivery"',
+    "  - >-",
+    "    2026-12-17T01:00:00Z done processing unknown after_delivery",
+    "    refused=unknown",
+    "  - 2026-12-18T01:00:00Z done processing agent_error",
+    "    after_delivery refused=defect",
+    "org:",
+    "  existing_files:",
+    "    - prices.txt",
+    "---",
+    "",
+  ].join("\n")
+  sameAsGrayMatter(text, ["returns", "org"])
+  sameAsGrayMatter('---\nreturns: [\n  "2026-12-18T01:00:00Z done processing unknown after_delivery"\n]\n---\n', ["returns"])
+  for (const quote of ["", '"']) sameAsGrayMatter(`---\nreturns: [\n  ${quote}2026-12-18T01:00:00Z done processing unknown after_delivery\n  refused=defect${quote}\n]\n---\n`, ["returns"])
+  assert.deepEqual(parseFrontmatterLite(text, { strict: true }).data.returns, grayMatterData(text).returns)
+})
+
 test("top-level scalars read as YAML reads them", () => {
   const text = [
     "---",

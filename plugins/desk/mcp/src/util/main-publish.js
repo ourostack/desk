@@ -25,6 +25,7 @@ import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/delive
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-stage.js"
@@ -47,7 +48,7 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spa
 
 function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
-    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
+    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? stoppable(spawnGit)("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
     return {
       status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
@@ -307,17 +308,23 @@ const pathspecs = (files) => files.map((file) => argument(literalPath(file))).jo
 const takeIn = ({ top, branch, files, below = false }) =>
   `run git -C ${argument(top)} restore --source=${branch} --staged --worktree -- ${pathspecs(files)} and then git -C ${argument(top)} commit -m ${argument(`Take in ${branch}`)} -- ${pathspecs(below ? files.map((file) => `${file}/`) : files)}`
 
-function pushedAnswer({ top, relPaths, remoteRef, branch, files, unseen, underWay }) {
+function pushedAnswer({ top, relPaths, remoteRef, branch, files, unseen, ownOnly, underWay }) {
   const [it, them] = files.length === 1 ? ["the file", "it"] : ["these files", "them"]
   const inTop = argument(top)
   // This branch's last commit already has that version, so what is here has to be committed first or there would be nothing to commit.
   const keep = unseen.length > 0 && !underWay ? `run git -C ${inTop} add -A -- ${pathspecs(unseen)} and then git -C ${inTop} commit -m "Keep my version" -- ${pathspecs(unseen)}, then ` : ""
   const finish = underWay ? `A ${underWay} is under way here. Finish it first: stage what you resolved with git add and run git -C ${inTop} -c core.editor=true ${underWay} --continue, then copy` : "Copy"
   const again = `${finish} what you need from ${it}, ${keep}${takeIn({ top, branch, files })}, make your change again on top of ${them} and call desk_save again`
+  const [what, cause, summary] = ownOnly
+    ? [`${branch} has a version of ${namesOf(files)} that this branch no longer holds: only this branch's own save is newer`,
+        "this branch was reset to before its save, or amended or rebased it away",
+        `The default branch has this branch's own save of ${it}, which this branch no longer holds. Take ${them} in, then make your change again on top.`]
+    : [`${branch} has a version of ${namesOf(files)} that this branch hasn't taken in, so this save could have undone somebody's change`,
+        "another session, or a save from another branch in this folder, changed or removed it",
+        `The default branch has a version of ${it} that this branch hasn't taken in. Take ${them} in, then make your change again on top.`]
   return {
-    ...fail(relPaths, `${branch} has a version of ${namesOf(files)} that this branch hasn't taken in, so this save could have undone somebody's change`,
-      "another session, or a save from another branch in this folder, changed or removed it", `git -C ${argument(top)} diff ${remoteRef} -- ${pathspecs(files)}`, `nothing was published. ${again}`),
-    newer: { top, files, remoteRef, again, summary: `The default branch has a version of ${it} that this branch hasn't taken in. Take ${them} in, then make your change again on top.` },
+    ...fail(relPaths, what, cause, `git -C ${argument(top)} diff ${remoteRef} -- ${pathspecs(files)}`, `nothing was published. ${again}`),
+    newer: { top, files, remoteRef, again, summary },
   }
 }
 
@@ -360,7 +367,7 @@ function fileInTheWay({ git, onto, files }) {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -386,17 +393,22 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   let wanted = linesOf(entries)
-  const savedLines = wanted
   const stagedNow = (file) => entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}` : ""
   if ((expectedEntries && !same(wanted, expectedEntries)) || staged.some((change) => stagedNow(change.path) !== change.entry))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
+  // A move can leave somebody else's edit in the checkout's index. Publish only what the move captured.
+  if (capturedEntries) {
+    entries = new Map(capturedEntries.map(({ path, mode, sha }) => [path, { mode, sha }]))
+    wanted = linesOf(entries)
+  }
+  const savedLines = wanted
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const joined = new Set()
   const over = new Map()
   const brought = new Map()
-  const publishedFrom = (commit) => {
-    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, branch: checkout.branch, merging, spawnGit })
+  const publishedFrom = (commit, made) => {
+    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
@@ -461,16 +473,16 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
-        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, files: others, full })
+        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked.before, files: others, full })
         if (found === null) return fail(relPaths, `Git gave no history of these files to compare with ${branch}`, "a Git call failed or was cut off", `git -C ${root} diff ${remoteRef}`, "nothing was published; retry the write")
-        const { files, unseen } = found
+        const { files, unseen, ownOnly } = found
         const underWay = files.length > 0 && gitUnderWay(gitDir)
-        if (underWay) return pushedAnswer({ top, relPaths, remoteRef, branch, files, unseen, underWay })
+        if (underWay) return pushedAnswer({ top, relPaths, remoteRef, branch, files, unseen, ownOnly, underWay })
         const place = full.find((name) => files.some((file) => file.startsWith(`${name}/`)))
         if (place !== undefined) return placeAnswer({ top, relPaths, remoteRef, branch, place, files: files.filter((file) => file.startsWith(`${place}/`)), wanted: savedLines })
         const inTheWay = fileInTheWay({ git, onto, files })
         if (inTheWay !== undefined) return placeAnswer({ top, relPaths, remoteRef, branch, place: inTheWay, files: [inTheWay], wanted: savedLines })
-        if (files.length > 0) return pushedAnswer({ top, relPaths, remoteRef, branch, files, unseen })
+        if (files.length > 0) return pushedAnswer({ top, relPaths, remoteRef, branch, files, unseen, ownOnly })
       }
       // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
       if (logs) {
@@ -526,7 +538,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (logs) logs.takeIn(onto)
         else rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
         const answer = publishedAnswer(git, onto, localCapture())
-        publishedFrom(onto)
+        publishedFrom(onto, [])
         return { ...answer, ...readers, ...joinedAnswer({ joined, brought, over }, defaultBranch), ...branchOnly }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
@@ -539,7 +551,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       } catch (error) {
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
-      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, head, branch: checkout.branch, merging })
+      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
       let target
       let publication
       if (policy !== null) {
@@ -583,7 +595,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       git(["update-ref", remoteRef, target])
       logs?.takeIn(target)
       const answer = publishedAnswer(git, target, localCapture(), commit)
-      publishedFrom(target)
+      publishedFrom(target, [commit, publication?.merge])
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
       const own = logs ? [] : [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
       const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []

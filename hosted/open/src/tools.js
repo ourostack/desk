@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
+import { inUse } from "./in-use.js";
 import { NOT_HERE, TOO_BIG, TOO_LONG } from "./desk.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
@@ -220,6 +221,7 @@ async function search({ words, note, status, space: called }, context) {
     ...answers.filter(({ long }) => words?.trim() && long?.length).map(({ place, long }) => `Too long to look inside, or damaged, so these may have it too:\n${lines(place, long)}`),
     ...answers.filter(({ filling }) => filling).map(({ place, filling }) => `Desk is still reading ${filling} of the notes ${place.handle ? `in ${place.title}` : "on their desk"}, so it didn't look in all of them. Search again in a minute.`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
+    ...answers.flatMap(({ place, held = [] }) => held.map(({ name, version, superseded }) => `Desk couldn't send ${from(place, name)} (version ${version}) because it lost that save's text. Tell them which version is missing. ${superseded ? "A later change replaced it. Don't restore the old version." : "If they have a copy, save it as a new note with desk_save, with the title and text exactly as they were."}`)),
     ...forThem(answers),
   ];
   const say = (...parts) => [...parts, ...after].filter(Boolean).join("\n\n");
@@ -337,6 +339,7 @@ export const api = {
 /** Answers an MCP request from `account`. `spaces` gets the ones they are in, which only a tool needs. */
 export async function answer(request, env, ctx, account, spaces) {
   ctx.waitUntil(visited(env, account));
+  await inUse(env, request);
   // Every answer is one JSON reply, so there is no stream to open.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.whole ? WHOLE_INSTRUCTIONS : account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });

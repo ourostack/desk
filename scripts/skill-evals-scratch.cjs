@@ -1,14 +1,15 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { removeWithRetry } = require("../plugins/desk/mcp/src/util/remove-retry.js");
-const { readProcessStartSync } = require("../plugins/desk/mcp/src/readiness/process-start.js");
+const { readProcessStartSync, runForTextSync, windowsPowerShellPath } = require("../plugins/desk/mcp/src/readiness/process-start.js");
 
 const marker = ".skill-eval-runner.json";
 const removing = ".removing";
 
-const knownStart = /^(?:linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+|darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z)$/u;
+const knownStart = /^(?:linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+|darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z|win32:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)$/u;
 
 function validStart(start) {
   return typeof start === "string" && knownStart.test(start);
@@ -32,6 +33,14 @@ function markScratch(directory, isolated) {
     fs.rmSync(pending, { force: true });
     throw error;
   }
+}
+
+/** A temp folder for this process alone. It goes when the process ends, or at a later run's start if the process was stopped. */
+function processScratch(prefix) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  process.once("exit", () => removeMarked(directory, { recursive: true, force: true }));
+  markScratch(directory, false);
+  return directory;
 }
 
 function contains(directory, target) {
@@ -66,6 +75,22 @@ function removeEmptied(directory) {
   }
 }
 
+function ownedScratch(directory, folder, file) {
+  if (process.platform !== "win32") return folder.uid === process.getuid() && file.uid === process.getuid();
+  /* istanbul ignore next -- Windows ownership is exercised by the Windows suite. */
+  {
+    const literal = (value) => `'${value.replaceAll("'", "''")}'`;
+    const script = `$ErrorActionPreference = 'Stop'
+      $self = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $folder = [IO.Directory]::GetAccessControl(${literal(directory)}, 'Owner').GetOwner([Security.Principal.SecurityIdentifier])
+      $file = [IO.File]::GetAccessControl(${literal(path.join(directory, marker))}, 'Owner').GetOwner([Security.Principal.SecurityIdentifier])
+      if ($folder -eq $self -and $file -eq $self) { 'owned' }`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const result = runForTextSync(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { timeout: 30_000, env: process.env });
+    return result?.trim() === "owned";
+  }
+}
+
 // Only complete, owned records are eligible. An unreadable identity or a permission refusal is not evidence of death.
 async function removeAbandoned(root, { stop, removeIsolated, keep = null, startOf = processStart, kill = process.kill } = {}) {
   let entries;
@@ -77,7 +102,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
     try {
       const folder = fs.lstatSync(directory);
       const file = fs.lstatSync(path.join(directory, marker));
-      if (!folder.isDirectory() || !file.isFile() || folder.uid !== process.getuid() || file.uid !== process.getuid()) continue;
+      if (!folder.isDirectory() || !file.isFile() || !ownedScratch(directory, folder, file)) continue;
       if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) continue;
       const record = JSON.parse(fs.readFileSync(path.join(directory, marker), "utf8"));
       if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || !validStart(record.start) || typeof record.isolated !== "boolean") continue;
@@ -85,7 +110,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
       try {
         kill(record.pid, 0);
         const start = startOf(record.pid);
-        // Linux and macOS write a start differently, so only two in the same form can show a reused pid.
+        // Only identities from the same operating system can show a reused pid.
         dead = validStart(start) && start.split(":", 1)[0] === record.start.split(":", 1)[0] && start !== record.start;
       } catch (error) {
         dead = error.code === "ESRCH";
@@ -132,4 +157,4 @@ function suiteScratch(root) {
   return { removeCase, removeSuite };
 }
 
-module.exports = { contents, markScratch, removeAbandoned, removeMarked, suiteScratch };
+module.exports = { contents, markScratch, processScratch, removeAbandoned, removeMarked, suiteScratch };
