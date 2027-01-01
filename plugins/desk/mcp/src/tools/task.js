@@ -1767,7 +1767,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   refreshed.ready = refreshed.ready.filter(stillReady)
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result))
-  if (stepsChanged && finalSteps.rows) {
+  if (finalSteps.rows && (stepsChanged || frontmatter?.repos !== undefined)) {
     const notes = await droppedWaitNotes(readSteps(existing.content).rows ?? [], finalSteps.rows, {
       oldRepo: shownRepos(existing.data.repos)[0]?.name, repo: shownRepos(merged.repos)[0]?.name, env, gh,
       card: `${track}/${slug}`, cardStatus: cardStatusIn(deskRoot, person),
