@@ -1,1 +1,0 @@
-On Linux with Node 24 or 26, starting Claude Code or Copilot could silently skip Desk's sync and leave you with an old next step. Both hooks now keep the input file open while starting the boot. If startup stops before it records the boot process, Desk warns that your copy may be out of date and tells you how to retry.

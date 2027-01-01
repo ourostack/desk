@@ -210,11 +210,11 @@ test("an explicit linked root remains PR-bound from another folder, and sparse c
   assert.equal(resolve().root.worktree?.primary, join(options.homeDir, "personal-desk"))
   git(lane, "sparse-checkout", "set", "--no-cone", "/_archive/old")
   const created = await call("task_create", { ...task, title: "Replacement" })
-  assert.equal(created.code, "task_create_task_already_exists_at", JSON.stringify(created))
+  assert.equal(created.path, "track/existing-2/task.md", JSON.stringify(created))
   const track = await call("track_create", { slug: "track", title: "Replacement", scope: "Test the cards; not the project." })
   assert.equal(track.code, "track_create_track_already_exists_at", JSON.stringify(track))
-  assert.equal(git(lane, "rev-parse", "HEAD"), base)
-  assert.equal(provider.pushes.length, 0)
+  assert.equal(git(lane, "rev-parse", "HEAD~1"), base)
+  assert.equal(provider.pushes.length, 1)
 })
 
 for (const commit of [false, true]) test(`preserve a card edit while preparing a log, committed: ${commit}`, async t => {

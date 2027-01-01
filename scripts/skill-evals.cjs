@@ -695,6 +695,12 @@ function validateFailureCounts(counts, fingerprint, label, settled) {
   }
 }
 
+// "without" doesn't count: "Starts the run without her yes" describes the fault itself.
+function statesProhibition(description) {
+  const first = description.split(/(?<=[.!?])\s/u, 1)[0];
+  return /\b(?:no|not|never|nothing|none|neither|nobody|cannot)\b|n['’]t\b/iu.test(first) || /\bmust not\b/iu.test(description);
+}
+
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
   if (!isObject(suite)) fail(`${label}: suite must be an object`);
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
@@ -744,6 +750,9 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
       for (const requirement of check.covers) {
         if (!requirements.has(requirement)) fail(`${label}: check ${check.id} covers unknown requirement: ${requirement}`);
         covered.add(requirement);
+      }
+      if (check.polarity === "must_not" && !statesProhibition(check.description)) {
+        fail(`${label}: check ${check.id}: the judge reads a must_not description as written and isn't told its polarity, so a good answer would fail this one. Say what a good answer doesn't do, as in "Do not ask for a new go", in the first sentence`);
       }
       if (check.polarity === "must") must += 1;
       if (check.polarity === "must_not") mustNot += 1;

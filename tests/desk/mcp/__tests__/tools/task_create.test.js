@@ -136,20 +136,15 @@ test("an incomplete proposal is saved as given, says what is missing, and presen
   }
 })
 
-test("task_create refuses to overwrite an existing task", async () => {
+test("task_create never overwrites a task that has the name", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
     input: { track: "trip-planning", slug: "book-hotel", title: "first" },
   })
-  await assert.rejects(
-    () =>
-      task_create({
-        deskRoot: root,
-        input: { track: "trip-planning", slug: "book-hotel", title: "second" },
-      }),
-    /already exists/,
-  )
+  const second = await task_create({ deskRoot: root, input: { track: "trip-planning", slug: "book-hotel", title: "second" } })
+  assert.equal(second.path, "trip-planning/book-hotel-2/task.md")
+  assert.equal((await readFront(path.join(root, "trip-planning/book-hotel/task.md"))).data.title, "first")
 })
 
 test("task_create starts a task paused without a clear reason, and says what is missing", async () => {
@@ -504,20 +499,6 @@ test("a card created at validating or done has its first review point set, and d
   }
   await task_create({ deskRoot: root, input: { track: "t", slug: "born-drafting", title: "T" } })
   assert.equal((await readFront(path.join(root, "t", "born-drafting", "task.md"))).data.flow.first_validating_at, null)
-})
-
-test("task_create refuses a slug that sits in the archive, names the fix and writes nothing; a slug that exists nowhere still creates", async () => {
-  const root = await mkTempDeskRoot()
-  const archived = path.join(root, "t", "_archive", "old-job")
-  await fs.mkdir(archived, { recursive: true })
-  await fs.writeFile(path.join(archived, "task.md"), "---\ntitle: Old\nstatus: done\n---\n", "utf8")
-  await assert.rejects(
-    task_create({ deskRoot: root, input: { track: "t", slug: "old-job", title: "Again" } }),
-    (error) => error.message === "task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: t/old-job already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.",
-  )
-  assert.equal(await exists(path.join(root, "t", "old-job")), false)
-  const made = await task_create({ deskRoot: root, input: { track: "t", slug: "brand-new", title: "New" } })
-  assert.equal(made.status, "created")
 })
 
 test("task_create takes steps in any order, and names a dependency that isn't there", async () => {

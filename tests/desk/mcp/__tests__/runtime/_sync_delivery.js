@@ -26,11 +26,7 @@ async function commit(root, name, content, message) {
 
 async function clone(origin, label) {
   const root = await mkTempRoot(`desk-deliver-${label}-`)
-  git(root, ["clone", "-q", origin, "."])
-  git(root, ["config", "user.email", "test@example.com"])
-  git(root, ["config", "user.name", "Test"])
-  git(root, ["checkout", "-q", "-B", "main", "origin/main"])
-  git(root, ["branch", "-q", "--set-upstream-to", "origin/main"])
+  git(root, ["clone", "-q", "-c", "user.email=test@example.com", "-c", "user.name=Test", "--branch", "main", origin, "."])
   return root
 }
 
