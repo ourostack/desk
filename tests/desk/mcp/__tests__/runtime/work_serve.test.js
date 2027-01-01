@@ -401,6 +401,19 @@ test("a card finished while it stood in line isn't opened, and a worker started 
   assert.equal(count(serve.text, "opened "), 1, serve.text)
 })
 
+test("an issue with nothing to do isn't opened again before GitHub has been read again", { skip }, async (t) => {
+  const { host, publish, github } = world()
+  publish({ a: card("a", { status: "done" }) })
+  // The search still gives it, and the worker sees that it's closed.
+  github({ issues: [issue("o/r#1")], refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } })
+  const oak = host("oak", { issues: "org:o", githubSeconds: 600, retrySeconds: 0.2, retryMaxSeconds: 0.2, claim: ["node", "-e", "0"], release: ["node", "-e", "0"] })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /refused o\/r#1: there is nothing to do now/u.test(serve.text), { ms: 60_000, say: () => serve.text })
+  const retry = /retry at (\S+): a moment ago there was nothing to do/u.exec(oak.ready().waiting.find(({ id }) => id === "o/r#1")?.reason)
+  assert.ok(Date.parse(retry?.[1]) > Date.now() + 300_000, serve.text)
+})
+
 test("work that turns out to be finished with is tried later and counts as no failure", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   // What serve read from GitHub says it's over. By the time the worker asks, it isn't.
@@ -408,12 +421,20 @@ test("work that turns out to be finished with is tried later and counts as no fa
   publish({ a: card("a", { next: "Water it. Waits for o/r#1 to close" }) })
   const opener = ["node", "-e", "require('fs').renameSync(process.argv[1], process.argv[2]); require('child_process').spawn('sh', ['-c', process.argv[3]], { detached: true, stdio: 'ignore' }).unref()", path.join(dir, "next.json"), path.join(dir, "github.json"), "{command}"]
   writeFileSync(path.join(dir, "next.json"), JSON.stringify({ issues: [], pulls: [], refs: { "o/r#1": issue("o/r#1") } }))
-  const oak = host("oak", { open: opener, retrySeconds: 60, retryMaxSeconds: 60, githubSeconds: 60 })
+  const watched = path.join(dir, "watched")
+  const oak = host("oak", { open: opener, retrySeconds: 0.2, retryMaxSeconds: 0.2, githubSeconds: 60, watch: [watched] })
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
   await until(() => /refused home\/garden\/a: there is nothing to do now: the next step waits for o\/r#1/u.test(serve.text), { say: () => serve.text })
   github({ refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } })
+  await sleep(1000)
   assert.match(oak.ready().waiting[0].reason, /retry at .*: a moment ago there was nothing to do/u)
+  assert.equal(count(serve.text, "opened home/garden/a"), 1, "GitHub hasn't been read again")
+  // What the card itself says now doesn't have to wait for GitHub.
+  publish({ a: card("a", { next: "Water the roses." }) })
+  writeFileSync(path.join(dir, "next.json"), read(path.join(dir, "github.json")))
+  writeFileSync(watched, "")
+  await until(() => count(serve.text, "opened home/garden/a") === 2, { say: () => serve.text })
 })
 
 test("starts where no agent ran aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {

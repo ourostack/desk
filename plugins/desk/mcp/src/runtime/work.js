@@ -1,7 +1,7 @@
 // `work`: opens a fresh agent for every card, issue or stopped pull request that is ready (work-ready.js), while this machine has room.
 // `serve` looks and opens, `run` is one worker: it takes the seat (seats.js), so no other machine starts the same work, and ends with its agent.
 // Nothing is handed out or kept for later: a worker that dies leaves its work ready, and the next look starts another one.
-import { spawn, spawnSync } from "node:child_process"
+import { fork, spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile } from "node:fs"
@@ -18,7 +18,7 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, holderOf, overtakePushes, watchPushes } from "./work-push.js"
-import { asksOf, cardName, endedFile, endedWorker, judgeAgain, lookAt, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, cardName, endedWorker, judgeAgain, lookAt, noteFile, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -127,12 +127,14 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     mayStart()
     const folder = path.join(workHome(env), cardName(id))
     mkdirSync(folder, { recursive: true })
+    const note = (more) => writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), id, ...more })
+    note()
     // Another machine may have no desk, so what guards an issue is its claim, and it's noted in its own repository. This comes before the claim, which would stay if it failed.
     const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
     const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
     const agentEnv = pushes ? watchPushes(pushes) : env
     const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
-    if (release && !seat) idle = () => { try { writeStates(endedFile(env, id), { worker }) } catch { /* the claim then has to lapse first */ } }
+    if (release && !seat) idle = () => { try { note({ worker }) } catch { /* the claim then has to lapse first */ } }
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
@@ -418,6 +420,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let problems = ""
   let stepping = false
   let timer
+  let tidying = false
+  let nextTidy = 0
 
   const plan = () => {
     clearTimeout(timer)
@@ -437,9 +441,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       const now = Date.now()
       const { fails = 0, same = 0 } = memory[id] ?? {}
       // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
-      if (end?.idle) memory[id] = { ...memory[id], until: now + seconds("retry") }
-      // What GitHub said before may be why it was refused, so that has to be read again first.
-      else if (end?.refused) memory[id] = { ...memory[id], fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? github.at + seconds("github") + 1 : 0) }
+      // What GitHub said before may be why none ran, so that has to be read again first.
+      const read = github.at + seconds("github") + 1
+      if (end?.idle) memory[id] = { ...memory[id], idle: prints.get(id), until: Math.max(now + seconds("retry"), read) }
+      else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? read : 0) }
       else if (end?.failed) memory[id] = { ended: now, fails: fails + 1, same: same + 1, until: now + wait(fails + 1) }
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
       else memory[id] = { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
@@ -477,6 +482,18 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (now) nextLook = Math.min(nextLook, Date.now() + seconds("github"))
     if (now !== problems && now) log(`couldn't read everything: ${now}`)
     problems = now
+    tidy()
+  }
+  // Goes on beside the looks, and not with each one, because it asks Git and GitHub about every folder that had to stay.
+  const tidy = () => {
+    if (tidying || Date.now() < nextTidy) return
+    tidying = true
+    nextTidy = Date.now() + 5 * seconds("github")
+    const child = fork(new URL("./work-folders.js", import.meta.url), { env, windowsHide: true })
+    child.on("message", log).on("close", () => { tidying = false })
+    /* istanbul ignore next -- only when the machine can't start another process */
+    child.on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`))
+    child.send({ config, open: [...connected, ...prints.keys()] })
   }
   const room = () => {
     if (!config.room) return true
@@ -560,7 +577,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
   const renew = () => {
     for (const name of own) unwatchFile(name)

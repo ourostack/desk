@@ -1,0 +1,1 @@
+Moving a task, merging it into another task, or renaming a track now checks the entire folder against the latest published history before publishing. If another session pushed a change in the folder, the move stays staged instead of erasing it, and the response names the file and how to finish.

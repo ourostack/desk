@@ -38,7 +38,7 @@ A JSON file on each machine:
 | `host` | This machine's name. Each machine needs its own. |
 | `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
-| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. A claim holds the issue or pull request for two hours. On a card, only the step that has it waits, and a claim by the card's own earlier worker lets it go on. `ready` says who holds it and until when. `run` checks again before starting an agent. If the claim can't be read, that step waits. Left out: claims aren't read. |
+| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. A claim holds the issue or pull request for two hours. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. On a card, only the step that has it waits. A claim by the card's own earlier worker lets it go on. `ready` says who holds it and until when. `run` checks again before starting an agent. If the claim can't be read, that step waits. Left out: only claims your own account wrote as comments count. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
 | `agent` | The agent. `{brief}` is one argument with [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
@@ -78,9 +78,9 @@ Cards somebody asked for come first: those with an open item under `## Asked for
 
 A step with `task:<track>/<slug>` in its evidence is in that card's hands: it waits until that card is finished, and so does every step that depends on it. The card's other steps go on. A `blocked` step with nothing but that link is ready once the other card is finished, cancelled or gone, because somebody has to settle it. A card with `depends_on` or `blocked_by` in its frontmatter waits as a whole.
 
-An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, and one that an asked-for card waits for stays ready though another card's step names it.
+An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, as does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
 
-Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Your own command after `--` still runs without this check.
+Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Work with nothing to do waits until `serve` has read GitHub again, or until its card changes. Your own command after `--` still runs without this check.
 
 The agent is told what there is to do now. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
 
@@ -95,6 +95,14 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 A machine without desks asks `holder` instead who has the claim: as soon as it wakes up from a sleep of more than 30 seconds, and otherwise every `staleSeconds`. When another worker has it, or nobody, the agent is ended at once. One whose claim lapsed goes on while nobody else took it, and so does one whose issue or pull request was closed while the machine was awake, because its own work may have closed it. After a sleep nobody can tell whose work that was, so then it's ended. While GitHub can't be read, an agent that can be paused isn't ended, and after a sleep `run` asks again every 5 seconds.
 
 Once `run` notices that the machine slept, within about a second, the agent is paused until the answer is there. On Windows it can't be, so there a replaced agent can still act for about a second until `run` notices, plus the time `holder` takes (about 10 seconds for `gh ouro-pr status`), plus the moment Windows takes to end it, and longer while GitHub can't be read. Its pushes are refused all that time. Without a connection it goes on, because it can do nothing on GitHub then. Once GitHub could be reached for `unsureSeconds` in all and `holder` still couldn't say whose the work is, for example because the hour's allowance is used up, the agent is ended. Its folder and commits stay, and the log says that nobody could tell.
+
+## Folders of finished work
+
+Each piece of work has a folder of its own, `card-…` in Desk's state folder under `work`, where its agents put their checkouts. After a look, `serve` removes the folders of finished work: the card is done or cancelled, or the issue or pull request is closed or merged, whoever finished it. Work that waits keeps its folder.
+
+A folder stays while a process works in it, and while a repository in it has something that is nowhere else: uncommitted or stashed changes, a rebase or merge that stopped halfway, commits that are on none of its remotes, or a worktree outside the folder. `serve` says once why it kept one, and looks again about every ten minutes. It asks the remote itself. Files that are in no repository, or that Git ignores, go with the folder.
+
+Folders from before Desk noted which work they belong to stay until that work gets an agent again.
 
 ## When a replaced agent wakes up
 
