@@ -309,6 +309,10 @@ test("a cloud draft linked or pushed since selection counts, unless our own work
   github({ refs, pulls, claims: { [id]: { committedDate, message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` } } })
   assert.match(run(oak).stdout, /o\/r#5 for it is open and nothing will merge it/u)
 
+  // It may have claimed the issue in a comment.
+  github({ refs: { [id]: issue(id, { comments: [{ body: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->`, updatedAt: committedDate, viewerDidAuthor: true }] }) }, pulls })
+  assert.match(run(oak).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+
   const claim = ["node", "-e", `const fs = require("fs"), file = process.argv[1], data = JSON.parse(fs.readFileSync(file))
     data.claims = { "o/r#3": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: " + process.argv[2] + " -->", parents: { nodes: Object.values(data.claims ?? {}) } } }
     fs.writeFileSync(file, JSON.stringify(data))`, path.join(dir, "github.json"), "{worker}"]

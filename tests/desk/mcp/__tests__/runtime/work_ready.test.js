@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, judgeAgain, lookAt, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -36,7 +36,9 @@ test("the real issue reader resumes either wait order early or at its deadline, 
   for (const id of ["o/r#1", "o/r#2", "o/r#5"]) assert.match(why(pending.waiting, id), /o\/r\/actions\/runs\/34 or 2027-01-05T10:00/u)
   const due = await read("2027-01-05T10:00Z")
   assert.deepEqual(ids(due.ready), ["o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
-  for (const id of ids(due.ready)) assert.equal(why(due.ready, id), "its date has come")
+  // The run is still going, so the next worker is told which one. An older comment's run isn't.
+  for (const id of ["o/r#1", "o/r#2", "o/r#5"]) assert.equal(why(due.ready, id), "its date has come; see o/r/actions/runs/34")
+  for (const id of ["o/r#3", "o/r#4"]) assert.equal(why(due.ready, id), "its date has come")
   assert.deepEqual(due.problems, [])
 })
 
@@ -358,7 +360,7 @@ test("what somebody else on our GitHub account pushed or said in the last two ho
   publish({ a: card("a", { status: "drafting", next: "Water it." }) })
   const updatedAt = new Date(Date.now() - 3_600_000).toISOString()
   const assignees = { totalCount: 1 }
-  const said = (body, __typename = "User") => ({ body, updatedAt, author: { __typename } })
+  const said = (body, __typename = "User") => ({ body, updatedAt, viewerDidAuthor: true, author: { __typename } })
   const pushed = { nodes: [{ commit: { committedDate: updatedAt, statusCheckRollup: null } }] }
   github({
     issues: [issue("o/r#1", { comments: [said("Mine")] }), issue("o/r#2", { comments: [said("On it")], assignees }), issue("o/r#3", { assignees }), issue("o/r#6", { assignees, comments: [said(`<!-- ouro-claim: elm-${cardName("o/r#6")}-0a1b -->`)] }), issue("o/r#9", { assignees, createdAt: updatedAt })],
@@ -396,11 +398,12 @@ test("work ready says so when GitHub gives fewer than it counts", { skip }, () =
   const oak = host("oak", { issues: "org:o" })
   // One closed while the search ran is no reason to say anything.
   github({ missing: 1, issues: [issue("o/r#1")] })
-  assert.equal(oak.work("ready").stderr, "")
+  assert.equal(oak.work("ready").status, 0)
   github({ missing: 6, issues: [issue("o/r#1")] })
   const run = oak.work("ready")
   assert.match(run.stdout, /o\/r#1/u)
-  assert.match(run.stderr, /1 of 7/u)
+  assert.match(run.stdout, /1 of 7/u)
+  assert.equal(run.status, 1)
 })
 
 test("a published _meta/work-stopped.md stops everything, and taking it away starts it again", { skip }, () => {
@@ -447,6 +450,22 @@ test("a card goes on when its date has come, its card is done or what it names i
   assert.match(why(waiting, "home/garden/after"), /it waits for garden\/came/u)
 })
 
+test("without a desk, a claim of this machine's own worker holds an issue until that worker was seen to end", { skip }, () => {
+  const { host, github } = world()
+  const claim = (worker) => ({ committedDate: new Date().toISOString(), message: `<!-- ouro-claim: ${worker} -->` })
+  const mine = `box-alone-${cardName("o/r#1").slice(5)}-0a1b`
+  github({ issues: [issue("o/r#1")], claims: { "o/r#1": claim(mine) } })
+  const free = (worker, takeOver) => {
+    const box = host("box", { issues: "org:o", desks: [], claims: "refs/ouro-claims/", takeOver })
+    if (worker) writeStates(noteFile(box.env, "o/r#1"), { worker })
+    return box.ready().ready.length === 1
+  }
+  assert.equal(free(null, ["true"]), false)
+  assert.equal(free(mine.replace("0a1b", "0a1c"), ["true"]), false)
+  assert.equal(free(mine, ["true"]), true)
+  assert.equal(free(mine), false, "without takeOver, run would only be refused")
+})
+
 test("an issue whose pull request stopped is ready and says why", { skip }, () => {
   const { host, github } = world()
   github({ issues: [issue("o/r#1", { pulls: [{ number: 70, repository: { nameWithOwner: "o/r" } }] })], refs: { "o/r#70": pull("o/r#70", { mergeable: "CONFLICTING" }) } })
@@ -454,12 +473,18 @@ test("an issue whose pull request stopped is ready and says why", { skip }, () =
   assert.match(why(box.ready().ready, "o/r#1"), /o\/r#70 for it has a conflict/u)
 })
 
-test("one thing wrong is said once, and a config that can't be read says what to pass", { skip }, () => {
+test("what couldn't be read is said once, where the count is, and a config that can't be read says what to pass", { skip }, () => {
   const { host, publish, github } = world()
   publish({ a: card("a", { next: "Water it. Waits for o/r#1 to close" }) })
   github({ down: true })
   const oak = host("oak", { issues: "org:o" })
-  assert.equal(oak.work("ready").stderr.match(/no network/gu).length, 1)
+  const unread = oak.work("ready")
+  assert.match(unread.stdout, /^0 ready, and there may be more:\n  .*no network.*\n1 waiting\n/u)
+  assert.equal(`${unread.stdout}${unread.stderr}`.match(/no network/gu).length, 1)
+  assert.equal(unread.status, 1)
+  const lost = host("elm", { desks: [{ name: "home", repo: "/nowhere.git", branch: "main" }] }).work("ready")
+  assert.match(lost.stderr, /\/nowhere\.git can't be reached/u)
+  assert.ok(lost.status > 0)
   writeFileSync(oak.config, "{")
   const run = oak.work("ready")
   assert.equal(run.status, 2)
@@ -651,6 +676,20 @@ test("a card that can fix a red main by itself doesn't put what its other steps 
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/split", "o/r#3", "home/garden/other"])
 })
 
+test("an issue a step names is free while that step waits for the pull request that fixes it", { skip }, () => {
+  const { host, publish, github } = world()
+  const fix = (number, { state = "OPEN", branch = `topic-${number}` } = {}) => pull(`o/r#${number + 10}`, { state, headRefName: branch, mergeable: "CONFLICTING", closingIssuesReferences: { nodes: [{ number, state: "OPEN", repository: { nameWithOwner: "o/r" } }] } })
+  // Of 4 to 6 the card has the pull request itself: on its branch, as the one its step is about, or because its date has come.
+  const refs = { "o/r#11": fix(1), "o/r#12": pull("o/r#12"), "o/r#13": fix(3, { state: "CLOSED" }), "o/r#14": fix(4, { branch: cardName("home/garden/a") }), "o/r#15": fix(5), "o/r#16": fix(6) }
+  const issues = [1, 2, 3, 4, 5, 6].map((number) => issue(`o/r#${number}`))
+  github({ issues, pulls: [1, 4, 5, 6].map((number) => refs[`o/r#${number + 10}`]), refs })
+  const step = (number, state = "in progress", words = "has its own worker", more = "") => [`s${number}`, state, `O/r#${number} ${words}. Waits for o/r#${number + 10} to merge${more}`]
+  publish({ a: card("a", { steps: [step(1), step(2), step(3), step(4), step(5, "in review", "is fixed by o/r#15"), step(6, "in progress", "has its own worker", ". Look again by: 2026-12-02")] }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/a", "o/r#1"])
+  for (const number of [2, 3, 4, 5, 6]) assert.match(why(waiting, `o/r#${number}`), /the card .* has it/u)
+})
+
 test("an issue an asked-for card waits for stays free though another card mentions it, but not one the card has itself, nor a pull request", { skip }, () => {
   const { host, publish, github } = world()
   const issues = [issue("o/r#1"), issue("o/r#2")]
@@ -787,9 +826,46 @@ test("a claim on a pull request holds its issue, and one on an issue its pull re
   })
   const { ready, waiting } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
   assert.deepEqual(ids(ready), ["o/r#2"])
-  assert.match(why(waiting, "o/r#1"), /somebody claimed o\/r#11 less/u)
-  assert.match(why(waiting, "o/r#3"), /somebody claimed o\/r#8 less/u)
-  assert.match(why(waiting, "o/r#19"), /somebody claimed o\/r#9 less/u)
+  assert.match(why(waiting, "o/r#1"), /somebody has claimed o\/r#11, so/u)
+  assert.match(why(waiting, "o/r#3"), /somebody has claimed o\/r#8, so/u)
+  assert.match(why(waiting, "o/r#19"), /somebody has claimed o\/r#9, so/u)
+})
+
+test("a claim in a comment of ours holds like one in the repository, and one that waits is kept until two hours after its time", { skip }, () => {
+  const { host, github, publish } = world()
+  publish({ done: card("done", { status: "done", next: "Nothing." }) })
+  const ago = (hours) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - hours * 3_600_000).toISOString()
+  const text = (mark = "ouro-claim", more = "") => `Said by robin.${more}\n\n<!-- ${mark}: robin -->`
+  const waits = (hours, line = "Waiting for the gate.") => text("ouro-claim", `\n${line}\nLook again by: ${ago(hours).slice(0, 16)}Z`)
+  const said = (hours, body = text(), viewerDidAuthor = true) => ({ body, updatedAt: ago(hours), viewerDidAuthor })
+  const commit = (hours, message = text()) => ({ committedDate: ago(hours), message })
+  const comments = {
+    1: [said(1)], 2: [said(5, waits(1))], 3: [said(5, waits(1, "Still at it."))], 4: [said(1), said(0.5, text("ouro-claim-release"))], 5: [said(1, text(), false)], 7: [said(1)], 8: [said(5, text("ouro-claim-release"))],
+    10: [said(1, `For example:\n\n\`\`\`\n${text()}\n\`\`\`\n`)], 11: [said(5, `${waits(1)}\nLook again by: ${ago(3).slice(0, 16)}Z\nLook again by: 2026-13-01T10:00Z`)],
+  }
+  github({
+    issues: [...[1, 2, 3, 4, 5, 6, 7, 8, 10, 11].map((number) => issue(`o/r#${number}`, { comments: comments[number] })), issue("o/r#12", { pulls: [{ number: 13, repository: { nameWithOwner: "o/r" } }] })],
+    refs: { "o/r#13": pull("o/r#13", { mergeable: "CONFLICTING", comments: { nodes: [said(1)] } }) },
+    pulls: [pull("o/r#9", { mergeable: "CONFLICTING", comments: { nodes: [said(1)] } })],
+    claims: { "o/r#6": commit(5, waits(1)), "o/r#7": commit(0.5, text("ouro-claim-release")), "o/r#8": commit(1) },
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["o/r#10", "o/r#3", "o/r#4", "o/r#5", "o/r#7"])
+  for (const id of ["o/r#1", "o/r#2", "o/r#6", "o/r#8", "o/r#9", "o/r#11"]) assert.match(why(waiting, id), /somebody has claimed it/u)
+  assert.match(why(waiting, "o/r#12"), /somebody has claimed o\/r#13/u)
+  for (const id of ["o/r#2", "o/r#6", "o/r#11"]) assert.ok(why(waiting, id).includes(ago(-1)), why(waiting, id))
+})
+
+test("work that had nothing to do and then read differently doesn't wait again once it reads as before", async () => {
+  const memory = {}
+  const look = async (body) => {
+    const node = { ...issue("o/r#1"), body }
+    return lookAt({ config: { desks: [], issues: "org:o" }, env: process.env, memory, github: { ...notRead(), at: Date.now(), issues: [node] }, read: false })
+  }
+  memory["o/r#1"] = { idle: (await look("Water it.")).prints.get("o/r#1"), until: Date.now() + 3_600_000 }
+  assert.deepEqual(ids((await look("Water it.")).ready), [])
+  assert.deepEqual(ids((await look("Water the roses.")).ready), ["o/r#1"])
+  assert.deepEqual(ids((await look("Water it.")).ready), ["o/r#1"])
 })
 
 test("a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own", { skip }, () => {
@@ -809,7 +885,7 @@ test("a claim younger than two hours holds an issue or pull request, unless it w
   assert.deepEqual(ids(ready).sort(), ["home/garden/a", "o/r#2", "o/r#3", "o/r#4", "o/r#5"])
   assert.ok(why(waiting, "o/r#1").includes(new Date(Date.parse(claims["o/r#1"].committedDate) + 7_200_000).toISOString()))
   for (const id of ["o/r#6", "o/r#9"]) assert.match(why(waiting, id), /claimed/u)
-  assert.match(why(waiting, "o/r#7"), /somebody claimed o\/r#10 less/u)
+  assert.match(why(waiting, "o/r#7"), /somebody has claimed o\/r#10, so/u)
   assert.ok(ids(looks({}).ready).includes("o/r#1"), "without the config nobody asks")
   github({ ...state, noClaims: true })
   const unread = looks({ claims: "refs/ouro-claims/" })
@@ -835,6 +911,92 @@ test("a wait for a workflow run ends with the run, and a date that came only ask
   assert.match(why(ready, "home/garden/late"), /its date has come/u)
   assert.match(why(waiting, "home/garden/r2"), /o\/r\/actions\/runs\/2$/u)
   assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
+})
+
+test("a cancelled run follows its replacements only until the first result, on cards and issues", { skip }, async () => {
+  const { host, publish, github, refs } = world()
+  const wait = `Waits for https://github.com/o/r/actions/runs/34. Look again by: ${AHEAD}`
+  const held = issue("o/r#1", { labels: ["waiting"], body: wait })
+  const run = { id: 34, workflow_id: 7, run_number: 8, head_repository: { id: 1 }, head_branch: "topic/a+b", event: "push", created_at: "2026-12-01T00:00:00Z", status: "completed", conclusion: "cancelled" }
+  const next = { ...run, id: 35, run_number: 9 }
+  const pending = { ...run, id: 36, run_number: 10, status: "queued", conclusion: null }
+  const state = { issues: [held], refs: { "o/r#1": held }, runs: { 34: run } }
+  const list = (runs, missingRuns = 0) => github({ ...state, workflows: { "/repos/o/r/actions/workflows/7/runs push topic/a+b": runs }, missingRuns })
+  publish({ tree: card("tree", { next: wait }) })
+  const oak = host("oak", { issues: "org:o" })
+  const both = ["home/garden/tree", "o/r#1"]
+  list([pending, next, run])
+  const { waiting } = oak.ready()
+  for (const id of both) assert.match(why(waiting, id), /runs\/36 .*runs\/34.* or 2099/u)
+  const refused = oak.work("run", "o/r#1")
+  assert.equal(refused.status, 1, refused.stderr)
+  assert.match(refused.stderr, /nothing to do now: .*runs\/36/u)
+  assert.equal(refs(), "")
+
+  const newer = Array.from({ length: 1001 }, (_, i) => ({ ...pending, id: 1037 - i, run_number: 1011 - i, created_at: new Date(Date.parse(run.created_at) + (1011 - i) * 1000).toISOString() }))
+  list([...newer, { ...next, conclusion: "failure" }, run])
+  const { ready } = oak.ready()
+  for (const id of both) assert.match(why(ready, id), /runs\/35 .*runs\/34/u)
+  const fresh = await judgeAgain({ issue: "o/r#1", env: oak.env })
+  assert.equal(fresh.reason, why(ready, "o/r#1"))
+
+  list([run, { ...pending, run_number: 7 }, { ...pending, workflow_id: 8 }, { ...pending, event: "workflow_dispatch" }, { ...pending, head_branch: "main" }, { ...pending, head_repository: { id: 2 } }])
+  assert.deepEqual(ids(oak.ready().ready).sort(), both)
+  list([])
+  assert.deepEqual(ids(oak.ready().ready).sort(), both)
+
+  list([pending], 1)
+  assert.match(oak.ready().problems.join(), /didn't return all/u)
+  // The window can't shrink when 1,000 runs share the boundary second.
+  list(newer.map((item) => ({ ...item, created_at: run.created_at })))
+  const tied = oak.ready()
+  assert.match(tied.problems.join(), /didn't return all/u)
+  for (const id of both) assert.match(why(tied.waiting, id), /GitHub couldn't be read/u)
+  github(state)
+  const unread = oak.ready()
+  assert.match(unread.problems.join(), /502/u)
+  for (const id of both) assert.match(why(unread.waiting, id), /GitHub couldn't be read/u)
+})
+
+test("at the deadline the worker knows which replacement to check, whether or not it finished", { skip }, () => {
+  const { host, publish, github } = world()
+  const wait = "Waits for https://github.com/o/r/actions/runs/34. Look again by: 2026-01-01"
+  const held = issue("o/r#1", { labels: ["waiting"], body: wait })
+  const run = { id: 34, workflow_id: 7, run_number: 8, head_repository: { id: 1 }, head_branch: "main", event: "push", created_at: "2025-12-01T00:00:00Z", status: "completed", conclusion: "cancelled" }
+  const combined = (action) => wait.replace("Waits for ", `Waits for o/r#4 to ${action} and `)
+  const lost = issue("o/r#5", { labels: ["waiting"], body: combined("merge").replace("2026-01-01", AHEAD) })
+  const closed = issue("o/r#6", { labels: ["waiting"], body: combined("close").replace("2026-01-01", AHEAD) })
+  const refs = { "o/r#1": held, "o/r#2": pull("o/r#2", { state: "MERGED" }), "o/r#3": pull("o/r#3", { mergeable: "CONFLICTING" }), "o/r#4": pull("o/r#4", { state: "CLOSED" }), "o/r#5": lost, "o/r#6": closed }
+  publish({
+    tree: card("tree", { next: wait }),
+    merged: card("merged", { steps: [["land", "in review", `o/r#2. ${wait}`]] }),
+    stopped: card("stopped", { steps: [["land", "in review", `o/r#3. ${wait}`]] }),
+    lost: card("lost", { next: combined("merge") }),
+  })
+  const oak = host("oak", { issues: "org:o", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  for (const status of ["queued", "completed"]) {
+    const next = { ...run, id: 35, run_number: 9, status, conclusion: status === "queued" ? null : "failure" }
+    github({ issues: [held, lost, closed], refs, runs: { 34: run }, workflows: { "/repos/o/r/actions/workflows/7/runs push main": [next, run] } })
+    const { ready, waiting } = oak.ready()
+    for (const id of ["home/garden/tree", "home/garden/merged", "home/garden/stopped", "home/garden/lost", "o/r#1"]) assert.match(why(ready, id), /its date has come.*runs\/35 .*runs\/34/u)
+    assert.match(why(ready, "home/garden/merged"), /o\/r#2 is merged/u)
+    assert.match(why(ready, "home/garden/stopped"), /o\/r#3 has a conflict/u)
+    assert.match(why(ready, "home/garden/lost"), /o\/r#4, closed without merging/u)
+    if (status === "queued") {
+      for (const id of ["o/r#5", "o/r#6"]) assert.match(why(waiting, id), /runs\/35/u)
+    } else {
+      assert.match(why(ready, "o/r#5"), /o\/r#4, closed without merging.*runs\/35/u)
+      assert.match(why(ready, "o/r#6"), /what it waited for has come.*runs\/35/u)
+    }
+    for (const id of ["home/garden/merged", "o/r#1", ...(status === "completed" ? ["o/r#5"] : [])]) {
+      const opened = oak.work("run", id, "--reason", "what it waited for has come")
+      assert.equal(opened.status, 0, opened.stderr)
+      assert.ok(opened.stdout.includes(`Why you were opened:** ${why(ready, id)}.`))
+    }
+  }
+  github({ refs, runs: { 34: run } })
+  const unread = oak.work("run", "home/garden/merged", "--reason", "its date has come")
+  assert.match(unread.stdout, /Why you were opened:.*its date has come.*o\/r#2 is merged.*runs\/34 .*GitHub couldn't be read/u)
 })
 
 test("a step that is in review only because its pull request is a draft waits for the steps before it", { skip }, () => {

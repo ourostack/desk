@@ -8,7 +8,7 @@ node <desk>/plugins/desk/mcp/src/runtime/run.mjs work serve --config <file>
 node <desk>/plugins/desk/mcp/src/runtime/run.mjs work run <id> --config <file> [-- <command>]
 ```
 
-- **`ready`** prints what an agent could start on now, in order, and what everything else waits for. It starts nothing.
+- **`ready`** prints what an agent could start on now, in order, and what everything else waits for. It starts nothing. When GitHub couldn't be read, it says so beside the count and exits with 1, because there may be more.
 - **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts.
 - **`run`** is one agent on one card, issue or pull request. With `--` and your own command it keeps other machines off that work while the command runs.
 
@@ -38,24 +38,25 @@ A JSON file on each machine:
 | `host` | This machine's name. Each machine needs its own. |
 | `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
-| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. An issue or pull request somebody claimed less than two hours ago then waits. Left out: claims aren't read. |
+| `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. An issue or pull request somebody claimed less than two hours ago then waits. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. Left out: only claims your own account wrote as comments count. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
 | `agent` | The agent. `{brief}` is one argument with [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
 | `brief` | A file with what else your agents should know. |
 | `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
-| `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. |
+| `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. Without `takeOver`, the next agent waits until the earlier claim has lapsed. |
 | `release` | How to give back a claim when the issue no longer needs an agent. With `gh ouro-pr claim`, `run` uses `gh ouro-pr release` as the same worker automatically. For a custom claim command, give its counterpart here, with `{issue}` and `{worker}`. It must release only that worker's claim. |
 | `holder` | A command that says who has the claim on an issue or pull request, in the words of `gh ouro-pr status`. With it and `claim`, a replaced agent is stopped and its pushes are refused on a machine without desks too. |
+| `reach` | An address that answers whenever GitHub can be reached, for a machine without desks where an agent [can't be paused](#when-an-agent-is-ended). Left out: `https://api.github.com/`. Behind a proxy or a company's own certificate, set `NODE_USE_ENV_PROXY=1` or `NODE_USE_SYSTEM_CA=1` for `work`, which needs Node 22.21 or 24.6 or newer. |
 
-These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again, which a refused one waits for), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing) and `savedSeconds` (180, how long to wait for an ended agent's last save to be published).
+These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again, which a refused one waits for), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing), `savedSeconds` (180, how long to wait for an ended agent's last save to be published) and `unsureSeconds` (60, how long an agent that can't be paused goes on after a sleep while GitHub can be reached and nobody can tell whose work it is).
 
 ## What is ready
 
 A card with status `processing` or `validating` is ready when one of its open steps, or its next step when it has no steps or all of them are settled, can be done now. To make it wait, end the step's evidence or the next step with one of these:
 
 - `Waits for owner/repo#12 to merge`, `to close`, or `to be released in v2-*`
-- `Waits for https://github.com/owner/repo/actions/runs/34`, which ends with the run, however it ended
+- `Waits for https://github.com/owner/repo/actions/runs/34` ends when the run finishes. If GitHub cancelled it, Desk follows the next run of the same workflow, event and branch, repeating through cancellations. A cancellation with no such run ends the wait.
 - `Waits for 2027-01-05`
 - several of them joined by `and`, which ends when all of them are over
 - `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z`, which ends with whichever comes first
@@ -77,9 +78,9 @@ Cards somebody asked for come first: those with an open item under `## Asked for
 
 A step with `task:<track>/<slug>` in its evidence is in that card's hands: it waits until that card is finished, and so does every step that depends on it. The card's other steps go on. A `blocked` step with nothing but that link is ready once the other card is finished, cancelled or gone, because somebody has to settle it. A card with `depends_on` or `blocked_by` in its frontmatter waits as a whole.
 
-An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, and one that an asked-for card waits for stays ready though another card's step names it.
+An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, as does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
 
-Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Your own command after `--` still runs without this check.
+Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Work with nothing to do waits until `serve` has read GitHub again, or until its card changes. Your own command after `--` still runs without this check.
 
 The agent is told what there is to do now. After two tries in a row that changed nothing it's told that too, so that it first finds out why.
 
@@ -91,15 +92,23 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 `run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
 
-A machine without desks asks `holder` instead who has the claim: as soon as it wakes up from a sleep of more than 30 seconds, and otherwise every `staleSeconds`. When another worker has it, or nobody, the agent is ended at once. One whose claim lapsed goes on while nobody else took it, and so does one whose issue or pull request was closed while the machine was awake, because its own work may have closed it. After a sleep nobody can tell whose work that was, so then it's ended. While GitHub can't be read, nobody is ended, and after a sleep `run` asks again every 5 seconds.
+A machine without desks asks `holder` instead who has the claim: as soon as it wakes up from a sleep of more than 30 seconds, and otherwise every `staleSeconds`. When another worker has it, or nobody, the agent is ended at once. One whose claim lapsed goes on while nobody else took it, and so does one whose issue or pull request was closed while the machine was awake, because its own work may have closed it. After a sleep nobody can tell whose work that was, so then it's ended. While GitHub can't be read, an agent that can be paused isn't ended, and after a sleep `run` asks again every 5 seconds.
 
-Once `run` notices that the machine slept, within about a second, the agent is paused until the answer is there. On Windows it can't be, so there a replaced agent can still act for about a second until `run` notices, plus the time `holder` takes (about 10 seconds for `gh ouro-pr status`), plus the moment Windows takes to end it, and longer while GitHub can't be read. Its pushes are refused all that time.
+Once `run` notices that the machine slept, within about a second, the agent is paused until the answer is there. On Windows it can't be, so there a replaced agent can still act for about a second until `run` notices, plus the time `holder` takes (about 10 seconds for `gh ouro-pr status`), plus the moment Windows takes to end it, and longer while GitHub can't be read. Its pushes are refused all that time. Without a connection it goes on, because it can do nothing on GitHub then. Once GitHub could be reached for `unsureSeconds` in all and `holder` still couldn't say whose the work is, for example because the hour's allowance is used up, the agent is ended. Its folder and commits stay, and the log says that nobody could tell.
+
+## Folders of finished work
+
+Each piece of work has a folder of its own, `card-…` in Desk's state folder under `work`, where its agents put their checkouts. After a look, `serve` removes the folders of finished work: the card is done or cancelled, or the issue or pull request is closed or merged, whoever finished it. Work that waits keeps its folder.
+
+A folder stays while a process works in it, and while a repository in it has something that is nowhere else: uncommitted or stashed changes, a rebase or merge that stopped halfway, commits that are on none of its remotes, or a worktree outside the folder. `serve` says once why it kept one, and looks again about every ten minutes. It asks the remote itself. Files that are in no repository, or that Git ignores, go with the folder.
+
+Folders from before Desk noted which work they belong to stay until that work gets an agent again.
 
 ## When a replaced agent wakes up
 
 A machine that slept longer than `staleSeconds` can wake up with an agent whose work another machine has taken over. No `git push` of that agent changes a branch any more, also one it was in the middle of, and also with `--force`. Before each push of an agent, Git runs a check that notes the branch on the desk and looks whether the work is still that agent's. Before the next agent opens, `run` puts an empty commit on every noted branch, so Git refuses a push that was on its way. If it can't put one there, no agent opens, and the log says which branch it is and how to take its note away.
 
-For an issue or pull request, with `claim` and `holder` in the config, the claim decides instead, and the notes are in the issue's own repository. A note there has the branch's name and nothing else, because that repository may be public. So a machine without a desk needs only `"desks": []`, `claim` and `holder` for this, and a Git that can push to GitHub over HTTPS (`gh auth setup-git` sees to that), and every machine that takes the same issues needs `holder` too. Without `holder`, a machine without desks checks nothing. A claim that lapsed is still the agent's until somebody else takes it, so an agent that slept and wasn't replaced goes on. Without desks, nobody can tell that an agent is gone, so the next one opens only after its claim has lapsed. That also holds when `run` claimed the issue and then couldn't put an empty commit on a branch.
+For an issue or pull request, with `claim` and `holder` in the config, the claim decides instead, and the notes are in the issue's own repository. A note there has the branch's name and nothing else, because that repository may be public. So a machine without a desk needs only `"desks": []`, `claim` and `holder` for this, and a Git that can push to GitHub over HTTPS (`gh auth setup-git` sees to that), and every machine that takes the same issues needs `holder` too. Without `holder`, a machine without desks checks nothing. A claim that lapsed is still the agent's until somebody else takes it, so an agent that slept and wasn't replaced goes on. Without desks, a machine can tell only of its own agents that they're gone. When `run` has seen its agent end, or couldn't open one, it notes that, and the next one on that machine takes the claim over at once with `takeOver`. Every other claim has to lapse first: another machine's, and also this machine's own when `run` was killed or when something its agent started still held its output.
 
 A refused push says which it was: another worker has the work, and who, or nobody has it, or it couldn't be seen. The last one isn't a loss: the agent can push again once the machine is online. `pushes.log`, in Desk's state folder under `work`, keeps each refusal with its time and branch.
 
