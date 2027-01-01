@@ -7,6 +7,8 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { SHELF_HEADER } from "../../../../../plugins/desk/mcp/src/runtime/lessons-shelf.js"
+import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
+import { diverged, push, refused, remoteFixture } from "./_desk_save_worktree.js"
 import { assertRoute } from "./_route_around.js"
 
 function git(root, ...args) {
@@ -45,7 +47,7 @@ for (const failure of ["dirty", "stage"]) test(`a lesson rewrite left by ${failu
   assert.equal(remoteShelf(), before)
 })
 
-async function fixture(diverged, { emptyShelf = false } = {}) {
+async function fixture(diverged, { emptyShelf = false, trackedEmpty = false } = {}) {
   const root = await mkTempRoot("desk-lesson-publication-")
   const origin = path.join(root, "origin.git")
   const writer = path.join(root, "writer")
@@ -57,6 +59,7 @@ async function fixture(diverged, { emptyShelf = false } = {}) {
   git(writer, "config", "user.name", "Test")
   writeFileSync(path.join(writer, "AGENTS.md"), "# Invented desk\n")
   if (!emptyShelf) writeFileSync(path.join(writer, "LESSONS.md"), shelf(line("Seed", "Keep this rule.")))
+  if (trackedEmpty) writeFileSync(path.join(writer, "LESSONS.md"), "")
   git(writer, "add", ".")
   git(writer, "commit", "-qm", "seed")
   git(writer, "remote", "add", "origin", origin)
@@ -77,6 +80,34 @@ async function fixture(diverged, { emptyShelf = false } = {}) {
   const remoteShelf = () => git(origin, "show", "main:LESSONS.md")
   return { origin, writer, mine, publish, remoteShelf }
 }
+
+test("a stale shelf deletion keeps the folder that another session published in its place", async () => {
+  const { root, worktree, show, save } = await remoteFixture({ "LESSONS.md": shelf(line("Seed", "Original")) })
+  await push(root, async (write) => {
+    git(root, "rm", "-q", "LESSONS.md")
+    await write("LESSONS.md/keep.md", "Published child.\n")
+  })
+  git(worktree, "rm", "-q", "LESSONS.md")
+  refused(await save(["LESSONS.md"]), "LESSONS.md/keep.md")
+  assert.equal(show("LESSONS.md/keep.md"), "Published child.")
+})
+
+test("a return to HEAD's lesson wording still reports a conflict with a later push", async () => {
+  const initial = shelf(`- **Same.** Initial. (${today()})\n`)
+  const { deskRoot, pushLatest, show, at } = await diverged({ "LESSONS.md": initial, "AGENTS.md": "# Desk\n" })
+  const add = (body) => lesson_add({
+    deskRoot, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
+    input: { scope: "personal", topic: "Same", body }, schedulePush: noop,
+  })
+  assert.equal((await add("Intermediate.")).in_effect, true)
+  await pushLatest((write) => write("LESSONS.md", shelf(line("Same", "Their wording."))))
+  const result = await add("Initial.")
+  assert.equal(result.in_effect, false, JSON.stringify(result))
+  assert.match(result.commit.reason, /Their wording.*Initial/u)
+  assertRoute(result.route_around)
+  assert.match(show("LESSONS.md"), /Their wording/u)
+  assert.match(readFileSync(at("LESSONS.md"), "utf8"), /Initial/u)
+})
 
 test("repeating a refused lesson does not report the staged wording as in effect", async () => {
   const { mine, publish, remoteShelf } = await fixture(false)
@@ -105,9 +136,9 @@ test("the next lesson from a diverged worktree starts from the shelf just publis
   assert.match(remoteShelf(), /Their published wording\.[\s\S]*First[\s\S]*Second/u)
 })
 
-for (const sameTopic of [false, true]) {
-  test(`lesson_add keeps ${sameTopic ? "both first wordings visible" : "both first lessons"} when a shelf is created during publication`, async () => {
-    const { mine, publish, remoteShelf } = await fixture(false, { emptyShelf: true })
+for (const [sameTopic, trackedEmpty] of [[false, false], [true, false], [false, true]]) {
+  test(`lesson_add keeps ${sameTopic ? "both first wordings visible" : "both first lessons"} when a shelf is ${trackedEmpty ? "empty" : "created"} during publication`, async () => {
+    const { mine, publish, remoteShelf } = await fixture(false, { emptyShelf: true, trackedEmpty })
     let raced = false
     const spawnGit = (command, args, options) => {
       if (!raced && args.includes("push")) {

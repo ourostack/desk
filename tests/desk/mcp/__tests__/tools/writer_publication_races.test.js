@@ -80,15 +80,18 @@ test("an improvement writer does not undo a published restore of the old card", 
 })
 
 for (const timing of ["before", "during"]) {
-  for (const kind of ["acknowledgement", "improvement", "archive source", "archive destination", "track"]) {
+  for (const kind of ["acknowledgement", "improvement", "archive source", "archive deletion", "archive destination", "track"]) {
     test(`${kind} keeps another writer's change ${timing} publication`, async () => {
       const { origin, writer, mine, improvement, key } = await fixture()
       const destination = "track/card/_archive/notes.md"
-      const changed = { acknowledgement: note, improvement, "archive source": archive, "archive destination": destination, track }[kind]
+      const changed = { acknowledgement: note, improvement, "archive source": archive, "archive deletion": archive, "archive destination": destination, track }[kind]
       const publish = () => {
-        mkdirSync(path.dirname(path.join(writer, changed)), { recursive: true })
-        appendFileSync(path.join(writer, changed), "\nPublished change.\n")
-        git(writer, "add", changed)
+        if (kind === "archive deletion") git(writer, "rm", "-q", changed)
+        else {
+          mkdirSync(path.dirname(path.join(writer, changed)), { recursive: true })
+          appendFileSync(path.join(writer, changed), "\nPublished change.\n")
+          git(writer, "add", changed)
+        }
         git(writer, "commit", "-qm", "another writer")
         git(writer, "push", "-q", "origin", "main")
       }
@@ -110,7 +113,14 @@ for (const timing of ["before", "during"]) {
             ? await task_archive({ ...args, input: { track: "track", slug: "card", file: "notes.md" } })
             : await track_update({ ...args, input: { slug: "track", body_append: "My track change." } })
       if (timing === "during") assert.equal(raced, true, JSON.stringify(result))
-      assert.match(git(origin, "show", `main:${changed}`), /Published change\./u, JSON.stringify(result))
+      if (kind === "archive deletion") assert.equal(git(origin, "ls-tree", "-r", "main", "--", archive, destination), "", JSON.stringify(result))
+      else assert.match(git(origin, "show", `main:${changed}`), /Published change\./u, JSON.stringify(result))
+      if (kind === "acknowledgement") {
+        const again = await ackNote({ ...args, person: "reader", input: { ack: note } })
+        assert.equal(again.committed, false, JSON.stringify(again))
+        assert.ok(again.route_around?.steps.length)
+        assert.match(git(origin, "show", `main:${note}`), /status: open/u)
+      }
       if (kind === "track") {
         assert.match(git(origin, "show", `main:${track}`), /My track change\./u, JSON.stringify(result))
       } else {
