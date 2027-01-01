@@ -99,11 +99,11 @@ function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = nul
   return crypto.createHash("sha256").update(entries.join("")).digest("hex");
 }
 
-function readJson(file) {
+function readJson(file, context = "") {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (error) {
-    fail(`invalid JSON in ${file}: ${error.message}`);
+    fail(`${context}invalid JSON in ${file}: ${error.message}`);
   }
 }
 
@@ -550,12 +550,37 @@ function revisionCommand(args) {
   });
 }
 
-function loadSuites(repoRoot) {
+function loadSuites(repoRoot, context = "") {
   const directory = path.join(repoRoot, "evals");
-  if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`missing evals directory: ${directory}`);
-  const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json")).sort();
-  if (files.length === 0) fail("no eval suites found");
-  return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file)) }));
+  if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`${context}missing evals directory: ${directory}`);
+  const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json") && fs.statSync(path.join(directory, file)).isFile()).sort();
+  if (files.length === 0) fail(`${context}no eval suites found`);
+  return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file), context) }));
+}
+
+// The runner and hosted machine selection must read the same declaration. An external
+// checkout may also name a private file directly, without a repository-wide validation.
+function findEntry(root, target, entries) {
+  const wanted = path.resolve(root, target);
+  let context = "";
+  if (!entries && path.resolve(root) !== process.cwd()) {
+    let stat;
+    try {
+      stat = fs.statSync(wanted);
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(error.code)) throw error;
+      context = error.message;
+    }
+    if (stat?.isFile()) return { file: wanted, suite: readJson(wanted) };
+    context = `${context || `not a file: ${wanted}`}; looked for id ${target} in ${path.join(root, "evals")}; `;
+  }
+  entries ??= loadSuites(root, context);
+  const explicit = entries.find(({ file }) => path.resolve(file) === wanted);
+  if (explicit) return explicit;
+  const [entry, duplicate] = entries.filter(({ suite }) => suite?.id === target);
+  if (duplicate) fail(`duplicate suite id: ${target} in ${path.join(root, "evals")}`);
+  if (!entry) fail(`${context || `not an eval suite: ${target}; `}give a suite id or a file from evals/`);
+  return entry;
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
@@ -1036,7 +1061,7 @@ async function main(args) {
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
+    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
@@ -1077,6 +1102,8 @@ async function main(args) {
   fail(usage());
 }
 
+module.exports = { findEntry, normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+
 if (require.main === module) {
   if (process.argv[2] === "offline") {
     const offline = require("node:url").pathToFileURL(path.join(__dirname, "..", "evals", "offline", "cli.mjs"));
@@ -1096,5 +1123,3 @@ if (require.main === module) {
     });
   }
 }
-
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
