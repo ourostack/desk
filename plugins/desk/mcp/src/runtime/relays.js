@@ -803,15 +803,15 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     }
   }
   // A workflow whose file is gone from the branch (renamed, say) can't keep it red once a workflow of the same name has answered in its place:
-  // on a commit that could have broken it or one built on its newest red commit, never from before the break.
+  // on its newest red commit or one built on it, never from before the break. A base rewritten past that commit no longer holds it at all.
   const answersFor = async failure => {
+    const after = async sha => sha === failure.tip || await cached(ctx, state, `/repos/${repo}/compare/${failure.tip}...${sha}?per_page=1&page=1`, body => body.status === "ahead")
+    if (!(await after(tip))) return true
     for (const name of strict.requiredWorkflows.filter(name => workflowNamed(failure, name))) {
       let found = false
       for (const run of verdicts) {
         if (run.workflowId === failure.id || !workflowNamed(run, name)) continue
-        found = failure.suspects.includes(run.sha) ||
-          await cached(ctx, state, `/repos/${repo}/compare/${failure.tip}...${run.sha}?per_page=1&page=1`, body => body.status === "ahead")
-        if (found) break
+        if ((found = await after(run.sha))) break
       }
       if (!found) return false
     }

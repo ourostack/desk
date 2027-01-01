@@ -1133,6 +1133,31 @@ test("strict: a replacement whose only verdict predates the breaking commit does
   assert.deepEqual(w.turn(), ["17/update-branch"])
 })
 
+test("strict: a replacement green on a suspect older than the breaking red commit does not clear it", async () => {
+  const five = "5".repeat(40)
+  const w = await brokenLine()
+  w.base.sha = five
+  Object.assign(w.history[1], { conclusion: "cancelled" })
+  w.history.unshift({ ...w.push(15, five, null), workflow_id: 3, path: ".github/workflows/checks.yml", status: "in_progress" })
+  w.history.splice(3, 0, { ...w.push(14, HEAD_A, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" })
+  w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=5{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+  w.world.on("GET", /\/compare\/2{40}\.\.\.5{40}/u, () => ({ status: "ahead" }))
+  w.world.on("GET", /\/compare\/2{40}\.\.\.1{40}/u, () => ({ status: "behind" }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: a renamed workflow's failure clears once the base is force-pushed past the break", async () => {
+  const five = "5".repeat(40)
+  const w = await brokenLine()
+  w.base.sha = five
+  w.history.unshift({ ...w.push(15, five, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" })
+  w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=5{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+  w.world.on("GET", /\/compare\/2{40}\.\.\.5{40}/u, () => ({ status: "diverged" }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["7/update-branch"])
+})
+
 test("strict: a renamed workflow's replacement is judged by history, not by which workflow's runs were read first", async () => {
   const five = "5".repeat(40)
   for (const [yFirst, yOld, expected] of [[true, true, "17/update-branch"], [false, true, "17/update-branch"], [true, false, "7/update-branch"], [false, false, "7/update-branch"]]) {
