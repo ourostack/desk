@@ -1010,7 +1010,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     if (late) return unanswered
     const result = run(args, ...rest)
     if (result.error?.code === "ETIMEDOUT") {
-      late = stoppedStep(`git ${args[0]}`, result)
+      late = stoppedStep(`git ${subcommand(args)}`, result)
       unanswered = { ...result, status: null, stdout: "" }
     }
     return result

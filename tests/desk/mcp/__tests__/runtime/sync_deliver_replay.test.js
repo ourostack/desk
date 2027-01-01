@@ -116,6 +116,25 @@ for (const pinned of [true, false]) test(`a file monitor cannot block replay pat
   assert.equal(bare(origin, ["show", "main:tasks/other.md"]), "saved\n")
 })
 
+test("an interrupted path batch names diff-tree and leaves both saves pending when replacements are unknown", async () => {
+  const { origin, desk } = await mkArchiveWithReader()
+  const tip = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  let batches = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("replace")) return { status: 128, stderr: "cannot list replacements" }
+    if (!replayBatch(args)) return spawnSync(cmd, args, opts)
+    batches++
+    return { status: null, error: { code: "ETIMEDOUT" } }
+  }
+  const result = deliver({ root: desk, spawnGit })
+  assert.equal(result.reason, "replay_failed")
+  assert.equal(batches, 1)
+  assert.match(result.error, /^git diff-tree failed \(ETIMEDOUT\)/u)
+  assert.equal(bare(origin, ["rev-parse", "main"]), tip)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+})
+
 test("a transient path lookup failure still protects a live reader and delivers the ordinary save (#3464)", async () => {
   const { origin, desk, archive } = await mkArchiveWithReader()
   const before = await dirtyOtherWork(desk)
