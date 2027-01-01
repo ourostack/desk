@@ -1,0 +1,1 @@
+An issue drain now opens the pull request for a reviewed change itself. When an app's pull request tool can't sign in, or takes only its own session's branch, the drain uses `gh pr create --head` on what is already pushed. Before, it took that for a refusal and released finished fixes to "an authorized publisher", who was nobody.
