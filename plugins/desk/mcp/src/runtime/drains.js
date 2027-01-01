@@ -2453,11 +2453,16 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (seen[key].released) {
           const release = seen[key].released
           const same = before?.released?.id === release.id
-          let assigned = same && before.releaseAssigned || issue.assignees?.length > 0
+          let assigned = same && before.releaseTaken
+          // `gh ouro-pr release` comments first and unassigns after it, so whoever is still assigned may be the one who left. That
+          // only holds the release for now (readClaim). The events say whether somebody was assigned after it.
           if (!assigned) {
             const assignments = (await view.issueEvents(drain.repo, issue.number, release.createdAt)).filter(event => event.event === "assigned")
             assigned = assignments.some(event => beforeTime(release.createdAt, event.created_at))
-            if (!assigned && assignments.some(event => event.created_at === release.createdAt) && Number.isInteger(release.id)) {
+            const sameSecond = assignments.some(event => event.created_at === release.createdAt)
+            // A release kept in git isn't on the timeline, so which came first can't be told. It's somebody's if they still have it.
+            if (!assigned && sameSecond && !Number.isInteger(release.id)) assigned = issue.assignees?.length > 0
+            else if (!assigned && sameSecond) {
               const timeline = await api.timeline(drain.repo, issue.number, isoSeconds(Date.parse(release.createdAt) - 1000))
               const index = timeline.findIndex(event => event.event === "commented" && event.id === release.id)
               if (index < 0) throw Object.assign(new Error("Check the release and assignment order on the next poll before offering this issue."), { code: "drains_issues_deferred" })
@@ -2465,7 +2470,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
             }
           }
           if (assigned) {
-            seen[key].releaseAssigned = true
+            seen[key].releaseTaken = true
             seen[key].releaseHeld = true
           }
         }
