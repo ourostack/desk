@@ -31,7 +31,7 @@ import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, saveIndexRefusal, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, heldFileRouteFor, withNext } from "../util/route-around.js"
-import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
+import { GIT_MAX_OUTPUT, operationAnswer, treeLines } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { isHosted } from "../runtime/hosted.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
@@ -479,7 +479,7 @@ function unknownPeer(root, files) {
 function peerSnapshot({ root, prefix, base, listing, read, caller, had, before, waiting, spawnGit }) {
   const now = read.against === undefined ? base : headOf(root, spawnGit)
   // Changes to one path before the initial read tell us nothing about who edited the other paths.
-  const observed = new Set(had.filter((file) => !caller.early?.has(file) || (now !== caller.begun && waiting.includes(prefix + file))))
+  const observed = new Set(had.filter((file) => !caller.early?.has(file) || now !== caller.begun))
   const since = now === base || now === null ? null : othersInListing({ root, base, now, listing, staged: new Map(), ...caller, observed, spawnGit })
   const credited = [], conflicts = []
   if (read.against !== undefined && observed.size > 0) {
@@ -496,10 +496,17 @@ function peerSnapshot({ root, prefix, base, listing, read, caller, had, before, 
   return { now, since, credited, conflicts }
 }
 
-function checkPeer(root, files, now, spawnGit, beaten, later = headOf(root, spawnGit)) {
-  const versions = later === null ? null : standingSince(root, files.map(literalPath), now, later, spawnGit)
-  if (versions === null) return unknownPeer(root, files)
-  const theirs = [...versions].filter(([, entry]) => entry.base !== entry.head).map(([file]) => file)
+function checkPeer(root, files, now, spawnGit, beaten) {
+  const later = headOf(root, spawnGit)
+  if (later === now) return null
+  // A branch can also move backwards. An empty range of new commits doesn't prove that the trees still match.
+  const specs = files.map(literalPath)
+  const before = treeLines(spawnGit, root, now, specs)
+  const after = later === null ? null : treeLines(spawnGit, root, later, specs)
+  if (before === null || after === null) return unknownPeer(root, files)
+  const different = new Set(before)
+  for (const line of after) if (!different.delete(line)) different.add(line)
+  const theirs = [...new Set([...different].map((line) => line.slice(line.indexOf("\t") + 1)))]
   return theirs.length === 0 ? null : beaten({ theirs, now: later })
 }
 
@@ -999,6 +1006,18 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     if (unsaved.length > 0 && unchanged.length > 0) answer.unchanged_paths = unchanged
     return answer
   }
+  // A supplied file may already be in the index. Include its version in the same branch comparison as the remaining edits.
+  const extra = [...supplied.keys()].filter((file) => !savedFiles.includes(file) && !unsaved.some((item) => item.path === file))
+  if (!completed && extra.length) {
+    const entries = treeLines(spawnGit, deskRoot, begun, extra.map(literalPath))
+    if (entries === null) return unknownPeer(deskRoot, extra)
+    for (const line of entries) {
+      const tab = line.indexOf("\t")
+      const file = line.slice(tab + 1)
+      savedFiles.push(file)
+      saving.push({ path: prefix + file, entry: line.slice(0, tab) })
+    }
+  }
   const changes = everything.filter((change) => change.paths.some((p) => saved.has(p))).map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = completed ? { inHead: true } : commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged: saving, base, before: stagedBefore, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
@@ -1024,11 +1043,6 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const restored = []
   const stale = published ? null : outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit, restored })
   if (committed.inHead) {
-    const unchangedFiles = [...supplied.keys()].filter((file) => !savedFiles.includes(file))
-    if (unchangedFiles.length) {
-      const conflict = checkPeer(deskRoot, unchangedFiles, base, spawnGit, beaten, verified)
-      if (conflict) return conflict
-    }
     const changedAgain = checkPeer(deskRoot, receiptFiles, verified, spawnGit, beaten)
     if (changedAgain) return changedAgain
   }
