@@ -7132,6 +7132,20 @@ test("look-again ignores examples and other accounts, reports bad or missing tim
   assert.doesNotMatch((await w.poll()).status.join(" "), /look-again time/u)
 })
 
+test("a look-again time with a space for the T wakes its drain like the other form, once", async () => {
+  const w = await world([])
+  w.issues = ["2026-11-14 06:00Z", "2026-11-14 06:00 UTC", "2026-02-30 06:00Z", "2026-11-14 06:00"]
+    .map((time, i) => ({ ...issue(i + 1, T(0), "Wait", `It waits for the release.\nLook again by: ${time}`), labels: [{ name: "waiting" }] }))
+  const out = await w.poll()
+  assert.deepEqual(w.state().seen[1].lookAgain.times, ["2026-11-14T06:00Z"])
+  const status = out.status.join(" ")
+  assert.doesNotMatch(status, /#[12]: invalid/u)
+  for (const n of [3, 4]) assert.ok(status.includes(`#${n}: invalid look-again time`), status)
+  const due = (at) => w.poll(Date.parse(at)).then(({ wakes }) => wakes.flatMap(({ events }) => events).filter(({ lookAgain }) => lookAgain).map(({ number, lookAgain }) => [number, lookAgain]))
+  assert.deepEqual(await due("2026-11-14T05:59Z"), [])
+  assert.deepEqual(await due("2026-11-14T06:00Z"), [[1, ["2026-11-14T06:00Z"]], [2, ["2026-11-14T06:00Z"]]])
+})
+
 test("an edited or removed look-again line cancels the old time, even on a failed delivery retry", async () => {
   const w = await deltaWorld([{ ...issue(1, T(0)), comments: 1 }])
   const reply = statusComment(1, T(0))

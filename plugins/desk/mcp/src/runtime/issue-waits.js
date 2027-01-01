@@ -73,7 +73,8 @@ function waitLines(body) {
       if (/^ {0,3}Hold:/u.test(line) && !/^ {0,3}Look again by:/u.test(lines[index - 1] ?? "")) found.push({ loose: true })
       continue
     }
-    const time = match[1].trimEnd()
+    // Agents also write a space for the T. A time nobody reads wakes nobody (ourostack/.github#1350).
+    const time = match[1].trimEnd().replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d)(?:Z| UTC)$/u, "$1T$2Z")
     if (!validTime(time)) {
       found.push({ problem: time ? "invalid" : "missing" })
       continue
