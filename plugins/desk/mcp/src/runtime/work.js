@@ -3,6 +3,7 @@
 // Nothing is handed out or kept for later: a worker that dies leaves its work ready, and the next look starts another one.
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
+import { once } from "node:events"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
@@ -128,7 +129,8 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       // Another worker may have finished or changed it since somebody looked.
       const judged = await judgeAgain({ desk, path: path.posix.dirname(file), branch: cardName(id), env })
       if (!judged.reason) throw nothing(`there is nothing to do now: ${judged.waits}`)
-      because ??= judged.reason
+      // What the card says now counts. Only how often it was tried is still true from before.
+      because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
     }
     if (seat) {
       seat.record.asked = asked
@@ -144,9 +146,14 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const [program, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
     const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
-    const posix = process.platform !== "win32" && child.pid !== undefined
+    if (child.pid === undefined) {
+      const [error] = await once(child, "error")
+      throw new AxError({ code: "work-agent-unstarted", exit: 1, thing: id, problem: `its agent couldn't be started: ${error.message}`, fix: "see that this program is on this machine and may run" })
+    }
+    child.on("error", noop)
+    const posix = process.platform !== "win32"
     if (posix) guarded.watch(child.pid)
-    if (child.pid !== undefined) serve.started()
+    serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
       from.on("data", (data) => { heard = Date.now(); to.write(data) })
@@ -157,6 +164,8 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     // Whether somebody or something else ended it before it was through.
     let cut = false
     let lost = false
+    // Whether the published card says done. Then an agent that ends with 0 was through, also when that was seen first.
+    let done = false
     // When it ended. Nothing said later changes how.
     let over = 0
     let unsaved = false
@@ -205,7 +214,10 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
             halt = stopOf(desks)
           } catch { /* the next beat reads it again */ }
           if (halt) return stop(halt, true)
-          if (card && !card.works) return stop(`the published card is ${card.status}`)
+          if (card && !card.works) {
+            done = card.status === "done"
+            return stop(`the published card is ${card.status}`)
+          }
           if (card && !sameWork(seat.record, card.asks)) return stop("what the card asks for changed", true)
         }
         late()
@@ -222,9 +234,10 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       return left.status === 0 && left.stdout === ""
     }
     const closed = new Promise((resolve) => child.on("close", resolve))
-    const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); early = true; resolve(127) }).on("exit", async (exit) => {
+    const code = await new Promise((resolve) => child.on("exit", async (exit) => {
       over = Date.now()
       finish()
+      if (done && exit === 0) why = null
       const killed = exit === null && why === null
       if (killed) [why, cut] = ["its agent was killed", true]
       early = (why === null || killed) && exit !== 0 && over - started < MINUTE

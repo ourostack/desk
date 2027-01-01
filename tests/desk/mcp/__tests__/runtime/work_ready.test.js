@@ -2,7 +2,8 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { cardName, judgeAgain } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
+import { cardName, judgeAgain, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -13,7 +14,7 @@ const why = (list, id) => list.find((item) => item.id === id)?.reason
 test("work ready lists cards, issues no card has and our stopped pull requests, in the order somebody waits for them", { skip }, () => {
   const { host, publish, github } = world()
   github({
-    issues: [issue("o/r#1"), issue("o/r#2", { createdAt: "2026-12-05T00:00:00Z" }), issue("o/r#3", { labels: ["priority"] }), issue("o/r#8", { labels: ["bug"], createdAt: "2026-11-01T00:00:00Z" }), issue("o/r#4"), issue("o/r#5", { labels: ["waiting"], comments: ["Look again by: 2026-12-01T10:00Z"] }), issue("o/r#6", { labels: ["waiting"], comments: [`Look again by: ${AHEAD}T10:00Z`] }), issue("o/r#9", { labels: ["waiting"], createdAt: "2026-12-09T00:00:00Z" }), issue("o/r#10", { labels: ["waiting"], body: "Look again by: 2099-01-31 18:00Z" }), issue("o/r#7", { pulls: [{ number: 70, repository: { nameWithOwner: "o/r" } }] })],
+    issues: [issue("o/r#1", { labels: ["idea"] }), issue("o/r#2", { createdAt: "2026-12-05T00:00:00Z" }), issue("o/r#3", { labels: ["priority"] }), issue("o/r#8", { labels: ["bug"], createdAt: "2026-11-01T00:00:00Z" }), issue("o/r#4"), issue("o/r#5", { labels: ["waiting"], comments: ["Look again by: 2026-12-01T10:00Z"] }), issue("o/r#6", { labels: ["waiting"], comments: [`Look again by: ${AHEAD}T10:00Z`] }), issue("o/r#9", { labels: ["waiting"], createdAt: "2026-12-09T00:00:00Z" }), issue("o/r#10", { labels: ["waiting"], body: "Look again by: 2099-01-31 18:00Z" }), issue("o/r#7", { pulls: [{ number: 70, repository: { nameWithOwner: "o/r" } }] })],
     refs: { "o/r#70": pull("o/r#70", { mergeQueueEntry: { state: "QUEUED" } }) },
     pulls: [pull("o/r#80", { mergeable: "CONFLICTING", createdAt: "2026-12-04T00:00:00Z" }), pull("o/r#81", { autoMergeRequest: { enabledAt: "x" } }), pull("o/r#82", { autoMergeRequest: { enabledAt: "x" }, reviewThreads: { nodes: [{ isResolved: false }] }, createdAt: "2026-10-01T00:00:00Z" })],
   })
@@ -24,7 +25,7 @@ test("work ready lists cards, issues no card has and our stopped pull requests, 
     drafted: card("drafted", { status: "drafting", steps: [["build", "pending", "—"]] }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready), ["home/garden/asked", "o/r#5", "o/r#3", "o/r#8", "o/r#2", "o/r#80", "o/r#1", "o/r#82", "home/garden/plain"])
+  assert.deepEqual(ids(ready), ["home/garden/asked", "o/r#5", "o/r#2", "o/r#3", "o/r#8", "o/r#80", "o/r#1", "o/r#82", "home/garden/plain"])
   assert.deepEqual(ids(waiting).sort(), ["home/garden/drafted", "home/garden/holds", "o/r#10", "o/r#4", "o/r#6", "o/r#7", "o/r#81", "o/r#9"])
   assert.match(why(ready, "o/r#80"), /conflict/u)
   assert.match(why(ready, "o/r#82"), /open review comment/u)
@@ -279,6 +280,20 @@ test("judging one card again says when it is gone, or when what it waits for can
   publish({ a: card("a", { next: "Water it. Waits for https://github.com/o/r/actions/runs/7" }) })
   github({ runs: { 7: "broken" } })
   assert.match(host("oak").work("run", "home/garden/a").stderr, /nothing to do now: .*runs\/7/u)
+})
+
+test("only work whose last worker got no further goes behind the others", { skip }, () => {
+  const { host, publish } = world()
+  const asked = (date) => card("x", { next: "Water it.", asked: `- [ ] A door (${date})` })
+  publish({ newest: asked("2026-12-05"), older: asked("2026-12-04"), oldest: asked("2026-12-03") })
+  const oak = host("oak")
+  const ended = Date.now() - 60_000
+  const after = (memory) => {
+    writeStates(path.join(workHome({ HOME: oak.home, XDG_STATE_HOME: path.join(oak.home, "state") }), "serve.json"), { "home/garden/newest": { ended, ...memory } })
+    return ids(oak.ready().ready)[0]
+  }
+  assert.equal(after({}), "home/garden/newest", "its worker changed something")
+  assert.equal(after({ fails: 1, same: 1, until: ended }), "home/garden/older")
 })
 
 test("a desk another process has just cloned is used as it is", { skip }, () => {

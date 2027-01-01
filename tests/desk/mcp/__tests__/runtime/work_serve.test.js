@@ -348,18 +348,20 @@ test("work that turns out to be finished with is tried later and counts as no fa
   assert.match(oak.ready().waiting[0].reason, /retry at .*: a moment ago there was nothing to do/u)
 })
 
-test("starts that were refused aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
-  const { host, publish } = world()
-  publish({ a: open("a"), b: open("b") })
-  const oak = host("oak", { open: ["node", "-e", "process.exit(1)"], retrySeconds: 0.3, retryMaxSeconds: 0.3 })
-  const serve = oak.start("serve")
-  t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => count(serve.text, "opened ") >= 4, { say: () => serve.text })
-  assert.doesNotMatch(serve.text, /The last/u)
-  serve.child.kill("SIGTERM")
-  await serve.ended
-  await sleep(400)
-  assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["home/garden/a", "home/garden/b"])
+test("starts where no agent ran aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
+  for (const broken of [{ open: ["node", "-e", "process.exit(1)"] }, { agent: ["/no/such/agent"] }]) {
+    const { host, publish } = world()
+    publish({ a: open("a"), b: open("b") })
+    const oak = host("oak", { ...broken, retrySeconds: 0.3, retryMaxSeconds: 0.3 })
+    const serve = oak.start("serve")
+    t.after(() => serve.child.kill("SIGTERM"))
+    await until(() => count(serve.text, "refused ") >= 4, { say: () => serve.text })
+    assert.doesNotMatch(serve.text, /The last/u)
+    serve.child.kill("SIGTERM")
+    await serve.ended
+    await sleep(400)
+    assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["home/garden/a", "home/garden/b"])
+  }
 })
 
 test("a full machine reads GitHub again only once there is room", { skip }, async (t) => {
