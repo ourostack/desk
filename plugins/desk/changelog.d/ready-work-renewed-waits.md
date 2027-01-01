@@ -1,0 +1,1 @@
+- **[`work run`](docs/work.md) checks an issue again after claiming it.** If another machine renewed its wait, `run` gives the claim back instead of starting an agent with nothing to do. With `gh ouro-pr claim` this works without a config change. For another claim command, set `release` too.

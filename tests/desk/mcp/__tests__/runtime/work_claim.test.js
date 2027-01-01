@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { read, until, world } from "./_work_helpers.js"
+import { issue, read, until, world } from "./_work_helpers.js"
 
 const posix = process.platform !== "win32"
 
@@ -42,10 +42,13 @@ const file = ${JSON.stringify(at("beat-"))} + process.argv[2].split("#")[1]
 setInterval(() => existsSync(file + ".end") ? process.exit(0) : writeFileSync(file, "x"), 50)
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
-  const host = it.host("oak", { desks: [], claim: tool("claim"), holder: tool("status"), agent: [process.execPath, at("agent.mjs"), "{id}"], ...extra })
+  const agent = (id) => [process.execPath, at("agent.mjs"), id]
+  const host = it.host("oak", { desks: [], claim: tool("claim"), holder: tool("status"), agent: agent("{id}"), ...extra })
+  it.github({ refs: Object.fromEntries([7, 8, 9].map((number) => [`robin/garden#${number}`, issue(`robin/garden#${number}`)])) })
   Object.assign(host.env, { TEMP: host.home, TMP: host.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${it.desk.replaceAll("\\", "/")}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
   const start = async (id) => {
-    const run = host.start("run", `robin/garden#${id}`)
+    // The stand-in for gh needs a shebang, and an agent's own command is started without asking GitHub.
+    const run = host.start("run", `robin/garden#${id}`, ...(posix ? [] : ["--", ...agent(`robin/garden#${id}`)]))
     const file = at(`beat-${id}`)
     const last = () => existsSync(file) && statSync(file).mtimeMs
     await until(last, { say: () => run.text })

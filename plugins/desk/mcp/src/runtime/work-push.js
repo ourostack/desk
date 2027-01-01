@@ -72,7 +72,8 @@ function handOver({ repo, branch, fresh }, { env, say, check }) {
     // One the worker before saw and that is gone now was merged or deleted.
     if (!there && !fresh) return
     const from = there ? ref : shown.some(([, name]) => name === "HEAD") && "HEAD"
-    if (from) git("fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", repo, from)
+    // The files aren't needed, but Git can't leave them out when it fetches from a folder.
+    if (from) git("fetch", "-q", "--depth=1", ...(isFolder(repo) ? [] : ["--filter=blob:none"]), "--no-tags", repo, from)
     const tip = from && git("rev-parse", "FETCH_HEAD")
     const commit = git("commit-tree", tip ? `${tip}^{tree}` : EMPTY_TREE, ...(tip ? ["-p", tip] : []), "-m", "Hand this branch to its next worker")
     // Only after the branch was read: whoever took the seat since then may have an agent at work there.
