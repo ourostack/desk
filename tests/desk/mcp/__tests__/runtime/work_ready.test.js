@@ -734,3 +734,46 @@ test("a desk another process has just cloned is used as it is", { skip }, () => 
   const clones = readdirSync(oak.home, { recursive: true }).filter((name) => /^desk-[0-9a-f]{12}[^/]*$/u.test(path.basename(name)))
   assert.equal(clones.length, 1, clones.join(", "))
 })
+
+test("a cloud agent's draft and the issue it was started on are one piece of work, though GitHub links neither", { skip }, () => {
+  // ourostack/ouroboros#5904 and its draft #6035 were two places in the line, so a worker on the issue would have built it again.
+  const { host, publish, github } = world()
+  const oak = host("oak", { issues: "org:o" })
+  publish({ done: card("done", { status: "done" }) })
+  const prompt = (...of) => `What it does\n\n> Fix this, all of it.\n> \n> This is for ${of.map((number) => `https://github.com/o/r/issues/${number}`).join(" and ")}\n`
+  const draft = (ref, more) => redPull(ref, "FAILURE", { autoMergeRequest: null, isDraft: true, headRefName: `copilot/fix-${ref.split("#")[1]}`, ...more })
+  const pulls = [
+    draft("o/r#11", { body: prompt(1) }),
+    draft("o/r#12", { body: prompt(2, 3) }),
+    draft("o/r#13", { body: prompt(99) }),
+    draft("o/r#14", { body: prompt(4), headRefName: "topic" }),
+    draft("o/r#15", { body: null }),
+  ]
+  github({ issues: [1, 2, 3, 4].map((number) => issue(`o/r#${number}`)), pulls })
+  const { ready } = oak.ready()
+  assert.match(why(ready, "o/r#1"), /o\/r#11 for it failed a check/u)
+  assert.match(why(ready, "o/r#2"), /o\/r#12 for it failed a check/u)
+  assert.match(why(ready, "o/r#3"), /o\/r#12 for it failed a check/u)
+  assert.equal(why(ready, "o/r#4"), "an open issue nobody has a card for", "a link in anybody else's text is no claim to the issue")
+  assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#13", "o/r#14", "o/r#15", "o/r#2", "o/r#3", "o/r#4"], "its closed issue leaves the draft in the line by itself")
+})
+
+test("an issue waits while its cloud agent may still be at work, and no longer once a seat's worker has it", { skip }, async () => {
+  const pushed = new Date(Date.now() - 5 * 60_000).toISOString()
+  const { host, publish, github } = world()
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  publish({ done: card("done", { status: "done" }) })
+  const draft = (number, committedDate) => pull(`o/r#${number}`, { isDraft: true, headRefName: `copilot/fix-${number}`, body: `> This is for https://github.com/o/r/issues/${number - 10}`, commits: { nodes: [{ commit: { committedDate, statusCheckRollup: null } }] } })
+  const state = { issues: [issue("o/r#1"), issue("o/r#2")], pulls: [draft(11, pushed), draft(12, "2026-12-01T00:00:00Z")] }
+  github(state)
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready), ["o/r#2"])
+  assert.match(why(waiting, "o/r#1"), /somebody changed it less than two hours ago, so it's looked at again at/u)
+  const readyAfter = (committedDate, mark = "ouro-claim") => {
+    github({ ...state, claims: { "o/r#1": { committedDate, message: `<!-- ${mark}: oak-${cardName("o/r#1")}-1 -->` } } })
+    return ids(oak.ready().ready).sort()
+  }
+  assert.deepEqual(readyAfter(pushed), ["o/r#1", "o/r#2"], "its own worker pushed and ended, so the next one goes on")
+  assert.deepEqual(readyAfter("2026-12-01T00:00:00Z"), ["o/r#2"], "an old claim of ours says nothing about a push of today")
+  assert.deepEqual(readyAfter(pushed, "ouro-claim-release"), ["o/r#2"], "our worker let it go, so the push is somebody else's")
+})
