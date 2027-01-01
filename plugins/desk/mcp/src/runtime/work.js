@@ -406,7 +406,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
   const github = notRead()
-  const asks = () => config.issues || github.refs.size > 0
+  const asks = () => config.issues || github.refs.size > 0 || github.claims.size > 0
   const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()
