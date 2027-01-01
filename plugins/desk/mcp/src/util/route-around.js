@@ -288,7 +288,13 @@ export function commitFailure({ root, paths, message, committed, card = null, de
           { step: "Read how your version differs from the one on the default branch.", argv: compare },
           { step: `${again}.` },
         ],
-        committed_locally_when: { argv: compare, expect: "exits 0 once the default branch holds this file as it is here" },
+        committed_locally_when: { argv: compare, expect: staged
+          ? "Compares this staged move only. A retry in another checkout can succeed while the original still differs (exit 1)."
+          : "exits 0 once the default branch holds this file as it is here" },
+        ...(staged && { published_when: {
+          argv: ["git", "-C", root, "ls-tree", "-r", remoteRef, "--", ...paths.map(literalPath)],
+          expect: "After fetching the default branch, check that the old location is empty and the new one has the intended files, including the other session's changes.",
+        } }),
       },
     }
   }

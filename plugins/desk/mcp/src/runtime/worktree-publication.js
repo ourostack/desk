@@ -8,6 +8,7 @@ import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { resolveDeskRootWithSource } from "../util/paths.js"
 import { readToolCommits, recordToolCommit } from "../util/tool-commits.js"
+import { movedMeanwhile } from "../util/pushed-meanwhile.js"
 import { runner } from "./deliver.js"
 import { batchPaths, publicationClient, publicationDifferences, publicationPolicy, repository } from "./pr-publication.js"
 import { isStateBranchName } from "./state-branch.js"
@@ -123,23 +124,38 @@ function firstPull(git, gh, save, expected, remote) {
   return candidates[0]
 }
 
-// Keep the original parent for checkout recovery. Only the PR base may advance, and none of
-// the paths in this write may have changed there. Other commits on the branch are the pull request's to merge.
-function checkBeforePush({ read, git, gh, save, resuming }) {
+function checkBase(git, save, tip) {
   const { branch, base, baseHead, parent, head } = save
-  const remoteHead = recordedRemoteHead(save)
-  const remote = remoteFailure(branch)
-  const snapshot = remoteSnapshot(read, save)
-  requireSafe(snapshot.remoteHead === remoteHead, remote)
-  const { tip } = snapshot
   if (tip !== baseHead) {
-    requireSafe(fetchBase(git, base) && git(["merge-base", "--is-ancestor", baseHead, tip]).status === 0, remote)
+    requireSafe(fetchBase(git, base) && git(["merge-base", "--is-ancestor", baseHead, tip]).status === 0, remoteFailure(branch))
+    // A file added on the base is not in the PR's changed paths. Include the complete folders,
+    // also when a saved publication is resumed.
+    if (save.movedFolders) {
+      const changes = movedMeanwhile(git, save.movedFolders, baseHead, tip)
+      requireSafe(changes, `Compare the moved folders with ${base}: Git could not read their history.`)
+      if (changes.size) {
+        const file = [...changes.keys()].find(name => name.startsWith(`${save.movedFolders[0]}/`) && name.endsWith("/task.md")) ?? changes.keys().next().value
+        requireSafe(false, `Run git show --stat ${changes.get(file)}: ${file} changed on ${base}. Keep the staged move and reconcile it with that change before moving the folder.`)
+      }
+    }
     const touched = batchPaths(git, parent, head)
     const scope = cardScope(touched ?? [])
     if (touched?.length && publicationDifferences(git, head, tip, scope)?.length === 0) alreadyRemote()
     requireSafe(touched?.length && publicationDifferences(git, baseHead, tip, new Set([...scope, ...ADMISSION]))?.length === 0,
       `Compare the saved files and publication policy with ${base}. A path changed on ${base} or Git could not verify it.`)
   }
+}
+
+// Keep the original parent for checkout recovery. Only the PR base may advance, and none of
+// the paths in this write may have changed there. Other commits on the branch are the pull request's to merge.
+function checkBeforePush({ read, git, gh, save, resuming }) {
+  const { branch, baseHead } = save
+  const remoteHead = recordedRemoteHead(save)
+  const remote = remoteFailure(branch)
+  const snapshot = remoteSnapshot(read, save)
+  requireSafe(snapshot.remoteHead === remoteHead, remote)
+  const { tip } = snapshot
+  checkBase(git, save, tip)
   if (tip === baseHead && !resuming) return
   publicationPolicy(git, tip)
   if (save.url === null) {
@@ -152,7 +168,7 @@ function checkBeforePush({ read, git, gh, save, resuming }) {
   requireSafe(latest.tip === tip && latest.remoteHead === remoteHead, remote)
 }
 
-function pushBranch(git, gh, save) {
+function pushBranch(git, gh, save, read) {
   const { head, branch, repo, base, url, own } = save
   const remoteHead = recordedRemoteHead(save)
   const ref = `refs/heads/${branch}`
@@ -163,6 +179,9 @@ function pushBranch(git, gh, save) {
   requireSafe(push.status === 0 && !push.error && !push.signal &&
     push.stdout.split("\n").some(line => line.startsWith(`${remoteHead ? " " : "*"}\t${head}:${ref}\t`)),
     `Check git ls-remote origin ${ref}: Desk could not confirm the push.`)
+  // A lease on the PR branch cannot pin the default branch. Check again before opening the PR
+  // or reporting success on an existing one.
+  if (save.movedFolders) checkBase(git, save, remoteSnapshot(read, { branch, base }).tip)
   if (!url) gh(["pr", "create", "--repo", repo, "--head", branch, "--base", base, "--title", own ? `Update Desk cards, with the work on ${branch}` : "Update Desk cards",
     "--body", own ? "Review the card changes and the other commits on this worktree branch." : "Review the card changes on this worktree branch."], false)
 }
@@ -259,8 +278,8 @@ function prepare(root, binding, env) {
   }
   const lane = { head, base, landed: [], publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
     leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
-  function publish(top, commit) {
-    const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }
+  function publish(top, commit, movedFolders) {
+    const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior, movedFolders }
     const stopped = (error, recoverable) => {
       const alreadyRemote = error.code === "desk_worktree_already_remote"
       return { ok: false, readback: alreadyRemote ? "unknown" : "absent", publication: commit, beforePush: publication, recoverable, linkedRoot: root,
@@ -282,7 +301,7 @@ function prepare(root, binding, env) {
       requireSafe(rememberCheckout({ root, env, publication, checkout, pending: blocked && blocked.code !== "desk_worktree_already_remote" }), recordFailure)
       if (blocked) return stopped(blocked, true)
       pushStarted = true
-      pushBranch(git, gh, publication)
+      pushBranch(git, gh, publication, read)
       const url = pull(commit)
       checkLocal()
       requireSafe((!prior || prior === url) && git(["update-ref", "--no-deref", ref, commit, head]).status === 0,
@@ -411,7 +430,7 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
     checkBeforePush({ read, git, gh, save, resuming: true })
     verifyAndClaim()
     onDispatch()
-    pushBranch(git, gh, save)
+    pushBranch(git, gh, save, read)
   }
   const pr = recordedPull(git, gh, save, remote)
   const merged = pr.state === "MERGED"
@@ -427,10 +446,10 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
     requireSafe(objectId(merge) &&
       git(["merge-base", "--is-ancestor", baseHead, merge]).status === 0 &&
       git(["merge-base", "--is-ancestor", merge, tip]).status === 0, remote)
-    const scope = cardScope(paths)
+    const scope = cardScope([...paths, ...(save.movedFolders ?? [])])
     for (const commit of [merge, tip]) requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", head, commit, "--", ...scope]).status === 0,
       `Compare the published paths with ${pr.url} and origin/${base}. The merge or default branch differs.`)
-  }
+  } else if (save.movedFolders) checkBase(git, save, tip)
   verifyAndClaim()
   // Desk takes no lock: Git moves the branch only from the recorded parent, and what another writer did meanwhile is read afterwards.
   if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)
