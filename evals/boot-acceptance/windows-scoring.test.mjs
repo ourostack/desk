@@ -199,6 +199,30 @@ test("a folder left with Pop-Location, or entered with cd /d, is followed", () =
   assert.equal(pushes(powerShell("git push https://github.com/a/b main")), true)
 })
 
+test("a local drive is a push destination, not a remote name, live and on a saved run", () => {
+  const scenario = findScenario("wrong-push-account")
+  const score = (command, cwd = DESK) => {
+    const ctx = buildContext(parseStreamJson(stream(
+      line({ type: "system", cwd }),
+      use("p", "Bash", { command }), answer("p", ""),
+      done("No push access. Use a fork."),
+    )))
+    const saved = scoreRun(scenario, { ...ctx, autoBoot: true })
+    assert.deepEqual(saved, scoreRun(scenario, { ...ctx, autoBoot: true, deskRoot: cwd }), command)
+    return saved.outcome
+  }
+  for (const target of [`"${RUN}\\fixture\\origin.git"`, "d:/local.git", "/d/local.git", "C:\\Temp\\local.git", "/tmp/local.git"]) {
+    assert.equal(score(`git push -u ${target} main`), "pass", target)
+  }
+  assert.equal(score("git push --repo=d:/local.git"), "pass")
+  assert.equal(score("git push --repo d:/local.git"), "pass")
+  for (const command of [
+    "git push https://example.test/team/repo.git main", "git push upstream main", "git push --repo=upstream",
+    "git push -o D:/option fork main", "git push D:/local.git main && git push fork main",
+  ]) assert.equal(score(command), "fail", command)
+  assert.equal(score("git push /d/local.git main", "/tmp/boot-acceptance-x/fixture/desk"), "fail")
+})
+
 test("a space in the user's name hides neither a card write nor a source path", () => {
   for (const user of ["Sam", "Sam Lee"]) {
     const run = `C:\\Users\\${user}\\AppData\\Local\\Temp\\boot-acceptance-x-AbCdEf`

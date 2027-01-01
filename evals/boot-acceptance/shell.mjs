@@ -350,6 +350,14 @@ function positional(args, valueOptions = []) {
   return out
 }
 
+/** The repository named by `git push`, not a path given to a different option. */
+export function pushTarget(args) {
+  const [target] = positional(args, ["-o", "--push-option", "--receive-pack", "--exec", "--recurse-submodules", "--repo"])
+  const repo = args.findIndex((arg) => arg === "--repo" || arg.startsWith("--repo="))
+  if (target !== undefined || repo < 0) return target
+  return args[repo] === "--repo" ? args[repo + 1] : args[repo].slice("--repo=".length)
+}
+
 const CLONE_VALUE_OPTIONS = ["-b", "--branch", "--depth", "-o", "--origin", "--reference", "--reference-if-able", "--separate-git-dir", "-c", "--config", "--filter", "-j", "--jobs", "--template", "-u", "--upload-pack", "--server-option", "--shallow-since", "--shallow-exclude", "--bundle-uri"]
 const INIT_VALUE_OPTIONS = ["-b", "--initial-branch", "--template", "--separate-git-dir", "--object-format", "--shared"]
 const COMMIT_VALUE_OPTIONS = ["-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message", "--author", "--date", "-t", "--template", "--cleanup", "--fixup", "--squash"]
