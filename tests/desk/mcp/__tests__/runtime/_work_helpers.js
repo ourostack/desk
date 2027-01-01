@@ -41,7 +41,24 @@ if (query.includes("search(")) {
   if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
-  console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+  // The list of issues has only what it asks for. One without a date of its own has just changed.
+  const listed = ({ number, createdAt, updatedAt = new Date().toISOString(), repository, closedByPullRequestsReferences }) => ({ id: repository.nameWithOwner + "#" + number, number, createdAt, updatedAt, repository, closedByPullRequestsReferences })
+  console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000).map(args.at(-1).includes("is:pr") ? (node) => node : listed) } } }]))
+} else if (query.includes("nodes(ids:")) {
+  const ids = args.filter((arg) => arg.startsWith("ids[]=")).map((arg) => arg.slice(6))
+  appendFileSync(${JSON.stringify("@WORLD@.log")}, "read in full: " + ids.join(" ") + "\\n")
+  const found = ids.map((id) => world.issues.find((issue) => issue.repository.nameWithOwner + "#" + issue.number === id))
+  const errors = ids.filter((id) => world.unread?.[id]).map((id) => ({ type: world.unread[id], message: "no " + id }))
+  console.log(JSON.stringify({ errors, data: { nodes: found.map((issue, index) => issue && !world.unread?.[ids[index]] ? { updatedAt: new Date().toISOString(), ...issue, id: ids[index], closedByPullRequestsReferences: undefined } : null) } }))
+  if (errors.length > 0) process.exit(1)
+} else if (query.includes("contexts(") && !query.includes("$id")) {
+  const data = {}
+  for (const [, alias, id, number] of query.matchAll(/(a\\d+):node\\(id:"([^"]+)"\\)\\{[^]*?isRequired\\(pullRequestNumber:(\\d+)\\)/g)) {
+    const checks = world.checks?.[id]
+    if (!checks || !id.endsWith("#" + number)) { console.error("cannot read checks for " + id); process.exit(1) }
+    data[alias] = { contexts: { pageInfo: { hasNextPage: checks.length > 100 }, nodes: checks.slice(0, 100) } }
+  }
+  console.log(JSON.stringify({ data }))
 } else if (query.includes("contexts(")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const number = args.find((arg) => arg.startsWith("number=")).slice(7)

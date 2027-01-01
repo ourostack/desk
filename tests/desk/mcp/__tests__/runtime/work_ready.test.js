@@ -1,8 +1,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { readdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
+import { readStates, writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { cardName, judgeAgain, lookAt, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, world } from "./_work_helpers.js"
 
@@ -95,7 +95,9 @@ test("only a required failure stops auto-merge, on a card, its own wait, an issu
   assert.equal(first.problems, undefined)
   assert.match(why(first.waiting, "home/garden/review"), /merges by itself/u)
   assert.match(why(first.waiting, "home/garden/own"), /waits for o\/r#2/u)
-  assert.equal(asked().match(/query\(\$id:/gu)?.length, 5)
+  // One question for all of them, and one more for each with over 100 checks.
+  assert.equal(asked().match(/query=query\{a0:node/gu)?.length, 1)
+  assert.equal(asked().match(/query\(\$id:/gu)?.length, 3)
   assert.match(oak.work("run", "home/garden/review").stderr, /merges by itself/u)
 
   github(state)
@@ -159,7 +161,7 @@ test("unread checks wait for a fresh poll without hiding a due look or an open r
   assert.equal(asked().match(/query\(\$id:/gu)?.length, 2)
   github({ refs, checks: { "o/r#1": [{ isRequired: true, conclusion: "FAILURE" }], "o/r#2": [{ isRequired: false, conclusion: "FAILURE" }] } })
   const { ready, waiting } = await lookAt(options)
-  assert.equal(asked().match(/query\(\$id:/gu)?.length, 4)
+  assert.equal(asked().match(/query=query\{a0:node/gu)?.length, 2)
   assert.match(why(waiting, "home/garden/later"), /2099/u)
   assert.match(why(ready, "home/garden/due"), /failed a check/u)
   assert.match(why(ready, "home/garden/comment"), /open review comment/u)
@@ -185,6 +187,68 @@ test("a wait for a pull request that was closed without merging is work, and its
   const { ready } = host("oak").ready()
   assert.match(why(ready, "home/garden/merge"), /o\/r#1, closed without merging/u)
   assert.match(why(ready, "home/garden/close"), /its wait is over/u)
+})
+
+test("only issues that changed are read in full again, also by the next process", { skip }, () => {
+  const { host, publish, github, asked } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  const oak = host("oak", { issues: "org:o" })
+  const old = { updatedAt: "2026-12-01T00:00:00Z" }
+  const byOurs = [{ number: 4, repository: { nameWithOwner: "o/r" } }]
+  const full = () => asked().split("\n").filter((line) => line.startsWith("read in full: ")).at(-1)?.slice(14)
+  const times = () => asked().match(/read in full: /gu).length
+  github({ issues: [issue("o/r#1", old), issue("o/r#2", old), issue("o/r#3", { ...old, state: "CLOSED" })] })
+  assert.deepEqual(ids(oak.ready().ready).sort(), ["o/r#1", "o/r#2"])
+  assert.equal(full().split(" ").length, 3)
+
+  // A pull request that fixes it comes with the list.
+  github({ issues: [issue("o/r#1", { ...old, pulls: byOurs }), issue("o/r#2", old)], refs: { "o/r#4": pull("o/r#4", { autoMergeRequest: { enabledAt: "x" } }) } })
+  const linked = oak.ready()
+  assert.equal(times(), 1)
+  assert.match(why(linked.waiting, "o/r#1"), /merges by itself/u)
+  assert.deepEqual(ids(linked.ready), ["o/r#2"])
+
+  // GitHub leaves the date as it was when a label follows another change at once.
+  const now = { updatedAt: new Date().toISOString() }
+  github({ issues: [issue("o/r#1", now), issue("o/r#2", old)] })
+  assert.deepEqual(ids(oak.ready().ready).sort(), ["o/r#1", "o/r#2"])
+  github({ issues: [issue("o/r#1", { ...now, labels: ["blocked"] }), issue("o/r#2", old)] })
+  assert.match(why(oak.ready().waiting, "o/r#1"), /labelled blocked/u)
+  assert.equal(full(), "o/r#1")
+  assert.equal(times(), 3)
+
+  const file = path.join(workHome(oak.env), "issues.json")
+  const kept = readStates(file)
+  kept.issues["o/r#2"].readAt -= 86_400_000
+  writeStates(file, kept)
+  oak.ready()
+  assert.equal(full(), "o/r#1 o/r#2")
+})
+
+test("an issue that is gone but still listed is left out, and any other failed read is said", { skip }, () => {
+  const { host, publish, github } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  const oak = host("oak", { issues: "org:o" })
+  const issues = [issue("o/r#1"), issue("o/r#2")]
+  github({ issues, unread: { "o/r#2": "NOT_FOUND" } })
+  const gone = oak.ready()
+  assert.deepEqual(ids(gone.ready), ["o/r#1"])
+  assert.equal(gone.problems, undefined)
+  github({ issues, unread: { "o/r#2": "RESOURCE_LIMITS_EXCEEDED" } })
+  const failed = oak.ready()
+  assert.deepEqual(ids(failed.ready), [])
+  assert.match(failed.problems.join(), /couldn't be read: no o\/r#2/u)
+})
+
+test("issues are still offered when they can't be kept", { skip }, () => {
+  const { host, publish, github } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  const oak = host("oak", { issues: "org:o" })
+  mkdirSync(path.join(workHome(oak.env), "issues.json"), { recursive: true })
+  github({ issues: [issue("o/r#1")] })
+  const { ready, problems } = oak.ready()
+  assert.deepEqual(ids(ready), ["o/r#1"])
+  assert.match(problems.join(), /couldn't be kept/u)
 })
 
 test("no pull request is offered while the issues can't be read, because one of them may have it", { skip }, () => {
