@@ -1,1 +1,0 @@
-Saving a folder or finishing a tidy no longer removes an ignored file or puts an older version of a sparse file back in Git while a sync repairs the checkout. Desk waits for the repair or finishes installing a stopped repair's index before deciding what changed. If a save needs another try, its instructions agree on what to check and how to save just your changes.
