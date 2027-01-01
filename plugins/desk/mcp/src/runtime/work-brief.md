@@ -5,7 +5,7 @@ An id with a `#` is a GitHub issue or pull request. Any other is a Desk card, as
 **Why you were opened:** {reason}.
 - "closed without merging" or "its date has come" is an errand: find what replaced the pull request, or look whether what it waited for has happened. If it hasn't, change only the wait, or the evidence, and stop. Do the work only when it really has happened. Waiting for a date alone ends with that date.
 - "tries got no further": first find why it's stuck and fix that, or write down what was tried and what's in the way.
-- "went silent": that worker may still wake up. Where the branch `{card}` exists, push an empty commit to it before anything else, so that Git refuses its late push.
+- "went silent": that worker may still wake up. Before anything else, push an empty commit to the branch `{card}`, and make that branch if it isn't there, so that Git refuses its late push.
 
 **Before you change anything**
 - An earlier worker may have been here, and may still wake up. Look at what already landed or was saved: the branch `{card}` in the repositories concerned, and its pull requests, open and merged. This folder is this work's own, so checkouts that were never pushed are here. Finish what's missing. Never do again what's there. Use that branch name for yours.
