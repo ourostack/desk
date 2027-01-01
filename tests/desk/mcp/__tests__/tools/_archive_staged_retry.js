@@ -14,6 +14,7 @@ import { removeTree } from "../_remove_tree.js"
 import { openTask, update } from "./_archive_retry_helpers.js"
 import { realGit } from "./_real_git.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { finishWaitingSaves } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 
 const trackBefore = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n"
 const trackAfter = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](_archive/mode-proof/notes.md) |\n"
@@ -132,9 +133,16 @@ for (const folder of ["t/mode-proof", "t/_archive/mode-proof"]) {
 
   test(`#4506: an unsaved edit in ${folder} after the move is retained and refused`, async () => {
     const f = await openTask({ log: true })
+    // Exercise both forms of the hand finish: a large capture is passed by id.
+    const source = folder === "t/mode-proof"
+    if (source) {
+      for (let i = 0; i < 200; i++) await fs.writeFile(path.join(f.source, `evidence-${i}.txt`), "kept\n")
+      git(f.root, "add", "--", folder)
+      git(f.root, "commit", "-qm", "task evidence")
+    }
     await update(f, { log: "one new entry" })
     const file = path.join(f.root, folder, "task.md")
-    let winner
+    let winner, index
     const pending = await retry(f, {
       input: { track: "t", slug: "mode-proof", evidence: "Completed and checked" },
       spawnGit(command, args, options) {
@@ -143,16 +151,91 @@ for (const folder of ["t/mode-proof", "t/_archive/mode-proof"]) {
           mkdirSync(path.dirname(file), { recursive: true })
           appendFileSync(file, "\nAnother writer\n")
           winner = git(f.root, "rev-parse", "HEAD")
+          index = git(f.root, "ls-files", "-s")
         }
         return spawnSync(command, args, options)
       },
     })
     assert.ok(winner)
     assert.equal(pending.status, "archive_pending")
-    assert.match(await fs.readFile(file, "utf8"), /Another writer/u)
+    const [check, finish] = pending.route_around.steps
+    assert.equal(check.argv.includes("--check-archive"), false)
+    assert.equal(check.argv.includes("--capture-id"), source)
+    assert.ok(finish.argv.includes("--commit"))
+    const peer = await fs.readFile(file, "utf8")
+    assert.match(peer, /Another writer/u)
+    for (const step of [check, finish]) {
+      const answer = runArgv(step.argv)
+      assert.equal(answer.status, 4, answer.stdout || answer.stderr)
+      const { state, reason } = JSON.parse(answer.stdout)
+      assert.equal(state, "held")
+      assert.ok(reason.includes(`${folder}/task.md`), reason)
+      assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
+      assert.equal(git(f.root, "ls-files", "-s"), index)
+      assert.equal(await fs.readFile(file, "utf8"), peer)
+    }
+
+    // Once the writer has put their edit aside, the same capture can finish exactly once.
+    await fs.rename(file, path.join(f.root, "peer.md"))
+    if (!source) git(f.root, "checkout-index", "--", `${folder}/task.md`)
+    assert.equal(runArgv(check.argv).status, 3)
+    const log = path.join(f.destination, "log.md")
+    const saved = await fs.readFile(log)
+    git(f.root, "update-index", "--assume-unchanged", "t/_archive/mode-proof/log.md")
+    await fs.appendFile(log, "\nLater draft\n")
+    // The worker's remaining paths no longer include the log the other commit saved.
+    await finishWaitingSaves({ root: f.root, env: process.env, spawnGit: realGit })
+    assert.equal(runArgv(finish.argv).status, 4)
     assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
+    assert.equal(git(f.root, "ls-files", "-s"), index)
+    assert.match(await fs.readFile(log, "utf8"), /Later draft/u)
+    await fs.writeFile(log, saved)
+    assert.equal(runArgv(finish.argv).status, 0)
+    assert.equal(git(f.root, "rev-parse", "HEAD^"), winner)
+    assert.equal(git(f.root, "ls-tree", "HEAD", "--", "t/mode-proof"), "")
+    assert.match(git(f.root, "show", "HEAD:t/_archive/mode-proof/task.md"), /^status: done$/mu)
+    assert.equal(git(f.root, "show", "HEAD:t/_archive/mode-proof/log.md").split("one new entry").length - 1, 1)
+    assert.equal(await fs.readFile(path.join(f.root, "peer.md"), "utf8"), peer)
   })
 }
+
+test("#4506: the hand finish checks a folder without a card and recognizes evidence ignored only at its old path", async () => {
+  const f = await archiveFixture()
+  git(f.root, "rm", "-q", "t/mode-proof/task.md")
+  git(f.root, "commit", "-qm", "folder without a card")
+  await fs.writeFile(path.join(f.root, ".git/info/exclude"), "/t/mode-proof/*.local\n")
+  await fs.writeFile(path.join(f.source, "proof.local"), "proof")
+  if (process.platform !== "win32") await fs.symlink("proof.local", path.join(f.source, "alias.local"))
+  const result = await retry(f, { spawnGit(command, args, options) {
+    if (beforeLanding(args)) return { status: 1, stdout: "", stderr: "hook refused" }
+    return realGit(command, args, options)
+  } })
+  assert.equal(result.status, "archive_pending")
+  const [check, finish] = result.route_around.steps.map(step => step.argv)
+  const head = git(f.root, "rev-parse", "HEAD"), index = git(f.root, "ls-files", "-s")
+  const read = runArgv(check)
+  assert.equal(read.status, 3, read.stdout)
+  const evidence = path.join(f.destination, "proof.local")
+  await fs.appendFile(evidence, " updated")
+  assert.equal(runArgv(finish).status, 4)
+  assert.equal(await fs.readFile(evidence, "utf8"), "proof updated")
+  await fs.writeFile(evidence, "proof")
+  await fs.mkdir(f.source)
+  for (const folder of [f.source, f.destination]) {
+    const peer = path.join(folder, "later.local")
+    await fs.writeFile(peer, "peer")
+    assert.equal(runArgv(check).status, 4)
+    assert.equal(runArgv(finish).status, 4)
+    assert.equal(git(f.root, "rev-parse", "HEAD"), head)
+    assert.equal(git(f.root, "ls-files", "-s"), index)
+    assert.equal(await fs.readFile(peer, "utf8"), "peer")
+    await fs.rename(peer, path.join(f.root, folder === f.source ? "old.txt" : "new.txt"))
+  }
+  assert.equal(runArgv(finish).status, 0)
+  assert.equal(git(f.root, "rev-parse", "HEAD^"), head)
+  assert.equal(git(f.root, "ls-files", "--", "t/_archive/mode-proof"), companion)
+  assert.equal(await fs.readFile(evidence, "utf8"), "proof")
+})
 
 async function timedOutArchive({ track = true, trackContent = trackBefore, committed = false, ...policy } = {}) {
   const f = await archiveFixture(policy)
