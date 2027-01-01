@@ -328,14 +328,27 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   const { archiveCheck = null } = committed
   const recorded = capture === null || committed.archiveRetry || archiveCheck ? null : recordCapture({ root, paths, message, capture, deskRoot })
   const captureId = archiveCheck?.captureId ?? (recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null)
-  const retried = recorded !== null && !publicationDeferred() && finishesSavesLater(deskRoot)
+  const retried = recorded !== null && capture.wrote === undefined && !publicationDeferred() && finishesSavesLater(deskRoot)
   if (retried) void import("../runtime/sync-worker.js").then(({ retrySaves }) => retrySaves({ root: deskRoot }))
   return {
     status: readback === "absent" ? "failed" : "unknown",
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
     ...(retried ? { meanwhile: MEANWHILE } : {}),
+    ...(retried && committed.timedOut ? { retry_queued: true } : {}),
     route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry, unstagedArchive: archiveCheck?.task ?? null, overtaken: archiveCheck !== null, reason: committed.stderr }),
+  }
+}
+
+// Internal callers can still inspect the recovery route. An agent with a queued save needs only the check, not a second writer.
+export function saveReceipt(answer, sibling) {
+  if (!answer?.commit?.retry_queued || !["commit_failed", "commit_unknown"].includes(answer.status)) return answer
+  const check = sibling ? "Call desk_status in the desk named by desk_root" : "Call desk_status"
+  return {
+    ...answer,
+    next: `Desk wrote the change locally. Git timed out and the commit is queued for retry. Do not repeat the write. ${check} to see which files still wait.`,
+    status: "commit_queued",
+    commit: { status: "queued", reason: "git_timeout" },
   }
 }
 

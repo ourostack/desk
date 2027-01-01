@@ -731,7 +731,10 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   // What this call means to commit is exactly `entries` at `relPaths`, and nothing at the paths the index does not hold.
   const expected = entryLines(entries)
   const failed = (reason, made) => {
+    // Read-back uses the same budget. Its own timeout cannot turn a refusal into a queued save.
+    const timedOut = !made && deadline.timedOut
     const answer = afterFailedCommit(reason, root, relPaths, message, before, expected, step, branch, made)
+    if (timedOut && !answer.ok && !answer.landed) answer.timedOut = true
     if (answer.readback !== "unknown") return answer
     const stripped = reason.replace(/^nothing was committed:\s*/u, "")
     if (stripped !== reason) {
@@ -969,5 +972,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     recordToolCommit(root)
     return { ok: true, stderr: result.stderr }
   }
-  return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
+  const answer = afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
+  if (timedOut(result) && answer.readback === "absent") answer.timedOut = true
+  return answer
 }

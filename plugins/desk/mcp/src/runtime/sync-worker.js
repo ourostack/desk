@@ -1496,6 +1496,7 @@ function recordBlocked({
     if (changed) return {}
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
+      deadline_count: reason === "deadline" ? (current.blocked && current.reason === "deadline" ? (current.deadline_count ?? 1) + 1 : 1) : undefined,
       replay_safe_error: reason === "replay_failed" ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       // When the guard was asked, on a record of what it withheld. Any other failure needs a new delivery.
@@ -2329,7 +2330,8 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, b
     }
     if (left !== null && blockDelivered({ root, spawnGit, recorded, pending })) return { desk_note: note }
     const blocking = blockingEntriesFor(recorded)
-    const why = recorded.reason === "publication_unverified" && recorded.error ? recorded.error
+    const why = recorded.reason === "deadline" && recorded.deadline_count > 1 ? `Git timed out ${recorded.deadline_count} times in a row`
+      : recorded.reason === "publication_unverified" && recorded.error ? recorded.error
       : blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
     const hook = recorded.reason === "hook_refused"

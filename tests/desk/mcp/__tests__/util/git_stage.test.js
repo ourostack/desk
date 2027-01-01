@@ -528,7 +528,7 @@ for (const indexed of [false, true]) {
     await staged(root)
     const counter = { commits: 0 }
     const result = commit(root, neverRanThenTimedOut(counter, before))
-    assert.deepEqual(said(withoutCapture(root, result), "timeout", /pre-commit hook was cut off/u), { ok: false, readback: "absent" })
+    assert.deepEqual(said(withoutCapture(root, result), "timeout", /pre-commit hook was cut off/u), { ok: false, readback: "absent", ...(indexed ? {} : { timedOut: true }) })
     assert.equal(counter.commits, indexed ? 1 : 2)
     assert.equal(commitCount(root), 1)
   })
@@ -1271,7 +1271,8 @@ test("#1734: the built-tree comparison that was cut off names diff-tree and the 
   const spawn = (command, args, options) => (args[2] === "diff-tree" ? cutOff() : spawnSync(command, args, options))
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", spawn)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /Git could not compare it with HEAD \(git diff-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.match(result.stderr, /Git could not compare the new tree with HEAD \(git diff-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.doesNotMatch(result.stderr, /does not match/u)
   assert.equal(headOf632(root), before)
 })
 
@@ -1282,7 +1283,9 @@ test("#1734: a budget spent before the built-tree comparison says the call was n
   const budget = spendsTheBudget(t, (verb) => (verb[0] === "ls-tree" && built !== null && verb.includes(built) ? "ran" : null), (verb, answer) => { if (verb[0] === "mktree") built = answer.stdout.trim() })
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", budget.spawn)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /Git could not compare it with HEAD \(git diff-tree: the time budget was spent before this step, so it was not run\)/u)
+  assert.match(result.stderr, /Git could not compare the new tree with HEAD \(git diff-tree: the time budget was spent before this step, so it was not run\)/u)
+  assert.equal(result.timedOut, true)
+  assert.doesNotMatch(result.stderr, /does not match/u)
   assert.doesNotMatch(result.stderr, /ETIMEDOUT/u)
   assert.equal(headOf632(root), before)
 })
@@ -1298,7 +1301,8 @@ test("#1734: a cut-off read of the built tree names ls-tree and the timeout", as
   }
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", spawn)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /Git could not read it \(git ls-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.match(result.stderr, /Git could not read the new tree \(git ls-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.doesNotMatch(result.stderr, /does not match/u)
 })
 
 test("#632: a post-commit hook that spends the rest of the budget: HEAD is not read past the budget, and the commit is unknown, never committed", async (t) => {
