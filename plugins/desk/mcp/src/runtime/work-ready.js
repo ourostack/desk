@@ -96,7 +96,8 @@ export function stopOf(desks) {
   return said === undefined ? null : `everything is stopped: ${said.replace(/\s+/gu, " ").trim()}`
 }
 
-const PULL = `fragment pull on PullRequest{number title state url createdAt headRefName headRefOid mergeable repository{nameWithOwner}
+const PULL = `fragment pull on PullRequest{number title state url createdAt headRefName headRefOid mergeable repository{nameWithOwner viewerPermission}
+ reviews(last:1,states:[CHANGES_REQUESTED]){nodes{submittedAt}}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:10){nodes{body updatedAt author{__typename}}} reviewThreads(first:50){nodes{isResolved}}
  commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
@@ -160,6 +161,8 @@ async function readInto(refs, names, env, attempt) {
   }
 }
 
+/** Whether only the maintainers of somebody else's repository can merge `pull`. */
+const isTheirs = (pull) => ["READ", "TRIAGE"].includes(pull.repository.viewerPermission)
 /** Why a pull request no longer moves by itself, or null while it does. GitHub takes one that can't merge out of its queue by itself. */
 function stoppedBy(pull) {
   if (pull.state !== "OPEN") return pull.state === "MERGED" ? "is merged" : "was closed"
@@ -167,6 +170,8 @@ function stoppedBy(pull) {
   if (pull.mergeable === "CONFLICTING") return "has a conflict"
   if (["FAILURE", "ERROR"].includes(pull.commits.nodes[0]?.commit.statusCheckRollup?.state)) return "failed a check"
   if (pull.reviewThreads.nodes.some((thread) => !thread.isResolved)) return "has an open review comment"
+  // Nobody here can turn on auto-merge there, so without it the pull request hasn't stopped.
+  if (isTheirs(pull)) return Date.parse(pull.reviews?.nodes[0]?.submittedAt) > Date.parse(pull.commits.nodes[0]?.commit.committedDate) ? "was asked for changes" : null
   return pull.autoMergeRequest ? null : "is open and nothing will merge it"
 }
 
@@ -230,7 +235,7 @@ async function judgeCard(card, known) {
     const pulls = state === "in review" ? names.map((ref) => ({ ref, pull: known.refs.get(ref) })) : []
     for (const { ref, pull } of pulls) {
       if (pull === undefined) left.push(`${ref} (${UNREAD})`)
-      else if (pull?.__typename === "PullRequest" && stoppedBy(pull) === null && !look) left.push(`${ref}, which merges by itself`)
+      else if (pull?.__typename === "PullRequest" && stoppedBy(pull) === null && !look) left.push(`${ref}, which ${isTheirs(pull) ? "its maintainers have to merge" : "merges by itself"}`)
     }
     const stopped = pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
     // Whatever replaced it has to be found, and that is work.

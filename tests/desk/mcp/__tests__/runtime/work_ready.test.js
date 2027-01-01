@@ -65,6 +65,20 @@ test("a card waits exactly as long as what it names", { skip }, () => {
   assert.match(why(down.waiting, "home/garden/merged"), /couldn't be read/u)
 })
 
+test("a pull request only its maintainers can merge waits for them, until they ask for changes", { skip }, () => {
+  const { host, publish, github } = world()
+  const at = (day) => `2026-12-0${day}T00:00:00Z`
+  const theirs = (number, slug, asked) => pull(`x/y#${number}`, { headRefName: cardName(`home/garden/${slug}`), repository: { nameWithOwner: "x/y", viewerPermission: "READ" }, commits: { nodes: [{ commit: { committedDate: at(2), statusCheckRollup: { state: "SUCCESS" } } }] }, reviews: { nodes: asked ? [{ submittedAt: at(asked) }] : [] } })
+  github({ refs: { "x/y#1": theirs(1, "sent"), "x/y#2": theirs(2, "answered", 1), "x/y#3": theirs(3, "asked", 3), "o/r#4": pull("o/r#4", { headRefName: cardName("home/garden/ours"), repository: { nameWithOwner: "o/r", viewerPermission: "WRITE" } }) } })
+  const sent = (ref) => [["a", "in review", `https://github.com/${ref.replace("#", "/pull/")} is open. Waits for ${ref} to merge`]]
+  publish({ sent: card("sent", { steps: sent("x/y#1") }), answered: card("answered", { steps: sent("x/y#2") }), asked: card("asked", { steps: sent("x/y#3") }), ours: card("ours", { steps: sent("o/r#4") }) })
+  const { ready, waiting } = host("oak").ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/asked", "home/garden/ours"])
+  assert.match(why(ready, "home/garden/asked"), /was asked for changes/u)
+  assert.match(why(ready, "home/garden/ours"), /nothing will merge it/u)
+  assert.match(why(waiting, "home/garden/sent"), /its maintainers have to merge/u)
+})
+
 test("a next step holds the issues it names only on a card without a steps table", { skip }, () => {
   const { host, publish, github } = world()
   const numbers = Array.from({ length: 20 }, (_, index) => index + 1)
