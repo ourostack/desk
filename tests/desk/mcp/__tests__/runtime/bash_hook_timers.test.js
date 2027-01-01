@@ -44,7 +44,7 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
     for (const event of ["SessionStart", "Stop"]) {
       const input = JSON.stringify({ hook_event_name: event, session_id: "short-event", cwd: `/${"é".repeat(350)}` })
       const hook = hooks[event][0].hooks[0]
-      const result = spawnSync(shell, ["-c", hook.command], { cwd: home, env: { ...env, EVENT: event }, input, encoding: "utf8", timeout: hook.timeout * 1000 })
+      const result = spawnSync(shell, ["-c", `readonly TMOUT=600; readonly LC_ALL=C; ${hook.command}`], { cwd: home, env: { ...env, EVENT: event }, input, encoding: "utf8", timeout: hook.timeout * 1000 })
       assert.equal(result.status, 0, result.stderr)
       assert.equal(result.stdout, event === "SessionStart" ? '{"hookSpecificOutput":{"additionalContext":"ready"}}\n' : "")
       const received = path.join(home, `${event}.input`)
@@ -57,7 +57,7 @@ printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
 
   test(`${shell}: input saving preserves small and large events without a sleep timer`, { skip }, (t) => {
     const { home, env, assertExternal } = fixture(t)
-    const command = 'desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=bytes; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
+    const command = 'readonly TMOUT=600; desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=bytes; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
     for (const input of ["", '{"a":"back\\\\slash"}', '{\n  "a": "line"\n}\n\n', `{"text":"${"é".repeat(16384)}"}\n`, JSON.stringify({ last_assistant_message: "x".repeat(512 * 1024) })]) {
       const result = spawnSync(shell, ["-c", command], { cwd: home, env, input, encoding: "utf8", timeout: 5000 })
       assert.equal(result.status, 0, result.stderr)

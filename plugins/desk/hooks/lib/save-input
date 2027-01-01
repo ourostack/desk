@@ -6,15 +6,14 @@
 # A regular built-in such as `true` makes an empty file here, because dash ends the script when a redirection on `:` fails.
 desk_copy_input() {
   if [ -n "$BASH_VERSION" ]; then
-    # Don't spend the input deadline starting cat for a small event. Write each byte as it arrives: a host can leave
+    # Don't spend the input deadline starting cat for a small event. Save each character as it arrives: a host can leave
     # the pipe open, and Bash 3 discards a timed-out read's buffer. Switch to bulk copying for large turn endings.
-    # The other side of the pipeline owns the deadline, even if the host set a shorter default for read.
-    LC_ALL=C TMOUT=0
-    desk_bytes=0
-    while [ "$desk_bytes" -lt 2048 ]; do
-      IFS= read -r -d '' -n 1 desk_byte || return
-      printf '%s' "$desk_byte" || return
-      desk_bytes=$((desk_bytes + 1))
+    # Explicit -t overrides the host's TMOUT. The other side of the pipeline limits the whole copy.
+    desk_chars=0
+    while [ "$desk_chars" -lt 1024 ]; do
+      IFS= read -r -d '' -n 1 -t "$desk_read" desk_char || return 0
+      printf '%s' "$desk_char" || return
+      desk_chars=$((desk_chars + 1))
     done
   fi
   cat
