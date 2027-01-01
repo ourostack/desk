@@ -235,8 +235,11 @@ async function judgeCard(card, known) {
     }
     const stopped = pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
     // Desk reads `in review` from any open pull request, a draft too, so a step that hasn't begun can have it.
+    const halted = pulls.filter(({ pull }) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && stoppedBy(pull))
     const first = before.filter((step) => unsettled.has(step))
-    if (first.length > 0 && stopped?.pull.state === "OPEN" && stopped.pull.isDraft && !look) left.push(`${first.map((step) => `step ${step}`).join(" and ")}, while ${stopped.ref} is a draft`)
+    // An earlier step that waits for this very draft would wait for ever.
+    const circular = rows.some((row) => first.includes(row.id) && row.waits?.some(({ ref }) => halted.some((one) => one.ref === ref)))
+    if (first.length > 0 && halted.length > 0 && halted.every(({ pull }) => pull.isDraft) && !circular && !look) left.push(`${first.map((step) => `step ${step}`).join(" and ")}, while ${halted.map(({ ref }) => ref).join(" and ")} ${halted.length > 1 ? "are drafts" : "is a draft"}`)
     // Whatever replaced it has to be found, and that is work.
     const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
     if (left.length === 0 && lost.length > 0) return { reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` }
