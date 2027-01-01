@@ -42,6 +42,21 @@ test("the real issue reader resumes either wait order early or at its deadline, 
   assert.deepEqual(due.problems, [])
 })
 
+test("the real issue reader follows a newer wait past an older one that is over", async () => {
+  const wait = (run) => `Waits for https://github.com/o/r/actions/runs/${run}`
+  const said = (hour, body) => ({ body, updatedAt: `2027-01-05T${hour}:00Z` })
+  const time = "Look again by: 2027-01-05T10:00Z"
+  const github = {
+    ...notRead(),
+    issues: [[["08", `${wait(34)}\n\n${time}`], ["09", wait(35)]], [["08", time], ["11", wait(35)]], [["08", time], ["09", wait(35)]]]
+      .map((comments, index) => issue(`o/r#${index + 1}`, { labels: ["waiting"], comments: comments.map(([hour, body]) => said(hour, body)) })),
+    refs: new Map([["o/r/actions/runs/34", { state: "CLOSED" }], ["o/r/actions/runs/35", { state: "OPEN" }]]),
+  }
+  const { ready, waiting } = await lookAt({ config: { desks: [] }, env: process.env, memory: {}, github, read: false, now: Date.parse("2027-01-05T12:00Z") })
+  assert.deepEqual(ids(ready), ["o/r#3"])
+  for (const id of ["o/r#1", "o/r#2"]) assert.match(why(waiting, id), /runs\/35/u)
+})
+
 test("work ready lists cards, issues no card has and our stopped pull requests, in the order somebody waits for them", { skip }, () => {
   const { host, publish, github } = world()
   github({

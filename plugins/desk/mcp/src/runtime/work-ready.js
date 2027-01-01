@@ -539,7 +539,11 @@ const stoppedOf = (pulls) => pulls.find((pull) => pull?.requiredFailure) ?? pull
 // What a code fence shows is an example. `gh ouro-pr claim` doesn't count it either.
 const unfenced = (text) => text.replace(/^ {0,3}(`{3,}|~{3,})[^]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|$(?![^]))/gmu, "")
 /** What an issue labelled `waiting` waits for. When it names nothing Desk can read, it stays. */
-const issueWaits = (issue) => (labelsOf(issue).includes("waiting") ? readIssueWait([issue.body, ...issue.comments.nodes.map(({ body }) => body)].map((body) => unfenced(body ?? "")), issue.repository.nameWithOwner) : null)
+function issueWaits(issue) {
+  if (!labelsOf(issue).includes("waiting")) return null
+  const said = [issue, ...issue.comments.nodes]
+  return readIssueWait(said.map(({ body }) => unfenced(body ?? "")), issue.repository.nameWithOwner, said.map(({ updatedAt }) => Date.parse(updatedAt)))
+}
 
 async function judgeIssue(issue, pulls, known) {
   const stopped = stoppedOf(pulls)

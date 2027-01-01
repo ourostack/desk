@@ -71,18 +71,24 @@ function ownLine(bodies, repo) {
   return null
 }
 
-/** The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Without a time in any body, a line of its own says it. Pass comments as separate bodies. */
-export function readIssueWait(text, repo) {
+/**
+ * The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Without a time in any body, a line of its own says it. Pass comments as separate bodies.
+ * Such a line in a newer body replaces an older `Waits for` together with its time, and a time that had passed when that body was `written` (milliseconds, one for each body).
+ */
+export function readIssueWait(text, repo, written = []) {
   const said = [text].flat()
   const bodies = said.map((body) => plain((body ?? "").replace(/\s*\n\s*/gu, ". ")))
-  const words = bodies.findLast((body) => lookAgain(body))
-  if (words === undefined) return ownLine(said, repo)
+  const last = bodies.findLastIndex((body) => lookAgain(body))
+  if (last === -1) return ownLine(said, repo)
+  const words = bodies[last]
   const again = lookAgain(words)
   const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
   const prior = before.split(/[.!?;]\s+/u).at(-1)
   const after = words.slice(again.end).replace(/^[\s.,;]+/u, "").split(/[.!?;]\s+/u)[0]
   const wait = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
-  return readWait(wait, repo).waits
+  const { waits } = readWait(wait, repo)
+  const named = waits.some(({ ref }) => ref)
+  return ownLine(said.filter((_, index) => index > last && (named || written[index] > again.at)), repo) ?? waits
 }
 
 /** When the last date in `waits` comes, if that is after `now`, or null. */

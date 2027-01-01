@@ -97,6 +97,17 @@ test("an issue's wait without a time is the newest line that only says what it w
   for (const body of ["It waits for #6 to close", "This door waits for #6 to close.", "Waits for the bakery", "Waits for #6 to close\nWaits for the bakery"]) assert.equal(readIssueWait(body, "acme/shop"), null)
 })
 
+test("on an issue, a newer wait replaces an older one with its time, and a time that had already passed", () => {
+  const run = (number) => `Waits for https://github.com/acme/shop/actions/runs/${number}`
+  const [early, late] = ["2027-01-05T09:00Z", "2027-01-05T11:00Z"].map(Date.parse)
+  const deadline = "Look again by: 2027-01-05T10:00Z"
+  const newest = [{ ref: "acme/shop/actions/runs/35" }]
+  assert.deepEqual(readIssueWait([null, `${run(34)}\n\n${deadline}`, run(35), "Released."], "acme/shop"), newest)
+  assert.deepEqual(readIssueWait([null, deadline, run(35)], "acme/shop", [NaN, early, late]), newest)
+  assert.deepEqual(readIssueWait([null, deadline, run(35)], "acme/shop", [NaN, early, early]), [at("2027-01-05T10:00Z")], "a date still ahead stays in charge")
+  assert.deepEqual(readIssueWait([null, run(34), deadline], "acme/shop", [NaN, late, late]), [at("2027-01-05T10:00Z")], "an older line replaces nothing")
+})
+
 test("what is asked for: unticked items and people's own words, not the agent's notes", () => {
   const card = "## Outcome\n\n> A blue door, please.\n\n## Asked for\n\n> And a roof.\n- [ ] A red roof\n- [x] A door\n\n```\n- [ ] an example\n```\n\n## Progress log\n\n> a quote\n- [ ] mine\n"
   assert.deepEqual(askedFor(card), { on: 0, open: ["A red roof"], quotes: ["A blue door, please.", "And a roof."] })
