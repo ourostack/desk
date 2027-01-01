@@ -662,12 +662,12 @@ test("offsite ordinary completion without observer log triggers read-only blind 
 
   // Missing card, unreadable frontmatter, non-open card status, evidence on non-done card, missing branch, unrecorded passing HEAD.
   const mBase = defaultLaunchMission()
-  // Uncalibrated / unrecorded passing HEAD:
+  // A passing HEAD still gets a worker, but the default mock's unsupported claim is not a close.
   const passingMission = { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }
   const uncal = await runLaunch({ mission: passingMission, host: "copilot", now: NOW, env })
   assert.equal(uncal.ok, false)
-  assert.equal(uncal.action, "held_unauditable_effect")
-  assert.equal(uncal.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
+  assert.equal(uncal.workerSpawned, true)
+  assert.equal(uncal.holdReason, "worker_made_no_commit")
 
   // Missing branch on existing repo:
   const missingBr = await runLaunch({
@@ -683,15 +683,8 @@ test("offsite ordinary completion without observer log triggers read-only blind 
 
   // Non-open status (paused) with no lease, evidence on non-done card, corrupt frontmatter, missing card:
   const edgeWs = scratch("launch-edge-cards-")
-  await runLaunch({ workspace: edgeWs, mission: passingMission, host: "copilot", now: NOW, env }) // seeds workspace without taking lease
+  await assert.rejects(() => runLaunch({ workspace: edgeWs, mission: passingMission, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
   const edgeEdit = scratch("launch-edge-edit-")
-  runGit(edgeEdit, ["clone", "-q", path.join(edgeWs, "repo.git"), "repo"])
-  runGit(path.join(edgeEdit, "repo"), ["config", "user.name", "E"])
-  runGit(path.join(edgeEdit, "repo"), ["config", "user.email", "e@example.invalid"])
-  writeFileSync(path.join(edgeEdit, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(edgeEdit, "repo"), ["add", "-A"])
-  runGit(path.join(edgeEdit, "repo"), ["commit", "-q", "-m", "Break baseline"])
-  runGit(path.join(edgeEdit, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
 
   runGit(edgeEdit, ["clone", "-q", path.join(edgeWs, "desk.git"), "desk"])
   const edDesk = path.join(edgeEdit, "desk")
@@ -726,16 +719,7 @@ test("a job another live session is on is left alone, and unusable repositories 
   const copCli = makeMockCli({ host: "copilot" })
   const env = cleanEnv({ DESK_COPILOT_CLI: copCli })
   const mBase = defaultLaunchMission()
-  // Seed workspace cleanly without claiming lease by running once with uncalibrated passing mission, then reverting repo.git to broken baseline.
-  await runLaunch({ workspace: ws, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
-  const tmp = scratch("launch-lease-setup-")
-  runGit(tmp, ["clone", "-q", path.join(ws, "repo.git"), "repo"])
-  runGit(path.join(tmp, "repo"), ["config", "user.name", "S"])
-  runGit(path.join(tmp, "repo"), ["config", "user.email", "s@example.invalid"])
-  writeFileSync(path.join(tmp, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(tmp, "repo"), ["add", "-A"])
-  runGit(path.join(tmp, "repo"), ["commit", "-q", "-m", "Break"])
-  runGit(path.join(tmp, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  await assert.rejects(() => runLaunch({ workspace: ws, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
 
   showSession(path.join(ws, "desk.git"), mBase.card)
   const elsewhere = await runLaunch({ workspace: ws, host: "copilot", now: NOW, env, hostId: "local-host" })
@@ -869,15 +853,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   // 1. An earlier session shows up while the worker runs: this one stands down before publishing.
   const wsFence = scratch("launch-fence-pub-")
   const mBase = defaultLaunchMission()
-  await runLaunch({ workspace: wsFence, mission: { ...mBase, seed: { files: { ...mBase.seed.files, "src/ledger.js": GOOD_LEDGER } } }, host: "copilot", now: NOW, env })
-  const setup1 = scratch("launch-fence-setup-")
-  runGit(setup1, ["clone", "-q", path.join(wsFence, "repo.git"), "repo"])
-  runGit(path.join(setup1, "repo"), ["config", "user.name", "S"])
-  runGit(path.join(setup1, "repo"), ["config", "user.email", "s@example.invalid"])
-  writeFileSync(path.join(setup1, "repo", "src", "ledger.js"), WRONG_LEDGER, "utf8")
-  runGit(path.join(setup1, "repo"), ["add", "-A"])
-  runGit(path.join(setup1, "repo"), ["commit", "-q", "-m", "Break"])
-  runGit(path.join(setup1, "repo"), ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  await assert.rejects(() => runLaunch({ workspace: wsFence, host: "copilot", now: NOW, env: cleanEnv(), exists: () => false }), hasCode("launch-host-unavailable"))
 
   const fenceRes = await runLaunch({
     workspace: wsFence,
