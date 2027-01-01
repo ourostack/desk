@@ -507,6 +507,22 @@ test("a wait for something with a date after it ends with whichever comes first,
   for (const id of ["home/garden/neither", "o/r#3"]) assert.match(why(waiting, id), /waits for o\/r#7 or 2099-01-05T00:00/u)
 })
 
+test("an issue labelled waiting needs no time: it waits for what it names, and is ready once that came or its own pull request stopped", { skip }, () => {
+  const { host, publish, github } = world()
+  const waits = (number, pulls = []) => issue(`o/r#${number}`, { labels: ["waiting"], comments: [`Waits for o/r#${number + 10} to merge\nThe hinge comes first.`], pulls: pulls.map((own) => ({ number: own, repository: { nameWithOwner: "o/r" } })) })
+  github({
+    issues: [waits(1, [11]), waits(2), waits(3), issue("o/r#4", { labels: ["waiting"], comments: ["Waits for the bakery"] })],
+    refs: { "o/r#11": redPull("o/r#11"), "o/r#12": redPull("o/r#12"), "o/r#13": pull("o/r#13", { state: "MERGED" }) },
+    checks: { "o/r#11": [{ isRequired: true, conclusion: "FAILURE" }] },
+  })
+  publish({ shed: card("shed") })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).filter((id) => id.startsWith("o/r")).sort(), ["o/r#1", "o/r#3"])
+  assert.equal(why(ready, "o/r#1"), "o/r#11 for it failed a check")
+  assert.match(why(waiting, "o/r#2"), /^it waits for o\/r#12/u)
+  assert.equal(why(waiting, "o/r#4"), "it is labelled waiting")
+})
+
 test("work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it", { skip }, () => {
   const { host, publish, github } = world()
   const auto = { autoMergeRequest: { enabledAt: "x" } }

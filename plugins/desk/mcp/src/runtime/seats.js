@@ -46,7 +46,8 @@ export function readSeats({ git, host, env, clock = Date.now, staleMs, ref = "re
   const before = readStates(file)
   const shown = git(["ls-remote", "origin", ref]).stdout.split("\n").map((line) => line.split("\t")).filter(([, name]) => /^refs\/seats\/[0-9a-f]{64}$/u.test(name))
   const fresh = shown.filter(([sha, name]) => before[name]?.sha !== sha)
-  if (fresh.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...fresh.map(([, name]) => name)])
+  // By commit, because a seat can change or go since it was listed, and then its name fails for all of them.
+  if (fresh.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...fresh.map(([sha]) => sha)])
   const seats = shown.map(([sha, name]) => {
     if (before[name]?.sha === sha) return [name, before[name]]
     const said = git(["log", "-1", "--format=%s", sha]).stdout

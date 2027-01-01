@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream"
 import { setTimeout } from "node:timers/promises"
 import { removeTree } from "../_remove_tree.js"
 import { runBoundedChild } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
-import { startSeat, validateWork } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
+import { readSeats, startSeat, validateWork } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 
 const owned = []
 after(async () => { for (const dir of owned) await removeTree(dir) })
@@ -68,6 +68,19 @@ test("work belongs to its GitHub owner: someone else's is left alone, one's own 
     const mine = host("a", { work: WORK, spawn: github({ owners }) })()
     assert.equal(mine.record.seat, SEAT)
     mine.leave()
+  }
+})
+
+test("a seat that ends or shows itself again while it's being read doesn't stop the others from being read", () => {
+  const { dir, host } = shared()
+  const clone = path.join(dir, "oak")
+  const first = host("oak")()
+  for (const change of [() => first.active(), () => first.leave()]) {
+    const seats = readSeats({
+      git: (args, options) => { if (args[0] === "fetch") change(); return git(clone, args, options) },
+      host: "elm", env: { XDG_STATE_HOME: mkdtempSync(path.join(dir, "elm-")) }, clock: () => NOW, staleMs: 600_000,
+    })
+    assert.deepEqual([...seats.values()].map(({ record }) => record.session), ["oak-session"])
   }
 })
 
