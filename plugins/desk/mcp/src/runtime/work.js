@@ -16,7 +16,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { asksOf, cardName, lookAt, notRead, openDesk, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, cardName, judgeAgain, lookAt, notRead, openDesk, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -77,7 +77,7 @@ function guard() {
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
 
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
-async function runWork({ id, config, command, env, out, err, signals = process }) {
+async function runWork({ id, config, command, reason, env, out, err, signals = process }) {
   const issue = ISSUE.test(id)
   const place = config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
@@ -98,6 +98,7 @@ async function runWork({ id, config, command, env, out, err, signals = process }
     const desks = config.desks.map((one) => openDesk(one, env, limit))
     const desk = desks[issue ? 0 : config.desks.indexOf(place)]
     const file = place && `${id.slice(place.name.length + 1)}/task.md`
+    const nothing = (problem) => { end = { idle: true }; return refused(id, problem) }
     const readCard = () => {
       const text = desk.read(file)
       const { data, content } = parseCard(text ?? "")
@@ -121,7 +122,14 @@ async function runWork({ id, config, command, env, out, err, signals = process }
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
-    if (before && !before.works) throw refused(id, `the published card is ${before.status}, so there is nothing to do now`)
+    if (before && !before.works) throw nothing(`the published card is ${before.status}, so there is nothing to do now`)
+    let because = reason
+    if (place && !command?.length) {
+      // Another worker may have finished or changed it since somebody looked.
+      const judged = await judgeAgain({ desk, path: path.posix.dirname(file), branch: cardName(id), env })
+      if (!judged.reason) throw nothing(`there is nothing to do now: ${judged.waits}`)
+      because ??= judged.reason
+    }
     if (seat) {
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
@@ -130,7 +138,9 @@ async function runWork({ id, config, command, env, out, err, signals = process }
       if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
     }
     mayStart()
-    const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker)
+    because ??= "somebody started you by hand"
+    if (seat?.before && !seat.before.unfinished) because += ". The worker before you went silent"
+    const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
     const [program, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
     const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
@@ -227,6 +237,8 @@ async function runWork({ id, config, command, env, out, err, signals = process }
           seat.record.cuts = (seat.record.cuts ?? 0) + 1
         }
       }
+      // Work that is finished is nobody's to go on with, however its worker ended.
+      if (cut && place && !lost) try { cut = readCard().works } catch { /* then it stays marked */ }
       // Whatever it started ends with it, Desk's own push too, so only now. What it still had to say comes first.
       signal("KILL")
       setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref()
@@ -302,7 +314,12 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (opening?.id === id) opening = null
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
-    if (!end?.taken) {
+    if (end?.idle) {
+      const now = Date.now()
+      // It was ready when somebody looked, so the next look may still think so.
+      memory[id] = { ended: now, fails: memory[id]?.fails ?? 0, until: now + seconds("retry") }
+      writeStates(memoryFile, memory)
+    } else if (!end?.taken) {
       const { fails = 0 } = memory[id] ?? {}
       const now = Date.now()
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
@@ -347,7 +364,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     return spawnSync(command, args, { env, stdio: "ignore", timeout: MINUTE, windowsHide: true }).status === 0
   }
   const open = ({ id, title, reason }) => {
-    const command = [process.execPath, script, "work", "run", id, "--config", file]
+    const command = [process.execPath, script, "work", "run", id, "--reason", reason, "--config", file]
     const mine = { id, at: Date.now() }
     opening = mine
     log(`opened ${id}: ${reason}`)
@@ -368,16 +385,16 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     stepping = true
     try {
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
-      // GitHub is only read when somebody could be opened.
+      const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
+      // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
       const due = Date.now() >= nextLook
       if (due || owed) {
         const could = old() && !opening && Date.now() >= openAt
-        const read = could && room()
+        const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")
         owed = old() && !read
         if (due || read) await look(read)
       }
-      const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       if (free() && Date.now() >= openAt) {
         let fits = room()
         if (fits && old()) {
@@ -458,12 +475,12 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
-        name: "run", effect: "private", flags: CONFIG, output: "what the agent prints",
+        name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why it was opened, for the agent's brief. Left out: what the card says now." } }, output: "what the agent prints",
         args: [{ name: "id", required: true, description: "<desk>/<track>/<slug>, or <owner>/<repo>#<number>." }, { name: "command", rest: "list", description: "After --, your own command instead of the config's agent." }],
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),
         exit: ({ code }) => (code === 0 ? "ok" : "error"),
-        run: (input) => runWork({ id: input.id, command: input.command, config: readConfig(input.config), env, out: io.stdout, err: io.stderr }),
+        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, config: readConfig(input.config), env, out: io.stdout, err: io.stderr }),
       }),
     ],
   })

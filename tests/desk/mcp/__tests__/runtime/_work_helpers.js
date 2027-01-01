@@ -52,25 +52,31 @@ if (query.includes("search(")) {
   }
   console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
   if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
+} else if (args[1].includes("/actions/runs/")) {
+  const status = world.runs?.[args[1].split("/").at(-1)]
+  if (status === "broken") { console.error("502"); process.exit(1) }
+  if (!status) { console.error("gh: Not Found (HTTP 404)"); process.exit(1) }
+  console.log(JSON.stringify({ status }))
 } else if (world.noCompare) { console.error("502"); process.exit(1) } else console.log(JSON.stringify({ status: world.compare }))
 `
 
 export const pull = (ref, extra = {}) => {
   const [nameWithOwner, number] = ref.split("#")
-  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
+  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
 }
 export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } = {}) => {
   const [nameWithOwner, number] = ref.split("#")
-  return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => ({ body })) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
+  return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => (typeof body === "string" ? { body } : body)) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
 }
 
 /** A card's text. `steps` are `[id, state, evidence]`. */
-export const card = (slug, { status = "processing", steps, next, asked = "", outcome = "" } = {}) => `---
+export const card = (slug, { status = "processing", steps, next, asked = "", outcome = "", created = "2026-12-01T00:00:00Z", by = "agent" } = {}) => `---
 schema_version: 1
 title: ${slug}
 status: ${status}
 track: garden
-created: 2026-12-01T00:00:00Z
+created: ${created}
+initiated_by: ${by}
 updated: 2026-12-01T00:00:00Z
 ---
 

@@ -23,7 +23,7 @@ test("work ready lists cards, issues no card has and our stopped pull requests, 
     drafted: card("drafted", { status: "drafting", steps: [["build", "pending", "—"]] }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready), ["home/garden/asked", "o/r#3", "o/r#8", "o/r#2", "o/r#80", "o/r#1", "o/r#5", "o/r#82", "home/garden/plain"])
+  assert.deepEqual(ids(ready), ["home/garden/asked", "o/r#5", "o/r#3", "o/r#8", "o/r#2", "o/r#80", "o/r#1", "o/r#82", "home/garden/plain"])
   assert.deepEqual(ids(waiting).sort(), ["home/garden/drafted", "home/garden/holds", "o/r#10", "o/r#4", "o/r#6", "o/r#7", "o/r#81", "o/r#9"])
   assert.match(why(ready, "o/r#80"), /conflict/u)
   assert.match(why(ready, "o/r#82"), /open review comment/u)
@@ -101,15 +101,20 @@ test("an issue waits while the pull request that fixes it can't be read, and eve
   assert.match(why(waiting, "o/r#1"), /couldn't be read/u)
 })
 
-test("what somebody else on our GitHub account changed in the last two hours is theirs", { skip }, () => {
+test("what somebody else on our GitHub account pushed or said in the last two hours is theirs, whatever a bot says", { skip }, () => {
   const { host, publish, github, asked } = world()
   publish({ a: card("a", { status: "drafting", next: "Water it." }) })
   const updatedAt = new Date(Date.now() - 3_600_000).toISOString()
   const assignees = { totalCount: 1 }
-  github({ issues: [issue("o/r#1", { updatedAt }), issue("o/r#2", { updatedAt, assignees }), issue("o/r#3", { assignees }), issue("o/r#6", { updatedAt, assignees, comments: [`<!-- ouro-claim: elm-${cardName("o/r#6")}-0a1b -->`] })], pulls: [pull("o/r#4", { updatedAt }), pull("o/r#5")] })
+  const said = (body, __typename = "User") => ({ body, updatedAt, author: { __typename } })
+  const pushed = { nodes: [{ commit: { committedDate: updatedAt, statusCheckRollup: null } }] }
+  github({
+    issues: [issue("o/r#1", { comments: [said("Mine")] }), issue("o/r#2", { comments: [said("On it")], assignees }), issue("o/r#3", { assignees }), issue("o/r#6", { assignees, comments: [said(`<!-- ouro-claim: elm-${cardName("o/r#6")}-0a1b -->`)] }), issue("o/r#9", { assignees, createdAt: updatedAt })],
+    pulls: [pull("o/r#4", { commits: pushed }), pull("o/r#5"), pull("o/r#7", { comments: { nodes: [said("Dropped from the queue", "Bot")] } })],
+  })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#3", "o/r#5", "o/r#6"], "a claim by a worker whose seat is free holds nothing")
-  assert.match(why(waiting, "o/r#2"), /two hours/u)
+  assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#3", "o/r#5", "o/r#6", "o/r#7"], "a claim by a worker whose seat is free holds nothing")
+  for (const id of ["o/r#2", "o/r#4", "o/r#9"]) assert.match(why(waiting, id), /two hours/u)
   assert.match(asked(), /is:issue is:open sort:created-desc/u)
 })
 
@@ -223,4 +228,43 @@ test("a wait for something with a date after it ends with whichever comes first,
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
   assert.deepEqual(ids(ready).sort(), ["home/garden/date", "home/garden/merged", "home/garden/review", "o/r#1", "o/r#2"])
   for (const id of ["home/garden/neither", "o/r#3"]) assert.match(why(waiting, id), /waits for o\/r#7 or 2099-01-05T00:00/u)
+})
+
+test("the newest ask goes first, and an issue it waits for takes its place", { skip }, () => {
+  const { host, publish, github } = world()
+  github({ issues: [issue("o/r#1"), issue("o/r#2", { labels: ["priority"] })], refs: { "o/r#1": issue("o/r#1") } })
+  const steps = [["build", "pending", "—"]]
+  publish({
+    a: card("a", { steps, asked: '- **3 December 2026, 7:38pm, Robin:** "a door"\n  - [ ] A door' }),
+    b: card("b", { steps: [["build", "pending", "Waits for o/r#1 to close"]], asked: "- [x] A wall, 9 December 2026\n- [ ] A gate, 2026-12-08" }),
+    c: card("c", { steps, asked: '- **3 December 2026, 9:10pm, Robin:** "a roof"\n  - [ ] A roof' }),
+    d: card("d", { steps, by: "operator", created: "2026-12-05T00:00:00Z" }),
+    e: card("e", { steps }),
+    // Something asked for waits for a card that waits for another one.
+    f: card("f", { steps: [["build", "pending", "task:garden/g"]], asked: "- [ ] A pond, 2026-12-10" }),
+    g: card("g", { steps: [["dig", "pending", "task:garden/h"]] }),
+    h: card("h", { steps }),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/h", "o/r#1", "home/garden/d", "home/garden/c", "home/garden/a", "o/r#2", "home/garden/e"])
+})
+
+test("a wait for a workflow run ends with the run, and a date that came only asks for a look", { skip }, () => {
+  const { host, publish, github } = world()
+  const run = (number) => `Waits for https://github.com/o/r/actions/runs/${number}`
+  github({ runs: { 1: "completed", 2: "in_progress", 3: "broken" } })
+  publish(Object.fromEntries([1, 2, 3, 4].map((number) => [`r${number}`, card(`r${number}`, { next: run(number) })])))
+  publish({ late: card("late", { next: `${run(2)}. Look again by: 2026-12-02` }) })
+  const { ready, waiting } = host("oak").ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/late", "home/garden/r1", "home/garden/r4"])
+  assert.match(why(ready, "home/garden/late"), /its date has come/u)
+  assert.match(why(waiting, "home/garden/r2"), /o\/r\/actions\/runs\/2$/u)
+  assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
+})
+
+test("a card with only tell-the-person left is no worker's", { skip }, () => {
+  const { host, publish } = world()
+  publish({ told: card("told", { steps: [["build", "delivered", "—"], ["tell-the-person", "pending", "—"]] }), both: card("both", { steps: [["build", "pending", "—"], ["tell-the-person", "pending", "—"]] }) })
+  const { ready, waiting } = host("oak").ready()
+  assert.deepEqual(ids(ready), ["home/garden/both"])
+  assert.match(why(waiting, "home/garden/told"), /only tell-the-person is left/u)
 })
