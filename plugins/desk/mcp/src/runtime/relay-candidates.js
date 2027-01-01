@@ -200,7 +200,8 @@ export async function tidy(git, { candidates, unfinished, used, heads, strays, r
   for (const branch of gone) if (branch.status !== "green") for (const above of candidates) if (above.below === branch.sha && !used.has(above.sha)) gone.add(above)
   for (const name of Object.keys(strays)) if (!all.some((branch) => branch.name === name)) delete strays[name]
   for (const branch of [...gone].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))) {
-    for (const run of await runsOf(branch.sha)) if (run.status !== "completed") await git.send("POST", `/repos/${git.repo}/actions/runs/${run.id}/cancel`)
+    // The branch's own runs only: the base can be at the same commit, and its run is not the relay's to stop.
+    for (const run of await runsOf(branch.sha)) if (run.branch === branch.name && run.status !== "completed") await git.send("POST", `/repos/${git.repo}/actions/runs/${run.id}/cancel`)
     const answer = await git.send("DELETE", `/repos/${git.repo}/git/refs/heads/${refPath(branch.name)}`)
     // 404 and 422 mean another machine deleted it first.
     if (!answer.ok && ![404, 422].includes(answer.status)) throw refused("delete its test branches", answer)
