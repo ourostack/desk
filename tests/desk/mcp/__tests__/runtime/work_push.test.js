@@ -8,18 +8,11 @@ import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { overtakePushes, watchPushes } from "../../../../../plugins/desk/mcp/src/runtime/work-push.js"
 import { openDesk, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTreeSync } from "../_remove_tree.js"
-import { card, issue, read, until, world } from "./_work_helpers.js"
+import { addGitConfig, card, issue, localGarden, read, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
 const ID = "home/garden/shed"
 const HAND = "Hand this branch to its next worker"
-
-function addGitConfig(env, key, value) {
-  const at = Number(env.GIT_CONFIG_COUNT ?? 0)
-  env[`GIT_CONFIG_KEY_${at}`] = key
-  env[`GIT_CONFIG_VALUE_${at}`] = value
-  env.GIT_CONFIG_COUNT = String(at + 1)
-}
 
 /** A desk with one open card, and a repository `app` with the branches main, old and gone. */
 function shed(name = "app.git") {
@@ -164,7 +157,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const { dir, app, desk, notes, tops } = shed()
   const home = path.join(dir, "it's home")
   mkdirSync(home)
-  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home }
+  const env = { ...process.env, HOME: home, XDG_STATE_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GIT_CONFIG: undefined }
   delete env.GIT_AUTHOR_NAME // The commit author must come from Git config, not the session.
   addGitConfig(env, "user.name", "Robin")
   addGitConfig(env, "author.name", "Robin")
@@ -180,6 +173,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const clone = path.join(dir, "clone")
   const inClone = (...args) => spawnSync("git", ["-C", clone, "-c", "user.email=robin@localhost", ...args], { encoding: "utf8", env: agent })
   execFileSync("git", ["clone", "-q", app, clone])
+  assert.equal(inClone("config", "--null", "--get", "user.name").stdout, "Robin\0", "the original user.name is kept")
   assert.equal(inClone("commit", "-q", "--allow-empty", "-m", "more work").status, 0)
   assert.equal(inClone("log", "-1", "--format=%an").stdout.trim(), "Robin", "the setting that was there is kept")
   assert.equal(inClone("push", "origin", "HEAD:refs/tags/v1").status, 0)
@@ -270,18 +264,10 @@ while (!existsSync("end")) {
 }
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
-  const url = "https://github.com/robin/garden.git"
-  execFileSync("git", ["--git-dir", app, "remote", "add", "fixture", url])
   const box = (name) => {
-    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), release: tool("release") })
-    Object.assign(it.env, { TEMP: it.home, TMP: it.home })
-    addGitConfig(it.env, `url.${slashes(app)}.insteadOf`, url)
-    addGitConfig(it.env, `url.${slashes(app)}.pushInsteadOf`, url)
-    // An equally specific rewrite inherited from the session can win. Check before any transfer.
-    for (const flags of [[], ["--push"]]) {
-      const args = ["--git-dir", app, "remote", "get-url", "--all", ...flags, "fixture"]
-      assert.ok(execFileSync("git", args, { env: it.env, encoding: "utf8" }).trim() === slashes(app), "the issue repository must be the local fixture")
-    }
+    // So long that the replaced agent isn't stopped while its pushes are tried.
+    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), release: tool("release"), staleSeconds: 3600 })
+    localGarden(it, app)
     return it
   }
   const oak = box("oak")
@@ -300,12 +286,12 @@ while (!existsSync("end")) {
   refusedFor(await push("down", "origin", "HEAD:refs/heads/new"), /GitHub couldn't be read/u)
   assert.deepEqual(branches(), ["gone", "main", "old"])
   claim({ down: false })
-  const refs = path.join(workHome(oak.env), "refs")
-  renameSync(refs, `${refs}-away`)
-  writeFileSync(refs, "")
+  const state = workHome(oak.env)
+  renameSync(state, `${state}-away`)
+  writeFileSync(state, "")
   refusedFor(await push("disk", "origin", "HEAD:refs/heads/new"), /is still yours: EEXIST/u)
-  unlinkSync(refs)
-  renameSync(`${refs}-away`, refs)
+  unlinkSync(state)
+  renameSync(`${state}-away`, state)
   claim({ lapsed: true })
   const again = await push("lapsed", "origin", "HEAD:refs/heads/new")
   assert.equal(again.code, 0, again.said)
@@ -353,5 +339,5 @@ while (!existsSync("end")) {
   writeFileSync(at("end"), "")
   await first.ended
   const log = read(path.join(workHome(oak.env), "pushes.log")).trim().split("\n")
-  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|EEXIST|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["new", "EEXIST"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
+  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
 })

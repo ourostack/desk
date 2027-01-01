@@ -1,4 +1,5 @@
 // A made-up desk on a local bare repository, a stand-in `gh` that answers from a JSON file, and `work` run as its own process.
+import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
@@ -7,6 +8,7 @@ import * as path from "node:path"
 import { after } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTree } from "../_remove_tree.js"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
@@ -28,6 +30,31 @@ function git(cwd, args, env = {}) {
   return run.stdout.trim()
 }
 
+export function addGitConfig(env, key, value) {
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0)
+  env[`GIT_CONFIG_KEY_${at}`] = key
+  env[`GIT_CONFIG_VALUE_${at}`] = value
+  env.GIT_CONFIG_COUNT = String(at + 1)
+}
+
+export function localGarden({ home, env }, repo) {
+  const url = "https://github.com/robin/garden.git"
+  const local = repo.replaceAll("\\", "/")
+  Object.assign(env, { TEMP: home, TMP: home })
+  addGitConfig(env, `url.${local}.insteadOf`, url)
+  addGitConfig(env, `url.${local}.pushInsteadOf`, url)
+  // Check in the worker's refs repository, where conditional settings can change origin.
+  const { git } = openRefs(url, env)
+  const origin = git(["config", "--get-regexp", "^remote\\.origin\\.(url|pushurl)$"], { extra: { GIT_CONFIG: undefined } })
+  assert.ok(origin.stdout.trim() === `remote.origin.url ${url}`, "the issue repository must have only the fixture origin")
+  // get-url needs a named remote, not the command-line URL used by openRefs.
+  git(["remote", "add", "fixture", url])
+  for (const flags of [[], ["--push"]]) {
+    const resolved = git(["remote", "get-url", "--all", ...flags, "fixture"]).stdout.trim()
+    assert.ok(resolved === local, "the issue repository must be the local fixture")
+  }
+}
+
 // Answers searches from `issues` and `pulls`, a query by number from `refs`, and a comparison from `compare`.
 const GH = `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require("node:fs")
@@ -42,6 +69,17 @@ if (query.includes("search(")) {
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3)
+  const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
+  const rows = world.reviews?.[id]?.[field]
+  if (!rows) { console.error("cannot read " + field); process.exit(1) }
+  const pages = []
+  for (let i = 0; i < rows.length; i += 100) {
+    pages.push({ data: { node: { [field]: { nodes: rows.slice(i, i + 100) } } } })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(pages))
 } else if (query.includes("contexts(")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const number = args.find((arg) => arg.startsWith("number=")).slice(7)
