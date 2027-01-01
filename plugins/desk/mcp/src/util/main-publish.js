@@ -222,6 +222,7 @@ function movedChanges(git, folders, base, onto, remoteRef, branch) {
 function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal, moveBranch }, receipt = target) {
   if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
+  if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { ok: true, stderr: "", published: true, commit: receipt }
   const checkout = catchUp(git, target, { root, spawnGit })
   if (checkout.state === "behind" && !keepLocal) {
     const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
@@ -479,7 +480,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     }
   }
   const movedHeadFailure = () => {
-    if (moveBranch && readCurrentBranch(spawnGit, top).branch !== moveBranch) return fail(relPaths, `the checkout left ${moveBranch} during the move`, "the branch changed or could not be read", `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
+    if (moveBranch && readCurrentBranch(spawnGit, top).branch !== moveBranch) return fail(relPaths, `the checkout left ${moveBranch} during the move`, `HEAD no longer identifies the original branch ${moveBranch}`, `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
     if (!folders) return null
     const changed = git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", cardBase, "HEAD", "--", ...folders])
     if (changed.status === 0 && changed.stdout === "") return null
@@ -625,6 +626,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
+      const switched = moveBranch && movedHeadFailure()
+      if (switched) return switched
       if (lane?.prepareOnly) return { ok: true, stderr: "", commit, published: false }
       if (lane) return { ...lane.publish(top, commit, folders), ...readers }
       let policy

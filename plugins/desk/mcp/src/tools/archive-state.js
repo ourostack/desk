@@ -303,7 +303,9 @@ export async function stageLocked(git, before, expected, update, waits, recheck)
     if (waited && operationAnswer(git.spawnGit, git.root)) return refusal
     if (recheck) recheck()
     else if (waited) assertGitState(git)
-    if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
+    const current = indexEntries(git.root, git.scope, git.spawnGit)
+    if (recheck && current === null) return { status: 1, stderr: "git ls-files failed while checking the linked cards under the index lock" }
+    if (!indexCovered(current, before, expected)) return null
     if (existsSync(index)) copyIndex(index, prepared)
     const result = update({ ...process.env, GIT_INDEX_FILE: prepared })
     if (result.status === 0 && !result.error && !result.signal) await renameWithRetryAsync(prepared, index)

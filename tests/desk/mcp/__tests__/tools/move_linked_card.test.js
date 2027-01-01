@@ -588,14 +588,18 @@ for (const phase of ["symbolic-ref", "--refresh", "commit-tree", "push"]) test(`
   }
 })
 
-test("a linked move never unstages somebody else's last-minute draft on a divergent branch", async () => {
+for (const draft of [true, false]) test(`a divergent branch keeps ${draft ? "a last-minute staged draft" : "the staged move when Git cannot read the original tree"}`, async () => {
   const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
   const git = await onFeatureBranch(f.root)
   await fs.writeFile(path.join(f.root, "feature.md"), "feature\n")
   commitAll(f.root)
   let pushed = false, injected = false
   const spawnGit = (cmd, args, options) => {
-    if (pushed && !injected && (args.includes("reset") || args.includes("read-tree") && args.includes("-m"))) {
+    if (pushed && !draft && args.includes("ls-tree") && args.includes("HEAD")) {
+      injected = true
+      return { status: 128, stdout: "", stderr: "cannot read the tree" }
+    }
+    if (pushed && draft && !injected && (args.includes("reset") || args.includes("read-tree") && args.includes("-m"))) {
       const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: f.root, input: "another draft\n", encoding: "utf8" })
       git("update-index", "--cacheinfo", `100644,${blob.stdout.trim()},shared.md`)
       injected = true
@@ -607,7 +611,7 @@ test("a linked move never unstages somebody else's last-minute draft on a diverg
   const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
   assert.equal(result.commit, undefined)
   assert.ok(injected)
-  assert.equal(git("show", ":shared.md"), "another draft\n")
+  assert.equal(git("show", ":shared.md"), draft ? "another draft\n" : await fs.readFile(f.kept, "utf8"))
   git("fetch", "-q", "origin")
   assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
 })

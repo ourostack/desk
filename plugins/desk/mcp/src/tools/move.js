@@ -846,7 +846,14 @@ function captureAdd(root, paths, spawnGit, { all = false, linkedMove = false }) 
     if (lstatSync(index, { throwIfNoEntry: false })) copyIndex(index, copy)
     const isolated = inIndex(spawnGit, copy)
     const result = stagePaths(root, paths, isolated, undefined, { all })
-    if (!result.ok && linkedMove) return { error: `Git moved the files, but git add failed: ${result.stderr}. Keep the files at their new location and inspect git status. Do not repeat the move.` }
+    if (!result.ok && linkedMove) return { error: deskFailure({
+      code: "move_linked_card_add_failed",
+      thing: "linked card move",
+      probably: `Git moved the files but refused to stage the edits (git add): ${redactCredentialLikeText(result.stderr)}`,
+      look: "compare the staged and unstaged files at their new paths",
+      keepWorking: "preserve both versions and report the difference",
+      fix: "keep the files at their new location and do not repeat the move",
+    }) }
     if (!result.ok) throw gitStepFailed("add", "staging the move's edits", result.stderr)
     return indexEntries(root, paths, isolated)
   } finally {
@@ -899,9 +906,10 @@ function ownEntries({ root, move, written, held, checkedBefore, spawnGit }) {
   for (const [file, text] of new Map(written.map((edit) => [edit.file, Buffer.from(edit.text)]))) {
     const rel = gitSpelling(root, relIn(root, move, file), held)
     // Git moved the original link. A replacement in the private add is a later draft.
-    const link = checkedBefore.find(entry => entry.path === rel && entry.mode === "120000")
-    const staged = link ?? held.find((entry) => entry.path === rel)
-    if (link || isBlobOf(staged?.sha, text)) {
+    const original = checkedBefore.find(entry => entry.path === rel)
+    const added = held.find(entry => entry.path === rel)
+    const staged = original && (original.mode === "120000" || original.mode !== added?.mode) ? original : added
+    if (staged?.mode === "120000" || isBlobOf(staged?.sha, text)) {
       own.push(staged)
       continue
     }
@@ -968,11 +976,11 @@ function linkedCardFailure({ root, relPaths, move, captured, message, reason, ta
       argv: ["git", "-C", root, ...stage] },
   ]
   const finish = afterSteps(first, route)
-  finish.summary = "The files moved, but Desk could not confirm the staged linked card. Nothing was committed. Don't make the same call again. Check the linked card, then commit exactly this move."
+  finish.summary = "Check the linked card before committing the move. The files moved, but the index check or update failed. Nothing was committed. Don't make the same call again."
   if (target !== null) {
     // Desk's push worker never publishes a commit on a worktree's own branch.
     finish.steps = finish.steps.map((item) => item.argv?.includes("--debounce-ms") ? { step: `The commit is on the branch ${branch} only. It reaches ${target} when that branch is merged.` } : item)
-    const cards = captured.filter(entry => entry.mode === "120000").map(entry => entry.path)
+    const cards = captured.filter(entry => entry.path.endsWith("/task.md")).map(entry => entry.path)
     finish.published_when = { argv: [["git", "-C", root, "fetch", "--quiet", "origin", target], ["git", "-C", root, "diff", "--exit-code", "HEAD", "FETCH_HEAD", "--", move.git.from, ...cards, ...names]], expect: `after ${branch} is merged into ${target}, both exit 0 and the second prints nothing. If it shows differences, inspect the destination cards and the linked files before claiming publication` }
   }
   return failure(finish)
@@ -995,7 +1003,13 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
   const ordinary = written.filter(({ file }) => !linkedNames.has(relIn(root, move, file)))
   const folders = movedDirs.map((dir) => relIn(root, move, dir))
   const spelled = (entries) => [...ordinary, ...linkedCards].map(({ file }) => gitSpelling(root, relIn(root, move, file), entries))
-  const failed = (committed, relPaths = [...new Set([...folders, ...spelled([])])]) => ({ commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) })
+  const failed = (committed, relPaths = [...new Set([...folders, ...spelled([])])]) => {
+    const commit = commitFailure({ root, paths: relPaths, message, committed, deskRoot })
+    if (linkedCards.length && commit.route_around.held) {
+      commit.route_around.steps = [commit.route_around.steps[0], { step: "Keep the files at their new paths. Do not repeat the move. Report the comparison from step 1 together with the failure." }]
+    }
+    return { commit }
+  }
   const unreadableIndex = () => failed({ ok: false, stderr: "git ls-files failed or timed out while reading the index", readback: "absent" })
   // What happened meanwhile, in words: `what` somebody did, or null when Git can't say.
   const meanwhile = (what) => {
