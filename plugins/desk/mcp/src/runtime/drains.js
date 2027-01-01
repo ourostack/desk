@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, trustedIssueNotes } from "./issue-claims.js"
+import { afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -849,6 +849,8 @@ const duringTurn = (event, login, turns) => {
   return (event.assigner ?? event.actor)?.login?.toLowerCase() === login.toLowerCase() && turns.some((from) => at >= from - TURN_LEAD_MS && at <= from + TURN_MS)
 }
 
+const sameLogin = (user, login) => user?.login?.toLowerCase() === login?.toLowerCase()
+
 /** What made a reopen or a label change news, or null: a label outside the drain's namespace, ignored list and ignored patterns, a reopen that is not the drain claiming the issue, or an assignment change (assigned or unassigned) outside the drain's turn (its own `drain:` label change within a minute). A label or assignee applied within a minute of the issue being opened was part of filing it, and the "new issue" wake shows it. A label, reopen or assignment change by the polling account during the drain's turn is its own work. Closes and mentions are not news. */
 function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
   if (event.event === "reopened") {
@@ -857,6 +859,8 @@ function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
     return own || duringTurn(event, login, rules.turns) ? null : "reopened"
   }
   if (event.event === "assigned" || event.event === "unassigned") {
+    // Whoever claims an issue assigns it to themselves. That says it's taken, so shared pickup has nobody to offer it to.
+    if (rules.pickups && event.event === "assigned" && event.assigner?.login && sameLogin(event.assigner, event.assignee?.login)) return null
     if (!knownOpen && event.event === "assigned" && Date.parse(event.created_at) <= openedAt + OPENING_LABEL_MS) return null
     return duringTurn(event, login, rules.turns) ? null : `${event.event} ${event.assignee?.login ?? "nobody"}`
   }
@@ -1841,36 +1845,52 @@ function finishPoll(state, api, now) {
   state.lastPollAt = new Date(now).toISOString()
 }
 
+const lastEdit = added => added.filter(edit => !botEdit(edit)).map(edit => edit.editedAt).sort().at(-1)
+
+/** Whether whoever made a mention already had the issue, by its assignments. In the same second nothing says which came first, so the mention counts. */
+const hadIssue = (events, { actor, created_at: at }) => {
+  const since = ({ created_at: time }) => Date.parse(time) - Date.parse(at)
+  const turns = events.filter(event => ["assigned", "unassigned"].includes(event.event) && isText(actor?.login) && sameLogin(event.assignee, actor.login) && since(event) <= 0)
+    .sort((a, b) => since(a) - since(b) || a.id - b.id)
+  return turns.at(-1)?.event === "assigned" && since(turns.at(-1)) < 0
+}
+
 // The first reason is for the worker. All meaningful differences, bound to the previous observation, identify the admission.
 async function pickupChanges(api, repo, issue, before, marker, rules, evidence) {
   if (!before && filedByDrain(issue)) return null
   const changes = []
-  if (!before) changes.push(["new issue", marker.digest])
+  if (!before) changes.push(["new issue", marker.digest, lastEdit(evidence.added) ?? issue.created_at])
   else if (before.digest !== marker.digest) {
     const title = !sameIssueTitle(before, issue.title)
     if (!title && !evidence.added.length) {
       throw Object.assign(new Error(`Wait for GitHub to return the edits behind the change to #${issue.number}.`), { code: "drains_edit_revision_changed" })
     }
     const human = evidence.added.filter(edit => !botEdit(edit)).map(edit => edit.id).sort()
-    if (title || human.length) changes.push(["title or body edited", marker.digest, human])
+    if (title || human.length) changes.push(["title or body edited", marker.digest, title ? issue.updated_at : lastEdit(evidence.added), human])
   }
   const tail = { exhausted: true, list: evidence.comments }
   for (const comment of evidence.changes) {
-    if (ownStatus(comment, api.login, rules.claimAs) || ignoredComment(comment, rules.comments) ||
+    if (ownStatus(comment, api.login, rules.claimAs) || takesIssue(rules, comment) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) ||
           (!before?.snapshot?.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
-    changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
+    changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id], comment.updated_at])
   }
   for (const event of evidence.newEvents) {
     const why = newsEvent(event, rules, [], api.login, Date.parse(issue.created_at), evidence.fieldChanges?.has(event.id))
-    if (why) changes.push([why, event.id])
+    if (why) changes.push([why, event.id, event.created_at])
   }
   for (const event of evidence.newReferences) {
+    // Whoever has the issue mentions it in their own pull request and in what they file on the way.
+    if (hadIssue(evidence.events, event)) continue
     if (await selfCaused(api, repo, issue, event, evidence.comments, tail, rules.claimAs)) continue
     const source = event.source.issue
-    changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at])
+    changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at, event.created_at])
   }
-  return pickupReason(before?.change, marker, changes)
+  if (!changes.length) return null
+  // A claim made after the newest of these covers them all. A new title has no time of its own.
+  const times = changes.map(([, , at]) => at)
+  rules.newsAt.set(issue.number, isoSeconds(Math.max(...times.map(at => Date.parse(at)))))
+  return pickupReason(before?.change, marker, changes.map(([why, id, , ...rest]) => [why, id, ...rest]))
 }
 
 function pickupReason(previousChange, marker, changes) {
@@ -2146,7 +2166,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
-  const rules = { pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const rules = { newsAt: new Map(), pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
   const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state, now)
@@ -2176,7 +2196,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       // Recheck the earlier windows against their original snapshots, and treat arrivals as new.
       if (seed?.completed.has(key)) {
         const why = seed.completed.get(key)
-        if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
+        if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), ...(rules.newsAt.has(issue.number) && { newsAt: rules.newsAt.get(issue.number) }), why })
         delete before.seedPending
         seen[key] = before
       } else if (before || issue.state !== "closed") todo.push({ issue, key, before })
@@ -2478,7 +2498,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         if (unread && (unjudged || firstSight)) seen[key].unjudged = { claims: refs[key], since: issue.updated_at, ...unjudged, known: known || offersNow(seen[key]) }
       }
-      if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
+      if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), ...(rules.newsAt.has(issue.number) && { newsAt: rules.newsAt.get(issue.number) }), why })
       complete(key)
     } catch (error) {
       leave(item, error)
@@ -2827,7 +2847,7 @@ export function drainReport(paths, drains, states, now, poll, env) {
   return { status: drainStatusLines(drains, states, now, causeState, poll?.observations, env), ...(causeState && { causeState }), ...(pickupState && { pickupState }) }
 }
 
-const CHECK_REASONS = new Set(["drains_pickup_not_saved", "drains_pickup_changed", "drains_pickup_obsolete", "drains_pickup_moved", "drains_pickup_unverified",
+const CHECK_REASONS = new Set(["drains_pickup_claimed", "drains_pickup_not_saved", "drains_pickup_changed", "drains_pickup_obsolete", "drains_pickup_moved", "drains_pickup_unverified",
   "drains_pickup_posting_paused", "drains_pickup_wrong_worker",
   "drains_pickup_journal_invalid", "drains_pickup_snapshot_incomplete", "drains_pickup_account", "drains_rate_limited", "drains_poll_timeout",
   "drains_sign_in_the_github_cli", "drains_check_gh_auth_status_then", "drains_github_refused", "work_journal_history_mismatch", "work_journal_sign_in", "work_journal_unreachable"])
@@ -2862,7 +2882,24 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
         signal.throwIfAborted()
         return { ...evidence, issue }
       }
-      const context = { drain, key, state, states, paths, command: pickupCommand(env), env, openPickup, signal, checkIssue, now,
+      // Somebody can have taken the issue after the news in this offer, in a comment or a commit. Whoever claimed it earlier hasn't read that news yet.
+      const claimedSince = async (event, comments) => {
+        const news = Date.parse(event.newsAt ?? event.seenAt)
+        const api = verified ?? await open()
+        if (!canSpend(api, state, now) || quotaHold(api.quota?.(), null, now)) throw Object.assign(new Error("Wait for GitHub’s quota to reset, then recheck the pickup."), { code: "drains_rate_limited" })
+        const kept = (await api.keptClaims(repo, [Number(key)]).catch(() => new Map())).get(Number(key))
+        signal.throwIfAborted()
+        if (!kept) {
+          // A claim that can't be read holds the pickup no longer than one that can. Its message tells the worker to check who has the issue.
+          if (!claimLasts(news, now)) return false
+          throw Object.assign(new Error("Check it again: GitHub did not say who has the issue."), { code: "drains_pickup_unverified" })
+        }
+        const claim = standingClaim(drain, [...comments, ...kept.claims])
+        if (!claim || !claimLasts(claim.renewed, now)) return false
+        // An issue is there before its claim, even in the same second. Before Desk kept `newsAt`, a claim's own assignment was offered as news.
+        return claim.since > news || (event.why === "new issue" && claim.since === news) || (!event.newsAt && event.why.startsWith("assigned "))
+      }
+      const context = { drain, key, state, states, paths, command: pickupCommand(env), env, openPickup, signal, checkIssue, claimedSince, now,
         configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo) }
       return pickupOperation ? operatePickup({ ...context, operation: pickupOperation }) : checkPickup(context)
     })

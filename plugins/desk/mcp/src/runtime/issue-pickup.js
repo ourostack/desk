@@ -294,7 +294,7 @@ function successorEvent(event, seen, drain, reviewed, now, entry = event) {
  * Check only the named issue. Do not run a regular poll: even a discarded result can consume another admission.
  * Every poll writes the shared journal or local state, so afterwards compare only what decides this pickup.
  */
-export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue, signal, now }) {
+export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue, claimedSince, signal, now }) {
   // An ordinary poll drops the saved pickups of a drain missing from the config, so never suggest one here.
   if (!drain?.pickupJournal) throw otherSettings()
   const attempt = state?.pickupAttempts?.[key]
@@ -334,6 +334,9 @@ export async function checkPickup({ drain, key, state, paths, command, env, conf
       throw obsolete(`A marked claim or answer arrived. ${RECEIPT_POLL}`)
     }
     if (observed.snapshot.proof !== seen.snapshot.proof) throw heldBack("drains_pickup_unverified", "Run the next ordinary pickup poll to verify the changed issue before dispatch.")
+    if (await claimedSince(attempt.event, observed.comments)) {
+      throw heldBack("drains_pickup_claimed", "Start no worker: somebody has claimed the issue since this news. Check it again later. The pickup can go out once that claim is released, or two hours after it was last renewed.")
+    }
   }
   if (!isFencedPickup(current.issues[key])) await checkComments()
   const shared = ({ issues, seen, reviewed, postingRetryAt }) => [issues[key], seen[key], reviewed?.[key], postingRetryAt]
