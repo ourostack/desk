@@ -359,6 +359,13 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     },
     /** Whether `commit` is in this desk's history, or the history of `tip`. */
     has: async (commit, tip) => reaches(tip ?? await last(), commit),
+    /** The newest of `ours` and the commits before it that `theirs` has too, or null when they never met. */
+    async shared(ours, theirs) {
+      const seen = new Set();
+      for await (const _ of history(theirs, seen));
+      for (let oid = ours; oid; oid = (await commitAt(oid)).parent[0]) if (seen.has(oid)) return oid;
+      return null;
+    },
     /** Every commit in this desk's history after `until`, as far as it is here. */
     async all(until) {
       const seen = new Set(until && [until]);

@@ -442,6 +442,58 @@ test("a recovered append stays a whole note if its new name is taken before the 
   assert.equal(git(repository.at, "rev-parse", "main:a-2-2.md"), oid);
 });
 
+for (const start of ["nothing", "the last note"]) test(`someone starts again from ${start} on GitHub before an emptied repository is filled, and both sides end up there`, async (t) => {
+  const { desk, repository, show, alarms } = await onGitHub(t, `sam/refill-${start.replaceAll(" ", "-")}`, (dir) => {
+    add("a.md", "anteater\n")(dir);
+    add("b.md", "badger\n")(dir);
+  });
+  assert.match((await desk.search({ words: "badger" })).text, /badger/);
+  const [last, first] = git(repository.at, "rev-list", "main").split("\n");
+  git(repository.at, "update-ref", "-d", "refs/heads/main");
+  const { state } = service.github;
+  state.down = true;
+  await desk.save({ title: "Waits", text: "ibex" });
+  state.down = false;
+  // Its first push shows the desk that the repository is empty. Somebody else gets there before its second.
+  const theirs = start === "nothing" ? git(repository.at, "commit-tree", git(repository.at, "rev-parse", `${first}^{tree}`), "-m", "Begin again") : first;
+  state.meanwhile = [() => {}, () => {
+    git(repository.at, "update-ref", "refs/heads/main", theirs);
+    edit(t, repository, add("c.md", "civet\n"));
+  }];
+  t.after(() => (state.meanwhile = []));
+  await alarms(4);
+  const { note, text } = await desk.search({ words: "ibex" });
+  assert.doesNotMatch(text, /isn't safely saved/);
+  assert.equal(show(`notes/${note}.md`), "# Waits\n\nibex");
+  assert.deepEqual(["a.md", "b.md", "c.md"].map(show), ["anteater", "badger", "civet"]);
+  assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main").split("\n").length, 4);
+  assert.match((await desk.search({ words: "civet" })).text, /civet/);
+  if (start !== "nothing") assert.equal(git(repository.at, "log", "--format=%an", "main", "--", "b.md"), git(repository.at, "log", "-1", "--format=%an", last), "it keeps who made each change");
+});
+
+for (const at of ["there", "as a new note"]) test(`a lost edit that is saved again ${at} isn't called lost any more, nor made twice`, async (t) => {
+  const { desk, repository, inspect, alarms } = await onGitHub(t, `sam/again-${at.replaceAll(" ", "-")}`, add("a.md", "# A\n\nanteater\n"));
+  const { version } = await desk.search({ note: "a.md" });
+  service.github.state.down = true;
+  assert.match((await desk.save({ note: "a.md", text: "tapir", version })).text, /isn't safely saved yet/);
+  service.github.state.down = false;
+  await service.stop();
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# A\n\ntapir\n") });
+  inspect((db) => {
+    assert.equal(db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`).changes, 1);
+    db.prepare("UPDATE notes SET body = 'wrong text' WHERE name = 'a.md'").run();
+  });
+  await service.start();
+  await alarms(2);
+  assert.match((await desk.search({ words: "anteater" })).text, /couldn't send a\.md/);
+  const now = await desk.search({ note: "a.md" });
+  const again = await desk.save(at === "there" ? { note: "a.md", text: "tapir", version: now.version } : { title: "A", text: "tapir" });
+  assert.match(again.text, /^Saved/);
+  await alarms(2);
+  assert.doesNotMatch((await desk.search({ words: "tapir" })).text, /couldn't send/);
+  assert.equal(git(repository.at, "grep", "-l", "tapir", "main", "--", "*.md").split("\n").length, 1);
+});
+
 test("an interrupted refill resumes from its first batch without losing the rest of the original history", async (t) => {
   const { desk, repository, show, alarms } = await onGitHub(t, "sam/refill", (dir) => {
     add("a.md", "anteater\n")(dir);
@@ -1436,6 +1488,9 @@ test("a desk that unpacks to more than we could hold since it was loaded doesn't
   await service.start();
   await finds(desk, "wombat", "ibis");
   assert.doesNotMatch((await web.visit(`${service.url}/account`)).html, /Keep it with us again/);
+  await service.stop();
+  assert.ok(Number(factsOf("wombat").whole_tried) > Date.now() + 20 * 86_400_000, "all of it was too much, so it isn't tried again tomorrow");
+  await service.start();
   // Only the current files are kept on GitHub now, without the long history.
   edit(t, repository, (copy) => {
     git(copy, "checkout", "-q", "--orphan", "shorter");
@@ -1491,6 +1546,7 @@ test("when a desk can't open to check its repository the account page doesn't gu
   const { page } = await open(who);
   assert.match(page.html, /couldn't check its repository/);
   assert.doesNotMatch(page.html, /can't save there|copy of all of it|Keep it with us again/);
+  assert.match(page.html, /Choose it again/);
 });
 
 test("a note that isn't read yet isn't called missing, nor the desk empty", { timeout: 200_000 }, async (t) => {

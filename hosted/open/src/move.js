@@ -13,7 +13,7 @@ const unchecked = "Desk couldn't check its repository just now. Try again in a m
 export async function whereItIs(env, { id, github }) {
   if (!github) return `<h2>Keep it on your own GitHub</h2><p>Only if you already use GitHub. Your desk then lives in a private repository of yours, and Claude works the same.</p>${form(ACCOUNT, [], button("Move to GitHub", "github", true))}`;
   const { reached, part, outgrown } = await env.DESK.getByName(id).reachable().catch((error) => { console.error(error); return {}; });
-  if (reached === undefined) return `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. ${unchecked}</p>`;
+  if (reached === undefined) return `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. ${unchecked} If you took Desk off it, choose it again.</p>${form(ACCOUNT, [], button("Choose it again", "github", true))}`;
   return (
     `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. Whoever can open that can read your desk, and what they change there changes here too. ${part ? "We hold a copy of your notes, so that Claude can find them. Their earlier versions and your other files stay on GitHub. We can't move your desk while we have only part of it here." : `We hold a copy of all of it, so that Claude can find your notes.${outgrown ? " It has grown too big to be kept with us alone, so it stays there." : ""}`}</p>` +
     (reached ? "" : `<p><strong>Desk can't save there right now.</strong> Claude can still find your notes, and new ones wait here. Check that the repository is still there, private and not archived, and that nothing stops Desk by Ouro from changing its main branch. If you took Desk off it, choose it again.</p>`) +
