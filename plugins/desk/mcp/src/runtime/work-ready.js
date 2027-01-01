@@ -52,12 +52,20 @@ export function runGit(args, { env, thing, allowFailure = false, timeout }) {
   return done
 }
 
+/** Has `make` fill the folder `dir` once. Others may be at it too, so each fills one of its own, and the first to put it there wins. */
+function makeOnce(dir, make) {
+  if (existsSync(dir)) return
+  mkdirSync(path.dirname(dir), { recursive: true })
+  const fresh = mkdtempSync(`${dir}.`)
+  make(fresh)
+  try { renameSync(fresh, dir) } catch { rmSync(fresh, { recursive: true, force: true }) }
+}
+
 /** An empty repository on this machine whose `origin` is `repo`, for refs that need none of its files. Its address is given each time, so no Git settings are written. */
 export function openRefs(repo, env) {
   const dir = path.join(workHome(env), "refs")
-  mkdirSync(dir, { recursive: true })
+  makeOnce(dir, (fresh) => runGit(["init", "-q", fresh], { env, thing: repo, timeout: 60_000 }))
   const git = (args, { allowFailure, extra } = {}) => runGit(["-C", dir, "-c", `remote.origin.url=${repo}`, "-c", "user.name=Desk", "-c", "user.email=desk@localhost", ...args], { env: { ...env, ...extra }, thing: repo, allowFailure, timeout: 60_000 })
-  if (!existsSync(path.join(dir, ".git"))) git(["init", "-q"])
   return { git }
 }
 
@@ -65,14 +73,10 @@ export function openRefs(repo, env) {
 export function openDesk({ repo, branch }, env, limit = () => 60_000) {
   const dir = path.join(workHome(env), `desk-${hashOf(`${repo} ${branch}`).slice(0, 12)}`)
   const run = (args, { allowFailure, extra, timeout = limit() } = {}) => runGit(args, { env: { ...env, ...extra }, thing: repo, allowFailure, timeout })
-  if (!existsSync(dir)) {
-    mkdirSync(path.dirname(dir), { recursive: true })
-    const fresh = mkdtempSync(`${dir}.`)
+  makeOnce(dir, (fresh) => {
     run(["clone", "-q", "--filter=blob:none", "--no-checkout", "--no-tags", "--single-branch", "--branch", branch, repo, fresh], { timeout: 600_000 })
     writeFileSync(path.join(fresh, ".git", "info", "sparse-checkout"), "/*/*/task.md\n/desks/*/*/*/task.md\n")
-    // Another process may have put its own there first; either will do.
-    try { renameSync(fresh, dir) } catch { rmSync(fresh, { recursive: true, force: true }) }
-  }
+  })
   const git = (args, options) => run(["-C", dir, "-c", "user.name=Desk", "-c", "user.email=desk@localhost", ...args], options)
   const tracked = `refs/remotes/origin/${branch}`
   const published = () => {
@@ -390,8 +394,12 @@ async function judgeSteps(card, known) {
   const waits = []
   const ready = []
   const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
-  for (const { id, state, evidence, depends_on: before = [], waits: named, names } of rows) {
+  for (const { id, state, evidence, depends_on: before = [], waits: named, names, cards, ended } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
+    if (cards.length > 0) {
+      waits.push(`${what} waits for ${cards.join(" and ")}`)
+      continue
+    }
     if (state === "blocked" && named === null) {
       waits.push(`${what} is blocked: ${evidence}`)
       continue
@@ -438,6 +446,7 @@ async function judgeSteps(card, known) {
       reason = `${what} ${lostWait(lost, look)}`
     } else {
       if (look) reason = `${what} waited, and ${CAME}`
+      else if (ended) reason = `${what} is blocked with ${evidence}, which is finished or gone, so somebody has to settle it`
       else reason = id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}`
       if (stopped) reason += `: ${stopped.ref} ${stoppedBy(stopped.pull)}`
     }
@@ -615,17 +624,26 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
   const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
+  const aboutRed = (names) => names.some((name) => red.has(name.toLowerCase()))
   // An issue can be an ask too, and the card that has it then stands in its place.
   const wanted = new Map(issues.filter((issue) => labelsOf(issue).includes("asked-for")).map((issue) => [refOf(issue).toLowerCase(), { group: 0, place: -Date.parse(sinceOf(issue)) }]))
   const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
-  // A card gives its place to the cards it waits for, unless theirs is nearer the front.
+  // A card gives its place to the cards it needs, unless theirs is nearer the front.
   const placeOfCard = new Map()
+  const neededBy = (card, dep) => cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep))
   const give = (card, place) => {
     if (placeOfCard.has(card) && nearest(placeOfCard.get(card), place) <= 0) return
     placeOfCard.set(card, place)
-    for (const dep of card.status === "paused" ? [] : card.waits_on) give(cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep)), place)
+    for (const dep of card.status === "paused" ? [] : card.needs) give(neededBy(card, dep), place)
   }
-  for (const [card, { names = [] }] of judged) give(card, orWanted({ group: names.some((name) => red.has(name.toLowerCase())) ? -1 : card.asked_at === null ? 6 : 0, place: -(card.asked_at ?? 0) }, held(card)))
+  for (const [card, { names = [] }] of judged) {
+    const place = -(card.asked_at ?? 0)
+    give(card, orWanted({ group: card.asked_at === null ? 6 : 0, place }, held(card)))
+    // A step about a red main puts first what holds that step up, which isn't all the card needs.
+    const rows = WORKED.includes(card.status) ? rowsOf(card).filter((row) => aboutRed(row.names)) : []
+    for (const dep of [...(aboutRed(names) ? card.waits_on : []), ...rows.flatMap((row) => row.cards)]) give(neededBy(card, dep), { group: -1, place })
+  }
+  for (const [card, { names = [] }] of judged) if (aboutRed(names)) placeOfCard.set(card, [placeOfCard.get(card), { group: -1, place: -(card.asked_at ?? 0) }].sort(nearest)[0])
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
   const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard.get(card) })).filter(({ group }) => group <= 0).sort(nearest)
