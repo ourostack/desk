@@ -63,7 +63,7 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
-  "reviewedSourceFingerprint": "1731b2e6d956394f3d41f8a8ebb2ec7ebe2cb74670e851dbb4cca9daa43fddad",
+  "reviewedSourceFingerprint": "d23e0d4c9d894bef6ce969b44ac1fa1a6215453693f87dbe3c5b6a15df1890d6",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4434",
