@@ -1,0 +1,21 @@
+Node v26.13.1
+Desk 3.2.1653 43e8c308a277ba691a8754022a20cababf5e2df7
+Shipped pack b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+Desk 3.2.1653 43e8c308 ended-after-delivery 1: successors 0 winner -
+Desk 3.2.1653 43e8c308 ended-after-delivery 2: successors 0 winner -
+Desk 3.2.1653 43e8c308 ended-after-delivery 3: successors 0 winner -
+Desk 3.2.1653 43e8c308 ended-after-delivery 4: successors 0 winner -
+Desk 3.2.1653 43e8c308 ended-after-delivery 5: successors 0 winner -
+Desk 3.2.1653 43e8c308 ended-after-delivery 6: successors 0 winner -
+Desk 3.2.1653 43e8c308 closed-before-delivery 1: successors 0 winner -
+Desk 3.2.1653 43e8c308 closed-before-delivery 2: successors 0 winner -
+Desk 3.2.1653 43e8c308 closed-before-delivery 3: successors 0 winner -
+Desk 3.2.1653 43e8c308 closed-before-delivery 4: successors 0 winner -
+Desk 3.2.1653 43e8c308 closed-before-delivery 5: successors 0 winner -
+Desk 3.2.1653 43e8c308 closed-before-delivery 6: successors 0 winner -
+Desk 3.2.1653 43e8c308 claim 1: both settled; no grant
+Desk 3.2.1653 43e8c308 answer 1: both settled; no grant
+Desk 3.2.1653 43e8c308 refusal 1: no pause operation; original only
+Desk 3.2.1653 43e8c308 refusal 2: no pause operation; original only
+Desk 3.2.1653 43e8c308 controls 1: custody unchanged in all controls
+All child groups exited.

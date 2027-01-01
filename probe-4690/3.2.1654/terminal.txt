@@ -1,0 +1,21 @@
+Node v26.13.1
+Desk 3.2.1654 fcc5fd82238ab928c9a41d21d2af0955bbd418fb
+Shipped pack b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10
+Desk 3.2.1654 fcc5fd82 ended-after-delivery 1: successors 1 winner a
+Desk 3.2.1654 fcc5fd82 ended-after-delivery 2: successors 1 winner a
+Desk 3.2.1654 fcc5fd82 ended-after-delivery 3: successors 1 winner b
+Desk 3.2.1654 fcc5fd82 ended-after-delivery 4: successors 1 winner a
+Desk 3.2.1654 fcc5fd82 ended-after-delivery 5: successors 1 winner b
+Desk 3.2.1654 fcc5fd82 ended-after-delivery 6: successors 1 winner b
+Desk 3.2.1654 fcc5fd82 closed-before-delivery 1: successors 1 winner b
+Desk 3.2.1654 fcc5fd82 closed-before-delivery 2: successors 1 winner a
+Desk 3.2.1654 fcc5fd82 closed-before-delivery 3: successors 1 winner b
+Desk 3.2.1654 fcc5fd82 closed-before-delivery 4: successors 1 winner b
+Desk 3.2.1654 fcc5fd82 closed-before-delivery 5: successors 1 winner a
+Desk 3.2.1654 fcc5fd82 closed-before-delivery 6: successors 1 winner a
+Desk 3.2.1654 fcc5fd82 claim 1: both settled; no grant
+Desk 3.2.1654 fcc5fd82 answer 1: both settled; no grant
+Desk 3.2.1654 fcc5fd82 refusal 1: paused through restart, then 1
+Desk 3.2.1654 fcc5fd82 refusal 2: paused through restart, then 1
+Desk 3.2.1654 fcc5fd82 controls 1: custody unchanged in all controls
+All child groups exited.
