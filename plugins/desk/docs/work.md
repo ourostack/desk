@@ -65,7 +65,7 @@ A draft waits for the steps it depends on, unless one of them waits for that dra
 
 A GitHub cloud agent's draft, on a `copilot/` branch, is one job with the open issues its prompt says it's for (`> This is for <issue links>`), though GitHub links none of them. They wait for two hours after its last push, because the cloud agent may still be at work.
 
-A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. With auto-merge on, only a required check can stop it by failing.
+A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A wait for that pull request ends the same way when it's the card's or issue's own: on its branch, one GitHub links to the issue, or one that a step `in review` names before its `Waits for`. With auto-merge on, only a required check can stop it by failing.
 
 With read or triage access, you can't turn on auto-merge, so `work` waits for the maintainers instead. Conflicts, failed checks and open review comments still need work. So do drafts and reviews requesting changes. A request stops counting when it's withdrawn or you push or comment. `work` doesn't act on ordinary comments from maintainers.
 

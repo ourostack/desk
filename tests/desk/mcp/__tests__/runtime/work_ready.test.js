@@ -453,6 +453,36 @@ test("a wait for something with a date after it ends with whichever comes first,
   for (const id of ["home/garden/neither", "o/r#3"]) assert.match(why(waiting, id), /waits for o\/r#7 or 2099-01-05T00:00/u)
 })
 
+test("work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it", { skip }, () => {
+  const { host, publish, github } = world()
+  const auto = { autoMergeRequest: { enabledAt: "x" } }
+  const states = { 11: redPull("o/r#11"), 12: pull("o/r#12", { ...auto, mergeable: "CONFLICTING" }), 13: pull("o/r#13"), 14: pull("o/r#14", auto) }
+  const numbers = Object.keys(states)
+  const body = (number) => `Waits for o/r#${number} to merge. Look again by: ${AHEAD}`
+  github({
+    issues: numbers.flatMap((number) => [
+      issue(`o/r#${number - 10}`, { labels: ["waiting"], body: body(number), pulls: [{ number: Number(number), repository: { nameWithOwner: "o/r" } }] }),
+      issue(`o/r#${number - -10}`, { labels: ["waiting"], body: body(number) }),
+    ]),
+    refs: Object.fromEntries(Object.entries(states).map(([number, found]) => [`o/r#${number}`, found])),
+    checks: { "o/r#11": [{ isRequired: true, conclusion: "FAILURE" }] },
+  })
+  publish(Object.fromEntries(numbers.flatMap((number) => [
+    [`own${number}`, card(`own${number}`, { steps: [["land", "in review", `https://github.com/o/r/pull/${number} is up. ${body(number)}`]] })],
+    [`other${number}`, card(`other${number}`, { steps: [["land", "in review", body(number)]] })],
+    [`after${number}`, card(`after${number}`, { steps: [["land", "pending", `o/r#${number} has the fix. ${body(number)}`]] })],
+  ])))
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/own11", "home/garden/own12", "home/garden/own13", "o/r#1", "o/r#2", "o/r#3"])
+  const stopped = ["o/r#11 for it failed a check", "o/r#12 for it has a conflict", "o/r#13 for it is open and nothing will merge it"]
+  stopped.forEach((reason, at) => {
+    assert.equal(why(ready, `o/r#${at + 1}`), reason)
+    assert.ok(why(ready, `home/garden/own1${at + 1}`).endsWith(reason.replace("for it ", "")))
+  })
+  assert.match(why(waiting, "o/r#4"), /o\/r#14 fixes it and merges by itself/u)
+  assert.match(why(waiting, "home/garden/own14"), /waits for o\/r#14/u)
+})
+
 test("the newest ask goes first, and an issue it waits for takes its place", { skip }, () => {
   const { host, publish, github } = world()
   github({ issues: [issue("o/r#1"), issue("o/r#2", { labels: ["priority"] })], refs: { "o/r#1": issue("o/r#1") } })

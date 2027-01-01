@@ -1,0 +1,1 @@
+- **[`work ready`](docs/work.md) offers an issue again when the pull request it waits for is its own and stops.** That failed when a cloud agent had made the pull request on its own branch: the issue waited until its date, even after a required check had failed. A card's step in review that names its pull request before its `Waits for` no longer has that gap either.
