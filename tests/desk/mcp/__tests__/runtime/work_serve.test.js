@@ -339,7 +339,7 @@ test("an issue's agent is judged once GitHub has been read again, also after Git
   const { dir, host, publish, github } = world()
   publish({ a: card("a", { status: "done" }) })
   const issues = [issue("o/r#1")]
-  github({ issues })
+  github({ issues, refs: { "o/r#1": issues[0] } })
   const oak = host("oak", { issues: "org:o", githubSeconds: 2, retrySeconds: 30, retryMaxSeconds: 30, agent: ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, "1\\n"); setTimeout(() => {}, 1000)`] })
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
@@ -347,7 +347,7 @@ test("an issue's agent is judged once GitHub has been read again, also after Git
   github({ down: true })
   await until(() => /couldn't read everything: .*no network/u.test(serve.text), { say: () => serve.text })
   assert.match(oak.ready().waiting.map(({ reason }) => reason).join(), /^$/u)
-  github({ issues })
+  github({ issues, refs: { "o/r#1": issues[0] } })
   await until(() => /retry at .*: 1 try/u.test(oak.ready().waiting[0]?.reason ?? ""), { say: () => serve.text })
   assert.equal(pids(dir).length, 1)
 })

@@ -81,7 +81,7 @@ const refused = (id, problem, fix = "leave it to them, or see what else is ready
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
 async function runWork({ id, config, command, reason, env, out, err, signals = process }) {
   const issue = ISSUE.test(id)
-  const place = config.desks.find(({ name }) => id.startsWith(`${name}/`))
+  const place = !issue && config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
   const stale = config.staleSeconds * 1000
   // A name with the card in it says that a seat tells whether its worker is there. Without desks there are no seats.
@@ -100,7 +100,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const desks = config.desks.map((one) => openDesk(one, env, limit))
     const desk = desks[issue ? 0 : config.desks.indexOf(place)]
     const file = place && `${id.slice(place.name.length + 1)}/task.md`
-    const nothing = (problem) => { end = { idle: true }; return refused(id, problem) }
+    const nothing = (problem, fix) => { end = { idle: true }; return refused(id, problem, fix) }
     const readCard = () => {
       const text = desk.read(file)
       // A finished card may be archived already.
@@ -125,20 +125,26 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
     const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
     const agentEnv = pushes ? watchPushes(pushes) : env
-    if (issue && config.claim) claim({ id, config, worker, folder, env, seat, err })
+    const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
     if (before && !before.works) throw nothing(`the published card is ${before.status}, so there is nothing to do now`)
     let because = reason
-    if (place && !command?.length) {
+    const checkWork = async () => {
       // Another worker may have finished or changed it since somebody looked.
-      const judged = await judgeAgain({ desk, path: path.posix.dirname(file), branch: cardName(id), env })
-      if (!judged.reason) throw nothing(`there is nothing to do now: ${judged.waits}`)
-      // What the card says now counts. Only how often it was tried is still true from before.
-      because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
+      const selectedPull = issue && /^([\w.-]+\/[\w.-]+#\d+) for it /u.exec(reason)?.[1]
+      const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env })
+      if (judged && !judged.reason) {
+        const problem = `there is nothing to do now: ${judged.waits}`
+        const left = release && release()
+        if (left) throw nothing(`${problem}. Its claim couldn't be released: ${left.why}`, left.fix)
+        throw nothing(problem)
+      }
+      const manual = judged?.plain && !config.issues && !selectedPull
+      if (judged && !manual) because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
     }
-    let silent = seat?.before && !seat.before.unfinished
+    if (!issue && !command?.length) await checkWork()
     if (seat) {
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
@@ -150,13 +156,13 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       mayStart()
     }
     here()
-    if (pushes && overtakePushes({ ...pushes, check: here }) > 0) {
-      silent = true
-      // That may have taken long.
-      here()
-    }
+    const handed = pushes && overtakePushes({ ...pushes, check: here }) > 0
+    // Even an idle takeover must hold back the previous worker's pushes before it gives up the claim.
+    const checkIssue = issue && !command?.length
+    if (checkIssue) await checkWork()
+    if (handed || checkIssue) here()
     because ??= "somebody started you by hand"
-    if (silent) because += ". The worker before you went silent"
+    if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
     const [program, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
@@ -296,7 +302,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   }
 }
 
-/** Claims an issue or pull request on GitHub. Refused by an earlier worker of this same work, which the seat has just shown to be gone: takes it over. */
+/** Takes the claim, taking over from a worker the seat showed to be gone. Gives it back if the fresh look finds no work. */
 function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
@@ -309,6 +315,15 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   if (!done.ok && holder && seat && config.takeOver) done = run(config.takeOver, { holder, why: "Its agent has ended: nobody is on its seat." })
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
+  return () => {
+    const standard = config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
+    const release = config.release ?? (standard && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "nothing was started"])
+    if (!release) return { why: "no release command is configured", fix: `release ${worker}'s claim on ${id} and set release in the work config` }
+    let result
+    try { result = run(release) } catch (error) { result = { ok: false, said: error.message } }
+    err.write(result.said && `${result.said}\n`)
+    if (!result.ok) return { why: result.said.split("\n")[0] || "the release command failed", fix: `retry the release command for ${id} as ${worker}` }
+  }
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
@@ -512,7 +527,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
-        name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why an issue or pull request was opened, for the agent's brief. A card's agent is told what the card says now." } }, output: "what the agent prints",
+        name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why the worker was opened. Before starting the agent, run checks the card or issue again." } }, output: "what the agent prints",
         args: [{ name: "id", required: true, description: "<desk>/<track>/<slug>, or <owner>/<repo>#<number>." }, { name: "command", rest: "list", description: "After --, your own command instead of the config's agent." }],
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),

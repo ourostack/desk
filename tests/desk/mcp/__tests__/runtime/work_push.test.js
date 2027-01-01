@@ -8,7 +8,7 @@ import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { overtakePushes, watchPushes } from "../../../../../plugins/desk/mcp/src/runtime/work-push.js"
 import { openDesk, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTreeSync } from "../_remove_tree.js"
-import { card, read, until, world } from "./_work_helpers.js"
+import { card, issue, read, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
 const ID = "home/garden/shed"
@@ -21,7 +21,11 @@ function shed(name = "app.git") {
   const app = path.join(it.dir, name)
   const git = (...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8" }).trim()
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", app])
-  const first = git("-c", "user.name=A", "-c", "user.email=a@localhost", "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", "first")
+  // As GitHub does, it can leave files out of a fetch, and it has one to leave out.
+  git("config", "uploadpack.allowFilter", "true")
+  const made = (input, ...args) => execFileSync("git", ["-C", app, ...args], { encoding: "utf8", input }).trim()
+  const tree = made(`100644 blob ${made("seeds", "hash-object", "-w", "--stdin")}\tseeds.txt\n`, "mktree")
+  const first = git("-c", "user.name=A", "-c", "user.email=a@localhost", "commit-tree", tree, "-m", "first")
   for (const branch of ["main", "old", "gone"]) git("update-ref", `refs/heads/${branch}`, first)
   const script = (text) => {
     const file = path.join(it.dir, "agent.sh")
@@ -211,7 +215,7 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
 // Nothing here is a stand-in for Git or needs a paused process, so it runs on Windows too, where a machine has no desk and this check is an agent's only guard.
 test("on every system, an issue's claim guards its pushes: kept while nobody took it, refused after a takeover, and each refusal says why in a log", async () => {
   const ID = "robin/garden#7"
-  const { dir, app, host, tops, branches } = shed("robin/garden.git")
+  const { dir, app, host, tops, branches, github } = shed("robin/garden.git")
   const slashes = (file) => file.replaceAll("\\", "/")
   const at = (name) => path.join(dir, name)
   const other = at("other.git")
@@ -225,6 +229,8 @@ if (state.down) { console.error("no network"); process.exit(1) }
 if (what === "claim") {
   if (state.holder && !state.lapsed) { console.error("held by " + state.holder); process.exit(1) }
   writeFileSync(file, JSON.stringify({ holder: worker }))
+} else if (what === "release" && state.holder === worker) {
+  writeFileSync(file, JSON.stringify({ holder: null }))
 } else if (state.pull) {
   console.error("ouro-pr: the claim on #7 by " + state.holder + " since 2027-01-01T00:00:00Z lapsed (x).\\nouro-pr: could not read merge status.")
   process.exit(1)
@@ -252,7 +258,7 @@ while (!existsSync("end")) {
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
   const box = (name) => {
-    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status") })
+    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), release: tool("release") })
     Object.assign(it.env, { TEMP: it.home, TMP: it.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${slashes(app)}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
     return it
   }
@@ -296,6 +302,14 @@ while (!existsSync("end")) {
   chmodSync(hook, 0o755)
   const frozen = [push("frozen", "--no-progress", "origin", "HEAD:refs/heads/old"), push("frozenfresh", "--force", "origin", "HEAD:refs/heads/new2")]
   await until(() => read(at("at")).split("\n").length === 3, { ms: 60_000, say })
+  // The stand-in gh needs a shebang. A takeover must hold back the old pushes even when there's no work for an agent.
+  if (process.platform !== "win32") {
+    github({ refs: { [ID]: issue(ID, { labels: ["waiting"], comments: ["Look again by: 2099-01-05"] }) } })
+    const idle = box("ash").work("run", ID)
+    assert.match(idle.stderr, /nothing to do now: it waits for 2099/u)
+    assert.equal(JSON.parse(read(at("claim.json"))).holder, null)
+    assert.deepEqual(notes(), [])
+  }
   const next = box("elm").work("run", ID, "--", process.execPath, "-e", "console.log('ran')")
   assert.equal(next.status, 0, next.stderr)
   assert.match(next.stdout, /ran/u)

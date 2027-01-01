@@ -38,10 +38,21 @@ if (world.slow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wor
 const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
-  if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
+  if ((world.noIssues && args.at(-1).includes("is:issue")) || (world.noPulls && args.at(-1).includes("is:pr"))) { console.error("502"); process.exit(1) }
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+} else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3)
+  const field = ["reviewThreads", "latestOpinionatedReviews", "comments"].find((name) => query.includes(name + "(first:100,"))
+  const rows = world.reviews?.[id]?.[field]
+  if (!rows) { console.error("cannot read " + field); process.exit(1) }
+  const pages = []
+  for (let i = 0; i < rows.length; i += 100) {
+    pages.push({ data: { node: { [field]: { nodes: rows.slice(i, i + 100) } } } })
+    if (!args.includes("--paginate")) break
+  }
+  console.log(JSON.stringify(pages))
 } else if (query.includes("contexts(")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
   const number = args.find((arg) => arg.startsWith("number=")).slice(7)
@@ -67,7 +78,15 @@ if (query.includes("search(")) {
   for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{issueOrPullRequest\\(number:(\\d+)\\)/g)) {
     if (world.unsure?.includes(owner + "/" + name + "#" + number)) errors.push({ type: "FORBIDDEN", path: [alias] })
     else if (!world.refs[owner + "/" + name + "#" + number]) errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"] })
-    data[alias] = { issueOrPullRequest: world.refs[owner + "/" + name + "#" + number] ?? null, releases: { nodes: world.releases ?? [] } }
+    const item = world.refs[owner + "/" + name + "#" + number] ?? null
+    if (item?.__typename === "Issue") {
+      for (const [, key, after] of query.matchAll(/(labels|comments|closedByPullRequestsReferences)\\(first:100(?:,includeClosedPrs:false)?(?:,after:"(\\d+)")?\\)\\{pageInfo/g)) {
+        if (after && world.noMore) { console.error("502"); process.exit(1) }
+        const nodes = item[key].nodes, start = Number(after ?? 0), end = start + 100
+        item[key] = { nodes: nodes.slice(start, end), pageInfo: { hasNextPage: end < nodes.length, endCursor: String(end) } }
+      }
+    }
+    data[alias] = { issueOrPullRequest: item, releases: { nodes: world.releases ?? [] } }
   }
   console.log(JSON.stringify({ data, ...(errors.length > 0 && { errors }) }))
   if (errors.length > 0) { console.error("gh: " + errors[0].type); process.exitCode = 1 }
@@ -89,7 +108,7 @@ export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } 
   return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => (typeof body === "string" ? { body } : body)) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
 }
 
-/** A card's text. `steps` are `[id, state, evidence]`. */
+/** A card's text. `steps` are `[id, state, evidence, depends, repo]`. */
 export const card = (slug, { status = "processing", steps, next, asked = "", outcome = "", created = "2026-12-01T00:00:00Z", by = "agent" } = {}) => `---
 schema_version: 1
 title: ${slug}
