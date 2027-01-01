@@ -776,7 +776,9 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
     }
     for (const id of ids) {
       const own = `/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&per_page=100&exclude_pull_requests=true`
-      for (let page = 1; !answered.has(id); page++) {
+      // Past one page, only a known failure still looking for its last green run (or the gate's missing run) earns more reads.
+      const searching = () => (failures.has(id) && !failures.get(id).good) || (mainMissing && id === main.workflowId)
+      for (let page = 1; !answered.has(id) && (page === 1 || searching()); page++) {
         const part = await readPage(`${own}&page=${page}`)
         for (const run of part.runs) await consider(run)
         if (!part.more) break
