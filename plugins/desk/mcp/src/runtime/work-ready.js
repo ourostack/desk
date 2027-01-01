@@ -52,12 +52,20 @@ export function runGit(args, { env, thing, allowFailure = false, timeout }) {
   return done
 }
 
+/** Has `make` fill the folder `dir` once. Others may be at it too, so each fills one of its own, and the first to put it there wins. */
+function makeOnce(dir, make) {
+  if (existsSync(dir)) return
+  mkdirSync(path.dirname(dir), { recursive: true })
+  const fresh = mkdtempSync(`${dir}.`)
+  make(fresh)
+  try { renameSync(fresh, dir) } catch { rmSync(fresh, { recursive: true, force: true }) }
+}
+
 /** An empty repository on this machine whose `origin` is `repo`, for refs that need none of its files. Its address is given each time, so no Git settings are written. */
 export function openRefs(repo, env) {
   const dir = path.join(workHome(env), "refs")
-  mkdirSync(dir, { recursive: true })
+  makeOnce(dir, (fresh) => runGit(["init", "-q", fresh], { env, thing: repo, timeout: 60_000 }))
   const git = (args, { allowFailure, extra } = {}) => runGit(["-C", dir, "-c", `remote.origin.url=${repo}`, "-c", "user.name=Desk", "-c", "user.email=desk@localhost", ...args], { env: { ...env, ...extra }, thing: repo, allowFailure, timeout: 60_000 })
-  if (!existsSync(path.join(dir, ".git"))) git(["init", "-q"])
   return { git }
 }
 
@@ -65,14 +73,10 @@ export function openRefs(repo, env) {
 export function openDesk({ repo, branch }, env, limit = () => 60_000) {
   const dir = path.join(workHome(env), `desk-${hashOf(`${repo} ${branch}`).slice(0, 12)}`)
   const run = (args, { allowFailure, extra, timeout = limit() } = {}) => runGit(args, { env: { ...env, ...extra }, thing: repo, allowFailure, timeout })
-  if (!existsSync(dir)) {
-    mkdirSync(path.dirname(dir), { recursive: true })
-    const fresh = mkdtempSync(`${dir}.`)
+  makeOnce(dir, (fresh) => {
     run(["clone", "-q", "--filter=blob:none", "--no-checkout", "--no-tags", "--single-branch", "--branch", branch, repo, fresh], { timeout: 600_000 })
     writeFileSync(path.join(fresh, ".git", "info", "sparse-checkout"), "/*/*/task.md\n/desks/*/*/*/task.md\n")
-    // Another process may have put its own there first; either will do.
-    try { renameSync(fresh, dir) } catch { rmSync(fresh, { recursive: true, force: true }) }
-  }
+  })
   const git = (args, options) => run(["-C", dir, "-c", "user.name=Desk", "-c", "user.email=desk@localhost", ...args], options)
   const tracked = `refs/remotes/origin/${branch}`
   const published = () => {

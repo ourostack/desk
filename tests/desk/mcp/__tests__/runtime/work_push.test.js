@@ -258,7 +258,8 @@ while (!existsSync("end")) {
 `)
   const tool = (what) => [process.execPath, at("tool.mjs"), what, "{issue}", "{worker}"]
   const box = (name) => {
-    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), release: tool("release") })
+    // So long that the replaced agent isn't stopped while its pushes are tried.
+    const it = host(name, { desks: [], claim: tool("claim"), holder: tool("status"), release: tool("release"), staleSeconds: 3600 })
     Object.assign(it.env, { TEMP: it.home, TMP: it.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${slashes(app)}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
     return it
   }
@@ -278,12 +279,12 @@ while (!existsSync("end")) {
   refusedFor(await push("down", "origin", "HEAD:refs/heads/new"), /GitHub couldn't be read/u)
   assert.deepEqual(branches(), ["gone", "main", "old"])
   claim({ down: false })
-  const refs = path.join(workHome(oak.env), "refs")
-  renameSync(refs, `${refs}-away`)
-  writeFileSync(refs, "")
+  const state = workHome(oak.env)
+  renameSync(state, `${state}-away`)
+  writeFileSync(state, "")
   refusedFor(await push("disk", "origin", "HEAD:refs/heads/new"), /is still yours: EEXIST/u)
-  unlinkSync(refs)
-  renameSync(`${refs}-away`, refs)
+  unlinkSync(state)
+  renameSync(`${state}-away`, state)
   claim({ lapsed: true })
   const again = await push("lapsed", "origin", "HEAD:refs/heads/new")
   assert.equal(again.code, 0, again.said)
@@ -331,5 +332,5 @@ while (!existsSync("end")) {
   writeFileSync(at("end"), "")
   await first.ended
   const log = read(path.join(workHome(oak.env), "pushes.log")).trim().split("\n")
-  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|EEXIST|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["new", "EEXIST"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
+  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
 })
