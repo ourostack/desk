@@ -40,7 +40,7 @@
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "f5c54048e864f22767341220db29c51179a118a74f41123da9a0069308a904f3",
+  "reviewedSourceFingerprint": "f7249a98b235341fba5c39381e95a52db8100095e29ba65ab8b44a052995723c",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4555",
