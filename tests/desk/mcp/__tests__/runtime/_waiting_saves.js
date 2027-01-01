@@ -202,6 +202,7 @@ test("#4811: timed-out pushes get longer and only a confirmed push clears the bl
   }
   await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
   assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null, "the other branch's zero is not a count of this push")
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, true, "a level branch does not prove the original push")
   git(root, ["switch", "-q", "main"])
   const accepted = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
@@ -254,6 +255,7 @@ test("#4811: the worker extends fetch retries on a custom tracking ref too", asy
   }
   await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
   assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null)
+  assert.equal(await blockDeliveredAsync({ root, recorded: readSyncStatus({ root, env: process.env }) }), false, "no upstream on this branch")
   git(root, ["switch", "-q", "main"])
   assert.equal((await desk_status({ deskRoot: root })).sync.blocked, true)
   git(root, ["push", "-q", "origin", "main"])

@@ -341,12 +341,11 @@ export function commitFailure({ root, paths, message, committed, card = null, de
 }
 
 // Internal callers can still inspect the recovery route. An agent with a queued save needs only the check, not a second writer.
-export function saveReceipt(answer, sibling) {
+export function saveReceipt(answer) {
   if (!answer?.commit?.retry_queued || !["commit_failed", "commit_unknown"].includes(answer.status)) return answer
-  const check = sibling ? "Call desk_status in the desk named by desk_root" : "Call desk_status"
   return {
     ...answer,
-    next: `Desk wrote the change locally. Git timed out and the commit is queued for retry. Do not repeat the write. ${check} to see which files still wait.`,
+    next: "Desk wrote the change locally. Git timed out and the commit is queued for retry. Do not repeat the write. Call desk_status in that desk to see which files still wait.",
     status: "commit_queued",
     commit: { status: "queued", reason: "git_timeout" },
   }

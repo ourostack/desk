@@ -890,12 +890,13 @@ function deliveredSoFar(root, env) {
   return Array.isArray(recorded) ? recorded : []
 }
 
-const localPending = (root, env, spawnGit) => undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })
+const localPending = (root, env, spawnGit, attempted) => undeliveredCommits({
+  root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true,
+  ...(attempted ? { head: `refs/heads/${attempted.branch}`, upstream: attempted.tracking } : {}),
+})
 
 function localPendingCount(root, env, spawnGit, attempted) {
-  if (!attempted) return localPending(root, env, spawnGit)?.length ?? null
-  return undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true,
-    head: `refs/heads/${attempted.branch}`, upstream: attempted.tracking })?.length ?? null
+  return localPending(root, env, spawnGit, attempted)?.length ?? null
 }
 
 // Whether the commits a recorded block counted have since reached the remote, so the block is out of date: something other
@@ -940,14 +941,13 @@ export async function blockDeliveredAsync({ root, recorded, signal }) {
   if (recorded.reason === "deadline" && recorded.blocked_ref && !recorded.crew_delivery && !recorded.publication) {
     // The count can be unknown after a branch switch. Check the attempted refs, even with a custom fetch mapping.
     const refs = await runAsync(root, ["rev-parse", "--symbolic-full-name", "HEAD", "@{u}"], signal, NO_NETWORK)
-    if (refs.status !== 0 || refs.error || refs.signal) return false
+    if (refs.status !== 0) return false
     const [branch, tracking] = refs.stdout.trim().split(/\r?\n/u)
     if (!tracking || `${branch} ${tracking}` !== `refs/heads/${recorded.blocked_ref}`) return false
     range = `${tracking}..${branch}`
     upstream = tracking
   } else if (!countedHere(root, recorded)) return false
   const dates = await runAsync(root, ["log", "--format=%at", range], signal, NO_NETWORK)
-  if (dates.error || dates.signal) return false
   if (dates.status === 0 && dates.stdout.trim() === "") return true
   return allAfter(dates, recorded) && pushedSince(root, recorded, upstream)
 }
@@ -1467,7 +1467,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       replayTimedOut: outcome.replayTimedOut,
-      ...(outcome.reason === "deadline" ? { attempted: delivery.target, unpushed: delivery.onOriginalBranch() ? undefined : null } : {}),
+      ...(outcome.reason === "deadline" && !outcome.replayTimedOut ? { attempted: delivery.target, unpushed: delivery.onOriginalBranch() ? undefined : null } : {}),
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,

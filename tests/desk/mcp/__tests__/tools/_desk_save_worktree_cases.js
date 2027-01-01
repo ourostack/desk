@@ -234,8 +234,8 @@ for (const cutOff of [false, true]) {
   })
 }
 
-for (const [treeRead, unread, published] of [[1, true, false], [2, false, false], [2, true, false], [3, true, true]]) {
-  test(`publication refuses ${["", "an unreadable remote capture", unread ? "an unreadable built tree" : "a built tree missing saved bytes", "an unreadable published receipt"][treeRead]} without inventing success`, async () => {
+for (const [treeRead, unread, published] of [[1, true, false], [2, false, false], [2, true, false], [3, true, true], [3, false, true]]) {
+  test(`publication refuses ${["", "an unreadable remote capture", unread ? "an unreadable built tree" : "a built tree missing saved bytes", unread ? "an unreadable published receipt" : "a published receipt missing saved bytes"][treeRead]} without inventing success`, async () => {
     const { root, worktree } = await fixture()
     await fs.writeFile(path.join(worktree, "track/outcome/proof.md"), "proof\n")
     git(worktree, ["add", "track/outcome/proof.md"])
@@ -247,7 +247,7 @@ for (const [treeRead, unread, published] of [[1, true, false], [2, false, false]
     assert.equal(result.ok, false)
     assert.equal(result.readback, published ? "unknown" : "absent")
     if (unread) assert.doesNotMatch(result.stderr, /differs|does not hold/u)
-    else assert.match(result.stderr, /differs/u)
+    else assert.match(result.stderr, published ? /does not hold/u : /differs/u)
     const remote = spawnSync("git", ["-C", root, "show", "origin/main:track/outcome/proof.md"], { encoding: "utf8" })
     assert.equal(remote.status === 0, published)
     assert.equal(git(worktree, ["show", ":track/outcome/proof.md"]), "proof")
@@ -263,7 +263,7 @@ test("#4811: a timed-out card read in a feature worktree cannot prove a newer ca
     ? { status: null, error: { code: "ETIMEDOUT" } } : spawnSync(cmd, args, opts)
   const result = publishCardCommit({ root: worktree, relPaths: [file], keepNewer: [file], message: "Save card", defaultBranch: "main", spawnGit })
   assert.equal(result.readback, "absent")
-  assert.match(result.stderr, /could not read the cards/u)
+  assert.match(result.stderr, /no readable entries for the cards/u)
   assert.equal(result.newer, undefined)
 })
 

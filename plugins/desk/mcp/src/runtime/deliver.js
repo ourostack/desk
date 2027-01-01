@@ -1623,8 +1623,7 @@ export function upstreamOf(git) {
 }
 
 function failure(result, reason) {
-  const timedOut = result.error?.code === "ETIMEDOUT" || (result.status === null && !result.error && !result.signal)
-  const cause = classifyPullFailure({ stderr: result.stderr, timedOut })
+  const cause = classifyPullFailure({ stderr: result.stderr, timedOut: result.status === null })
   const error = result.stderr.split("\n").find((line) => line.trim() !== "")?.trim() ?? ""
   return { state: "failed", reason: NOT_A_DESK_DEFECT.has(cause) ? cause : reason, error, delivered: [], skipped: [] }
 }
