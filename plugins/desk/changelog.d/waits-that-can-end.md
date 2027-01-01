@@ -1,0 +1,1 @@
+A wait review now tells an issue drain that an order in another agent's signed comment, such as "keep this branch intact", is no person's stop, and to write facts that can be checked instead. A wait on an issue or pull request ends when it closes, merged or not, and after one that closed without merging the drain looks for what took its place.
