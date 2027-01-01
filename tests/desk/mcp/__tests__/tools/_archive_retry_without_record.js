@@ -2,12 +2,14 @@
 import assert from "node:assert/strict"
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { spawnSync } from "node:child_process"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { git, retry } from "./_archive_state_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onMain, openTask, put, read, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
+import { realGit } from "./_real_git.js"
 
 // The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_without_record_part1.test.js and on).
 export function tests(test) {
@@ -29,6 +31,43 @@ test(`#4239: an entry pushed to the old folder is in the archived log once${sinc
   assert.equal(count(text,"written since"),since ? 1 : 0)
   assert.equal(existsSync(at(f,source)),false)
   assert.equal(git(f.root,"for-each-ref","refs/worktree/desk-archive-took"),"")
+})
+
+test("#4067: a default branch that is a name for another one still gives the archive the other machine's change",async () => {
+  const f = await openTask(), elsewhere = await elsewhereOn(f,"feature")
+  git(f.root,"pack-refs","--all")
+  git(f.root,"update-ref","refs/remotes/origin/trunk","refs/remotes/origin/main")
+  git(f.root,"symbolic-ref","refs/remotes/origin/main","refs/remotes/origin/trunk")
+  elsewhere(edits("companion.txt",() => "theirs\n"))
+  assertFinished(f,await follow(f))
+  assert.equal(read(f,companion),"theirs\n")
+})
+
+test("#4067: finishing an archive holds no more of a large file in memory for each version it has",async () => {
+  setFlagsFromString("--expose-gc")
+  const collect = runInNewContext("gc"), size = 2 * 1024 * 1024
+  const held = () => { collect(); collect(); return process.memoryUsage().arrayBuffers }
+  const peak = async versions => {
+    const f = await openTask()
+    for (let i = 0; i < versions; i += 1) {
+      writeFileSync(at(f,`${source}/video.bin`),Buffer.alloc(size,i + 1))
+      git(f.root,"add","-A"); git(f.root,"commit","-qm",`version ${i}`)
+    }
+    const elsewhere = await elsewhereOn(f,"main")
+    forgetRecord(f)
+    elsewhere(adds("video.bin",Buffer.alloc(size,99)))
+    const before = held()
+    let most = 0, reads = 0
+    assertFinished(f,await follow(f,[],6,{spawnGit(command,args,options) {
+      const answer = realGit(command,args,options)
+      if (args.includes("cat-file") && answer.stdout.length === size) { reads += 1; most = Math.max(most,held() - before) }
+      return answer
+    }}))
+    return {most,reads}
+  }
+  const few = await peak(2), many = await peak(6)
+  assert.ok(many.reads > few.reads,"more versions are read")
+  assert.ok(many.most < few.most + 2 * size,`${few.most} with 2 versions, ${many.most} with 6`)
 })
 
 for (const mode of MODES)
@@ -66,7 +105,7 @@ test("#4239: a record lost halfway through a retry leaves nothing out",async () 
   let stoppedHere = false
   await assert.rejects(retry(f,{...CANCEL,spawnGit(command,args,options) {
     if (!stoppedHere && args.includes("--filters") && args.some(arg => arg.endsWith("plan.md"))) { stoppedHere = true; throw new Error("stopped here") }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }}),/stopped here/u)
   assert.equal(read(f,`${destination}/list.md`),"one\ntheirs\na\nb\nc\n")
   assertFinished(f,await follow(f))

@@ -1,174 +1,13 @@
 // What a push worker still does after another worker has published every waiting save (#4407, #4217 check 4).
-//
-// The workers are real sync-push.js processes on throwaway repositories. A `git` in front of the real one records each command with the
-// worker that ran it, and holds the first worker inside one replay step while the peer runs. Its counts start only once the remote is
-// confirmed to hold what the peer sent.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawn, spawnSync } from "node:child_process"
-import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { pathToFileURL } from "node:url"
-import { setTimeout as sleep } from "node:timers/promises"
-import { mkTempRoot } from "../_temp_roots.js"
-import { SYNC_PUSH_SCRIPT } from "./_admission_isolation_helpers.js"
-import { bare, commit, git, mkShared, requireLinear, subjectsOnOrigin } from "./_sync_delivery.js"
+import { bare, commit, git, subjectsOnOrigin } from "./_sync_delivery.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
-import { readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-
-const WORKER = pathToFileURL(path.join(path.dirname(SYNC_PUSH_SCRIPT), "..", "src", "runtime", "sync-worker.js")).href
-const SAVES = 20
-// The first worker is held inside this step, so it has two finished ones behind it.
-const HELD_STEP = 3
-const skip = process.platform === "win32" && "the recording `git` is a shell script"
-const subjects = Array.from({ length: SAVES }, (_, i) => `save ${String(i + 1).padStart(2, "0")}`)
-
-// A crew desk replays all its saves at once and follows what was published. After a squash merge, Git also lists the merged saves as unpublished for good.
-const KINDS = [["a desk", {}], ["a crew desk", { crew: true }], ["a crew desk with squash-merged saves", { crew: true, squashed: true }]]
-
-// The two edits are close enough to be in each other's patch context, and far enough apart to merge.
-const both = (top, bottom) => `${top}\nunchanged\nunchanged\n${bottom}\n`
-
-// With `merged`, one more waiting save edits a file the remote has also changed, so what is published has a different patch.
-// The first worker is held inside its third replay step, or with `heldAt: "fetch"` in the fetch that opens its delivery.
-async function world({ crew = false, squashed = false, merged = false, linear = false, heldAt = "cherry-pick" } = {}) {
-  const shared = await mkShared()
-  const { origin, desk, elsewhere } = shared
-  const dir = await mkTempRoot("desk-peer-published-")
-  const log = path.join(dir, "git.log")
-  const held = path.join(dir, "held")
-  const go = path.join(dir, "go")
-  writeFileSync(log, "")
-  if (crew || merged) {
-    if (crew) await commit(desk, "_meta/crew.json", "{}\n", "crew desk")
-    if (merged) await commit(desk, "tasks/both.md", both("top", "bottom"), "a file both sides edit")
-    git(desk, ["push", "-q", "origin", "HEAD:main"])
-    git(elsewhere, ["pull", "-q", "--ff-only"])
-  }
-  if (squashed) {
-    for (const text of ["draft", "reviewed"]) {
-      await commit(desk, "tasks/earlier.md", `${text}\n`, `earlier ${text}`)
-      recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
-    }
-    const head = git(desk, ["rev-parse", "HEAD"]).trim()
-    git(elsewhere, ["fetch", "-q", desk, "main"])
-    git(elsewhere, ["merge", "-q", "--squash", "FETCH_HEAD"])
-    git(elsewhere, ["commit", "-q", "-m", "earlier saves (#1)"])
-    const merge = git(elsewhere, ["rev-parse", "HEAD"]).trim()
-    updateSyncStatus(desk, process.env, { publication: { head, source_head: head, base: "main", merge } })
-  }
-  await commit(elsewhere, "notes/remote.md", "elsewhere\n", "elsewhere")
-  if (merged) await commit(elsewhere, "tasks/both.md", both("top from elsewhere", "bottom"), "their edit")
-  git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
-  for (const [i, subject] of subjects.entries()) {
-    await commit(desk, `tasks/m${i}.md`, `${subject}\n`, subject)
-    recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
-  }
-  if (merged) {
-    await commit(desk, "tasks/both.md", both("top", "bottom from the desk"), "our edit")
-    recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
-  }
-  if (linear) requireLinear(origin)
-  const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
-  mkdirSync(path.join(dir, "bin"))
-  writeFileSync(path.join(dir, "bin", "git"), `#!/bin/sh
-if [ -n "$DESK_ROLE" ]; then
-  printf '%s %s \\n' "$DESK_ROLE" "$*" >> '${log}'
-  case "$DESK_ROLE: $* " in first:*" ${heldAt} "*)
-    if [ "$(grep -c '^first .* ${heldAt} ' '${log}')" -eq ${heldAt === "fetch" ? 1 : HELD_STEP} ]; then
-      : > '${held}'
-      while [ ! -e '${go}' ]; do sleep 0.05; done
-    fi ;;
-  esac
-fi
-exec '${real}' "$@"
-`, { mode: 0o755 })
-  const env = (role) => {
-    const { NODE_TEST_CONTEXT: _, ...inherited } = process.env
-    return { ...inherited, DESK_ROLE: role, PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH}` }
-  }
-  const args = [SYNC_PUSH_SCRIPT, "--root", desk, "--debounce-ms", "0"]
-  const run = (role, launch = args) => spawnSync(process.execPath, launch, { env: env(role), encoding: "utf8", timeout: 120_000 })
-  // The peer whose push is refused: the same worker, without the 82 s it would spend waiting between retries.
-  const runRefusedPeer = () => run("peer", ["--input-type=module", "-e", `
-    import { runPushWorker, runSyncPushCli } from ${JSON.stringify(WORKER)}
-    process.exitCode = await runSyncPushCli({ argv: ${JSON.stringify(args.slice(1))}, runWorker: (options) => runPushWorker({ ...options, retryDelaysMs: [] }) })
-  `])
-
-  // The first worker, stopped at the held command.
-  const startFirst = async (t) => {
-    // Piped output keeps the worker in this process. With no output it hands itself to a shell that waits its turn (push-order.js).
-    const child = spawn(process.execPath, args, { env: env("first"), detached: true, stdio: ["ignore", "pipe", "pipe"] })
-    let said = ""
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { said += chunk })
-    const exited = new Promise((resolve) => child.on("exit", resolve))
-    // The held step ends on its own if the test never opens the gate.
-    t.after(() => writeFileSync(go, ""))
-    for (let waited = 0; !existsSync(held); waited += 1) {
-      assert.ok(waited < 1200 && child.exitCode === null, `the first worker reaches its held ${heldAt}: ${said}`)
-      await sleep(50)
-    }
-    return { child, exited, said: () => said, release: () => { writeFileSync(go, ""); return exited } }
-  }
-
-  // Replay steps and pushes `role` started, before and after the moment the test marked.
-  const counts = (role) => {
-    const lines = readFileSync(log, "utf8").split("\n")
-    const at = lines.indexOf("MARK")
-    const of = (part) => {
-      const mine = part.filter((line) => line.startsWith(`${role} `))
-      return {
-        steps: mine.filter((line) => line.includes(" cherry-pick ")).length,
-        pushes: mine.filter((line) => line.includes(" push ")).length,
-      }
-    }
-    return { before: of(at < 0 ? lines : lines.slice(0, at)), after: of(at < 0 ? [] : lines.slice(at + 1)) }
-  }
-  const mark = () => appendFileSync(log, "MARK\n")
-
-  // Asked of the remote itself, through a clone of its own: fetching in the desk would tell the first worker.
-  // The waiting saves are copied there now, because the desk's branch moves on once they are published.
-  const pending = git(desk, ["rev-parse", "HEAD"]).trim()
-  git(elsewhere, ["fetch", "-q", desk, "main"])
-  const listed = () => {
-    git(elsewhere, ["fetch", "-q", "origin"])
-    return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n")
-  }
-  const unpublished = () => listed().filter((subject) => subject.startsWith("save ")).sort()
-  // Another clone publishes the first `count` saves, and the desk fetches them. Its own committer keeps its copies from being the very
-  // commits the first worker builds, which happens when both are made in the same second.
-  const publishSome = (count) => {
-    git(elsewhere, ["-c", "user.name=Elsewhere", "cherry-pick", `${pending}~${SAVES}..${pending}~${SAVES - count}`])
-    git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
-    git(desk, ["fetch", "-q"])
-  }
-  const exactlyOnce = () => {
-    assert.deepEqual(subjectsOnOrigin(origin).filter((subject) => subject.startsWith("save ")).sort(), subjects)
-    for (const [i, subject] of subjects.entries()) assert.equal(bare(origin, ["show", `main:tasks/m${i}.md`]), `${subject}\n`)
-  }
-  const nextRunIsQuiet = () => {
-    const tip = bare(origin, ["rev-parse", "main"])
-    const result = run("next")
-    assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(counts("next").after, { steps: 0, pushes: 0 })
-    assert.equal(bare(origin, ["rev-parse", "main"]), tip)
-  }
-  // The remote takes this many of the peer's pushes and refuses the rest.
-  const refusePeerAfter = (accepted) => {
-    mkdirSync(path.join(origin, "hooks"), { recursive: true })
-    writeFileSync(path.join(origin, "hooks", "pre-receive"), `#!/bin/sh
-[ "$DESK_ROLE" = peer ] || exit 0
-echo . >> '${dir}/peer-received'
-[ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
-`, { mode: 0o755 })
-  }
-  return { ...shared, pending, run, runRefusedPeer, startFirst, counts, mark, listed, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
-}
-
-const report = (t, w) => {
-  for (const role of ["first", "peer", "next"]) t.diagnostic(`${role}: ${JSON.stringify(w.counts(role))}`)
-}
+import { readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { SAVES, HELD_STEP, skip, subjects, KINDS, both, world, report } from "./_peer_published.js"
 
 for (const [name, kind] of KINDS) {
   test(`after another worker publishes every waiting save on ${name}, the first one replays and pushes nothing more`, { skip }, async (t) => {
@@ -191,7 +30,7 @@ for (const [name, kind] of KINDS) {
     const w = await world(kind)
     w.refusePeerAfter(0)
     const first = await w.startFirst(t)
-    assert.notEqual(w.runRefusedPeer().status, 0)
+    assert.notEqual(w.runWithoutRetries("peer").status, 0)
     assert.ok(w.counts("peer").before.pushes > 0, "the peer tried")
     assert.deepEqual(w.unpublished(), subjects)
     w.mark()
@@ -219,7 +58,7 @@ for (const [name, kind] of KINDS) {
     else {
       // The remote takes the peer's first batch of 16 and nothing after it. A crew desk sends everything in one push.
       w.refusePeerAfter(1)
-      assert.notEqual(w.runRefusedPeer().status, 0)
+      assert.notEqual(w.runWithoutRetries("peer").status, 0)
     }
     assert.deepEqual(w.unpublished(), subjects.slice(16))
     w.mark()

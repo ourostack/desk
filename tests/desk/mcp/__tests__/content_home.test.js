@@ -227,6 +227,27 @@ test("desk_save paths binds preserved binary evidence to its actual input bytes"
   assert.deepEqual(await fs.readFile(path.join(root, "original.bin")), bytes)
 })
 
+test("a failed repository query preserves the content admission and supplied file", async (t) => {
+  const root = await fixture(t)
+  const before = git(root, ["rev-parse", "HEAD"])
+  const content = "Context preserved on disk.\n"
+  const result = await desk_save({
+    deskRoot: root,
+    input: { files: [{ path: "context.md", content }], message: "Save context", content_home: context() },
+    spawnGit: (cmd, args, opts) => args.includes("--is-inside-work-tree")
+      ? { status: 128, stdout: "", stderr: "fatal: bad config" }
+      : spawnSync(cmd, args, opts),
+    schedulePush: () => assert.fail("a failed save must not push"),
+  })
+  assert.equal(result.status, "commit_failed")
+  assert.match(result.commit.reason, /bad config/u)
+  assert.equal(result.content_admission.policy_commit, before)
+  assert.deepEqual(result.content_admission.subjects["files/0/content"], { sha256: digest(content), bytes: Buffer.byteLength(content) })
+  assert.equal(await fs.readFile(path.join(root, "context.md"), "utf8"), content)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), before)
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]), "")
+})
+
 test("opted-in task status changes cannot adopt a staged track-card draft", async (t) => {
   const root = await fixture(t)
   const track = "# Track\n\n| Slug | State | Repos | Tracker link | Doing doc |\n|---|---|---|---|---|\n| existing | processing | | | |\n"

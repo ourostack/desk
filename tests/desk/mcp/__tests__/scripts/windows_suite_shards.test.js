@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs"
+import { globSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -98,6 +98,30 @@ test("sync delivery groups run once on separate Windows shards and each fits the
     owners.add(assigned[0])
   }
   assert.equal(owners.size, groups.length, "do not stack delivery groups on one Windows shard")
+})
+
+test("round-robin test groups leave no missing or repeated part in the suite (#4710)", () => {
+  // Start from the cases, not just the entry points: losing every part must also fail.
+  const groups = new Map()
+  for (const helper of globSync("**/_*.js", { cwd: testsRoot })) {
+    const cases = path.resolve(testsRoot, helper)
+    if (/^export function tests\(test\)/mu.test(readFileSync(cases, "utf8"))) groups.set(cases, [])
+  }
+  for (const file of suiteFiles(testsRoot).filter(name => /_part\d+\.test\.js$/u.test(name))) {
+    const source = readFileSync(path.join(testsRoot, file), "utf8")
+    if (!source.includes("/_part.js")) continue
+    const helper = source.match(/import\s*\{\s*tests\s*\}\s*from\s*["']([^"']+)["']/u)
+    const registrations = [...source.matchAll(/tests\(\s*part\(\s*(\d+),\s*(\d+)\s*\)\s*\)/gu)]
+    assert.ok(helper, `missing test group in ${file}`)
+    assert.equal(registrations.length, 1, `expected one part in ${file}`)
+    const cases = path.resolve(testsRoot, path.dirname(file), helper[1])
+    assert.ok(groups.has(cases), `unknown test group in ${file}`)
+    groups.get(cases).push(registrations[0].slice(1).map(Number))
+  }
+  for (const [cases, parts] of groups) {
+    assert.ok(parts.length, `no parts run ${cases}`)
+    assert.deepEqual(parts.sort(([a], [b]) => a - b), Array.from({ length: parts.length }, (_, i) => [i + 1, parts.length]), cases)
+  }
 })
 
 test("more shards than files leaves empty shards, and a shard count that is not a positive integer is refused", () => {
@@ -197,7 +221,7 @@ test("refresh takes the median per file, so one outlier run does not set the wei
 test("the Windows suite skips only the docs no test reads", () => {
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
-  // through its scope job (the required "Windows suite" check must still report), on main through paths-ignore.
+  // through Quick checks (the required "Windows suite" check must still report), on main through paths-ignore.
   const main = load(readFileSync(path.join(scripts, "..", "workflows", "main-tests.yml"), "utf8"))
   assert.equal(main.on.push.paths, undefined)
   const tests = load(readFileSync(path.join(scripts, "..", "workflows", "desk-mcp-tests.yml"), "utf8"))
@@ -209,7 +233,7 @@ test("the Windows suite skips only the docs no test reads", () => {
   const scope = workflow.jobs.scope.steps.find((step) => step.id === "scope")
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
   assert.deepEqual(/changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(scope.run)[1].split(" "), outside)
-  assert.equal(workflow.jobs["windows-suite"].if, "needs.scope.outputs.code == 'true'")
+  assert.match(workflow.jobs["windows-suite"].if, /needs\.scope\.outputs\.code == 'true'/u)
   // A test reads the root README (superpowers_callers.test.js), so a README change is never skipped.
   assert.ok(!ignored.includes("README.md"))
 })
