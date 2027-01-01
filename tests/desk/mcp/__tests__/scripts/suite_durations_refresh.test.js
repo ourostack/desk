@@ -34,10 +34,10 @@ test("a file that outgrows one shard counts however little it moved, and one alr
 test("both tables advance past over-budget medians, report every offender even on quiet runs, and recover", (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "desk-duration-limits-"))
   t.after(() => removeTreeSync(root))
-  const tables = ["windows", "coverage"].map((name) => ({ suite: name, root, artifacts: `${name}-*`, table: path.join(root, `${name}.json`) }))
+  const inventory = new Set(["normal", "slow", "new", "edge"])
+  const tables = ["windows", "coverage"].map((name) => ({ suite: name, root, inventory, artifacts: `${name}-*`, table: path.join(root, `${name}.json`) }))
   const env = { GITHUB_OUTPUT: path.join(root, "output"), GITHUB_STEP_SUMMARY: path.join(root, "summary"), SPLIT_REPORT: path.join(root, "report") }
   for (const { table } of tables) writeFileSync(table, JSON.stringify({ files: { slow: 199, normal: 4 } }))
-  for (const name of ["normal", "slow", "new", "edge"]) writeFileSync(path.join(root, name), "")
   const run = (windows, coverage, argv = []) => {
     const gh = (...args) => {
       if (args[1] === "list") return JSON.stringify([{ databaseId: 1, headBranch: "main", conclusion: "success" }])
@@ -68,11 +68,49 @@ test("both tables advance past over-budget medians, report every offender even o
   assert.match(report, /windows: `slow`.*201s.*200s/u)
   assert.match(report, /coverage: `new`.*290\.7s.*210s/u)
   assert.doesNotMatch(report, /`edge`|`normal`/u)
+  // The timing PR hasn't merged, and these coverage groups didn't run in the next window.
+  env.PREVIOUS_SPLIT_REPORT = env.SPLIT_REPORT
+  writeFileSync(tables[1].table, JSON.stringify(dry[1]))
+  run(win, { normal: 22 })
+  assert.match(readFileSync(env.SPLIT_REPORT, "utf8"), /coverage: `new` took 290\.7s .*no new sample/u)
+  run(win, { ...linux, new: 353.2 })
+  run(win, { normal: 22 })
+  assert.match(readFileSync(env.SPLIT_REPORT, "utf8"), /coverage: `new` took 353\.2s .*no new sample/u)
   const recovered = run({ ...win, slow: 200, new: 199 }, { ...linux, new: 210, slow: 209 })
   assert.equal(recovered[0].files.new, 199)
   assert.equal(recovered[1].files.slow, 209)
   assert.ok(recovered.every((table) => !table.overLimit))
   assert.equal(readFileSync(env.SPLIT_REPORT, "utf8"), "")
+})
+
+test("a rerun and its upload retry replace only their own shard in each run's median", async (t) => {
+  const { refreshTable } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
+  const root = mkdtempSync(path.join(os.tmpdir(), "desk-duration-attempts-"))
+  t.after(() => removeTreeSync(root))
+  for (const file of ["slow", "other"]) writeFileSync(path.join(root, file), "")
+  for (const windows of [true, false]) {
+    const suite = windows ? "windows-standard" : "desk-coverage"
+    const folders = [300, 100, 300, 200].map((seconds, index) => {
+      const run = path.join(root, suite, String(index))
+      const write = (name, file, value) => {
+        const dir = path.join(run, `${suite}-shard-${name}`)
+        mkdirSync(dir, { recursive: true })
+        const data = windows ? { results: [{ file, ms: value * 1000 }] } : { file_seconds: { [file]: value } }
+        writeFileSync(path.join(dir, windows ? "results.json" : "timings.json"), JSON.stringify(data))
+      }
+      write("2-attempt-1", "other", 12)
+      if (index === 0) {
+        write("1-attempt-2", "slow", 100)
+        write("1-attempt-10", "slow", 100)
+      }
+      write("1-attempt-10-retry", "slow", seconds)
+      return run
+    })
+    const result = refreshTable(folders, root)
+    assert.equal(result.inputs, 8)
+    assert.deepEqual(result.overLimit, { slow: 250 })
+    assert.deepEqual(result.files, { other: 12, slow: windows ? 200 : 210 })
+  }
 })
 
 test("a run whose medians match the tables changes nothing, and one moved file of either suite reports changed=true", () => {
@@ -144,6 +182,8 @@ test("the workflow is weekly and manual, Linux only, bounded, never overlaps, an
   assert.equal(job.permissions.issues, "write")
   assert.ok(job.steps.indexOf(report) > job.steps.findIndex((step) => step.run?.includes("git push")))
   assert.equal(report.if, "${{ !cancelled() && steps.refresh.outcome == 'success' }}")
-  assert.match(report.run, /creator=github-actions\[bot\]/u)
+  const previous = job.steps.find((step) => step.id === "previous")
+  assert.match(previous.run, /creator=github-actions\[bot\]/u)
+  assert.equal(previous["continue-on-error"], true)
   assert.match(report.run, /gh issue close/u)
 })

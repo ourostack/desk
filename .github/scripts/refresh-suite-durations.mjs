@@ -8,6 +8,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { coverageInventory, refreshTable } from "./suite-durations.mjs"
 import { defaultTablePath, SHARD_TARGET_SECONDS } from "./suite-shards.mjs"
+import { suiteFiles } from "./suite-files.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 // `root` is the folder a table's file names are relative to.
@@ -52,6 +53,7 @@ function refresh({ suite, workflow, artifacts, table, root, inventory }, { gh, r
   const previous = JSON.parse(fs.readFileSync(table, "utf8"))
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "suite-durations-"))
   const measuredIds = []
+  const measuredFiles = new Set()
   let next
   try {
     for (const id of ids) {
@@ -62,30 +64,45 @@ function refresh({ suite, workflow, artifacts, table, root, inventory }, { gh, r
         console.log(`::warning::${name}: skipped run ${id}, whose artifacts could not be downloaded (they may have expired): ${error.message}`)
       }
     }
-    next = refreshTable(measuredIds.map((id) => path.join(work, String(id))), root, previous, inventory)
+    next = refreshTable(measuredIds.map((id) => path.join(work, String(id))), root, previous, { inventory, measured: measuredFiles })
   } finally {
     fs.rmSync(work, { recursive: true, force: true })
   }
   const moved = movedFiles(previous, next)
   const measured = `${name}: measured ${measuredIds.length} run${measuredIds.length === 1 ? "" : "s"} (${measuredIds.join(", ")})`
-  const split = Object.entries(next.overLimit ?? {}).sort((a, b) => b[1] - a[1])
-    .map(([file, seconds]) => `- ${suite}: \`${file}\` took ${seconds}s (limit ${next.files[file]}s).`)
-  if (moved.length === 0) return { changed: false, split, summary: `${measured}; unchanged.` }
-  if (!dryRun) fs.writeFileSync(table, JSON.stringify(next, null, 1) + "\n")
-  return { changed: true, split, summary: `${measured}; ${moved.length} files moved: ${moved.slice(0, 10).join(", ")}${moved.length > 10 ? ", ..." : "."}` }
+  const missing = [...(inventory ?? suiteFiles(root))].filter((file) => !measuredFiles.has(file))
+  const split = Object.entries(next.overLimit ?? {}).map(([file, seconds]) => ({ file, seconds, limit: next.files[file] }))
+  const changed = moved.length > 0
+  if (changed && !dryRun) fs.writeFileSync(table, JSON.stringify(next, null, 1) + "\n")
+  const summary = changed ? `${measured}; ${moved.length} files moved: ${moved.slice(0, 10).join(", ")}${moved.length > 10 ? ", ..." : "."}` : `${measured}; unchanged.`
+  return { changed, suite, split, missing, summary }
+}
+
+function splitReport(results, previous = "") {
+  const split = results.flatMap(({ suite, split = [], missing = [] }) => {
+    const rows = new Map(split.map((row) => [row.file, row]))
+    // A group may not have run since its last report, and the timing PR may not have merged.
+    // Only keep a prior measurement for an existing, unmeasured file. Never use issue text for planning.
+    for (const [, name, file, seconds, limit] of previous.matchAll(/^- ([^:\n]+): `([^`\n]+)` took (\d+(?:\.\d+)?)s \(limit (\d+)s\)/gmu)) {
+      if (name === suite && missing.includes(file)) rows.set(file, { file, seconds: Number(seconds), limit: Number(limit) })
+    }
+    return [...rows.values()].sort((a, b) => b.seconds - a.seconds)
+      .map(({ file, seconds, limit }) => `- ${suite}: \`${file}\` took ${seconds}s (limit ${limit}s)${missing.includes(file) ? "; last measured, no new sample" : ""}.`)
+  })
+  return split.length ? [
+    "Split these files or make them faster. Check existing work on slow checks before taking a file.",
+    `Each shard has ${SHARD_TARGET_SECONDS}s. Windows files (relative to \`tests/desk/mcp/__tests__/\`) must also leave room for an eightfold slowdown before the 1,600s timeout. The tables use the limit for planning and keep the actual medians in \`overLimit\`.`,
+    "", ...split, "",
+    "Check the new file times in the Windows shard's `results.json` or the coverage shard's `timings.json`. The next refresh checks the medians again.",
+  ].join("\n") : ""
 }
 
 // `gh`, `env` and `tables` are injectable so a test can drive the whole run without the network.
 export function main(argv, { gh = realGh, env = process.env, tables = TABLES } = {}) {
   const count = Number(argv.includes("--runs") ? argv[argv.indexOf("--runs") + 1] : 4)
   const results = tables.map((table) => refresh(table, { gh, repo: env.GITHUB_REPOSITORY, count, dryRun: argv.includes("--dry-run") }))
-  const split = results.flatMap((result) => result.split ?? [])
-  const report = split.length ? [
-    "Split these files or make them faster. Check existing work on slow checks before taking a file.",
-    `Each shard has ${SHARD_TARGET_SECONDS}s. Windows files (relative to \`tests/desk/mcp/__tests__/\`) must also leave room for an eightfold slowdown before the 1,600s timeout. The tables use the limit for planning and keep the actual medians in \`overLimit\`.`,
-    "", ...split, "",
-    "Check the new file times in the Windows shard's `results.json` or the coverage shard's `timings.json`. The next refresh checks the medians again.",
-  ].join("\n") : ""
+  const previous = env.PREVIOUS_SPLIT_REPORT ? fs.readFileSync(env.PREVIOUS_SPLIT_REPORT, "utf8") : ""
+  const report = splitReport(results, previous)
   const summary = [...results.map((result) => result.summary), "", report].join("\n").trimEnd()
   console.log(summary)
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `changed=${results.some((result) => result.changed)}\n`)

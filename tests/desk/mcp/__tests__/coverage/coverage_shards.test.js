@@ -200,6 +200,7 @@ test("test-file discovery follows the whole-suite glob and adds the offline suit
     "evals/offline/__tests__/offline.test.mjs",
     "evals/offline/__tests__/helper.mjs",
     "scripts/test-skill-evals.cjs",
+    "evals/offline/__tests__/skill-evals/notes.txt",
     ...contractGroups,
   ]) write(root, file)
   assert.deepEqual(collectCoverageTestFiles({ repoRoot: root, offline: { selected: false } }), testFiles)

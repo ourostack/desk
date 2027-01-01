@@ -7,6 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
+import { latestAttempts } from "./windows-suite-verdict.mjs"
 import { assignShards, defaultTablePath, SHARD_TARGET_SECONDS, shardOutputs, shardsNeeded } from "./suite-shards.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -15,7 +16,7 @@ const repoRoot = path.resolve(here, "..", "..")
 // Windows must also leave room for an eightfold slowdown before the per-file timeout.
 const WINDOWS_FILE_SECONDS = Math.min(SHARD_TARGET_SECONDS, 1600 / 8)
 
-const findResults = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+const findResults = (dir) => latestAttempts(fs.readdirSync(dir, { withFileTypes: true })).flatMap((entry) => {
   const full = path.join(dir, entry.name)
   return entry.isDirectory() ? findResults(full) : entry.name === "results.json" || entry.name === "timings.json" ? [full] : []
 })
@@ -52,7 +53,7 @@ export function driftedFiles(results, table, { factor = 2, minSeconds = 20 } = {
 }
 
 // Median seconds per file over every results.json (a Windows shard) or timings.json (a coverage shard) under the folders, for files that still exist under the root their names are relative to.
-export function refreshTable(folders, root = defaultTests, previous = { files: {} }, inventory) {
+export function refreshTable(folders, root = defaultTests, previous = { files: {} }, { inventory, measured } = {}) {
   const samples = new Map()
   const inputs = folders.flatMap((folder) => findResults(folder))
   if (inputs.length === 0) throw new Error("no results.json or timings.json found under the given folders")
@@ -69,6 +70,7 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
   for (const file of [...new Set([...samples.keys(), ...Object.keys(previous.files ?? {})])].sort()) {
     if (inventory ? !inventory.has(file) : !fs.existsSync(path.join(root, file))) continue
     const seen = samples.get(file)
+    if (seen) measured?.add(file)
     const seconds = seen ? Math.round(median(seen) * 10) / 10 : previous.overLimit?.[file] ?? previous.files[file]
     files[file] = Math.min(seconds, limit)
     if (seconds > limit) overLimit[file] = seconds
@@ -101,7 +103,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const positional = rest.filter((a, i) => !a.startsWith("--") && !String(rest[i - 1] ?? "").startsWith("--"))
   const previous = fs.existsSync(tablePath) ? JSON.parse(fs.readFileSync(tablePath, "utf8")) : { files: {} }
   if (command === "refresh") {
-    const table = refreshTable(positional.map((p) => path.resolve(p)), testsRoot, previous, testsRoot === repoRoot ? await coverageInventory() : undefined)
+    const table = refreshTable(positional.map((p) => path.resolve(p)), testsRoot, previous, { inventory: testsRoot === repoRoot ? await coverageInventory() : undefined })
     fs.writeFileSync(tablePath, JSON.stringify(table, null, 1) + "\n")
     for (const [file, seconds] of Object.entries(table.overLimit ?? {})) console.warn(`${file} takes ${seconds}s, above ${table.files[file]}s: split it or make it faster.`)
     const files = suiteFiles(testsRoot)

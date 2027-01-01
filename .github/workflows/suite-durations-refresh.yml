@@ -32,6 +32,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       BRANCH: suite-durations-refresh
+      TITLE: Split test files that exceed the shard time budget
     steps:
       - name: Check out main
         uses: actions/checkout@v4
@@ -43,10 +44,23 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Read the last split report, which can be newer than the tables on main
+        id: previous
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f 'creator=github-actions[bot]' -f state=open -F per_page=100 --paginate --jq '.[] | select(.title == env.TITLE and .pull_request == null) | .number')"
+          if test -n "$number"; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq .body > "$RUNNER_TEMP/previous-splits.md"
+            echo "path=$RUNNER_TEMP/previous-splits.md" >> "$GITHUB_OUTPUT"
+            echo "number=$number" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Refresh the tables from the last main runs
         id: refresh
         env:
           SPLIT_REPORT: ${{ runner.temp }}/split-tests.md
+          PREVIOUS_SPLIT_REPORT: ${{ steps.previous.outputs.path }}
         run: node .github/scripts/refresh-suite-durations.mjs
 
       - name: Push the branch and open or update the pull request
@@ -82,20 +96,21 @@ jobs:
       - name: Track files that need splitting, even when the weights did not change
         if: ${{ !cancelled() && steps.refresh.outcome == 'success' }}
         env:
-          TITLE: Split test files that exceed the shard time budget
+          NUMBER: ${{ steps.previous.outputs.number }}
+          PREVIOUS: ${{ steps.previous.outcome }}
         run: |
           set -euo pipefail
+          test "$PREVIOUS" = success || { echo "::error::Could not read the previous split report. Re-run the refresh."; exit 1; }
           report="$RUNNER_TEMP/split-tests.md"
           # No successful runs to measure: do not clear an outstanding report.
           test -f "$report" || exit 0
-          number="$(gh api --method GET "repos/$GITHUB_REPOSITORY/issues" -f 'creator=github-actions[bot]' -f state=open -F per_page=100 --paginate --jq '.[] | select(.title == env.TITLE and .pull_request == null) | .number')"
           if test -s "$report"; then
             printf '\n\n[Refresh run and source runs](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$report"
-            if test -n "$number"; then
-              gh issue edit "$number" --body-file "$report"
+            if test -n "$NUMBER"; then
+              gh issue edit "$NUMBER" --body-file "$report"
             else
               gh issue create --title "$TITLE" --body-file "$report"
             fi
-          elif test -n "$number"; then
-            gh issue close "$number" --comment "No test file is over budget in the latest refresh."
+          elif test -n "$NUMBER"; then
+            gh issue close "$NUMBER" --comment "No test file is over budget in the latest refresh."
           fi
