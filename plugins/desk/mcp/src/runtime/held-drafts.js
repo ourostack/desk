@@ -3,7 +3,7 @@
 // marks a draft ready or merges it. Nothing is read until the runner's config records an ended hold. See docs/issue-drains.md.
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
-import { byMergeKeeper, liveClaim } from "./issue-claims.js"
+import { byMergeKeeper, liveClaim, ownClaimName } from "./issue-claims.js"
 import { draftWaits, publicationLimit } from "./issue-waits.js"
 import { sameSession } from "./keepers.js"
 
@@ -310,7 +310,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   const pushedAt = Math.max(0, ...commits.filter(row => !byMergeKeeper(row)).map(({ commit }) => Date.parse(commit.committer.date)))
   for (const { comments, on } of threads) {
     const claim = liveClaim({ account: api.login }, comments, pushedAt, now)
-    if (!claim || own.includes(claim.name)) continue
+    if (!claim || own.includes(claim.name) || (reason && ownClaimName(drain.claimAs, claim.name))) continue
     entry.claimedBy = claim.name
     return stop(`waits for ${claim.name} to release its claim${on}, or for that claim to lapse`)
   }
