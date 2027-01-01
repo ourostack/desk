@@ -104,28 +104,33 @@ async function workFolder(env, id, protect = true) {
 }
 
 // A previous worker may still be reading its file. Protect a new, empty one before writing any words.
-async function privateFile(folder, name, text) {
+async function privateFile(folder, name, contents) {
   const file = path.join(folder, name)
   const fd = openSync(file, "wx", 0o600)
   try {
     await protectLeafFile(file, process.platform, naming)
     /* istanbul ignore next -- Windows only, and coverage is measured on Linux */
     if (process.platform === "win32") await protectWindowsPaths([{ path: file, kind: "file", created: true }], { label: naming.label })
-    writeFileSync(fd, text)
+    writeFileSync(fd, await contents())
   } finally {
     closeSync(fd)
   }
   return file
 }
 
-async function agentCommand({ config, folder, id, worker, because }) {
+async function agentCommand({ config, folder, id, worker, checkReason }) {
   const card = cardName(id)
   const wantsBrief = config.agent.some((arg) => arg.includes("{brief}"))
-  if (!wantsBrief && (ISSUE.test(id) || !config.agent.some((arg) => arg.includes("{id}")))) return fill(config.agent, { worker, id })
+  if (!wantsBrief && (ISSUE.test(id) || !config.agent.some((arg) => arg.includes("{id}")))) {
+    await checkReason()
+    return fill(config.agent, { worker, id })
+  }
   const parts = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8")]
   if (config.brief) parts.push(readFileSync(config.brief, "utf8"))
-  const text = parts.join("\n").replaceAll("{id}", id).replaceAll("{card}", card).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
-  const file = await privateFile(folder, `.brief-${randomBytes(12).toString("hex")}.md`, text)
+  const file = await privateFile(folder, `.brief-${randomBytes(12).toString("hex")}.md`, async () => {
+    const because = await checkReason()
+    return parts.join("\n").replaceAll("{id}", id).replaceAll("{card}", card).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
+  })
   const brief = `Read this whole file before any other action, then follow its instructions: ${path.basename(file)}`
   return fill(config.agent, { brief, worker, id: wantsBrief ? card : brief })
 }
@@ -219,13 +224,16 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     // Leave the branch and its note alone when the card already belongs to somebody else.
     if (notes?.length && !issue && !command?.length) await checkWork()
     const handed = pushes && overtakePushes({ ...pushes, check: here }, notes) > 0
-    // Even looking for the previous worker's pushes can take long enough for somebody to claim a step.
-    if (!command?.length) await checkWork()
-    because ??= "somebody started you by hand"
-    if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
+    // Somebody can claim a step while we check predecessor pushes or protect the new file.
+    const checkReason = async () => {
+      await checkWork()
+      because ??= "somebody started you by hand"
+      if (handed || (seat?.before && !seat.before.unfinished)) because += ". The worker before you went silent"
+      return because
+    }
     let child, started
     try {
-      const [program, ...args] = command?.length > 0 ? command : await agentCommand({ config, folder, id, worker, because })
+      const [program, ...args] = command?.length > 0 ? command : await agentCommand({ config, folder, id, worker, checkReason })
       if (handed || !command?.length) here()
       started = Date.now()
       child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env: agentEnv, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
@@ -235,7 +243,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       }
     } catch (error) {
       // Nobody worked here, so what the worker before left half done keeps its place.
-      if (seat?.record.cuts) {
+      if (!end.idle && seat?.record.cuts) {
         seat.record.cuts -= 1
         end.cut = true
       }
@@ -566,7 +574,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const token = randomBytes(12).toString("hex")
     let launch
     try {
-      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, JSON.stringify({ id, reason }))
+      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason }))
     } catch (error) {
       return ended(id, { failed: true, refused: `couldn't save its private instructions: ${error.message}` })
     }

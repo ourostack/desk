@@ -224,6 +224,28 @@ exec '${git}' "$@"
   assert.equal(refs(), "")
 })
 
+test("a claim taken while preparing the private file still prevents launch", { skip }, () => {
+  const { dir, host, publish, refs } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  const oak = host("oak", { claims: "refs/ouro-claims/", agent: reportBrief })
+  const take = path.join(dir, "take.cjs")
+  writeFileSync(take, `
+    const fs = require("node:fs"), open = fs.openSync
+    fs.openSync = (file, ...args) => {
+      const fd = open(file, ...args)
+      if (String(file).includes(".brief-")) fs.writeFileSync(${JSON.stringify(path.join(dir, "github.json"))},
+        JSON.stringify({ refs: {}, claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } }))
+      return fd
+    }
+    require("node:module").syncBuiltinESMExports()
+  `)
+  oak.env.NODE_OPTIONS = `${oak.env.NODE_OPTIONS ?? ""} --require "${take}"`
+  const run = oak.work("run", ID)
+  assert.equal(run.stdout, "")
+  assert.match(run.stderr, /nothing to do now: .*robin.*o\/r#1/u)
+  assert.equal(refs(), "")
+})
+
 test("a claimed card leaves predecessor pushes alone, and a claim during handoff prevents launch", { skip }, () => {
   const { dir, desk, git, host, publish, refs, github } = world()
   publish({ shed: card("shed", { next: "Finish https://github.com/o/r/pull/1." }) })
