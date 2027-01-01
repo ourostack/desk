@@ -1,4 +1,5 @@
 // A made-up desk on a local bare repository, a stand-in `gh` that answers from a JSON file, and `work` run as its own process.
+import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
@@ -7,6 +8,7 @@ import * as path from "node:path"
 import { after } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTree } from "../_remove_tree.js"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
@@ -26,6 +28,31 @@ function git(cwd, args, env = {}) {
   const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, env: { ...process.env, ...env }, encoding: "utf8", windowsHide: true })
   if (run.status !== 0) throw new Error(run.stderr)
   return run.stdout.trim()
+}
+
+export function addGitConfig(env, key, value) {
+  const at = Number(env.GIT_CONFIG_COUNT ?? 0)
+  env[`GIT_CONFIG_KEY_${at}`] = key
+  env[`GIT_CONFIG_VALUE_${at}`] = value
+  env.GIT_CONFIG_COUNT = String(at + 1)
+}
+
+export function localGarden({ home, env }, repo) {
+  const url = "https://github.com/robin/garden.git"
+  const local = repo.replaceAll("\\", "/")
+  Object.assign(env, { TEMP: home, TMP: home })
+  addGitConfig(env, `url.${local}.insteadOf`, url)
+  addGitConfig(env, `url.${local}.pushInsteadOf`, url)
+  // Check in the worker's refs repository, where conditional settings can change origin.
+  const { git } = openRefs(url, env)
+  const origin = git(["config", "--get-regexp", "^remote\\.origin\\.(url|pushurl)$"], { extra: { GIT_CONFIG: undefined } })
+  assert.ok(origin.stdout.trim() === `remote.origin.url ${url}`, "the issue repository must have only the fixture origin")
+  // get-url needs a named remote, not the command-line URL used by openRefs.
+  git(["remote", "add", "fixture", url])
+  for (const flags of [[], ["--push"]]) {
+    const resolved = git(["remote", "get-url", "--all", ...flags, "fixture"]).stdout.trim()
+    assert.ok(resolved === local, "the issue repository must be the local fixture")
+  }
 }
 
 // Answers searches from `issues` and `pulls`, a query by number from `refs`, and a comparison from `compare`.
@@ -135,9 +162,11 @@ export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds
 export function world(state = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "work-"))
   owned.push(dir)
+  const desk = path.join(dir, "desk.git")
+  const bare = (...args) => git(dir, ["--git-dir", desk, ...args], { GIT_CONFIG: undefined })
   git(dir, ["init", "-q", "--bare", "-b", "main", "desk.git"])
-  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowFilter", "true"])
-  git(path.join(dir, "desk.git"), ["config", "uploadpack.allowAnySHA1InWant", "true"])
+  bare("config", "uploadpack.allowFilter", "true")
+  bare("config", "uploadpack.allowAnySHA1InWant", "true")
   git(dir, ["clone", "-q", "desk.git", "seed"])
   const seed = path.join(dir, "seed")
   const bin = path.join(dir, "bin")
@@ -164,7 +193,7 @@ export function world(state = {}) {
     const home = path.join(dir, name)
     mkdirSync(home, { recursive: true })
     const config = path.join(home, "work.json")
-    const values = { host: name, desks: [{ name: "home", repo: path.join(dir, "desk.git"), branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
+    const values = { host: name, desks: [{ name: "home", repo: desk, branch: "main" }], agent: ["node", "-e", "0"], ...SOON, ...extra }
     writeFileSync(config, JSON.stringify(values))
     const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, "state"), TMPDIR: home, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
     const argv = ([command, ...args]) => {
@@ -190,8 +219,8 @@ export function world(state = {}) {
     }
     return { home, config, env, work, start, ready }
   }
-  const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
-  return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
+  const refs = () => bare("for-each-ref", "--format=%(refname)", "refs/seats/")
+  return { dir, bin, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
 }
 
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {

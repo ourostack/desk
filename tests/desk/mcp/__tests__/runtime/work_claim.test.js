@@ -6,7 +6,7 @@ import { existsSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as http from "node:http"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { issue, read, until, world } from "./_work_helpers.js"
+import { issue, localGarden, read, until, world } from "./_work_helpers.js"
 
 const posix = process.platform !== "win32"
 
@@ -54,7 +54,7 @@ setInterval(() => {
   const agent = (id) => [process.execPath, at("agent.mjs"), id]
   const host = it.host("oak", { desks: [], claim: tool("claim"), takeOver: [...tool("claim"), "{holder}"], holder: tool("status"), agent: agent("{id}"), ...extra })
   it.github({ refs: Object.fromEntries([7, 8, 9].map((number) => [`robin/garden#${number}`, issue(`robin/garden#${number}`)])) })
-  Object.assign(host.env, { TEMP: host.home, TMP: host.home, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${it.desk.replaceAll("\\", "/")}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/robin/garden.git" })
+  localGarden(host, it.desk)
   // The stand-in for gh needs a shebang, and an agent's own command is started without asking GitHub.
   const open = (id, ...command) => host.start("run", `robin/garden#${id}`, ...(command.length > 0 ? ["--", ...command] : posix ? [] : ["--", ...agent(`robin/garden#${id}`)]))
   const start = async (id) => {
