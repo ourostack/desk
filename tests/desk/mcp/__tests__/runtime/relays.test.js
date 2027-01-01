@@ -1123,6 +1123,39 @@ test("strict: a failed workflow whose file is gone from the base no longer holds
   }
 })
 
+test("strict: a replacement whose only verdict predates the breaking commit does not clear the old failure", async () => {
+  const w = await brokenLine()
+  w.history.unshift({ ...w.push(14, HEAD_B, null), workflow_id: 3, path: ".github/workflows/checks.yml", status: "in_progress" })
+  w.history.push({ ...w.push(9, "3".repeat(40), "success"), workflow_id: 3, path: ".github/workflows/checks.yml" })
+  w.world.on("GET", /\/contents\/\.github\/workflows\/ci\.yml\?ref=2{40}$/u, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
+test("strict: the relay's own update of a ci rollback does not waive a resource job that failed on the new base", async () => {
+  const w = await brokenLine({ requiredWorkflows: ["ci", "resource"] })
+  const five = "5".repeat(40)
+  const resource = (id, head_sha, conclusion) => ({ ...w.push(id, head_sha, conclusion), workflow_id: 2, name: "resource", path: ".github/workflows/resource.yml" })
+  w.history.unshift(resource(20, HEAD_B, "success"))
+  w.world.on("GET", /\/actions\/runs\/1[123]\/jobs/u, () => ({ total_count: 2, jobs: [job("typecheck"), job("new-job", "failure")] }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+  w.base.sha = five
+  w.history.unshift(w.push(13, five, "failure"), resource(21, five, "failure"))
+  w.world.on("GET", /\/actions\/runs\/21\/jobs/u, () => ({ total_count: 2, jobs: [job("resource-macos"), job("resource-new", "failure")] }))
+  w.world.on("GET", /\/commits\/5{40}$/u, () => ({ parents: [{ sha: HEAD_B }], files: [{ filename: "source" }] }))
+  w.pulls.get(17).head.sha = SHA
+  w.edits.set(SHA, ["source"])
+  w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead", base_commit: { sha: five }, merge_base_commit: { sha: five }, files: [{ filename: "source" }] }))
+  w.world.on("GET", /\/compare\/[25]{40}\.\.\.[0-9a-f]{40}\?per_page=1&page=1$/u, () => ({ merge_base_commit: { sha: HEAD_B }, files: [{ filename: "source" }] }))
+  w.world.on("GET", /\/commits\/a{40}$/u, () => ({ parents: [{ sha: w.sha(17) }, { sha: five }] }))
+  w.world.on("GET", /\/actions\/runs\?head_sha=a+/u, () => ({ total_count: 2, workflow_runs: [w.candidate, { id: 103, workflow_id: 2, name: "resource", path: ".github/workflows/resource.yml", status: "completed", conclusion: "success", run_number: 7 }] }))
+  w.world.on("GET", /\/actions\/runs\/101\/jobs/u, () => ({ total_count: 1, jobs: [job("typecheck")] }))
+  w.world.on("GET", /\/actions\/runs\/103\/jobs/u, () => ({ total_count: 1, jobs: [job("resource-macos")] }))
+  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+  assert.deepEqual(w.turn(), ["17/update-branch"])
+})
+
 test("strict: the relay's own update of a proven rollback may lack the failed job after the base edits the same file", async () => {
   for (const by of ["relay", "someone else"]) {
     const w = await brokenLine()
