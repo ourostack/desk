@@ -146,9 +146,12 @@ async function runWork({ id, config, command, env, out, err, signals = process }
     let why = null
     // Whether somebody or something else ended it before it was through.
     let cut = false
+    let lost = false
     // When it ended. Nothing said later changes how.
     let over = 0
     let unsaved = false
+    // Whether it failed right after its start, which says something about this machine or its config.
+    let early = false
     let finish = () => {}
     // Windows can't pause a process.
     const signal = (name) => posix && signalAll(child.pid, name)
@@ -177,6 +180,7 @@ async function runWork({ id, config, command, env, out, err, signals = process }
       if (seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
         const there = seat.active()
         if (there === false) {
+          lost = true
           stop("another agent has it now")
           return signal("KILL")
         }
@@ -208,11 +212,13 @@ async function runWork({ id, config, command, env, out, err, signals = process }
       return left.status === 0 && left.stdout === ""
     }
     const closed = new Promise((resolve) => child.on("close", resolve))
-    const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); resolve(127) }).on("exit", async (exit) => {
+    const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); early = true; resolve(127) }).on("exit", async (exit) => {
       over = Date.now()
       finish()
-      if (exit === null && why === null) [why, cut] = ["its agent was killed", true]
-      if (place?.local && (why === null || cut)) {
+      const killed = exit === null && why === null
+      if (killed) [why, cut] = ["its agent was killed", true]
+      early = (why === null || killed) && exit !== 0 && over - started < MINUTE
+      if (place?.local && !lost) {
         while ((unsaved = !saved()) && Date.now() - over < config.savedSeconds * 1000) await sleep(1000)
         if (unsaved) {
           why = `${why ?? "it ended"}, and what it saved on its card last isn't published after ${config.savedSeconds} seconds`
@@ -230,7 +236,7 @@ async function runWork({ id, config, command, env, out, err, signals = process }
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     const ms = (over || Date.now()) - started
-    end = { why, cut, code, ms, failed: unsaved || (why === null && code !== 0 && ms < MINUTE) }
+    end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
   } catch (error) {
     end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape?.code !== "work-refused" }
@@ -304,7 +310,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       writeStates(memoryFile, memory)
     }
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
-    if (end?.failed) {
+    if (end?.failed || end?.early) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
     } else if (!end?.refused) quick = 0

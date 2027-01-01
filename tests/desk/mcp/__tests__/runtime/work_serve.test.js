@@ -254,6 +254,16 @@ test("work whose agent was killed goes first in its group on every machine, and 
   assert.equal(pids(dir).length, had + 1)
 })
 
+test("agents that are killed right after their start slow down what opens next", { skip }, async (t) => {
+  const { host, publish } = world()
+  publish(Object.fromEntries(["a", "b", "c", "d", "e"].map((slug) => [slug, open(slug)])))
+  const serve = host("oak", { agent: ["sh", "-c", "kill -9 $$"], retrySeconds: 60, retryMaxSeconds: 60 }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => count(serve.text, "agent was killed") === 3, { say: () => serve.text })
+  await sleep(4000)
+  assert.equal(count(serve.text, "agent was killed"), 3, serve.text)
+})
+
 test("work that was cut off goes first only while nothing new is asked for", { skip }, () => {
   const { host, publish } = world()
   const asks = (slug, asked) => card(slug, { steps: [["build", "pending", "—"]], asked })

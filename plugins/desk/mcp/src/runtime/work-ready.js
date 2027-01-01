@@ -205,12 +205,14 @@ async function judgeCard(card, known) {
       continue
     }
     const left = await stillAhead(named ?? [], known)
+    // Somebody wanted a look by now, whatever its pull request does.
+    const look = (named ?? []).some(({ at, by = at }) => by <= known.now)
     const pulls = state === "in review" ? names.map((ref) => ({ ref, pull: known.refs.get(ref) })) : []
     for (const { ref, pull } of pulls) {
       if (pull === undefined) left.push(`${ref} (${UNREAD})`)
-      else if (pull?.__typename === "PullRequest" && stoppedBy(pull) === null) left.push(`${ref}, which merges by itself`)
+      else if (pull?.__typename === "PullRequest" && stoppedBy(pull) === null && !look) left.push(`${ref}, which merges by itself`)
     }
-    const stopped = pulls.find(({ pull }) => pull?.__typename === "PullRequest")
+    const stopped = pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
     // Whatever replaced it has to be found, and that is work.
     const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
     if (left.length === 0 && lost.length > 0) return { reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` }

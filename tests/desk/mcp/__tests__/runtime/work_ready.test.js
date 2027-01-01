@@ -216,8 +216,11 @@ test("a wait for something with a date after it ends with whichever comes first,
     issues: [issue("o/r#1", { labels: ["waiting"], body: wait("o/r#7", "2026-12-01") }), issue("o/r#2", { labels: ["waiting"], comments: [`On hold.\n${wait("#8", AHEAD)}`] }), issue("o/r#3", { labels: ["waiting"], body: wait("o/r#7", AHEAD) })],
     refs: { "o/r#7": pull("o/r#7"), "o/r#8": pull("o/r#8", { state: "MERGED" }) },
   })
-  publish(Object.fromEntries([["date", "o/r#7", "2026-12-01"], ["merged", "o/r#8", AHEAD], ["neither", "o/r#7", AHEAD]].map(([slug, ...when]) => [slug, card(slug, { steps: [["build", "blocked", wait(...when)]] })])))
+  publish({
+    ...Object.fromEntries([["date", "o/r#7", "2026-12-01"], ["merged", "o/r#8", AHEAD], ["neither", "o/r#7", AHEAD]].map(([slug, ...when]) => [slug, card(slug, { steps: [["build", "blocked", wait(...when)]] })])),
+    review: card("review", { steps: [["build", "in review", `o/r#7. ${wait("o/r#7 to merge", "2026-12-01")}`]] }),
+  })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready).sort(), ["home/garden/date", "home/garden/merged", "o/r#1", "o/r#2"])
+  assert.deepEqual(ids(ready).sort(), ["home/garden/date", "home/garden/merged", "home/garden/review", "o/r#1", "o/r#2"])
   for (const id of ["home/garden/neither", "o/r#3"]) assert.match(why(waiting, id), /waits for o\/r#7 or 2099-01-05T00:00/u)
 })

@@ -265,6 +265,9 @@ test("a worker stays until what its agent saved last is published, and otherwise
   const late = host("oak", { ...own, savedSeconds: 30 }).work("run", ID, "--", "sh", "-c", `${save}; (sleep 1; git push -q) &`)
   assert.equal(late.status, 0, late.stderr)
   assert.match(git("show", "main:garden/shed/task.md"), /More/u)
+  const silent = host("fir", { ...own, savedSeconds: 30, silentSeconds: 1, agent: ["sh", "-c", `trap "${save.replace("More.", "Last.")}; (sleep 2; git push -q) & exit 0" TERM; while :; do sleep 0.2; done`] }).work("run", ID)
+  assert.match(silent.stdout, /printed nothing/u)
+  assert.match(git("show", "main:garden/shed/task.md"), /Last/u)
   const oak = host("oak", { ...own, savedSeconds: 1 })
   for (const [end, said] of [["exit 0", /Stopped: it ended, and what it saved on its card last isn't published/u], ["kill -9 $$", /its agent was killed, and what it saved/u]]) {
     const run = oak.work("run", ID, "--", "sh", "-c", `${save}; ${end}`)
