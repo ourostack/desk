@@ -437,9 +437,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       const now = Date.now()
       const { fails = 0, same = 0 } = memory[id] ?? {}
       // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
-      if (end?.idle) memory[id] = { ...memory[id], until: now + seconds("retry") }
-      // What GitHub said before may be why it was refused, so that has to be read again first.
-      else if (end?.refused) memory[id] = { ...memory[id], fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? github.at + seconds("github") + 1 : 0) }
+      // What GitHub said before may be why none ran, so that has to be read again first.
+      const read = github.at + seconds("github") + 1
+      if (end?.idle) memory[id] = { ...memory[id], idle: prints.get(id), until: Math.max(now + seconds("retry"), read) }
+      else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? read : 0) }
       else if (end?.failed) memory[id] = { ended: now, fails: fails + 1, same: same + 1, until: now + wait(fails + 1) }
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
       else memory[id] = { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }

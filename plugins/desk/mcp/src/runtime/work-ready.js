@@ -127,7 +127,7 @@ const CHECKS = `query($id:ID!,$number:Int!,$endCursor:String){node(id:$id){... o
  ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion checkSuite{databaseId workflowRun{workflow{id}}}}
  ... on StatusContext{isRequired(pullRequestNumber:$number) state}}}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
-const ISSUES = search(100, "... on Issue{number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body updatedAt author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
+const ISSUES = search(100, "... on Issue{number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body updatedAt viewerDidAuthor author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 /** When an issue or pull request was made, or last reopened. */
@@ -335,12 +335,13 @@ const CAME = "its date has come"
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
-/** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for. Without any, its next step is its one step. */
-const held = ({ rows, next, repos }) => {
+/** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for, nor an issue whose pull request it waits for. Without any, its next step is its one step. */
+const heldBy = ({ rows, next, repos }, refs) => {
   const left = (rows ?? []).filter((row) => !SETTLED.includes(row.state))
   return (left.length > 0 ? left : [{ evidence: next, repo: null }]).flatMap((row) => {
     const { waits, names } = readWait(row.evidence, row.repo ?? repos[0]?.name)
-    return names.filter((name) => !waits?.some(({ ref }) => ref?.toLowerCase() === name.toLowerCase()))
+    const awaited = (waits ?? []).flatMap(({ ref }) => [ref, ...(refs.get(ref)?.state === "OPEN" ? (refs.get(ref).closingIssuesReferences?.nodes ?? []).map(refOf) : [])]).map((ref) => ref?.toLowerCase())
+    return names.filter((name) => !awaited.includes(name.toLowerCase()))
   })
 }
 
@@ -489,7 +490,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
     if (cloud.length) {
       const claims = prefix ? await readClaims([issue, ...cloud.map(refOf)], prefix, env, worker).catch(() => null) : []
       if (!claims) return { waits: UNREAD }
-      const hold = activity(new Map(claims), now, new Map([[issue, endedWorker(env, issue)]])).cloudBusy(issue, cloud)
+      const hold = activity(withSaid(claims, cloud), now, new Map([[issue, endedWorker(env, issue)]])).cloudBusy(issue, cloud)
       if (hold) return hold
     }
     return judgeIssue(found, own, { refs, now, env, branch })
@@ -517,6 +518,18 @@ function linkCloudWork(issues, pulls) {
 }
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
+/** `claims` and those our account wrote as comments on `nodes`, the later of the two for each. Anybody can write a comment, so others' don't count. */
+function withSaid(claims, nodes) {
+  const all = new Map(claims)
+  for (const node of nodes) {
+    const said = node.comments?.nodes.findLast(({ body, viewerDidAuthor }) => viewerDidAuthor && /ouro-claim(-release)?:/u.test(body))
+    if (said && !(Date.parse(all.get(refOf(node))?.committedDate) > Date.parse(said.updatedAt))) all.set(refOf(node), { committedDate: said.updatedAt, message: said.body })
+  }
+  return all
+}
+/** When a claim lapses. One that says it waits until a time is kept for two hours after that, as `gh ouro-pr claim` counts it. */
+const lapses = ({ committedDate, message }) => Math.max(Date.parse(committedDate), /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message) ? dateAhead(readIssueWait(message), 0) ?? 0 : 0) + BUSY_MS
+
 function activity(claims, now, ended) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
   const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || `${claim}`.includes(`ouro-claim: ${ended.get(id)} `)
@@ -525,8 +538,7 @@ function activity(claims, now, ended) {
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
   const busy = (node) => {
     const at = touched(node) + BUSY_MS
-    const claim = claims.get(refOf(node))?.message ?? node.comments?.nodes.findLast(({ body }) => body.includes("ouro-claim:"))?.body
-    return at > now && !ours(claim, refOf(node)) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
+    return at > now && !ours(claims.get(refOf(node))?.message, refOf(node)) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, and the seat tells about it.
   const pushedByOurs = (id, pull) => {
@@ -571,7 +583,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     linkCloudWork(github.issues, github.pulls)
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)
   }
-  const { issues, pulls, refs, claims, problems } = github
+  const { issues, pulls, refs, problems } = github
+  const held = (card) => heldBy(card, refs)
   // What cards name is read as soon as a card names it, and again with the rest.
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt)
@@ -621,16 +634,17 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const branch = cardName(id)
     return [...new Set([...fixing(fixes(issue), refs), ...pulls.filter((pull) => pull.headRefName === branch || withIssues(pull).includes(id))])]
   }
-  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
-  for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
+  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
+  for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)
+  const claims = withSaid(github.claims, [...issues, ...pulls])
   const over = new Map(config.desks.length === 0 && config.takeOver ? issues.map((issue) => [refOf(issue), endedWorker(env, refOf(issue))]) : [])
   const { ours, touched, busy, cloudBusy } = activity(claims, now, over)
   const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // A claim on an issue holds its pull request too, and the other way round.
   const claimed = (id, refs) => refs.map((ref) => {
-    const { committedDate, message = "" } = claims.get(ref) ?? {}
-    const at = Date.parse(committedDate) + BUSY_MS
-    return at > now && message.includes("ouro-claim:") && !ours(message, id) && { waits: `somebody claimed ${ref === id ? "it" : ref} less than two hours ago, so it's looked at again at ${iso(at)}`, at }
+    const claim = claims.get(ref)
+    const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
+    return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
   const items = [
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
@@ -672,7 +686,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const cut = left.has(ref) && sameWork(left.get(ref).record, asks)
     const cuts = cut ? left.get(ref).record?.cuts ?? 0 : 0
     const again = cuts > 0 ? left.get(ref).at + waitMs(config, cuts) : 0
-    const { fails = 0, same = 0, until = 0, look } = memory[id] ?? {}
+    const { fails = 0, same = 0, look, idle, until: retry = 0 } = memory[id] ?? {}
+    // There was nothing to do, but it reads differently now.
+    const until = idle && idle !== prints.get(id) ? 0 : retry
     const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) waiting.push({ id, title, reason: why })
