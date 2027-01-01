@@ -54,6 +54,7 @@ import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
 import { readSyncStatus } from "./sync-worker.js"
+import { pushLanded } from "./push-landed.js"
 import { stoppable } from "./spawn-git-sync.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 import { readOnlyEnv, unchanged } from "../util/read-only-git.js"
@@ -1621,7 +1622,8 @@ export function upstreamOf(git) {
 }
 
 function failure(result, reason) {
-  const cause = classifyPullFailure({ stderr: result.stderr, timedOut: result.status === null })
+  const timedOut = result.error?.code === "ETIMEDOUT" || (result.status === null && !result.error && !result.signal)
+  const cause = classifyPullFailure({ stderr: result.stderr, timedOut })
   const error = result.stderr.split("\n").find((line) => line.trim() !== "")?.trim() ?? ""
   return { state: "failed", reason: NOT_A_DESK_DEFECT.has(cause) ? cause : reason, error, delivered: [], skipped: [] }
 }
@@ -2310,7 +2312,12 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   if (overtaken(onto)) return { superseded: true }
   const push = (run, dry = false) => {
     const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
-    return (merged || reserved) && (result.signal || result.error) ? { ...result, status: null } : result
+    if (!result.signal && !result.error) return result
+    // A timeout can come with exit zero. Only the remote can confirm that a direct push made it.
+    if (!dry && !merged && !reserved && result.error?.code === "ETIMEDOUT" &&
+        pushLanded(args => run(args, NETWORK_TIMEOUT_MS), upstream.remote, upstream.merge, candidateHead) === "landed")
+      return { ...result, status: 0 }
+    return { ...result, status: null }
   }
   let pushed = push(git)
   // The hook runs before anything is sent, so what it printed says nothing about the remote.

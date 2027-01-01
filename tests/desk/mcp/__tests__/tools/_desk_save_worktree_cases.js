@@ -217,23 +217,38 @@ for (const cutOff of [false, true]) {
   })
 }
 
-for (const [treeRead, unread, published] of [[1, true, false], [2, false, false], [3, true, true]]) {
-  test(`publication refuses ${["", "an unreadable remote capture", "a built tree missing saved bytes", "an unreadable published receipt"][treeRead]} without inventing success`, async () => {
+for (const [treeRead, unread, published] of [[1, true, false], [2, false, false], [2, true, false], [3, true, true]]) {
+  test(`publication refuses ${["", "an unreadable remote capture", unread ? "an unreadable built tree" : "a built tree missing saved bytes", "an unreadable published receipt"][treeRead]} without inventing success`, async () => {
     const { root, worktree } = await fixture()
     await fs.writeFile(path.join(worktree, "track/outcome/proof.md"), "proof\n")
     git(worktree, ["add", "track/outcome/proof.md"])
     let reads = 0
     const refuseTree = (command, args, options) => args.includes("ls-tree") && args.includes("-r") && ++reads === treeRead
-      ? { status: unread ? 1 : 0, stdout: "", stderr: "tree unreadable" }
+      ? unread ? { status: null, stdout: "", stderr: "", error: { code: "ETIMEDOUT" } } : { status: 0, stdout: "", stderr: "" }
       : spawnSync(command, args, options)
     const result = publishCardCommit({ root: worktree, relPaths: ["track/outcome/proof.md"], message: "Save proof", defaultBranch: "main", spawnGit: refuseTree })
     assert.equal(result.ok, false)
     assert.equal(result.readback, published ? "unknown" : "absent")
+    if (unread) assert.doesNotMatch(result.stderr, /differs|does not hold/u)
+    else assert.match(result.stderr, /differs/u)
     const remote = spawnSync("git", ["-C", root, "show", "origin/main:track/outcome/proof.md"], { encoding: "utf8" })
     assert.equal(remote.status === 0, published)
     assert.equal(git(worktree, ["show", ":track/outcome/proof.md"]), "proof")
   })
 }
+
+test("#4811: a timed-out card read in a feature worktree cannot prove a newer card", async () => {
+  const { worktree } = await fixture()
+  const file = "track/outcome/task.md"
+  await fs.writeFile(path.join(worktree, file), "change\n")
+  git(worktree, ["add", file])
+  const spawnGit = (cmd, args, opts) => args.includes("ls-tree") && args.includes("HEAD")
+    ? { status: null, error: { code: "ETIMEDOUT" } } : spawnSync(cmd, args, opts)
+  const result = publishCardCommit({ root: worktree, relPaths: [file], keepNewer: [file], message: "Save card", defaultBranch: "main", spawnGit })
+  assert.equal(result.readback, "absent")
+  assert.match(result.stderr, /could not read the cards/u)
+  assert.equal(result.newer, undefined)
+})
 
 for (const reason of ["head_unread", "ancestry_unread"]) {
   test(`a published save with ${reason} preserves local history through a scoped capture commit`, async () => {

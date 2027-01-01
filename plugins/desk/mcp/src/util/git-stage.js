@@ -811,7 +811,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     return { ok: true, stderr: "", commit: answer.commit, ...(lockNote ? { lockNote } : {}) }
   }
   if (answer.blocked) return { ok: false, readback: "absent", stderr: answer.blocked.reason, blocked: answer.blocked }
-  return failed(lockNote ? `${answer.reason} ${lockNote}` : answer.reason, answer.commit !== undefined)
+  return failed(lockNote ? `${answer.reason} ${lockNote}` : answer.reason, answer.commit !== undefined && !answer.notDispatched)
 }
 
 /**

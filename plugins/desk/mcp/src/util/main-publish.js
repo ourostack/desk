@@ -220,8 +220,9 @@ function movedChanges(git, folders, base, onto, remoteRef, branch) {
 }
 
 function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal }, receipt = target) {
-  if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
-    return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
+  const published = treeLines(spawnGit, root, receipt, relPaths)
+  if (!same(published, wanted))
+    return fail(relPaths, published === null ? "Git could not read the published receipt" : "the published receipt does not hold the captured files", published === null ? "git ls-tree failed or timed out" : "the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
   const checkout = catchUp(git, target, { root, spawnGit })
   if (checkout.state === "behind" && !keepLocal) {
     const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
@@ -500,7 +501,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const since = () => [...previous.filter((line) => !baseline.includes(line)), ...baseline.filter((line) => !previous.includes(line))]
       const changedThere = requireUnchanged && !same(previous, wanted) && baseline !== null ? since().map((line) => detailsAndPath(line)[1]).find((file) => !carried(file, onto)) : undefined
       if (changedThere !== undefined || (requireUnchanged && baseline === null && !same(previous, wanted)))
-        return { ...fail(relPaths, "the changes remain staged", `the remote files differ from the original checkout${changedThere === undefined ? " or Git returned no readable base tree" : `: ${changedThere}`}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying"), changedThere, onto }
+        return { ...fail(relPaths, "the changes remain staged", changedThere === undefined ? "Git could not read the base tree" : `the remote files differ from the original checkout: ${changedThere}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and check for differences before retrying"), changedThere, onto }
       if (folders) {
         const headFailure = movedHeadFailure()
         if (headFailure) return headFailure
@@ -522,6 +523,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)
+        if (held === null) return fail(relPaths, "Git could not read the cards in HEAD", "git ls-tree failed or timed out", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the check")
         const known = readToolCommits(top)
         const newer = guarded.filter((file) => {
           const now = lineOf(previous, file)
@@ -590,7 +592,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, `Desk could not stage the captured paths for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")
       const tree = indexGit(["write-tree", "--missing-ok"]).stdout.trim()
       if (tree === "") return fail(relPaths, "Desk could not write the tree", "git write-tree failed", `git -C ${root} status`, "nothing was written; retry the write")
-      if (JSON.stringify(treeLines(spawnGit, top, tree, full)) !== JSON.stringify(wanted))
+      const built = treeLines(spawnGit, top, tree, full)
+      if (built === null) return fail(relPaths, "Git could not read the new tree", "git ls-tree failed or timed out", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the check")
+      if (!same(built, wanted))
         return fail(relPaths, "the built tree differs from the captured files", "Git did not build the requested paths", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the write")
       // The commit may change only what was asked for: a change anywhere else means the private index was lost or clobbered.
       const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", onto, tree])

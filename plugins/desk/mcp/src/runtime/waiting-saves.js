@@ -43,7 +43,8 @@ export function hasWaitingSaves({ root, env = process.env }) {
  */
 function stillWaiting(record, spawnGit) {
   // The folder goes when its card is archived.
-  let folder = record.root
+  // A status change also captures ../track.md. --relative from the task folder would silently omit it.
+  let folder = record.paths.some(file => file.startsWith("../")) ? record.desk_root ?? record.root : record.root
   while (!existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder)
   const under = path.relative(folder, record.root).split(path.sep).join("/")
   const paths = record.paths.map((file) => path.posix.join(under, file))

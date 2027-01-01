@@ -38,7 +38,7 @@ function git(spawnGit, root, args, { env, input, timeout } = {}) {
   const stderr = String(answer.stderr ?? "").trim() || (ok ? "" : answer.error
     ? `${answer.error.code ? `${answer.error.code}: ` : ""}${answer.error.message || "Git process failed"}`
     : answer.signal ? `Git terminated by signal ${answer.signal}` : `Git exited with status ${answer.status} without stderr`)
-  return { ok, status: answer.status, cut: Boolean(answer.error || answer.signal), notRun: answer === NOT_RUN, skipped: answer.skipped === true, stdout: String(answer.stdout ?? ""), stderr }
+  return { ok, status: answer.status, cut: Boolean(answer.error || answer.signal), timedOut: answer.error?.code === "ETIMEDOUT", notRun: answer === NOT_RUN, skipped: answer.skipped === true, stdout: String(answer.stdout ?? ""), stderr }
 }
 
 /** A record Git lists as `details<tab>path`, as `[details, path]`. The path may hold tabs of its own, so only the first one ends the details. */
@@ -330,7 +330,10 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
         const { file, failed } = hookFile(runner, root, name)
         answer = failed ?? (file === null ? { ok: true } : git(runner, root, [...RUN_HOOK_FILE, ...args], { env: { ...hookEnv, DESK_HOOK_FILE: file }, timeout: COMMIT_TIMEOUT_MS }))
       }
-      if (own && !answer.cut && deadline !== null) deadline.at += Date.now() - started
+      if (own && deadline !== null) {
+        deadline.timedOut = answer.timedOut
+        if (!answer.cut) deadline.at += Date.now() - started
+      }
       return answer
     }
     const stopped = (name, answer) => answer.unplaced ? held(`nothing was committed: Git could not say where the repository's ${name} hook is: ${answer.stderr}`) : answer.cut
@@ -401,7 +404,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
       const branchSays = nowRead.notRun ? "could not be read back inside the commit's time budget, so the post-commit hook was not run"
         : now === null && deadline !== null ? `could not be read (${nowRead.cut ? `cut off at ${bound}` : `git exited ${nowRead.status}`}), so whether it holds ${commitId.slice(0, 12)} is unread and the post-commit hook was not run`
           : `does not hold ${commitId.slice(0, 12)}`
-      return { state: "unknown", reason: `the branch update ${update} and ${ref} ${branchSays}; read back before anything else`, commit: commitId }
+      return { state: "unknown", reason: `the branch update ${update} and ${ref} ${branchSays}; read back before anything else`, commit: commitId, notDispatched: moved.notRun }
     }
     if (now === head) return held(`nothing was committed: Git refused to update ${branch} (${moved.stderr}); check the branch and run the read-back again`)
     return held(`nothing was committed: ${branch} moved after it was qualified, so the compare-and-swap refused to overwrite it (${moved.stderr}); the other writer's commit stands`, { moved: true })

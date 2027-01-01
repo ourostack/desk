@@ -231,6 +231,7 @@ test("pushLanded: only the server says whether a push that was cut off arrived",
   const answer = (result) => pushLanded((args) => { assert.deepEqual(args, ["ls-remote", "--refs", "origin", ref]); return result }, "origin", ref, "abc")
   assert.equal(answer({ status: 0, stdout: `abc\t${ref}\n` }), "landed")
   assert.equal(answer({ status: 0, stdout: `abc\t${ref}` }), "landed")
+  assert.equal(answer({ status: 0, stdout: `abc\t${ref}`, error: { code: "ETIMEDOUT" } }), "unknown")
   assert.equal(answer({ status: 0, stdout: "" }), "absent")
   assert.equal(answer({ status: null }), "unknown")
   // Somebody else pushed since: the commit counts when it is under the new tip.

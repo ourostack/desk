@@ -920,8 +920,7 @@ function pushedSince(root, recorded) {
 }
 
 // The branch and upstream a block is about: a new branch from origin/main follows the same upstream as main.
-export function blockedRef(root) {
-  const refs = readUpstreamRefs(root)
+export function blockedRef(root, refs = readUpstreamRefs(root)) {
   return { blocked_ref: refs ? `${refs.branch} ${refs.tracking}` : undefined }
 }
 
@@ -1496,14 +1495,19 @@ function recordBlocked({
       : !isDeepStrictEqual(withoutCount(current), withoutCount(observedDelivery)))) ||
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
+    const refs = readUpstreamRefs(root)
+    const { blocked_ref } = blockedRef(root, refs)
+    const repeated = current.blocked && current.reason === "deadline" && refs &&
+      current.blocked_ref === blocked_ref && current.deadline_target === refs.target
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
-      deadline_count: reason === "deadline" ? (current.blocked && current.reason === "deadline" ? (current.deadline_count ?? 1) + 1 : 1) : undefined,
+      deadline_count: reason === "deadline" ? (repeated ? current.deadline_count + 1 : 1) : undefined,
+      deadline_target: reason === "deadline" ? refs?.target : undefined,
       replay_safe_error: replayFailed ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       // When the guard was asked, on a record of what it withheld. Any other failure needs a new delivery.
       withheld_at: withheldAt,
-      ...blockedRef(root),
+      blocked_ref,
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
     if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure

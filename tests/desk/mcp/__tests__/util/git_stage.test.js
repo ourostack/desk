@@ -528,7 +528,7 @@ for (const indexed of [false, true]) {
     await staged(root)
     const counter = { commits: 0 }
     const result = commit(root, neverRanThenTimedOut(counter, before))
-    assert.deepEqual(said(withoutCapture(root, result), "timeout", /pre-commit hook was cut off/u), { ok: false, readback: "absent", ...(indexed ? {} : { timedOut: true }) })
+    assert.deepEqual(said(withoutCapture(root, result), "timeout", /pre-commit hook was cut off/u), { ok: false, readback: "absent", timedOut: true })
     assert.equal(counter.commits, indexed ? 1 : 2)
     assert.equal(commitCount(root), 1)
   })
@@ -1414,6 +1414,7 @@ test("#632: a branch update the budget left no room for says it was never dispat
   assert.deepEqual(budget.past(), [], "no Git call is given time past the one budget")
   assert.equal(budget.dispatched("commit-tree"), 1)
   assert.equal(budget.dispatched("update-ref"), 0, "the branch update was never dispatched")
+  assert.equal(result.timedOut, true)
   assert.equal(headOf632(root), before)
   assert.deepEqual([result.ok, result.readback], [false, "unknown"])
   assert.match(result.stderr, /the branch update was never dispatched/u)
