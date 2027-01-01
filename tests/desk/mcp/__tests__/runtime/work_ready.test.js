@@ -65,18 +65,29 @@ test("a card waits exactly as long as what it names", { skip }, () => {
   assert.match(why(down.waiting, "home/garden/merged"), /couldn't be read/u)
 })
 
-test("a pull request only its maintainers can merge waits for them, until they ask for changes", { skip }, () => {
+test("a pull request only its maintainers can merge waits for them, until it's our turn", { skip }, () => {
   const { host, publish, github } = world()
   const at = (day) => `2026-12-0${day}T00:00:00Z`
-  const theirs = (number, slug, asked) => pull(`x/y#${number}`, { headRefName: cardName(`home/garden/${slug}`), repository: { nameWithOwner: "x/y", viewerPermission: "READ" }, commits: { nodes: [{ commit: { committedDate: at(2), statusCheckRollup: { state: "SUCCESS" } } }] }, reviews: { nodes: asked ? [{ submittedAt: at(asked) }] : [] } })
-  github({ refs: { "x/y#1": theirs(1, "sent"), "x/y#2": theirs(2, "answered", 1), "x/y#3": theirs(3, "asked", 3), "o/r#4": pull("o/r#4", { headRefName: cardName("home/garden/ours"), repository: { nameWithOwner: "o/r", viewerPermission: "WRITE" } }) } })
-  const sent = (ref) => [["a", "in review", `https://github.com/${ref.replace("#", "/pull/")} is open. Waits for ${ref} to merge`]]
-  publish({ sent: card("sent", { steps: sent("x/y#1") }), answered: card("answered", { steps: sent("x/y#2") }), asked: card("asked", { steps: sent("x/y#3") }), ours: card("ours", { steps: sent("o/r#4") }) })
-  const { ready, waiting } = host("oak").ready()
-  assert.deepEqual(ids(ready).sort(), ["home/garden/asked", "home/garden/ours"])
+  const theirs = { nameWithOwner: "x/y", viewerPermission: "READ" }
+  const asks = { latestOpinionatedReviews: { nodes: [{ state: "CHANGES_REQUESTED", submittedAt: at(3) }] } }
+  const said = (viewerDidAuthor) => ({ comments: { nodes: [{ body: "Hm", createdAt: at(4), updatedAt: at(4), viewerDidAuthor, author: { __typename: "User" } }] } })
+  const cases = {
+    sent: {}, asked: asks, talked: { ...asks, ...said(false) }, replied: { ...asks, ...said(true) }, draft: { isDraft: true },
+    approved: { latestOpinionatedReviews: { nodes: [{ state: "APPROVED", submittedAt: at(3) }] } },
+    pushed: { ...asks, commits: { nodes: [{ commit: { committedDate: at(5), statusCheckRollup: null } }] } },
+    ours: { repository: { nameWithOwner: "x/y", viewerPermission: "WRITE" } },
+  }
+  const slugs = Object.keys(cases)
+  const made = (slug) => pull(`x/y#${slugs.indexOf(slug) + 1}`, { headRefName: cardName(`home/garden/${slug}`), repository: theirs, commits: { nodes: [{ commit: { committedDate: at(2), statusCheckRollup: { state: "SUCCESS" } } }] }, ...cases[slug] })
+  github({ refs: Object.fromEntries(slugs.map((slug) => [`x/y#${slugs.indexOf(slug) + 1}`, made(slug)])), pulls: [pull("x/y#20", { repository: theirs })] })
+  publish(Object.fromEntries(slugs.map((slug, index) => [slug, card(slug, { steps: [["a", "in review", `https://github.com/x/y/pull/${index + 1} is open. Waits for x/y#${index + 1} to merge`]] })])))
+  const { ready, waiting } = host("oak", { issues: "org:x" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/asked", "home/garden/draft", "home/garden/ours", "home/garden/talked"])
   assert.match(why(ready, "home/garden/asked"), /was asked for changes/u)
+  assert.match(why(ready, "home/garden/draft"), /still a draft/u)
   assert.match(why(ready, "home/garden/ours"), /nothing will merge it/u)
-  assert.match(why(waiting, "home/garden/sent"), /its maintainers have to merge/u)
+  assert.match(why(waiting, "home/garden/sent"), /waits for its maintainers/u)
+  assert.equal(why(waiting, "x/y#20"), "it waits for its maintainers")
 })
 
 test("a next step holds the issues it names only on a card without a steps table", { skip }, () => {
