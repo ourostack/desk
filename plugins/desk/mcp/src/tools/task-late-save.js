@@ -6,11 +6,12 @@ import * as path from "node:path"
 import { fileHash } from "../runtime/save-receipt.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { nextStepText } from "../desk/card-text.js"
+import { shownPauseReason } from "../desk/pause-reason.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { gitRepositoryState } from "../util/git-stage.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { personPrefix } from "../util/paths.js"
-import { TASK_MOVE_FIELDS, finishMove, shownRelPath, taskMoveRequested } from "./move.js"
+import { keptStatus, TASK_MOVE_FIELDS, finishMove, shownRelPath, taskMoveRequested } from "./move.js"
 import { oneLine, sectionText } from "./task-body.js"
 import { findCard } from "./task-card-file.js"
 import { commitLogEntry } from "./task-log.js"
@@ -139,16 +140,23 @@ function valuesItReplaces(input, file) {
   const { data, content } = parseMarkdownText(readFileSync(file, "utf8"), file)
   const differs = (now, wanted) => now !== undefined && now !== null && JSON.stringify(now) !== JSON.stringify(wanted)
   const fields = Object.fromEntries(Object.entries(input.frontmatter ?? {}).filter(([name, value]) => name !== "status" && differs(data[name], value)).map(([name]) => [name, data[name]]))
-  const status = input.status ?? input.frontmatter?.status
+  // A fold's status and next step go to the card that stays, not to this one.
+  const folds = input.into_task !== undefined
+  const status = folds ? undefined : input.status ?? input.frontmatter?.status
+  const nextStep = folds ? undefined : input.next_step
   const next = nextStepText(content)
+  // A pause goes with the reason somebody gave for it.
+  const reason = !folds && data.status === "paused" ? shownPauseReason(data.pause_reason) : undefined
+  const pause = reason && (differs("paused", status ?? "paused") || (input.pause_reason !== undefined && differs(reason, input.pause_reason))) ? { status: "paused", pause_reason: reason } : {}
   const heading = input.replace_section?.heading
   const under = typeof heading === "string" ? sectionText(content, heading) : null
   // The card's next step can stand at the end of a section, and a call that sends its own has that named apart.
-  const section = input.next_step === undefined || next === null ? under : under?.replace(`**Next step:** ${next}`, "").trim()
+  const section = nextStep === undefined || next === null ? under : under?.replace(`**Next step:** ${next}`, "").trim()
   return {
     ...(status !== undefined && differs(data.status, status) ? { status: data.status } : {}),
+    ...pause,
     ...(Object.keys(fields).length > 0 ? { frontmatter: fields } : {}),
-    ...(input.next_step !== undefined && differs(next, input.next_step) ? { next_step: next } : {}),
+    ...(nextStep !== undefined && differs(next, nextStep) ? { next_step: next } : {}),
     ...(section && differs(section, plain(String(input.replace_section.markdown)).trim()) ? { replace_section: { heading, markdown: section } } : {}),
   }
 }
@@ -247,7 +255,7 @@ async function answerWith(args, update) {
   }
   // Nothing says what an earlier server did. Somebody has read the card since, and sends this at the revision it has now.
   if (prior.steps.some(({ part }) => part === "unknown")) return run(receipt, args, update)
-  const kept = prior.steps.find(({ part }) => part === "kept_card")
+  const kept = prior.steps.findLast(({ part }) => part === "kept_card")
   if (kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
   if (kept?.card && fileHash(kept.card.file) === kept.card.after) {
     const { commit, ...rest } = await finishCardSave({ ...args, file: kept.card.file, commit: { message: `task_update: ${Object.values(taskAt(path.dirname(kept.card.file))).join("/")}` } })
@@ -277,7 +285,10 @@ async function answerWith(args, update) {
     const note = "Desk had already written part of this same call, so it finished the rest and wrote nothing twice."
     if (has(lastWrite(input))) return { ...finished, status: "updated", path: shownRelPath(deskRoot, cardFile(done)), ...(has("move") ? { to: shownRelPath(deskRoot, path.dirname(cardFile(done))) } : {}), already_saved_note: note }
     if (merges && has("card")) {
-      return { ...await update({ ...args, carried: steps.some(({ part, done: written }) => part === "kept_card" && written), input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) }), already_saved_note: note }
+      const carried = kept?.done === true
+      const merged = await update({ ...args, carried, input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) })
+      const keeper = carried && [kept.card?.file, kept.file].find((file) => file && existsSync(file))
+      return { ...merged, ...(keeper ? keptStatus({ into: input.into_task, now: parseMarkdownText(readFileSync(keeper, "utf8"), keeper).data.status, status: input.status ?? input.frontmatter?.status }) : {}), already_saved_note: note }
     }
     if (!has("move")) return { ...await update(args), already_saved_note: note }
     const { to } = done.find(({ part }) => part === "move")

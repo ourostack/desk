@@ -73,6 +73,11 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
   const tell = () => report({ waiting_on: waiting, saved: saved(), written: written() })
   const gaveUp = () => expired || signal?.aborted === true
   const savingElsewhere = () => failure(tool, "saving_elsewhere", repeatable(input, tool) ? "Send exactly this call again: another Desk server took this same call, and this one committed nothing. It writes no text, so it only commits what is still missing." : "Read the file in a minute, and send this only if its text isn't there: another Desk server took this same call, and this one wrote nothing.")
+  // What an earlier send of a fold did to the card that stays. Every later record keeps it, however many sends were cut off, so none takes itself for the first.
+  const keptCard = (steps) => {
+    const earlier = prior?.steps.findLast(({ part }) => part === "kept_card")
+    return earlier === undefined || [...kept, ...steps].some(({ part }) => part === "kept_card") ? [] : [earlier]
+  }
   const refuseLateWrite = () => failure(tool, "answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
   function dropOldRecords() {
@@ -237,7 +242,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         // Nobody else can claim this call, and its record is kept in memory.
       }
       if (!claimed) throw refuseLateWrite()
-      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, guard: guardKey(input), ended: false, complete: false, ...(replaced && { replaced }), steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
+      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, guard: guardKey(input), ended: false, complete: false, ...(replaced && { replaced }), steps: [...keptCard(steps), ...kept, ...steps.map((step) => ({ ...step, done: false }))] }
       if (!create()) {
         record = null
         throw savingElsewhere()

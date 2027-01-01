@@ -132,6 +132,18 @@ function stayedBehind({ card, words, rest, goesBack, status, where, into }) {
   }
 }
 
+/** For a fold sent again: the kept card's status when it isn't what the earlier send set, or nothing. */
+export function keptStatus({ into, now, status }) {
+  if (!TERMINAL_STATUSES.has(now) && (status === undefined || now === status)) return {}
+  return { kept_status: now, kept_status_note: `Send ${into} a status with task_update if \`kept_status\` is wrong: an earlier send of this same call had set it, somebody changed it since, and Desk left theirs.` }
+}
+
+// A commit that Desk makes later by itself gets its own advice (util/route-around.js), which must not hide that more is left of this call.
+const stillToDo = (answer, text) => ({
+  ...answer, next: `${answer.next} ${text}`,
+  ...(answer.commit.retry_queued && { still_to_do: "Once desk_status no longer lists the file, send exactly this call again: the card hasn't moved yet. That finishes the call and writes nothing twice." }),
+})
+
 /**
  * A live card folded into another takes its work along: its words and date go on the card that stays, and its steps if that one has none. That card says it was asked for again, and comes back if it was finished or archived.
  * That card is written first, so a call that stops halfway leaves the new card where it was and can be sent again.
@@ -170,15 +182,21 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
   const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined
   const left = hide(stayedBehind({ card, words, rest, goesBack, status, where: shownRelPath(deskRoot, path.join(planned.destDir, "merged-task.md")), into: input.into_task }))
-  // An earlier send of this same call put its status, step and next step on the kept card. What is there now is as new or newer, so it stays.
-  const earlier = saveReceipt?.prior?.steps.find(({ part }) => part === "kept_card")
-  const sent = earlier !== undefined && (earlier.sent === true || (earlier.card !== undefined && fileHash(keeper.file) !== earlier.card.before))
+  // When an earlier send of this same call put its status, step and next step on the kept card, what is there now is as new or newer, so it stays.
+  // `sent` says it is known to have done so. `unsure` says that somebody has edited the card since, and nothing tells whether it did.
+  const earlier = saveReceipt?.prior?.steps.findLast(({ part }) => part === "kept_card")
+  const at = earlier?.card && fileHash(keeper.file)
+  const sent = earlier?.sent === true || (earlier?.card !== undefined && at === earlier.card.after)
+  const unsure = !sent && (earlier?.unsure === true || (earlier?.card !== undefined && at !== earlier.card.before))
   const now = keeper.card.data.status
-  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...(sent && { sent }) })
-  if (sent && (TERMINAL_STATUSES.has(now) || (status !== undefined && now !== status))) {
-    Object.assign(left, { kept_status: now, kept_status_note: `Send ${input.into_task} a status with task_update if \`kept_status\` is wrong: an earlier send of this same call had set it, somebody changed it since, and Desk left theirs.` })
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...(sent && { sent }), ...(unsure && { unsure }) })
+  if (sent) Object.assign(left, keptStatus({ into: input.into_task, now, status }))
+  if (unsure) {
+    const there = { status: status === now, next_step: typeof rest.next_step === "string" && String(oldNext).includes(rest.next_step.trim()) }
+    const names = ["status", "next_step", "step", "pause_reason", "return_reason"].filter((name) => (name === "status" ? status : rest[name]) !== undefined && !there[name])
+    if (names.length > 0) Object.assign(left, { not_written: names, not_written_note: `Read ${input.into_task}, and send it what is missing of \`not_written\` with task_update: an earlier send of this same call was cut off and somebody has edited that card since, so Desk can't tell whether these were written, and left them out.` })
   }
-  const wanted = sent ? {
+  const wanted = sent || unsure ? {
     ...(rest.content_home !== undefined && { content_home: rest.content_home }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   } : {
@@ -188,11 +206,12 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
     ...(nextStep !== oldNext && { next_step: nextStep }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
-  const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
+  const stopped = (answer) => stillToDo(answer, `Then send the same call again: ${hide(slug)} is still a card of its own.`)
   // What the kept card's own update says of itself goes in that one line, so a resend can commit it when this server dies first.
   const nested = saveReceipt && {
     begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, before: one.before, after: one.after } : { file: one.file }]))),
-    wrote: () => {}, step: (text) => saveReceipt.step(text), landed: () => false,
+    wrote: (part) => { if (part === "card") saveReceipt.note("kept_card", { sent: true }) },
+    step: (text) => saveReceipt.step(text), landed: () => false,
   }
   try {
     if (keeper.archived) {
@@ -202,8 +221,8 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
     }
     if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) {
       // The next send must still know that this was written.
-      if (sent && !keeper.archived) begin()
-      if (sent) saveReceipt.wrote("kept_card", "folding the card")
+      if (earlier && !keeper.archived) begin()
+      if (earlier) saveReceipt.wrote("kept_card", "folding the card")
       return { left, kept: notAdded.answer }
     }
     if (!keeper.archived) begin()
@@ -284,7 +303,7 @@ export async function moveTaskWith(update, args) {
     // The card leaves the archive with the merge, so the note that it stays there would be wrong by the time it is read.
     const { archived_note: _stays, ...updated } = hide(await (base === null ? update(edit) : prepareMoveEdit({ head: move.cardBase, base },
       () => update({ ...edit, schedulePush: () => "deferred" }))))
-    if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
+    if (updated.commit?.status) return stillToDo(updated, "The merge has not run.")
     try {
       return { ...hide(await moveTask(move)), update: updated }
     } catch (error) {
