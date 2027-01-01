@@ -883,7 +883,7 @@ function splitAbsolutePath(candidate) {
 const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recommended_decisions: "Recommended decisions", completion_checks: "Completion checks" }
 
 // A session's time is read from the card its call named, so a focus asked for with another name needs a call that names the right card.
-const focusElsewhere = (card, { desk } = {}) => (desk !== undefined
+const focusElsewhere = (card, { desk }) => (desk !== undefined
   ? "`focus` was not used: this session can't focus a card on another desk."
   : `Call task_focus ${JSON.stringify(card)} now: this call named another card, so its \`focus\` was left as it was.`)
 
@@ -904,18 +904,25 @@ async function freeName({ deskRoot, person, track, slug, shown }) {
 // Letters and digits, a space between words, so "1 lamp" isn't found in "11 lamps".
 const plainWords = (text) => ` ${(String(text).normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(" ")} `
 
+// Headings Desk and the engine write themselves, which are no part of what was asked.
+const OWN_HEADINGS = ["Outcome", "The ask", "Asked for", "Steps", "Resources"].map(plainWords)
+
+/** What a text says, in pieces that can stand in any order: each heading, each line, and a label apart from what follows its colon. */
+const piecesOf = (text) => text.split("\n").flatMap((line) => line.split(/[:：](?=[\s*_]|$)(.*)/su, 2)).map(plainWords).filter((piece) => piece.trim() !== "" && !OWN_HEADINGS.includes(piece))
+
 /** The first of `targets` with this very title that already has everything the call says: its words, or with none its steps. The same title with something new can be a new occasion, so that is never one. */
 async function alreadySaid({ deskRoot, person = null, input }, targets, body) {
   const key = titleKey(input.title)
-  const said = plainWords(wordsOf(body))
+  const pieces = piecesOf(wordsOf(body))
   for (const { track, slug } of key === "" ? [] : targets) {
     const found = await findCard({ deskRoot, person, track, slug })
     const there = found && !found.trackArchived && await readMarkdown(found.file).catch(() => null)
     if (!there || titleKey(there.data.title) !== key) continue
     const log = await fs.readFile(path.join(path.dirname(found.file), "log.md"), "utf8").catch(() => "")
-    const has = said.trim() === ""
+    const texts = [there.data.title, there.data.requester ?? "", wordsOf(there.content), log].map(plainWords)
+    const has = pieces.length === 0
       ? (readSteps(body).rows ?? []).every(({ id }) => readSteps(there.content).rows?.some((row) => row.id === id))
-      : [there.data.title, wordsOf(there.content), log].some((text) => plainWords(text).includes(said))
+      : pieces.every((piece) => texts.some((text) => text.includes(piece)))
     if (has) return { track, slug, found, there }
   }
   return undefined
@@ -937,7 +944,7 @@ async function askedAgain(args, { track, slug, found, there }, { body, stepNotes
     if (moved.commit) return { ...moved, next: `${moved.next} Then send the same call again: what it said isn't saved yet.` }
   }
   const finished = TERMINAL_STATES.includes(there.data.status)
-  const { steps: carriedSteps, told, answer: notAdded } = stepsFor(there.content, readSteps(body).rows ?? [], { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track, slug })
+  const { steps: carriedSteps, told, answer: notAdded } = stepsFor(there.content, readSteps(body).rows ?? [], { ...(args.statusContext.desk !== undefined && { desk: args.statusContext.desk }), track, slug })
   const updated = await task_update({
     ...args,
     input: {
@@ -951,8 +958,8 @@ async function askedAgain(args, { track, slug, found, there }, { body, stepNotes
   const unused = Object.keys(input).filter((field) => input[field] !== undefined && !["track", "slug", "title", "body", "steps", "intake_proposal", "focus", "desk"].includes(field)).map((field) => `\`${field}\``)
   if (readResources(body).rows?.length > 0) unused.push("the rows of its `## Resources` table")
   const notes = [...stepNotes, ...(updated.steps_notes ?? [])]
-  const elsewhere = input.focus === true && (args.statusContext?.desk !== undefined || track !== input.track || slug !== input.slug)
-  if (input.focus === true && !elsewhere && args.statusContext?.focus) {
+  const elsewhere = input.focus === true && (args.statusContext.desk !== undefined || track !== input.track || slug !== input.slug)
+  if (input.focus === true && !elsewhere && args.statusContext.focus) {
     args.statusContext.focus.set({ track, slug })
     updated.focused = true
     delete updated.focus_note
@@ -1083,7 +1090,7 @@ export async function task_create(args) {
   // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
   const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
   const same = await alreadySaid(args, [...(look?.same ?? []), { track, slug }], body)
-  const again = same && await askedAgain(args, same, { body, stepNotes, proposalNote })
+  const again = same && await askedAgain({ ...args, statusContext }, same, { body, stepNotes, proposalNote })
   if (again) return again
   slug = await freeName({ deskRoot, person, track, slug, shown: look !== undefined })
   if (slug !== values.slug) nameNote = ["Use the name in `path` from here on: another card has the one you gave.", nameNote].filter(Boolean).join(" ")

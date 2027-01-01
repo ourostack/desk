@@ -24,7 +24,7 @@ const READ_MS = 2000
 
 const finished = (card) => TERMINAL_STATES.includes(card.status)
 const live = (card) => !card.archived && !card.trackArchived && !finished(card)
-const newestFirst = (a, b) => (a.updated ?? "") < (b.updated ?? "") ? 1 : -1
+const newestFirst = (a, b) => a.updated < b.updated ? 1 : -1
 
 async function desksToRead({ session, env, stat, notRead }) {
   const homeDir = env.HOME || homedir()
@@ -67,18 +67,16 @@ async function readAll(desks, { read, readMs, signal, notRead }) {
 
 /** The cards with the new one's own title, then the others in the order of how well their title and outcome match, then the open ones, then the rest. */
 function closest(cards, wanted, isSame) {
-  const words = [...new Set(wanted.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])]
-  const byWords = []
-  if (words.length > 0) {
-    const db = new Database(":memory:")
-    try {
-      db.exec("CREATE VIRTUAL TABLE cards USING fts5(title, outcome, tokenize = 'porter unicode61')")
-      const add = db.prepare("INSERT INTO cards (rowid, title, outcome) VALUES (?, ?, ?)")
-      cards.forEach((card, index) => add.run(index + 1, `${card.title} ${card.slug}`, card.outcome ?? ""))
-      byWords.push(...db.prepare("SELECT rowid AS id FROM cards WHERE cards MATCH ? ORDER BY bm25(cards) LIMIT ?").all(words.map((word) => `"${word}"`).join(" OR "), CLOSEST).map(({ id }) => cards[id - 1]))
-    } finally {
-      db.close()
-    }
+  const words = [...new Set(wanted.match(/[\p{L}\p{M}\p{N}]+/gu))]
+  let byWords
+  const db = new Database(":memory:")
+  try {
+    db.exec("CREATE VIRTUAL TABLE cards USING fts5(title, outcome, tokenize = 'porter unicode61')")
+    const add = db.prepare("INSERT INTO cards (rowid, title, outcome) VALUES (?, ?, ?)")
+    cards.forEach((card, index) => add.run(index + 1, `${card.title} ${card.slug}`, card.outcome ?? ""))
+    byWords = db.prepare("SELECT rowid AS id FROM cards WHERE cards MATCH ? ORDER BY bm25(cards) LIMIT ?").all(words.map((word) => `"${word}"`).join(" OR "), CLOSEST).map(({ id }) => cards[id - 1])
+  } finally {
+    db.close()
   }
   const same = cards.filter(isSame).sort(newestFirst)
   const rest = cards.filter((card) => !byWords.includes(card)).sort(newestFirst)
@@ -156,7 +154,7 @@ function wording(cards) {
  * `answer(slug)`, with the name the new card got, is what the reply says of the rest: the closest ones, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
  * `deskRoot` and `person` are where the new card goes; `session` is the desk this session is on. Trouble in the look never fails the call.
  */
-export async function cardsFirst({ deskRoot, person = null, input, env = process.env, session = { deskRoot, person }, signal, stat = fs.stat, readMs = READ_MS, read = (desk) => startReading(personPrefix(desk.path, desk.person)) }) {
+export async function cardsFirst({ deskRoot, person, input, env, session = { deskRoot, person }, signal, stat = fs.stat, readMs = READ_MS, read = (desk) => startReading(personPrefix(desk.path, desk.person)) }) {
   const notRead = []
   const context = (slug = input.slug) => ({ deskRoot, person, input: { ...input, slug }, session, env })
   const failed = (error) => {

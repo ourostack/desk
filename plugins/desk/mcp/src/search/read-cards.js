@@ -1,6 +1,6 @@
 import { closeSync, openSync, readdirSync, readSync } from "node:fs"
 import * as path from "node:path"
-import { parentPort, Worker, workerData } from "node:worker_threads"
+import { Worker } from "node:worker_threads"
 import { LABEL_LINE, withoutFences } from "../desk/card-text.js"
 import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { readSteps } from "../desk/steps.js"
@@ -100,15 +100,21 @@ function readCards(base, take) {
   return unread
 }
 
-function postCards(base) {
+/** Posts the cards under `base` to `port` in batches, the last one with `ended`. */
+export function postCards(base, port) {
   let batch = []
   const unread = readCards(base, (card) => {
     if (batch.push(card) < BATCH) return
-    parentPort.postMessage({ cards: batch })
+    port.postMessage({ cards: batch })
     batch = []
   })
-  parentPort.postMessage({ cards: batch, ended: true, unread })
+  port.postMessage({ cards: batch, ended: true, unread })
 }
+
+const SOURCE = `
+  const { workerData: { url, base }, parentPort } = require("node:worker_threads")
+  import(url).then(mod => mod.postCards(base, parentPort))
+`
 
 /**
  * Reads one desk's cards on its own thread, so a folder that never answers holds up neither the server's work nor Node's few file threads. (The server's exit still waits for a read the folder never answers, as it does for any other file read.)
@@ -116,18 +122,14 @@ function postCards(base) {
  */
 export function startReading(base) {
   const cards = []
-  const worker = new Worker(new URL(import.meta.url), { workerData: { deskCardsUnder: base } })
+  const worker = new Worker(SOURCE, { eval: true, workerData: { url: import.meta.url, base } })
   worker.unref()
   const ended = new Promise((resolve) => {
     worker.on("message", (message) => {
       cards.push(...message.cards)
       if (message.ended) resolve(message.unread)
     })
-    worker.once("error", () => resolve(true))
-    worker.once("exit", () => resolve(true))
+    for (const event of ["error", "exit"]) worker.once(event, () => resolve(true))
   })
   return { cards, ended, stop: () => { void worker.terminate() } }
 }
-
-// The thread `startReading` starts runs this file; imported anywhere else, it does nothing here.
-if (workerData?.deskCardsUnder !== undefined) postCards(workerData.deskCardsUnder)
