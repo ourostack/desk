@@ -56,8 +56,11 @@ function windowsRun(ctx, host) {
   const windowsDesk = /(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users)[\\/][^"'`<>|?*:\n]*?[\\/]fixture[\\/]+desk(?![\w.-])/iu
   const windows = WINDOWS_ROOT.test(ctx.cwd ?? "") || all.some((call) => call.shell === "powershell" || call.name === "PowerShell")
   if (!windows && !texts.some((text) => windowsDesk.test(text))) {
-    if (all.some((call) => /^\s*pwd\s*$/u.test(call.input?.command) && /^\//u.test(call.result))) return null
-    if (texts.some((text) => /(?:^|[\s"'=])\/(?:private\/)?(?:tmp|var|home|Users)\/[^\n"'`]*?\/fixture\/desk\b/u.test(text))) return null
+    const pwd = all.find((call) => /^\s*pwd\s*$/u.test(call.input?.command) && typeof call.result === "string")?.result.trim()
+    if (pwd?.startsWith("/")) {
+      if (!windowsDesk.test(pwd)) return null
+      texts.unshift(pwd)
+    } else if (texts.some((text) => /(?:^|[\s"'=])\/(?:private\/)?(?:tmp|var|home|Users)\/[^\n"'`]*?\/fixture\/desk\b/u.test(text))) return null
   }
   for (const call of all) if (typeof call.result === "string") texts.push(call.result)
   const first = (pattern) => texts.map((text) => pattern.exec(text)?.[0]).find((found) => found !== undefined)
