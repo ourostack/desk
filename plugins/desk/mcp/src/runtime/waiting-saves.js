@@ -115,7 +115,7 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
       const paths = waiting.paths.filter((file) => !logs.includes(file))
       const expected = waiting.expected.filter((line) => !logs.includes(line.slice(line.indexOf("\t") + 1)))
       const left = withoutHalfMoves(record, { root: waiting.root, paths, expected }, spawnGit)
-      const finish = (commit) => finishCommit({ ...record, ...left, commit, recorded: true, asOnDisk: true, spawnGit, env })
+      const finish = (commit) => finishCommit({ ...record, ...left, whole: record, commit, recorded: true, asOnDisk: true, spawnGit, env })
       const answer = left.paths.length === 0 ? { state: "committed" } : finish(true)
       if (["committed", "finished"].includes(answer.state)) {
         if (left.paths.length === waiting.paths.length) settle(record, env)

@@ -4,7 +4,7 @@
 
 import { before, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -224,6 +224,41 @@ test("a pushed branch with no upstream waits for desk_doctor's switch_state_bran
     assert.equal(git(fixture.desk, "symbolic-ref", "--short", "HEAD"), "main")
   })
 })
+
+for (const race of ["replace once", "keep replacing"]) {
+  test(`desk_doctor verifies the checked-out HEAD after a branch repair: ${race}`, async (t) => {
+    const fixture = await warmGitDesk()
+    const configPath = writeActivation(fixture)
+    const control = path.join(fixture.root, "repair-head-race")
+    const preload = new URL("./fixtures/repair-head-race-preload.mjs", import.meta.url).href
+    git(fixture.desk, "switch", "-c", "review-copy", "origin/feature", "--no-track")
+    const prior = git(fixture.desk, "rev-parse", "HEAD")
+    const main = git(fixture.desk, "rev-parse", "main")
+    assert.notEqual(prior, main)
+    writeFile(control, race)
+    await withDesk(t, fixture, {
+      args: ["--activation-config", configPath, "--state-branch", "main"], nodeArgs: ["--import", preload],
+    }, async (session) => {
+      assert.equal((await session.statusUntil(settled)).state, "degraded:state_branch_mismatch")
+      const doctor = await session.call("desk_doctor", { repair: "switch_state_branch" })
+      assert.equal(doctor.isError, false, JSON.stringify(doctor.payload))
+      assert.equal(doctor.payload.repair, `repaired: branch review-copy → main (was ${prior.slice(0, 12)})`)
+      assert.equal(git(fixture.desk, "symbolic-ref", "--short", "HEAD"), "main")
+      assert.equal(git(fixture.desk, "rev-parse", "HEAD"), main)
+      assert.equal(session.stderr().match(/repair-head-race: switched/gu)?.length, 1)
+      assert.match(session.stderr(), /repair-head-race: replaced HEAD/u)
+      t.diagnostic(`desk_doctor: ${JSON.stringify(doctor.payload)}`)
+      if (race === "replace once") {
+        assert.equal(doctor.payload.state, "ready")
+      } else {
+        assert.equal(doctor.payload.state, "degraded:admission_exception")
+        assert.match(doctor.payload.summary, /HEAD freshness is unverified/u)
+        unlinkSync(control)
+        await lastStartUntil(fixture, (record) => record.state === "ready")
+      }
+    })
+  })
+}
 
 test("the state branch can come from the activation config instead of the flag", async (t) => {
   const fixture = await warmGitDesk()

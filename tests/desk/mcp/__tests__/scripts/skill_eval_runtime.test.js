@@ -377,7 +377,7 @@ test("an unlisted miss retains every verdict, including the listed case that pas
       id: "case-1", description: "Fixture case.", prompt: "Evaluate the fixture.",
       checks: [
         { id: "must", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required." },
-        { id: "must-not", polarity: "must_not", evidenceType: "response", covers: ["r1"], description: "Forbidden." },
+        { id: "must-not", polarity: "must_not", evidenceType: "response", covers: ["r1"], description: "Nothing forbidden." },
       ],
     }],
   }

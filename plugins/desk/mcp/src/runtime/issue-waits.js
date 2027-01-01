@@ -31,11 +31,13 @@ function legacyPublicationWait(before, after) {
 }
 
 const HOLD_REVIEW = "hold ended"
-export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
+export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private while publication is still held. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
 export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you."
 // Only for a drain, which holds its claims with `gh ouro-pr`. A shared pickup has its own markers.
-export const REVIEW_HAND_ON = "Check current instructions and act only if authorized. Neither a reminder nor a note that a hold ended gives permission to publish or release a claim. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push only if authorized, verify a successor can retrieve the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. If all of it waits for something you follow up yourself, such as an answer you asked for, keep the claim and offer the work to nobody: ask again if the answer is late, and set the new time as below. If all of it waits because a person put it on hold or a rule stops everyone, set the new time as below, push only if authorized, verify a successor can retrieve the work and release your claim too, but offer the work to nobody. Start no worker on work a model provider refused on content grounds, and offer it to nobody: keep that claim until someone has taken over, keep the refusal off the issue, say there only what is done, what else is left, and which part isn't being worked on and isn't free to take, and privately ask the agent that coordinates the work what should happen to the refused part, even if you already told it about the refusal: only that agent decides. If you asked that in the last day, wait for the answer. Never take a refusal to a person: if no agent coordinates the work, record it privately. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner."
+// A drain's reminder to chase a worker who has gone used to end in another chase and another reminder, so nobody could start.
+const GONE_WORKER = "Leave live work to its owner. A worker other than you is live if `gh ouro-pr status <issue link>` shows their claim as live, if they pushed to it in the last two hours, if a comment of theirs from the last day, other than a claim, says they are on it, or if somebody assigned the issue to them other than through a claim. If you can't read one of these, treat them as live. Otherwise that worker has stopped, even while you hold the claim yourself. An answer, result or update that only an agent who has stopped could give is not a wait, whoever has the claim now and whatever the note says. Ask nobody for it, neither that agent nor another, even where a guide says to ask first. Don't ask again, and set no new time for it, whatever the steps below say: getting it is the next step of the work. Every other stop or wait still stands, for the part it covers: a person's stop or decision; a rule; a named risk; a date, issue, pull request, release, check or run; an answer from a live agent; an active review; a part a note says isn't free to take; work a model provider refused; and work saved on only one machine. Get somebody on the rest in this turn. Start a worker that continues the open pull request, or the saved branch once you have checked it can be fetched, and finds out for itself what the old one was asked. Claim as it starts. If you can't start one now, write in your own note that nobody is on it, where the saved work is, the step to start with and what still has to wait. Remove the passed time and its `Waiting for` or `Blocked:` line. Only if nothing else waits, also remove the `waiting` label and change `drain: in progress` to `drain: triaged`, so anybody can take it. Ask a person only what a person has to decide."
+export const REVIEW_HAND_ON = "Check current instructions and act only if authorized. Neither a reminder nor a note that a hold ended gives permission to publish or release a claim. If the claim on the issue is yours, first ask whether everything that is left really has to wait. A test, measurement, design or safer way to roll out that nobody has taken can usually start now. Starting it ends no hold, so tell its worker what still waits and to stop before that. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push only if authorized, verify a successor can retrieve the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. If all of it waits for something you follow up yourself, such as an answer a person or a live worker owes you, keep the claim and offer the work to nobody: ask again if the answer is late, and set the new time as below. If all of it waits because a person put it on hold or a rule stops everyone, set the new time as below, push only if authorized, verify a successor can retrieve the work and release your claim too, but offer the work to nobody. Start no worker on work a model provider refused on content grounds, and offer it to nobody: keep that claim until someone has taken over, keep the refusal off the issue, say there only what is done, what else is left, and which part isn't being worked on and isn't free to take, and privately ask the agent that coordinates the work what should happen to the refused part, even if you already told it about the refusal: only that agent decides. If you asked that in the last day, wait for the answer. Never take a refusal to a person: if no agent coordinates the work, record it privately. Never release while the only copy of the work is with you or its worker. " + GONE_WORKER
 
 export const validHoldName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(name)
 export function validHoldKey(key) {
@@ -73,43 +75,82 @@ function waitLines(body) {
       if (/^ {0,3}Hold:/u.test(line) && !/^ {0,3}Look again by:/u.test(lines[index - 1] ?? "")) found.push({ loose: true })
       continue
     }
-    const time = match[1].trimEnd()
+    // Agents also write a space for the T. A time nobody reads wakes nobody (ourostack/.github#1350).
+    const time = match[1].trimEnd().replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d)(?:Z| UTC)$/u, "$1T$2Z")
     if (!validTime(time)) {
       found.push({ problem: time ? "invalid" : "missing" })
       continue
     }
     const key = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])?.[1].trimEnd()
-    found.push({ time, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
+    found.push({ time, index, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
   }
   return found
+}
+
+/** Read the old, complete Markdown, not just the hunk (which may start inside a fence). */
+export function priorReviewEdit(diff, body) {
+  const current = body.split(/\r?\n/u)
+  const old = []
+  const removed = new Set()
+  let at = 0
+  let end = 0
+  let oldEnd = 0
+  let hunk = false
+  for (const line of diff.replace(/\r\n/gu, "\n").replace(/\n$/u, "").split("\n")) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line)
+    if (header) {
+      if (at !== end || old.length !== oldEnd) return null
+      const oldCount = Number(header[2] ?? 1)
+      const count = Number(header[4] ?? 1)
+      const start = Number(header[3]) - (count ? 1 : 0)
+      if (start < at || start + count > current.length) return null
+      old.push(...current.slice(at, start))
+      if (old.length !== Number(header[1]) - (oldCount ? 1 : 0)) return null
+      oldEnd = old.length + oldCount
+      at = start
+      end = start + count
+      hunk = true
+    } else if (hunk && /^[ +\-]/u.test(line)) {
+      const kind = line[0]
+      const text = line.slice(1)
+      if (kind !== "-" && (at >= end || current[at++] !== text)) return null
+      if (kind === "-") removed.add(old.length)
+      if (kind !== "+") old.push(text)
+    } else if (hunk && line !== "\\ No newline at end of file") return null
+  }
+  if (!hunk || at !== end || old.length !== oldEnd) return null
+  old.push(...current.slice(at))
+  const previous = old.join("\n")
+  const indexed = withoutFences(previous).replace(/<!--[\s\S]*?(?:-->|$)/gu, comment => comment.replace(/[^\n]/gu, ""))
+  return { body: previous, removedTime: waitLines(indexed).some(wait =>
+    wait.time && !wait.key && !wait.invalidHold && removed.has(wait.index)) }
 }
 
 const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()
 
 const waitLabel = /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu
 const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.test(label?.name ?? label))
+const waitLabels = item => (item.labels ?? []).map(label => label?.name ?? label).filter(name => waitLabel.test(name))
 
-/**
- * What a draft, or the issue it is for, waits on: its hold parts, and whether anything else there is still a wait. A time with no
- * hold part stands until someone removes it. A waiting label is explained by the item's own lines, or by lines that already ended
- * (`explained`), and is a wait without them.
- */
-export function draftWaits(item, comments, login, explained) {
+// Local review is the narrower permission when more than one limit applies.
+export const publicationLimit = limits => limits.includes(LOCAL_REVIEW) ? LOCAL_REVIEW : limits.find(Boolean)
+
+/** A time with no hold part stands until someone removes it. Waiting labels need the item's hold history to interpret. */
+export function draftWaits(item, comments, login, priorRestriction) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
-    // An offer is never an approval, so a line that restricts publication keeps no draft from the agent who goes on with it.
-    .filter(({ restriction }) => !restriction)
-  const labels = (item.labels ?? []).map(({ name }) => name).filter(name => waitLabel.test(name))
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
-    other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu) || (!lines.length && labels.some(name => !explained.includes(name))),
-    labels,
+    other: lines.some(({ key, restriction }) => !key && !restriction) || labelled(item, /^drain:\s*needs /iu),
+    restriction: publicationLimit([priorRestriction, ...lines.map(line => line.restriction)]),
+    labels: waitLabels(item),
   }
 }
 
 // A marker is live until it is removed. A later comment does not cancel a different hold.
-export function issueWaits(issue, comments, login, previous) {
+export function issueWaits(issue, comments, login, previous, progress) {
   const times = new Set()
   const holds = new Map()
+  const labels = waitLabels(issue)
   const waits = {}
   let waiting = false
   const read = (body, reply) => {
@@ -144,7 +185,7 @@ export function issueWaits(issue, comments, login, previous) {
   }
   read(issue.body)
   for (const comment of comments) {
-    if (ownComment(comment, login)) read(comment.body, comment)
+    if (ownComment(comment, login) || progress?.has(comment)) read(comment.body, comment)
   }
   if (times.size) {
     waits.times = [...times].sort()
@@ -153,7 +194,9 @@ export function issueWaits(issue, comments, login, previous) {
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
-  } else if (labelled(issue, waitLabel)) waits.problem ??= "missing"
+  } else if (labels.length) waits.problem ??= "missing"
+  // A missing list in an older inventory says nothing about removal. An empty one records that we saw the label go.
+  if (labels.length || previous?.labels || previous?.holds?.length || previous?.problem === "missing") waits.labels = labels
   return waits
 }
 

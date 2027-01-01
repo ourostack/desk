@@ -51,6 +51,8 @@ export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!--
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
 const LAPSE_MS = 2 * 3_600_000
+const handingOut = /^(?:Claimed by [\w.-]+: b|B)eing handed to a worker, which has yet to say it has started\./mu
+const HANDOUT_MS = 30 * 60_000
 
 // `gh ouro-pr` can keep a claim as a commit in refs/ouro-claims/<issue> of the issue's repository, because GitHub can refuse new comments.
 // commit_claims in tools/ouro-pr/ouro-pr.sh in ourostack/.github is the reader these rules follow.
@@ -154,8 +156,9 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
   return out
 }
 
-function releasePaused(issue, comments, bodySource) {
+function issueStops(issue, comments, progress, bodySource, peer = false) {
   const stops = new Map()
+  let drainWait = false
   let releaseBodyCheck = false
   const sources = [{ body: issue.body, user: bodySource && { login: bodySource.login }, id: "body", updated_at: bodySource?.at },
     ...comments].sort((a, b) => (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0) || a.id - b.id)
@@ -172,16 +175,20 @@ function releasePaused(issue, comments, bodySource) {
       }
       if (hidden.length || /^\s*>/u.test(line)) continue
       if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
+        if (progress.has(source)) continue
         if (!bodySource && [...stops.keys()].some(key => key.startsWith("body:"))) releaseBodyCheck = true
         const own = author ? [...stops].filter(([, login]) => login === author) : []
         if (own.length === 1) stops.delete(own[0][0])
-      } else if (paused.test(line) ||
-          /^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim())) {
+      } else if (/^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim()) ||
+          (peer && /^(?:Please )?pause(?:d)?(?:[.!:]|$| (?:all work|work|this issue|until)\b)/iu.test(line.trim()))) {
         stops.set(`${source.id}:${index}`, author)
+      } else if (paused.test(line)) {
+        if (progress.has(source)) drainWait = true
+        else stops.set(`${source.id}:${index}`, author)
       }
     }
   }
-  return { held: stops.size > 0, releaseBodyCheck }
+  return { held: stops.size > 0, drainWait, releaseBodyCheck }
 }
 
 // `gh ouro-pr` adds a comment or a commit for every claim, renewal, takeover and release, so an issue can hold several claims.
@@ -239,6 +246,31 @@ function claimsIn(drain, everyComment) {
   return { comments, claims }
 }
 
+const progressNotes = (comments, claims) => new Set([
+  ...claims.map(item => item.comment).filter(comment => comment.user),
+  ...comments.filter(comment => /(?:^|\n)<!-- ouro-drain-status -->$/u.test(withoutFences(comment.body ?? "").trimEnd())),
+])
+
+export function drainProgress(drain, replies) {
+  const { comments, claims } = claimsIn(drain, replies)
+  return progressNotes(comments, claims)
+}
+
+export const trustedIssueNotes = (drain, replies) => new Set(claimsIn(drain, replies).comments)
+
+/** Separate progress about one part of the work from a stop on the issue itself. */
+export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const history = standingClaims(claims, comments)
+  const notes = progressNotes(comments, claims)
+  const pause = issueStops(issue, everyComment, notes, bodySource)
+  const reason = pause.held || waits.labels?.length || issue.labels?.some(label => held.test(label?.name ?? label)) ? "on hold" :
+    waits.problem || (waits.times && !waits.pickupOpen) ? "waiting" :
+    history.claims.length ? "claimed" :
+    !Array.isArray(issue.assignees) ? "assignment unknown" : issue.assignees.length ? "assigned" : undefined
+  return { ...pause, reason, notes }
+}
+
 /** Who holds the claim now, from the claims in comments and in git. A push keeps a claim alive as a renewal does. */
 export function liveClaim(drain, everyComment, pushedAt, now) {
   const { comments, claims } = claimsIn(drain, everyComment)
@@ -266,6 +298,51 @@ export function lostTo(drain, everyComment) {
 // A claim commit doesn't move the issue's own time.
 const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
 
+// A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
+// never changes the issue again. A worker's claim wins a race with its own hand-out.
+function peerClaim(drain, issue, history, replies, notes, waits, bodySource) {
+  const { comment } = history.at(-1)
+  const login = comment.user?.login?.toLowerCase()
+  if (!login || issue.state !== "open" || !Array.isArray(issue.assignees) || !Array.isArray(issue.labels) ||
+      issue.assignees.some(who => who?.login?.toLowerCase() !== login) ||
+      issue.labels.some(label => held.test(label?.name ?? label) || /^(?:drain:\s*)?(?:paused|hold)\b/iu.test(label?.name ?? label)) ||
+      waits.labels?.length || waits.problem || (waits.times && !waits.pickupOpen) || restricted(waits) ||
+      history.some(({ text, comment }) => !comment.user || !provable(comment, issue) ||
+        !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at)) || paused.test(text) || released.test(text))) return null
+  const pause = issueStops(issue, replies, notes, bodySource, true)
+  if (pause.held || pause.drainWait) return null
+  let first = 0
+  for (let i = 1; i < history.length; i++) {
+    if (handingOut.test(history[i].text) && Date.parse(history[i].comment.created_at) - Date.parse(history[i - 1].comment.created_at) > LAPSE_MS) first = i
+  }
+  const since = Date.parse(history[first].comment.created_at)
+  const texts = history.slice(first).map(item => item.text)
+  let unstarted = texts.every(text => handingOut.test(text))
+  let renewed = Date.parse(comment.created_at)
+  // A commitment to implement is work, not a commitment to review or a quoted example.
+  for (const reply of replies) {
+    if (Date.parse(reply.updated_at) >= since &&
+        /^I(?:(?: have|['’]ve)? started| am|['’]m) (?:implementing|building|working on) (?:this\b|it\b|the fix\b)/imu.test(withoutFences(reply.body))) {
+      unstarted = false
+      renewed = Math.max(renewed, Date.parse(reply.updated_at))
+    }
+  }
+  const due = renewed + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
+  const branches = texts.flatMap(text => [
+    ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${drain.repo}#${ref}`),
+    ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
+  ])
+  const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
+  const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)) } : undefined
+  return { id: comment.id, since, renewed, due, assignment, branches, pulls }
+}
+
+// The half-hour exception ends on any push since the hand-out. The ordinary clock
+// runs through the last second of the two hours following a renewal or push.
+export function afterPush(peer, pushed) {
+  if (pushed >= peer.since) peer.due = Math.max(pushed, peer.renewed) + LAPSE_MS + 1
+}
+
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
 export function readClaim(drain, issue, everyComment, waits, bodySource) {
   const owned = byDrain(drain)
@@ -274,11 +351,15 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   if (history.released) {
     const comment = history.released
     if (!provable(comment, issue) || !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at))) return { claimed: true }
-    const pause = releasePaused(issue, everyComment, bodySource)
+    const pause = issueStops(issue, everyComment, progressNotes(comments, claims), bodySource)
     const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
-      (waits.times && !waits.pickupOpen) || waits.problem || pause.held || issue.labels?.some(label => held.test(label.name ?? label))
+      (waits.times && !waits.pickupOpen) || waits.problem || waits.labels?.length || pause.held || issue.labels?.some(label => held.test(label?.name ?? label))
     return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
       ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
+  }
+  const holder = history.claims.at(-1)
+  if (drain.claimAs && holder && holder.name !== drain.claimAs) {
+    return { claimed: true, peer: peerClaim(drain, issue, history.claims, everyComment, progressNotes(comments, claims), waits, bodySource) }
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
@@ -409,7 +490,7 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
     const ofPull = error => typeof error?.path?.[0] === "string" && /^q\d+$/u.test(error.path[0])
     const failed = aliasFailures(errors.filter(error => !ofPull(error)), /^[ic]\d+$/u)
     const states = new Map(named.map((pull, index) => [pull, pullState(data[`q${index}`]?.issueOrPullRequest, errors.find(error => ofPull(error) && error.path[0] === `q${index}`))]))
-    for (const { number, updatedAt, claim, pulls = [], claimedAt } of batch) {
+    for (const { number, updatedAt, claim, pulls = [], claimedAt, peer } of batch) {
       const issue = data.repository?.[`i${number}`]
       const count = issue?.closedByPullRequestsReferences?.totalCount
       const answer = Number.isSafeInteger(count) && count >= 0
@@ -423,6 +504,15 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
           issue?.number !== number || issue.state !== "OPEN" || Date.parse(issue.updatedAt) !== Date.parse(updatedAt) ||
           answer === null || (answer !== true && claim.handoff && claim.commit && data.repository[`c${number}`]?.oid !== claim.commit)) {
         deferred.push({ number, code: "drains_claim_unverified", message: "Check the issue, linked PRs and saved commit before resuming this claim." })
+      } else if (peer) {
+        const { nodes } = issue.closedByPullRequestsReferences
+        if (pulls.some(name => states.get(name) === null) || nodes?.length !== count ||
+            nodes.some(pull => !PULL_STATES.has(pull?.state) || !Number.isSafeInteger(pull.number) || !pull.repository?.nameWithOwner)) {
+          deferred.push({ number, code: "drains_claim_unverified", message: "Check all linked pull requests before offering this claim." })
+        } else {
+          const open = linkedPulls(issue.closedByPullRequestsReferences).filter(pull => pull.state === "OPEN").map(pull => pull.name)
+          result.set(number, [...open, ...pulls.filter(name => states.get(name) === "OPEN")])
+        }
       } else result.set(number, answer)
     }
   }

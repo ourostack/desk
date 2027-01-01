@@ -15,7 +15,7 @@ import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveAsTold, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 import { realGit } from "./_real_git.js"
 
-// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_after_log_part1.test.js and on).
+// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_after_log_part1of12.test.js and on).
 export function tests(test) {
 const COMMITTERS = {
   "nobody has committed":() => {},

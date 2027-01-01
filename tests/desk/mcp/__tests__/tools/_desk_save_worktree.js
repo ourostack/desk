@@ -55,7 +55,9 @@ export const follow = (step) => {
   const commands = [...step.matchAll(/run (git .+?)(?: and then (git .+?))?(?:, make |, then |, and )/gu)].flatMap((found) => found.slice(1).filter(Boolean))
   assert.ok(commands.length > 0, step)
   for (const command of commands) {
-    const ran = spawnSync("sh", ["-c", command], { encoding: "utf8" })
+    const ran = process.platform === "win32"
+      ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `${command}; exit $LASTEXITCODE`], { encoding: "utf8" })
+      : spawnSync("sh", ["-c", command], { encoding: "utf8" })
     assert.equal(ran.status, 0, `${command}: ${ran.stderr}`)
   }
 }
