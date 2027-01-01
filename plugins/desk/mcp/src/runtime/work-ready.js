@@ -45,14 +45,17 @@ export function readConfig(file) {
   return { ...SECONDS, host: os.hostname(), desks: [], watch: [], ...config }
 }
 
+/** Git, with `thing` named when it fails. */
+export function runGit(args, { env, thing, allowFailure = false, timeout }) {
+  const done = stoppable(spawnSync)("git", args, { encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout, maxBuffer: 1 << 28, windowsHide: true })
+  if (done.status !== 0 && !allowFailure) throw new AxError({ code: "work-desk-unreadable", exit: 2, thing: "work", problem: `${thing} can't be reached: ${saidBy(done)}`, fix: `see that git ls-remote ${thing} works on this machine` })
+  return done
+}
+
 /** A small clone of a published desk, made once: `git` runs in it, `published()` fetches and gives the newest commit. */
 export function openDesk({ repo, branch }, env, limit = () => 60_000) {
   const dir = path.join(workHome(env), `desk-${hashOf(`${repo} ${branch}`).slice(0, 12)}`)
-  const run = (args, { allowFailure = false, extra = {}, timeout = limit() } = {}) => {
-    const done = stoppable(spawnSync)("git", args, { encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0", ...extra }, timeout, maxBuffer: 1 << 28, windowsHide: true })
-    if (done.status !== 0 && !allowFailure) throw new AxError({ code: "work-desk-unreadable", exit: 2, thing: "work", problem: `${repo} can't be reached: ${saidBy(done)}`, fix: `see that git ls-remote ${repo} works on this machine` })
-    return done
-  }
+  const run = (args, { allowFailure, extra, timeout = limit() } = {}) => runGit(args, { env: { ...env, ...extra }, thing: repo, allowFailure, timeout })
   if (!existsSync(dir)) {
     mkdirSync(path.dirname(dir), { recursive: true })
     const fresh = mkdtempSync(`${dir}.`)

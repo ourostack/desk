@@ -17,6 +17,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
+import { forgetPushes, overtakePushes, watchPushes } from "./work-push.js"
 import { asksOf, cardName, judgeAgain, lookAt, notRead, openDesk, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
@@ -125,6 +126,8 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const before = issue ? null : readCard()
     const asked = before?.asks ?? []
     if (before && !before.works) throw nothing(`the published card is ${before.status}, so there is nothing to do now`)
+    const pushes = { seat: id, worker, desks: [place ?? config.desks[0], ...config.desks], git: desk?.git, env, say: (line) => err.write(`${line}\n`) }
+    const agentEnv = seat ? watchPushes(pushes) : env
     let because = reason
     if (place && !command?.length) {
       // Another worker may have finished or changed it since somebody looked.
@@ -133,20 +136,25 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       // What the card says now counts. Only how often it was tried is still true from before.
       because = judged.reason + (reason?.match(/\. The last \d+ tries got no further$/u)?.[0] ?? "")
     }
+    let silent = seat?.before && !seat.before.unfinished
     if (seat) {
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
       if (seat.before && sameWork(seat.before, asked)) seat.record.cuts = (seat.before.cuts ?? 0) + 1
-      shown = Date.now()
-      if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
+      const here = () => {
+        shown = Date.now()
+        if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
+        mayStart()
+      }
+      // Putting a commit on a branch may take long, so the seat is shown again after that.
+      for (here(); overtakePushes(pushes) > 0; here()) silent = true
     }
-    mayStart()
     because ??= "somebody started you by hand"
-    if (seat?.before && !seat.before.unfinished) because += ". The worker before you went silent"
+    if (silent) because += ". The worker before you went silent"
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker).replaceAll("{reason}", () => because)
     const [program, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
-    const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
+    const child = spawn(program, args, { cwd: command?.length > 0 ? process.cwd() : folder, env: agentEnv, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
     if (child.pid === undefined) {
       const [error] = await once(child, "error")
       // Nobody worked here, so what the worker before left half done keeps its place.
@@ -267,6 +275,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     const ms = over - started
+    if (seat && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
   } catch (error) {
@@ -461,7 +470,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  const own = [file, "", "../work.js", "../work-ready.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
   const renew = () => {
     for (const name of own) unwatchFile(name)
