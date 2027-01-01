@@ -528,7 +528,7 @@ test("an issue whose own pull request failed a required check is ready while tha
   const [head, older] = ["a".repeat(40), "b".repeat(40)]
   const run = (id) => `Waits for https://github.com/o/r/actions/runs/${id}`
   const cancelled = { id: 4, workflow_id: 7, run_number: 8, head_repository: { id: 1 }, head_branch: "topic", event: "push", created_at: "2026-12-01T00:00:00Z", status: "completed", conclusion: "cancelled", head_sha: older }
-  const waits = { 1: run(1), 2: `${run(1)}. Look again by: ${AHEAD}`, 3: `Waits for O/r#50 to merge and ${AHEAD}`, 4: run(4), 5: run(2), 6: `Look again by: ${AHEAD}`, 7: "Waits for o/r#51 to close", 8: run(1), 9: run(1) }
+  const waits = { 1: run(1), 2: `${run(1)}. Look again by: ${AHEAD}`, 3: `Waits for O/r#50 to merge and ${AHEAD}`, 4: run(4), 5: run(2), 6: `Look again by: ${AHEAD}`, 7: "Waits for o/r#51 to close", 8: run(1), 9: run(1), 10: `${run(1)}. Look again by: 2026-12-02` }
   const issues = Object.entries(waits).map(([number, body]) => issue(`o/r#${number}`, { labels: [number === "8" ? "blocked" : "waiting"], body, pulls: [{ number: number === "9" ? 52 : 50, repository: { nameWithOwner: "o/r" } }] }))
   const green = pull("o/r#52", { headRefOid: head })
   github({
@@ -540,9 +540,11 @@ test("an issue whose own pull request failed a required check is ready while tha
   const oak = host("oak", { issues: "org:o" })
   const { ready } = oak.ready()
   const mine = ready.filter(({ id }) => id.startsWith("o/r"))
-  assert.deepEqual(ids(mine).sort(), ["o/r#1", "o/r#2", "o/r#3", "o/r#4"])
-  for (const { reason } of mine) assert.equal(reason, "o/r#50 for it failed a check")
-  assert.equal((await judgeAgain({ issue: "o/r#1", env: oak.env })).reason, "o/r#50 for it failed a check")
+  assert.deepEqual(ids(mine).sort(), ["o/r#1", "o/r#10", "o/r#2", "o/r#3", "o/r#4"])
+  assert.equal(mine[0].id, "o/r#10", "a date that came still goes first")
+  for (const number of [1, 2, 3]) assert.equal(why(mine, `o/r#${number}`), "o/r#50 for it failed a check")
+  assert.match(why(mine, "o/r#4"), /^o\/r#50 for it failed a check; see .*runs\/5 /u)
+  assert.equal((await judgeAgain({ issue: "o/r#1", branch: "mine", env: oak.env })).reason, "o/r#50 for it failed a check")
 })
 
 test("work that waits for its own pull request on another branch is ready when that one stops, and other work still waits for it", { skip }, () => {

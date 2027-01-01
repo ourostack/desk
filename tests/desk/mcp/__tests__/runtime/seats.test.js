@@ -90,6 +90,7 @@ test("a seat that comes free while it's being read is taken", () => {
   let looks = 0
   const second = host("elm", { beforeFetch: () => { if (++looks === 2) first.leave() } })()
   assert.equal(second.record?.session, "elm-session")
+  assert.equal(second.before, null, "nobody went silent")
   assert.equal(second.leave(), true)
   assert.equal(git(dir, ["ls-remote", "desk.git", "refs/seats/*"]).stdout, "")
 })

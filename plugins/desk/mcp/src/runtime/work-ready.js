@@ -503,9 +503,8 @@ async function judgeIssue(issue, pulls, known) {
   if (waits === null) return { waits: `it is labelled ${hold}` }
   // A required check has failed already, so neither that pull request nor the rest of its run is worth waiting for.
   const its = ({ ref }) => ref?.toLowerCase() === refOf(stopped).toLowerCase() || known.refs.get(ref)?.head === stopped.headRefOid
-  if (stopped?.requiredFailure && waits.some(its)) return { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` }
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
-  if (left.length > 0) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (left.length > 0 && !(stopped?.requiredFailure && waits.some(its))) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
   const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come"
