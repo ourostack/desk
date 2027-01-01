@@ -373,7 +373,7 @@ function linkCloudWork(issues, pulls) {
       const issue = open.get(refOf(named))
       if (!issue || fixes(issue).includes(refOf(pull))) continue
       issue.closedByPullRequestsReferences.nodes.push({ number: pull.number, repository: pull.repository })
-      if (!pull.closingIssuesReferences.nodes.some((one) => refOf(one) === refOf(named))) pull.closingIssuesReferences.nodes.push({ ...named, state: "OPEN" })
+      pull.closingIssuesReferences.nodes.push({ ...named, state: "OPEN" })
     }
   }
 }
