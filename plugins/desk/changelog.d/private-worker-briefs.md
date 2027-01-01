@@ -1,1 +1,0 @@
-- **`work` keeps a worker's brief off the command line.** The agent reads the full brief from a private file in its work folder before it starts. A command that stops processes by matching a word in their arguments can no longer hit a worker just because that word was in its brief.

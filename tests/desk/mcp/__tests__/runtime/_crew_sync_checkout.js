@@ -11,7 +11,7 @@ import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 
 export function tests(test) {
-test("a default recall and search warn about the old Crew result, even with no hits or a whole-file read (#3229)", async () => {
+test("a default recall and search report Crew lag and distinguish the fetched answer from the checkout (#3229, #4812)", async () => {
   const { root, env, read } = await crew()
   const history = await readGitTimestampContextAsync(root, [shared], { person: "red" })
   assert.deepEqual([...history.commitTimes.keys()].sort(), ["_meta/desks.md", shared, mine])
@@ -19,16 +19,33 @@ test("a default recall and search warn about the old Crew result, even with no h
   assert.deepEqual(JSON.parse(current.content[0].text).desk_freshness, [{ desk: "team", behind: 2 }])
   for (const [name, input] of [["desk_recall", { topic: "Cobalt" }], ["desk_search", { query: "Cobalt" }], ["desk_search", { newest: true }], ["desk_search", { path: shared }], ["desk_search", { query: "absent" }]]) {
     const page = await read(name, input)
-    if (input.query !== "absent") assert.match(JSON.stringify(page), /Cobalt: waiting/u)
+    if (input.path) {
+      assert.equal(page.content, "Cobalt: waiting")
+      assert.equal(page.fetched.content, "Cobalt: ready")
+      assert.ok(page.hash)
+    } else if (input.query !== "absent") {
+      assert.match(JSON.stringify(page.results), /Cobalt: ready/u)
+      assert.doesNotMatch(JSON.stringify(page.results), /Cobalt: waiting/u)
+    }
     assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 2)
     assert.match(page.note, /team.*2 commits behind.*fetch/u)
   }
   const outsider = await read("desk_search", { query: "Cobalt" }, "outsider")
   assert.ok(!outsider.desk_freshness?.some(item => item.desk === "team"))
   assert.equal(outsider.results.length, 0)
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, ".git/refs/remotes/origin/main", "broken\n")
+  for (const [name, key] of [["desk_search", "query"], ["desk_recall", "topic"]]) {
+    const page = await read(name, { [key]: "Cobalt", desks: ["team"] })
+    assert.equal(page.desk_freshness[0].behind, null)
+    assert.ok(page.note.includes(head))
+    assert.equal(page.results[0].source, "local")
+  }
   write(root, ".git/refs/remotes/origin/main", `${"f".repeat(40)}\n`)
   const failed = await read("desk_search", { query: "Cobalt" })
   assert.equal(failed.desk_freshness[0].behind, null)
+  assert.ok(failed.note.includes(head))
+  assert.equal(failed.results[0].source, "local")
   write(root, ".git/refs/heads/main", `${"f".repeat(40)}\n`)
   assert.equal((await read("desk_recall", { topic: "Cobalt" })).desk_freshness[0].behind, null)
   git(root, "branch", "--unset-upstream")
@@ -86,6 +103,8 @@ test("an overridden or unreadable Git comparison leaves the permitted file reada
   })
   syncBuiltinESMExports()
   try { await check() } finally { failure.mock.restore(); syncBuiltinESMExports() }
+  write(root, ".git/shallow", `${git(root, "rev-parse", "HEAD")}\n`)
+  await check()
 })
 
 test("a Crew file read while its last save is pushed, or another is made, still says how far behind it is", async t => {
@@ -163,7 +182,7 @@ test("an untracked draft in the way after a squash keeps both the worker and CLI
   assert.equal(readFileSync(join(root, "draft.md"), "utf8"), "Unfinished")
   const page = await read("desk_search", { query: "Cobalt" })
   assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 3)
-  assert.match(page.results[0].snippet, /Cobalt: waiting/u)
+  assert.match(page.results[0].snippet, /Cobalt: ready/u)
   updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: null })
   const held = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
   assert.equal(held.result, "blocked")

@@ -1,0 +1,1 @@
+**Search can find an answer from another machine while your desk is behind.** `desk_search` and `desk_recall` check the last fetch of `origin/main` alongside your local changes. The reply names the versions searched and tells you which copy each match came from.
