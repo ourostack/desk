@@ -1,1 +1,0 @@
-Saving a task's notes after moving it in a worktree now works even when the branch has commits of its own. Neighboring track files no longer look like files blocking a required folder, and Desk remembers the companion files it published with the move. A file genuinely occupying a required folder, or another writer's later edit, still stops the save without replacing their work.
