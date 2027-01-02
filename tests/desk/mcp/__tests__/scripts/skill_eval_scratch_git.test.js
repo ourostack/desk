@@ -889,23 +889,27 @@ for (const outcome of ["before", "after", "expired"]) {
   })
 }
 
-test("a synchronous failed launch preserves the successful preparation", { skip: process.platform !== "linux" }, async t => {
+for (const failure of ["confine", "spawn"]) test(`a synchronous ${failure} failure preserves the successful preparation`, { skip: process.platform !== "linux" }, async t => {
   const { context, workspace, keep } = await hookFixture(t)
   const preparation = JSON.stringify({ type: "assistant.message", data: { content: "Ready.", toolRequests: [{ name: "view", arguments: { path: "notes.md" } }] } })
-  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", preparation]
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"; printf "prepared" >&2', "subject", preparation]
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = command => command
+  context.isolated.confined = (command, directory, env) => {
+    if (failure === "confine" && env.DESK_EVAL_TURN === "2") throw new Error("environment file unavailable")
+    return command
+  }
   context.isolated.evidence = () => ""
   const lines = []
   context.log = line => lines.push(line)
   const scenario = { id: "too-long", earlierPrompts: ["Prepare."], prompt: "a".repeat(131072), verbatimPrompt: true }
-  await assert.rejects(runCaseIn(scenario, context, workspace), /subject process could not start: .*E2BIG/u)
+  await assert.rejects(runCaseIn(scenario, context, workspace), failure === "confine" ? /could not prepare the isolated launcher/u : /subject process could not start: .*E2BIG/u)
   const [name] = readdirSync(keep)
   assert.ok(name.endsWith(".raw"))
   assert.equal(readdirSync(keep).length, 1)
   const meta = JSON.parse(readFileSync(path.join(keep, name, "run.json")))
   assert.equal(readFileSync(path.join(keep, name, "turn-1.stdout.jsonl"), "utf8"), preparation)
+  assert.equal(readFileSync(path.join(keep, name, "turn-1.stderr.txt"), "utf8"), "prepared")
   assert.deepEqual(meta.subjectTurnTimings.map(turn => turn.outcome), ["ok", "launch-failed"])
   assert.equal(meta.subjectDurationMs, null)
   assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), false)

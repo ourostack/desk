@@ -146,7 +146,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
     // evidence collection and judging that follow it (ourostack/desk#3376).
     const startedMs = Date.now();
     if (deadline !== undefined && startedMs >= deadline) {
-      resolve({ code: null, stdout, stderr, timedOut: true, busy, started, durationMs: null });
+      resolve({ code: null, stdout, stderr, timedOut: true, busy: busyNumbers(), started, durationMs: null });
       return;
     }
     let endedMs;
@@ -172,7 +172,8 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      resolve({ code, stdout, stderr, timedOut, busy, started, durationMs: started ? (endedMs ?? Date.now()) - startedMs : null });
+      const endedAt = endedMs ?? Date.now();
+      resolve({ code, stdout, stderr, timedOut, busy, started, endedAt, durationMs: started ? endedAt - startedMs : null });
     };
     const timeLeft = deadline === undefined ? timeoutSeconds * 1000 : deadline - Date.now();
     const timer = setTimeout(() => {
@@ -215,6 +216,8 @@ function measuredSubject({ tag, deadline }, command) {
     return;
   }
   const child = spawn(command[0], command.slice(1), { stdio: ["ignore", "inherit", "inherit"] });
+  // Stay with the subject through the group's TERM grace period. Exiting early would cancel the runner's KILL timer.
+  process.on("SIGTERM", () => child.kill("SIGTERM"));
   child.on("spawn", () => receipt(`start ${start}`));
   child.on("error", error => {
     process.stderr.write(error.message);
@@ -226,7 +229,7 @@ function measuredSubject({ tag, deadline }, command) {
   });
 }
 
-function measuredSubjectRun(launcher, { tag, deadline }) {
+function measuredSubjectRun(launcher, { tag, deadline }, wrapped) {
   let start, end, code = null, expired = false;
   const stderr = launcher.stderr.replace(new RegExp(`${tag}(?:start (\\d+)|end (\\d+) (\\d+|null)|expired)\\n`, "gu"), (_, at, finished, status) => {
     if (at !== undefined) start = Number(at);
@@ -243,11 +246,12 @@ function measuredSubjectRun(launcher, { tag, deadline }) {
     ...launcher,
     stdout: started ? launcher.stdout : "",
     stderr,
-    launcher: { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut || expired, durationMs: launcher.durationMs },
+    launcher: wrapped ? { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut || expired, durationMs: launcher.durationMs } : null,
     code: started ? code : null,
     timedOut,
+    busy: timedOut ? launcher.busy ?? busyNumbers() : null,
     started,
-    durationMs: started ? Math.max(0, (end ?? Date.now()) - start) : null,
+    durationMs: started ? Math.max(0, (end ?? launcher.endedAt) - start) : null,
   };
 }
 
@@ -2040,7 +2044,7 @@ function describeSessionError({ errorType, statusCode, message }) {
 // On a busy computer a timeout carries the numbers read as it happened. `lost` says what that cost.
 function describeFailure(run, lost = "") {
   const error = sessionError(run);
-  if (run.timedOut && !run.started) return "timed out before the subject started";
+  if (run.timedOut && !run.started) return `timed out before the subject started${run.busy ? ` while this computer was busy (${run.busy})` : ""}`;
   return `${run.started === false ? "could not start" : run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
 
@@ -2599,16 +2603,20 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const prepareTurn = (turn) => {
     const turnEnv = { ...env, ...turn.variables };
     const subjectCommand = [...command, ...turn.args];
-    const launcher = context.isolated === null ? runtimeLauncher(turnEnv, context.runtime) : null;
-    if (launcher?.length === 0) {
-      return { env: turnEnv, run: () => runProcess(subjectCommand, [], { cwd, env: turnEnv, deadline }) };
-    }
+    const launcher = context.isolated ? [] : runtimeLauncher(turnEnv, context.runtime);
     const timing = { tag: `desk-subject-${crypto.randomUUID()}:`, deadline };
     const script = context.isolated ? path.join(context.template.directory, "readable", "skill-evals-run.cjs") : __filename;
     const supervised = [process.execPath, script, "subject", JSON.stringify(timing), ...subjectCommand];
-    const program = context.isolated ? context.isolated.confined(supervised, workspace.directory, turnEnv, previewPort) : [...launcher, ...supervised];
+    let program;
+    try {
+      program = context.isolated ? context.isolated.confined(supervised, workspace.directory, turnEnv, previewPort) : [...launcher, ...supervised];
+    } catch (error) {
+      // Retain previous turns even if the wall cannot reserve a port or write this turn's environment.
+      const stderr = `could not prepare the isolated launcher: ${error.message}`;
+      return { env: turnEnv, run: () => ({ started: false, code: null, timedOut: false, durationMs: null, stdout: "", stderr }) };
+    }
     const settings = context.isolated ? { cwd, deadline, kill: isolation.killAsSubject } : { cwd, deadline, env: turnEnv };
-    return { env: turnEnv, run: async () => measuredSubjectRun(await runProcess(program, [], settings), timing) };
+    return { env: turnEnv, run: async () => measuredSubjectRun(await runProcess(program, [], settings), timing, !!context.isolated || launcher.length > 0) };
   };
   let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
@@ -2665,7 +2673,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
       printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, found);
     }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
-    if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
+    if (subjectRun.timedOut) throw Object.assign(subjectRun.started ? new Error(message) : harnessError(message), { busy: subjectRun.busy });
     throw harnessError(message);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);

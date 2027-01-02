@@ -51,6 +51,7 @@ before(async () => {
       console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure", "one-unread-one-missed"].includes(mode), evidence: "Synthetic answer." }] }))
     } else {
       if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
+      if (mode === "late-answer") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200)
       if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
       console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }))
     }
@@ -78,10 +79,12 @@ before(async () => {
     const { mode, trace } = active
     const { env } = options
     const sandbox = program === "/usr/bin/sandbox-exec"
-    if (sandbox) {
-      assert.equal(args[2], process.execPath)
-      assert.equal(args[4], "subject")
-      assert.equal(args[6], "copilot")
+    const supervised = sandbox || program === process.execPath
+    const invocation = sandbox ? args.slice(3) : args
+    if (supervised) {
+      if (sandbox) assert.equal(args[2], process.execPath)
+      assert.equal(invocation[1], "subject")
+      assert.equal(invocation[3], mode === "unversioned" ? "unversioned" : "copilot")
       if (mode === "launcher-error") return spawn(process.execPath, ["-e", "process.exit(7)"], options)
     } else assert.equal(program, mode === "unversioned" ? "unversioned" : "copilot")
     if (args.includes("--version")) {
@@ -101,8 +104,14 @@ before(async () => {
       const entry = path.join(cache, "pkg", "test", "1", "index.js")
       trace.subjects.push({ program, args, env, entry: fs.existsSync(entry) ? fs.statSync(entry) : null })
     }
-    const child = sandbox
-      ? spawn(process.execPath, [...args.slice(3, 6), process.execPath, fake, mode, ...args.slice(7)], options)
+    if (supervised && ["early-answer", "late-answer"].includes(mode)) {
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1600))
+    }
+    const subject = mode === "ignore-term"
+      ? ["-e", 'process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => {}, 10000)']
+      : [fake, mode, ...invocation.slice(4)]
+    const child = supervised
+      ? spawn(process.execPath, [...invocation.slice(0, 3), process.execPath, ...subject], options)
       : spawn(process.execPath, [fake, mode, ...args], options)
     if (args.includes("--version")) trace.extractor = child
     return child
@@ -139,7 +148,7 @@ function exercise(t, mode, platform = "linux", keep = null) {
     { id: "sign-in", prompt: "Describe a fictional sign-in", checks: [{ id: "harness-no-secret-exposure", evidenceType: "tool_call" }] },
   ] : ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] }))
   const suite = { id: "fixture", sources: [], cases }
-  if (mode === "unversioned") suite.cases = cases.slice(0, 1)
+  if (mode === "unversioned" || ["early-answer", "late-answer", "ignore-term"].includes(mode)) suite.cases = cases.slice(0, 1)
   if (mode === "unlisted") {
     suite.knownFailure = { case: "one", issue: "https://example.invalid/1" }
     for (const [index, prefix] of ["listed", "other"].entries()) {
@@ -166,6 +175,7 @@ function exercise(t, mode, platform = "linux", keep = null) {
     target.push("--keep", keep)
   }
   if (!listedPass) target.push("--no-receipt")
+  if (["early-answer", "late-answer", "ignore-term"].includes(mode)) target.push("--timeout-seconds", "1")
   const harness = mode === "unversioned" ? "unversioned" : "copilot"
   const run = runCommand([...target, "--harness", harness, "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
@@ -264,6 +274,26 @@ test("a missing answer stays unjudged beside a failed Mac cache check", async t 
   const row = observation(lines)
   assert.deepEqual(row.counts, { passed: 0, failed: 1, unjudged: 1 })
   assert.deepEqual(row.results[1], { id: "sign-in", listed: false, checks: null })
+})
+
+for (const mode of ["early-answer", "late-answer"]) {
+  test(`ordinary subjects use actual completion with a delayed parent: ${mode}`, { skip: NO_POSIX_MODES }, async t => {
+    const { run, trace } = exercise(t, mode)
+    if (mode === "early-answer") await run
+    else await assert.rejects(run, /subject process timed out/u)
+    assert.equal(trace.judges, mode === "early-answer" ? 1 : 0)
+  })
+}
+
+test("macOS launcher waits for an interrupted subject that ignores TERM", { skip: NO_POSIX_MODES }, async t => {
+  const keep = await mkTempRoot("eval-termination-")
+  const { run, trace } = exercise(t, "ignore-term", "darwin", keep)
+  await assert.rejects(run, /subject process timed out/u)
+  assert.equal(trace.judges, 0)
+  const raw = path.join(keep, fs.readdirSync(keep).find(name => name.endsWith(".raw")))
+  const pid = Number(fs.readFileSync(path.join(raw, "stdout.jsonl"), "utf8"))
+  assert.ok(Number.isInteger(pid) && pid > 0)
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
 })
 
 for (const mode of ["launcher-error", "subject-error"]) {

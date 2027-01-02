@@ -23,13 +23,14 @@ const answers = {
   subject: JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }),
   judge: JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }),
 }
-function answering(text) {
+function answering(text, timing) {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
   // Before any timer, even one already due after a stall.
   process.nextTick(() => {
     child.emit("spawn")
     child.stdout.end(`${text}\n`)
-    child.stderr.end()
+    const now = Date.now()
+    child.stderr.end(timing ? `${timing.tag}start ${now}\n${timing.tag}end ${now} 0\n` : "")
     child.emit("exit", 0)
     child.emit("close", 0)
   })
@@ -41,6 +42,11 @@ before(() => {
   mock.method(account, "copilotEnvironment", () => ({ PATH: process.env.PATH, COPILOT_GITHUB_TOKEN: "synthetic" }))
   mock.method(childProcess, "spawnSync", (program, ...rest) => program === "copilot" ? { status: 0, stdout: "GitHub Copilot CLI 1.0.0" } : spawnSync(program, ...rest))
   mock.method(childProcess, "spawn", (program, args, options) => {
+    if (program === process.execPath && args[1] === "subject") {
+      if (hangs === "launcher") return spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options)
+      if (hangs === "subject") return spawn(process.execPath, [...args.slice(0, 3), process.execPath, "-e", "setTimeout(() => {}, 60000)"], options)
+      return answering(answers.subject, JSON.parse(args[2]))
+    }
     if (program !== "copilot") return spawn(program, args, options)
     const step = args.includes("--version") ? "extraction" : args.includes("-s") ? "judge" : "subject"
     return step === hangs ? spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options) : answering(answers[step])
@@ -80,6 +86,17 @@ async function run(t, step, { actions, args = ["--timeout-seconds", "1"] } = {})
 
 const loaded = { load: [380, 240, 90] }
 const numbers = "load 380 over 1 minute and 240 over 5, on 10 processors; memory pressure normal"
+
+for (const busy of [false, true]) {
+  test(`deadline before subject launch is an unjudged loss on a ${busy ? "busy" : "quiet"} machine`, { skip }, async t => {
+    computer(t, busy ? loaded : { load: [1, 1, 1] })
+    const { error, output } = await run(t, "launcher")
+    assert.match(error, /not a behavior failure; this case was not judged.*timed out before the subject started/u)
+    assert.equal(error.includes(numbers), busy)
+    assert.doesNotMatch(error, /Fix the behavior/u)
+    assert.doesNotMatch(output, /SUBJECT TIME |checks passed/u)
+  })
+}
 
 test("a case that times out on a busy computer shows the numbers and says it didn't run", { skip }, async t => {
   computer(t, loaded)
