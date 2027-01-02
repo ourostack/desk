@@ -470,17 +470,22 @@ test("Windows startup requires a complete runner record, not a valid prefix", { 
   const readable = deadScratch(root, "readable", false)
   const oversized = deadScratch(root, "oversized-record", false)
   const growing = deadScratch(root, "growing-record", false)
+  const changedAfterRead = deadScratch(root, "changed-after-eof", false)
   const recordPath = directory => path.join(directory, ".skill-eval-runner.json")
   fs.appendFileSync(recordPath(oversized), " ".repeat(8192))
   const growingInode = fs.statSync(recordPath(growing)).ino
+  const changingInode = fs.statSync(recordPath(changedAfterRead)).ino
   const { readSync } = fs
   let appended = false
   t.mock.method(fs, "readSync", (fd, ...args) => {
-    if (!appended && fs.fstatSync(fd).ino === growingInode) {
+    const { ino } = fs.fstatSync(fd)
+    if (!appended && ino === growingInode) {
       appended = true
       fs.appendFileSync(recordPath(growing), "x")
     }
-    return readSync(fd, ...args)
+    const count = readSync(fd, ...args)
+    if (count === 0 && ino === changingInode) queueMicrotask(() => fs.appendFileSync(recordPath(changedAfterRead), "x"))
+    return count
   })
   const stopped = []
   await removeAbandoned(root, {
@@ -488,7 +493,7 @@ test("Windows startup requires a complete runner record, not a valid prefix", { 
     stop: directory => { stopped.push(directory) },
   })
   assert.deepEqual(stopped, [readable])
-  for (const directory of [growing, oversized]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
+  for (const directory of [growing, oversized, changedAfterRead]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
 })
 
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })

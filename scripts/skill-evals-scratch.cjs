@@ -118,6 +118,10 @@ function sameEntry(a, b) {
   return a !== undefined && a.dev === b.dev && a.ino === b.ino;
 }
 
+function sameRecord(a, b) {
+  return sameEntry(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
 function scratchEntry(target) {
   return fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
 }
@@ -141,12 +145,12 @@ async function readOwnedRecord(directory, keep) {
   const file = scratchEntry(recordPath);
   if (!folder?.isDirectory() || !file?.isFile()) return null;
   const retry = process.platform === "win32" ? windowsRecordRetry() : null;
-  const stillNamed = () => sameEntry(scratchEntry(recordPath), file) && sameEntry(scratchEntry(directory), folder);
+  const stillNamed = () => sameRecord(scratchEntry(recordPath), file) && sameEntry(scratchEntry(directory), folder);
   // Read only after checking ownership of the folder and the open record.
   const fd = retry === null ? null : await retry(() => fs.openSync(recordPath, "r"));
   try {
     if (!ownedScratch(directory, folder, file)) return null;
-    if (fd !== null && (!sameEntry(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
+    if (fd !== null && (!sameRecord(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
     if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
     const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
     if (text === null) return null;
@@ -183,7 +187,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
       const mayRemove = (target) => {
         if (!sameEntry(scratchEntry(target), folder)) return false;
         const current = scratchEntry(path.join(target, marker));
-        return sameEntry(current, file) || (target !== directory && current === undefined && fs.readdirSync(target).length === 0);
+        return sameRecord(current, file) || (target !== directory && current === undefined && fs.readdirSync(target).length === 0);
       };
       if (!mayRemove(directory)) continue;
       await stop(directory, record.isolated);
