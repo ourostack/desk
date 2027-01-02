@@ -193,7 +193,7 @@ test("a wait for a release that becomes a wait for the merge is named, and the o
   assert.match((await updateWith(root, { id: "ship", evidence: "Built. Waits for o/widgets#12" }, gitHubWith())).steps_notes[0], /o\/widgets#12 to be released in v2-\*/u)
 })
 
-test("after two computers' histories merge, it still says when the wait was added", async () => {
+test("it says when the wait was added in a long, busy card whose history was merged from two computers", async () => {
   const { root, file } = await newCard(undefined, { steps: [{ id: "ship", state: "pending", evidence: "" }] })
   const git = (args, minutesAgo = 0) => {
     const date = new Date(Date.now() - minutesAgo * 60_000 - 5000).toISOString()
@@ -215,6 +215,7 @@ test("after two computers' histories merge, it still says when the wait was adde
   git(["checkout", "-q", "one"])
   git(["merge", "-q", "--no-edit", "two"], 120)
   await save(waitsFor("Waits for o/widgets#12 and o/widgets#13"), 60)
+  for (let size = 1; size <= 32; size++) await save((text) => `${text}\n${"A long card. ".repeat(size === 1 ? 5000 : 1)}\n`, 40 - size)
   const [note] = (await updateWith(root, { id: "ship", evidence: "Waits for o/widgets#14" }, gitHubWith())).steps_notes
   assert.match(note, /o\/widgets#12 \(added 5 hours ago\)/u)
   assert.match(note, /o\/widgets#13 \(added 1 hour ago\)/u)

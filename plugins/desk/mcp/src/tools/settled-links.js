@@ -1,6 +1,7 @@
 // Show what has changed since the card was written. Opening a card checks its pull requests and issues in one request.
 // Opening or updating it also checks Actions runs linked from open steps. A run result never sets a step's state.
 
+import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { linksIn } from "../desk/card-links.js"
 import { readStepLinks } from "../desk/step-delivery.js"
@@ -126,7 +127,9 @@ function ago(at) {
   return count < 1 ? "less than a minute ago" : `${count} ${unit}${count === 1 ? "" : "s"} ago`
 }
 
+// Git prints the whole card for each version, and its output is cut off at 1 MB.
 const VERSIONS = 30
+const VERSIONS_BYTES = 900_000
 
 /** When each of `waits` was added to step `id`. Only the last week is read: in a big desk, a card's whole history takes Git seconds. */
 async function addedAt(file, id, waits, oldRepo) {
@@ -136,8 +139,9 @@ async function addedAt(file, id, waits, oldRepo) {
     return (row && readWait(row.evidence, row.repo ?? oldRepo).waits) ?? []
   }
   try {
-    // Each commit is compared with its own parent: after a merge, the next one in the log can be from another computer's line.
-    const { stdout } = await readInspectionGit(path.dirname(file), ["log", "--follow", "--since=7.days", "-n", String(VERSIONS), "--format=%x00%at", "--patch", "--unified=1000000", "--no-ext-diff", "--no-textconv", "--no-color", "--", path.basename(file)], { timeoutMs: TIMEOUT_MS })
+    const count = Math.max(1, Math.min(VERSIONS, Math.floor(VERSIONS_BYTES / (await fs.stat(file)).size)))
+    // Only commits that changed the step's row are read. Each commit is compared with its own parent: after a merge, the next one in the log can be from another computer's line.
+    const { stdout } = await readInspectionGit(path.dirname(file), ["log", "--follow", "--since=7.days", "-n", String(count), `-G^[[:space:]]*\\|[[:space:]]*${id}[[:space:]]*\\|`, "--format=%x00%at", "--patch", "--unified=1000000", "--no-ext-diff", "--no-textconv", "--no-color", "--", path.basename(file)], { timeoutMs: TIMEOUT_MS })
     for (const version of stdout.split("\0").slice(1)) {
       const lines = version.split("\n")
       const start = lines.findIndex((line) => line.startsWith("@@"))
