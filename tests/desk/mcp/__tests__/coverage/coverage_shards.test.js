@@ -301,16 +301,29 @@ test("CI starts as many coverage shards as the measured test times need, and no 
   const weights = loadDurations(path.join(realRepoRoot, "tools", "desk-build", "config", "coverage-shards.json"))
   const files = inParts(collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } }), weights)
   const total = shardsNeeded(files, weights)
-  const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8" })
-  assert.equal(counted.status, 0, counted.stderr)
-  assert.equal(counted.stdout, `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}\n`)
+  const every = Array.from({ length: total }, (_, i) => i + 1)
+  const machines = (share) => {
+    const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8", env: { ...process.env, SHARE_MACHINES: share } })
+    assert.equal(counted.status, 0, counted.stderr)
+    const [, count, list] = /^shards=(\d+)\nmachine-list=(.*)\n$/u.exec(counted.stdout)
+    assert.equal(Number(count), total)
+    return JSON.parse(list).map((machine) => machine.split(" ").map(Number))
+  }
+  for (const share of ["false", ""]) assert.deepEqual(machines(share), every.map((shard) => [shard]), "a timing run times one file at a time")
+  const shared = machines("true")
+  assert.equal(shared.length, Math.ceil(total / 4))
+  assert.ok(shared.every((machine) => machine.length <= 4))
+  assert.deepEqual(shared.flat().sort((a, b) => a - b), every, "every shard runs once")
   const { jobs } = load(readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8"))
   const quick = jobs["quick-checks"]
   const count = quick.steps.find((step) => step.id === "shards")
   assert.equal(count.run, 'node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"')
   assert.equal(count.if, undefined, "a skipped count would leave the matrix without a list")
-  assert.equal(quick.outputs["shard-list"], "${{ steps.shards.outputs.shard-list }}")
-  assert.equal(jobs["desk-mcp-coverage-shards"].strategy.matrix.shard, "${{ fromJSON(needs.quick-checks.outputs.shard-list) }}")
+  const job = jobs["desk-mcp-coverage-shards"]
+  assert.equal(quick.outputs["machine-list"], "${{ steps.shards.outputs.machine-list }}")
+  assert.equal(job.strategy.matrix.shards, "${{ fromJSON(needs.quick-checks.outputs.machine-list) }}")
+  assert.equal(quick.outputs.shards, "${{ steps.shards.outputs.shards }}")
+  assert.equal(job.steps.find((step) => step.name === "Run desk MCP coverage shard").env.TOTAL, "${{ needs.quick-checks.outputs.shards }}")
   for (const file of files) {
     const limit = runsInParts(file) ? PART_TARGET_SECONDS : SHARD_TARGET_SECONDS
     assert.ok(weightOf(file, weights) <= limit, `${file} takes ${weightOf(file, weights)} s, above its limit of ${limit} s`)
@@ -935,9 +948,54 @@ test("CI runs the merge after a failed shard, so the aggregate check fails inste
   assert.match(upload, /uses: actions\/upload-artifact@/u)
   assert.match(upload, /^        if: \$\{\{ !cancelled\(\) \}\}$/mu, "a failed shard must still hand its manifest to the merge")
   assert.match(upload, /^        timeout-minutes: [1-9]\d*$/mu, "a stuck primary upload must time out before the job timeout cancels the retry")
-  assert.match(upload, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}$/mu, "a rerun must not replace the failed attempt's artifact")
+  assert.match(upload, /name: desk-coverage-machine-\$\{\{ strategy\.job-index \}\}-attempt-\$\{\{ github\.run_attempt \}\}$/mu, "a rerun must not replace the failed attempt's artifact")
   assert.doesNotMatch(upload, /overwrite:\s*true/u)
   const retry = step(job("desk-mcp-coverage-shards"), "Retain the shard's raw coverage \\(retry\\)")
-  assert.match(retry, /name: desk-coverage-shard-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}-retry$/mu)
+  assert.match(retry, /name: desk-coverage-machine-\$\{\{ strategy\.job-index \}\}-attempt-\$\{\{ github\.run_attempt \}\}-retry$/mu)
   assert.doesNotMatch(retry, /overwrite:\s*true/u)
+})
+
+// Each machine's folders are packed inside one artifact, so the merge has to unpack them side by side to find each shard by its name.
+test("the merge collects every machine's shard folders side by side", () => {
+  const { jobs } = load(readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8"))
+  const collect = jobs["desk-mcp-tests"].steps.filter((step) => step.uses?.startsWith("actions/download-artifact@") && step.with.pattern)
+  assert.equal(collect.length, 2)
+  for (const step of collect) assert.deepEqual(step.with, { pattern: "desk-coverage-machine-*", path: "${{ runner.temp }}/desk-coverage-shards", "merge-multiple": true })
+})
+
+test("the shards on one machine each keep their own output, and one failed or stuck shard fails the machine", { skip: process.platform !== "linux" }, (t) => {
+  const { jobs } = load(readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8"))
+  const script = jobs["desk-mcp-coverage-shards"].steps.find((step) => step.name === "Run desk MCP coverage shard").run
+  const root = makeRoot(t, "desk-coverage-machine-")
+  const bin = path.join(root, "bin")
+  write(root, "bin/npm", `#!/bin/bash
+echo "ran $5"; echo "$5" > "$7/shard.json"; echo "$DESK_CONTROLLER_FAILURES_OUTPUT" > "$7/receipt"
+case "$5" in $STUCK/*) sleep 60 ;; $RED/*) exit 3 ;; esac
+`)
+  chmodSync(path.join(bin, "npm"), 0o755)
+  const machine = (name, env) => {
+    const temp = path.join(root, name)
+    mkdirSync(temp)
+    const result = spawnSync("bash", ["-e", "-c", script.replace("sleep 540", "sleep 2").replace("sleep 10\n", "sleep 1\n")], {
+      encoding: "utf8", timeout: 30000,
+      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_EVENT_NAME: "push", GITHUB_RUN_ATTEMPT: "2", GITHUB_WORKSPACE: "/ws", RUNNER_TEMP: temp, SHARDS: "1 13 25", TOTAL: "30", STUCK: "none", RED: "none", ...env },
+    })
+    return { ...result, folder: (n) => path.join(temp, "desk-coverage-shards", `desk-coverage-shard-${n}-attempt-2`) }
+  }
+  const green = machine("green", {})
+  assert.equal(green.status, 0, green.stderr)
+  for (const n of [1, 13, 25]) {
+    assert.equal(readFileSync(path.join(green.folder(n), "shard.json"), "utf8"), `${n}/30\n`)
+    assert.equal(readFileSync(path.join(green.folder(n), "receipt"), "utf8"), `/ws/controller-failures-${n}.jsonl\n`)
+    assert.match(green.stdout, new RegExp(`Shard ${n}/30 exited 0\\nran ${n}/30`, "u"))
+  }
+  const red = machine("red", { RED: "13" })
+  assert.equal(red.status, 1, red.stderr)
+  assert.match(red.stdout, /::error::Coverage shard 13\/30 failed/u)
+  assert.match(red.stdout, /Shard 25\/30 exited 0/u, "the others still finish and report")
+  const stuck = machine("stuck", { STUCK: "13" })
+  assert.equal(stuck.status, 1, stuck.stderr)
+  assert.match(stuck.stdout, /Coverage shard 13\/30 is stuck/u)
+  assert.doesNotMatch(stuck.stdout, /Coverage shard (?:1|25)\/30 (?:is stuck|failed)/u, "only the stuck shard is stopped")
+  assert.ok(existsSync(path.join(stuck.folder(13), "stuck-process-tree.txt")))
 })

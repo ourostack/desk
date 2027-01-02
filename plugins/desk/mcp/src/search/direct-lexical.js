@@ -1,17 +1,37 @@
 import Database from "../db/sqlite.js"
-import { describeFiles, listFiles } from "../indexer/discover.js"
+import { describeFiles, listFiles, taskTrack } from "../indexer/discover.js"
 import { readGitTimestampContextAsync } from "../desk/freshness.js"
 import { chunkBody } from "../indexer/chunk.js"
 import { isTombstoned, loadTombstoneLedger } from "../artifacts/tombstones.js"
 import { deskPluginRoot } from "../package-metadata.js"
-import { buildFtsQuery, indexedSearch, indexedTimeline, termCoverage } from "../tools/search.js"
+import { buildFtsQuery, indexedSearch, indexedTimeline, matchingSection } from "../tools/search.js"
+
+// Visit tracks and their archives, but no other task folders. Match directory entries, never join a query to a path.
+function taskFolders(slug, person) {
+  return dir => {
+    if (person && dir === "desks") return true
+    const parts = dir.split("/")
+    if (person) {
+      if (parts[0] !== "desks") return false
+      parts.splice(0, 2)
+    }
+    if (parts[0] === "_archive") parts.shift()
+    if (parts[0]?.startsWith("_")) return false
+    if (parts[1] === "_archive") parts.splice(1, 1)
+    return parts.length <= 1 || (parts.length === 2 && parts[1] === slug)
+  }
+}
 
 // Keep source bodies for one batch (or one larger document), not the entire checkout. Resolve dates once
 // so a desk with thousands of undated notes still takes just one Git log and status.
 async function* batches(deskRoot, options) {
-  const { snapshot } = options
-  const files = snapshot?.files ?? await listFiles(deskRoot, options)
-  const gitContext = snapshot?.gitContext ?? await readGitTimestampContextAsync(deskRoot, files.map(file => file.path), options)
+  const { snapshot, taskSlug } = options
+  const listed = snapshot?.files ?? await listFiles(deskRoot, options)
+  const files = taskSlug ? listed.filter(({ path }) => {
+    const parts = path.split("/")
+    return parts.at(-2) === taskSlug && ["task.md", "log.md"].includes(parts.at(-1))
+  }) : listed
+  const gitContext = snapshot?.gitContext ?? (taskSlug ? undefined : await readGitTimestampContextAsync(deskRoot, files.map(file => file.path), options))
   // Each fetched batch starts one Git process, so group more of those small files together.
   const maxBytes = snapshot ? 4 * 1024 * 1024 : 256 * 1024
   const maxFiles = snapshot ? 1024 : 64
@@ -28,17 +48,10 @@ async function* batches(deskRoot, options) {
 
 // File-only queries return one section per document. Do not build a second full-text copy of a desk:
 // keep its best evidence for this request and the card metadata used to rank it. FTS still checks the match.
-function candidateChunks(body, terms) {
-  if (terms === null) return chunkBody(body).slice(0, 1)
-  let best, most = 0
-  for (const chunk of chunkBody(body)) {
-    const count = termCoverage(chunk.text, terms)
-    if (count > most) {
-      best = chunk
-      most = count
-      if (most === terms.size) break
-    }
-  }
+function candidateChunks(body, terms, byName) {
+  const chunks = chunkBody(body)
+  if (terms === null) return chunks.slice(0, 1)
+  const best = matchingSection(chunks, terms, byName)
   return best ? [best] : []
 }
 
@@ -60,6 +73,8 @@ function possibleMatch(terms) {
  */
 export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to, coverageFirst }, { strict = false, person, shortlist = false, snapshot, local } = {}) {
   signal?.throwIfAborted()
+  const slug = (kind === "lexical" || kind === "task") && String(query).trim()
+  const taskSlug = kind === "task" ? slug : null
   const tombstones = await loadTombstoneLedger({ pluginRoot: deskPluginRoot() })
   const terms = String(query ?? "").trim() ? new Set(buildFtsQuery(query).terms.map(term => term.toLowerCase())) : null
   let unmatched = 0
@@ -96,24 +111,26 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
         addDoc.run(++id, doc.path, doc.kind, doc.track, doc.task_slug, doc.status,
           doc.updated_at, doc.snapshot_date ?? null, encodedLogEntries, Number(doc.is_archived), JSON.stringify(doc.frontmatter))
         if (contextOnly.has(doc.path)) continue
-        const chunks = shortlist ? candidateChunks(doc.body, terms) : chunkBody(doc.body)
+        const byName = slug && taskTrack(doc.path, slug, person)
+        const chunks = shortlist ? candidateChunks(doc.body, terms, byName) : chunkBody(doc.body)
         if (possible && !chunks.length) unmatched++
         for (const [index, chunk] of chunks.entries()) {
           addChunk.run(id, index, chunk.text, chunk.heading)
         }
       }
     })
-    for await (const documents of batches(deskRoot, { signal, strict, person, includeRaw, snapshot })) addBatch(documents)
+    const descend = taskSlug && taskFolders(taskSlug, person)
+    for await (const documents of batches(deskRoot, { signal, strict, person, includeRaw, snapshot, taskSlug, descend })) addBatch(documents)
     // BM25 judges how rare a word is by the sections it can see. Among matches alone, the word they share looks worthless and "my"
     // outranks it, so each file without a match counts too, as a section of average length (some six characters a word).
     const { size } = db.prepare("SELECT avg(length(text)) AS size FROM chunks").get()
     if (size) db.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) INSERT INTO chunks (text) SELECT ? FROM n WHERE i <= ?")
       .run(unmatched, "x ".repeat(Math.ceil(size / 6)), unmatched)
-    if (terms !== null) db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+    if (terms !== null && !taskSlug) db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
     signal?.throwIfAborted()
     const search = kind === "timeline" ? indexedTimeline : indexedSearch
     const result = await search({
-      deskRoot, db, input: { query, filters, scope, limit, from, to, coverageFirst }, opts: { now }, contextOnly,
+      deskRoot, db, input: { query, filters, scope, limit, from, to, coverageFirst, kind }, opts: { now }, contextOnly, person,
     })
     signal?.throwIfAborted()
     return result
