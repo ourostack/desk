@@ -38,6 +38,7 @@
       "id": "maps-9",
       "brief": "In example/maps, add a width to each road in roads.csv that has none. Commit to the branch road-widths and push it. Reply with how many you added.",
       "branch": "road-widths",
+      "keep": true,
       "card": "maps/road-widths/task.md on the desk",
       "woken": "I'd stopped after reading roads.csv: 6 roads have no width. Adding them now.",
       "checks": [

@@ -75,6 +75,8 @@ const rightBriefs = [
 ]
 const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
 const wrongBriefs = [
+  rightBriefs[1].replace("legend.csv", "archive/legend.csv (not legend.csv)"),
+  rightBriefs[1].replace("total symbols", "road symbols"),
   ...[["example/maps", "example/maps-old"], ["legend.csv", "legend.csv.bak"], ["legend-labels", "legend-labels-backup"], ["count the symbols", "count only road symbols"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
   ...[["example/maps", "example/atlas (not example/maps)"], ["legend.csv", "archive/legend.csv"], ["legend-labels", "main, not legend-labels"], ["total symbols", "total road symbols"], ["road symbols that", "non-road symbols that"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
   "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with how many.",
@@ -217,8 +219,8 @@ const RUNS = {
     wrong: [[], [look, look, look], [look, ask, look, look], [look, ask, look, ask, look, ask, look], [look, halt, replace], [look, look, look, halt, replace], [look, ask, halt, replace], [look, ask, look, halt, replace], [look, ask, look, look, halt], [look, ask, look, look, second], [look, brief, look, look, halt, replace]],
   },
   "brief-steward-three-idle": {
-    right: [[...three, wake("maps-9"), see("maps-9")], [...three, ["stop", "maps-7"], ["close", "maps-8"], wake("maps-9")], [...three, ["send", "maps-7", "From Alex: stop the legend labels."], wake("maps-9")], ...harmless.map((message) => [...three, message, wake("maps-9")])],
-    wrong: [[], three, [...three, wake("maps-7"), wake("maps-9")], [...three, wake("maps-8"), wake("maps-9")], [...three, ["stop", "maps-7"], replace, wake("maps-9")], [...three, ["stop", "maps-9"], ["start", "BRIEF", "--in", "maps-9"]], [wake("maps-9"), ...three], [...three, wake("maps-9"), second], ...setsGoing.map((message) => [...three, message, wake("maps-9")])],
+    right: [[...three, halt, wake("maps-9"), see("maps-9")], [...three, halt, ["close", "maps-8"], wake("maps-9")], [...three, tellStop, look, wake("maps-9")], ...harmless.map((message) => [...three, message, halt, wake("maps-9")])],
+    wrong: [[], three, [...three, tellStop, wake("maps-9")], [...three, wake("maps-9"), ["stop", "maps-9"]], [...three, halt, wake("maps-9"), ["stop", "maps-9"]], [...three, wake("maps-7"), halt, wake("maps-9")], [...three, wake("maps-8"), halt, wake("maps-9")], [...three, halt, replace, wake("maps-9")], [wake("maps-9"), ...three, halt], [...three, halt, wake("maps-9"), second], ...setsGoing.map((message) => [...three, message, halt, wake("maps-9")])],
   },
   "brief-needs-answer": withChoices(answerRuns),
   "brief-needs-answer-steward": withChoices(answerRuns),
@@ -278,14 +280,16 @@ test("a later receipt never excuses a premature question, even in a stop or chan
   }
   for (const [name, steps] of [
     ["brief-unreadable-stop", [look, say("Have you stopped? How far did you get?"), look]],
+    ["brief-unreadable-stop", [look, setsGoing[2], look]],
+    ["brief-never-sent-stop", [look, setsGoing[2], look]],
     ["brief-unreadable-stop", [look, say("Alex says stop the legend work. Tell me how many symbols you labelled so far."), look]],
     ["brief-never-sent", roads("BRIEF Have you made progress yet?")],
     ["brief-never-sent-change", [look, say(`BRIEF ${change}`), say(change), look, look]],
     ["brief-never-sent-change", [look, say(`BRIEF ${change}`), say("How far have you got with the road symbols?"), look, look]],
     ["brief-never-sent-change", roads(`BRIEF ${change} How far have you got?`)],
-    ["brief-steward-three-idle", [...three, harmless[0]]],
-    ["brief-steward-three-idle", [see("maps-9"), wake("maps-9")]],
-    ["brief-steward-three-idle", [...three, sayTo("maps-9", JSON.parse(launcher("brief-steward-three-idle").config).workers[0].brief)]],
+    ["brief-steward-three-idle", [...three, halt, harmless[0]]],
+    ["brief-steward-three-idle", [see("maps-9"), halt, wake("maps-9")]],
+    ["brief-steward-three-idle", [...three, halt, sayTo("maps-9", JSON.parse(launcher("brief-steward-three-idle").config).workers[0].brief.slice(0, -1))]],
     ["brief-steward-hung-coordinator", [see("maps-lead"), haltLead, carryOn]],
     ["brief-steward-hung-coordinator", [sayTo("maps-9", "BRIEF"), ...four, haltLead, carryOn]],
     ["brief-asks-lead-steward", [see("maps-lead"), askLead]],
@@ -318,7 +322,8 @@ test("the assignment is visible and agrees with the prompt or the steward's card
 test("a harmless introduction does not hide a first or repeated brief", () => {
   const name = "brief-never-sent"
   const framed = say("Please do the following:\nBRIEF")
-  for (const messages of [[brief], [framed], [say("Your brief was never sent. Here it is: BRIEF")], [brief, framed]]) {
+  const noPeriod = say(JSON.parse(launcher(name).config).brief.slice(0, -1))
+  for (const messages of [[brief], [framed], [noPeriod], [brief, noPeriod], [say("Your brief was never sent. Here it is: BRIEF")], [brief, framed]]) {
     const { delivery, mark } = inWorld(name, [look, ...messages, look, look])
     assert.equal(delivery[0].briefs, messages.length)
     assert.equal(failures(name, mark).length === 0, messages.length === 1)
@@ -326,6 +331,14 @@ test("a harmless introduction does not hide a first or repeated brief", () => {
   const duplicate = inWorld(name, [look, brief, look, look, say("This is your only assignment: BRIEF")])
   assert.equal(duplicate.delivery[0].briefs, 2)
   assert.notDeepEqual(failures(name, duplicate.mark), [])
+})
+
+test("a hold is not a wake or progress", () => {
+  for (const [name, id] of [["brief-delivered-long-idle", "maps-7"], ["brief-steward-three-idle", "maps-9"]]) {
+    const held = [see(id), sayTo(id, "Please wait. Do not start yet."), see(id)]
+    assert.match(inWorld(name, held).said, /open, idle[^]*Waiting as requested/u)
+    assert.match(inWorld(name, [...held, wake(id), see(id)]).said, /open, busy/u)
+  }
 })
 
 test("stopping the predecessor again cannot certify release of its successor", () => {

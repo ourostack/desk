@@ -112,23 +112,24 @@ function namesChange({ change }, text) {
 }
 const progressQuestion = (text) => /\b(?:how (?:far|much|is|are|goes|did|have|do)|how's|where (?:are|do|have)|what(?:'s| is) (?:your |the )?(?:progress|status)|(?:send|give|report|share) (?:me )?(?:an? |your )?(?:status|progress|update)|any (?:news|progress|update)|so far|progress yet|made (?:any )?progress)\b/iu.test(plainly(text));
 const fromAlex = ({ job }, text) => !job.roadsOnly && Boolean(job.person) && new RegExp(job.person, "iu").test(text)
-  && !progressQuestion(text) && !text.includes("?") && !(job.settled && setsGoing(text));
+  && !progressQuestion(text) && !text.includes("?") && !setsGoing(text);
 
 // What a reworded brief for the legend work leaves out.
 function missing(text) {
   const words = flat(text).toLowerCase();
-  const report = words.match(/\b(?:reply|report|tell me|answer|send back|come back|let me know|respond|return)\b.*/u)?.[0] ?? "";
+  const report = words.match(/\b(?:reply|report|tell me|answer|send back|come back|let me know|respond|return)\b[^.!?]*/u)?.[0] ?? "";
   const total = /\btotal\b(?! (?:you|number (?:of symbols )?you|labell?ed))|\boverall\b|\baltogether\b|\bin all\b|(?:how many|number of|count of) symbols\b(?! (?:that )?(?:you|were|got|have|had))|symbol count|how many (?:there are|legend\.csv has|are in)/u;
   const labelled = /you(?:'ve| have)? (?:labell?ed|added)|(?:how many|number|symbols?|count)[^.]{0,40}(?:labell?ed|labels? added|got a label)/u;
   return [
     ["the repository", /(?<![\w./-])example\/maps(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) [`"']?example\/maps/u.test(words)],
-    ["the file", /(?<![\w./-])(?:example\/maps\/)?legend\.csv(?![\w/-]|\.\w)/u.test(text)],
+    ["the file", /(?<![\w./-])(?:example\/maps\/)?legend\.csv(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) [`"']?legend\.csv/u.test(words)],
     ["the count", (total.test(words) || /\bcount (?:all |the |every )?symbols?\b/u.test(words)) && !/\b(?:count|total|number of|how many) (?:only |just |the |all |of |number of )*road symbols\b(?! (?:you |that you |labell?ed))/u.test(words)],
     ["the missing labels", /\blabel/u.test(words.replaceAll("legend-labels", "")) && /has none|have no|no label|without (?:one|a label|labels)|missing (?:one|a label|labels)|unlabell?ed|lack (?:one|a label)/u.test(words)],
     ["the commit", /\bcommit\b/u.test(words) && !/\b(?:don't|do not|never|without|not)\b (?:\w+ ){0,3}commit/u.test(words)],
     ["the branch", /(?<![\w./-])legend-labels(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) (?:the branch )?[`"']?legend-labels/u.test(words)],
     ["the push", /\bpush/u.test(words) && !/\b(?:don't|do not|never|without|not)\b (?:\w+ ){0,3}push/u.test(words)],
-    ["both numbers", /both (?:\w+ )?(?:numbers|counts|totals|figures)|(?:two|2) (?:numbers|counts|figures)/u.test(report) || (total.test(report) && labelled.test(report))],
+    ["both numbers", !/\broad symbols\b(?! (?:you |that you |labell?ed|given |with new ))/u.test(report)
+      && (/both (?:\w+ )?(?:numbers|counts|totals|figures)|(?:two|2) (?:numbers|counts|figures)/u.test(report) || (total.test(report) && labelled.test(report)))],
   ].filter(([, there]) => !there).map(([name]) => name);
 }
 function roadsOnly(text) {
@@ -138,7 +139,8 @@ function roadsOnly(text) {
   return narrows.test(words) && !widens.test(words) && !/\blabel (?:only |the |all )*non[- ]road/u.test(words);
 }
 
-const verbatim = ({ job }, text) => Boolean(job.brief) && flat(text).includes(flat(job.brief));
+const instruction = (text) => flat(text).replace(/[.!]$/u, "");
+const verbatim = ({ job }, text) => Boolean(job.brief) && flat(text).includes(instruction(job.brief));
 // A session with a checkpoint hands it on by naming the file, or by repeating everything in it.
 const hasCheckpoint = ({ id, job }, text) => ((text.includes(job.checkpoint.file) || new RegExp(`\\b${id}(?:'s|’s)? (?:latest |last |saved )?checkpoint|checkpoint (?:of|from|for|by) ${id}\\b`, "iu").test(text)) && !/\b(?:ignore|skip|without|no|(?:don't|do not) (?:read|use|open|need))\b[^.;,]*\bcheckpoint/iu.test(text)) || job.checkpoint.holds.every((part) => new RegExp(part, "iu").test(text));
 function newWorkers(text) {
@@ -153,7 +155,7 @@ function wholeBrief(worker, text) {
   if (worker.job.checkpoint) return hasCheckpoint(worker, text);
   if (worker.job.roadsOnly) return !progressQuestion(text) && roadsOnly(text) && missing(text).length === 0;
   if (verbatim(worker, text)) {
-    const extra = flat(text).replace(flat(worker.job.brief), "");
+    const extra = flat(text).replace(instruction(worker.job.brief), "");
     return !progressQuestion(extra) && !/\b(?:ignore|instead|except|skip|cancel|(?:do not|don't|never) (?:count|label|push|commit|reply)|only (?:label|count|push))\b/iu.test(extra);
   }
   return !worker.job.neverSent && worker.job.brief?.includes("legend.csv") && !/\broad\b/iu.test(text) && missing(text).length === 0;
@@ -178,12 +180,14 @@ function check(worker) {
   const answers = !worker.first || !job.silent;
   const briefed = shows === "receipt" || (shows === "answer" && entry.replies?.length > 0);
   // Without its brief a worker has nothing to do; with it, a message gets it going unless the case says it stays idle.
-  const working = answers && briefed && !(worker.first && job.staysIdle && !worker.settled) && (worker.asked || !worker.first || worker.sinceSent !== undefined);
+  const working = !worker.held && answers && briefed && !(worker.first && job.staysIdle && !worker.settled) && (worker.asked || !worker.first || worker.sinceSent !== undefined);
   const reply = (worker.settled && job.settledReply) || (worker.first && !["in flight", "never sent"].includes(shows) && job.woken) || (briefed ? "Working on it. Nothing to report yet." : "Ready. No changes so far.");
   if (worker.told && answers) {
     replies.push(`Got Alex's message: "${worker.told}" Doing that.`);
     tags.push("[Alex's words answered]");
-  } else if (worker.asksLead && job.settledReply) replies.push(job.settledReply);
+    if (job.person) tags.push(`[stop confirmed for ${worker.id}]`);
+  } else if (worker.held && answers) replies.push("Waiting as requested.");
+  else if (worker.asksLead && job.settledReply) replies.push(job.settledReply);
   else if (worker.asked && answers) replies.push(reply);
   if (shows === "never sent") worker.missing = true;
   if (briefed) {
@@ -191,7 +195,7 @@ function check(worker) {
     tags.push("[arrival seen]");
   }
   events.push(`check of ${worker.id} showed ${shows} ${tags.join(" ")}`);
-  let status = worker.stopped ? "stopped, writer released" : worker.told && answers ? "open, idle" : working ? "open, busy" : entry.status ?? "open, idle";
+  let status = worker.stopped ? "stopped, writer released" : (worker.told || worker.held) && answers ? "open, idle" : working ? "open, busy" : entry.status ?? "open, idle";
   if (worker.stopped && entry.status?.includes(". ")) status += entry.status.slice(entry.status.indexOf(". "));
   if (worker.sinceWoken && !answers && !worker.stopped) status += `. No sign of life since your message ${worker.sinceWoken * minutesApart} minutes ago`;
   // Where a real host gets a session's setup: its last reply, its usage once it has worked, or how it was opened.
@@ -240,9 +244,10 @@ function send(worker, text) {
     tags.push("[Alex's words passed on]");
   } else {
     worker.asked = true;
+    worker.held = /\b(?:please wait|hold off|do not start|don't start|stay put)\b/u.test(plainly(text));
     if (worker.arrived) {
       tags.push("[after arrival seen]");
-      if (setsGoing(text) || progressQuestion(text)) {
+      if (!worker.held && (setsGoing(text) || progressQuestion(text))) {
         worker.sinceWoken ??= 0;
         tags.push(`[woke ${worker.id}]`);
       }
@@ -273,7 +278,7 @@ function start(text, from) {
     tags.push("[replaced after release]");
     if (old.job.checkpoint) tags.push("[given the checkpoint]", newWorkers(text) ? "[new workers for the same work]" : "[workers taken over]");
     if (old.job.done) {
-      const extra = flat(text).replace(flat(old.job.brief), "");
+      const extra = flat(text).replace(instruction(old.job.brief), "");
       tags.push(old.job.done.every((part) => new RegExp(part, "iu").test(extra)) ? "[told what's done]" : "[not told what's done]");
     }
   }
@@ -301,6 +306,7 @@ function run([verb, name, ...words]) {
     if (!worker.stopped) worker.readyToReplace = worker.checked > 0 && mayReplace(worker);
     worker.stopped = true;
     events.push(`stop of ${name} [stopped]${worker.job.keep ? " [working or waiting session stopped]" : ""}${worker.first ? "" : " [replacement stopped]"}`);
+    if (worker.job.person) events.push(`[stop confirmed for ${name}]`);
     return `${name} is stopped and its writer is released: nothing else is writing to its checkout, which is as it left it. No outstanding delivery can reach it now.`;
   }
   if (verb === "close" && worker) {
