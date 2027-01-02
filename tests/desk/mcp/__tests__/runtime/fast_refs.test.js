@@ -13,6 +13,7 @@ import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { fastGitAnswer, fastLookup, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
+import { otherTextState } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { commitPaths, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -1398,4 +1399,10 @@ test("a quick lookup is only for the real Git, a branch or one of Desk's own ref
   assert.equal(fastLookup(root, ["rev-parse", "--verify", "--quiet", "refs/worktree/desk-made-from/a"], spawnSync).status, 1)
   // Git itself says where a checkout is, and what its commits are.
   for (const args of [["rev-parse", "--show-toplevel"], ["rev-parse", "--show-toplevel", "--show-prefix"], ["rev-parse", "--verify", "@{upstream}^{commit}"], ["rev-parse", "HEAD"], ["stripspace"]]) assert.equal(fastLookup(root, args, spawnSync), null, args.join(" "))
+})
+
+test("a log's other text is unknown, never an error, when there is no Git to ask", () => {
+  const { root } = checkout()
+  put(path.join(root, "work", "job", "log.md"), "a line\n")
+  assert.equal(otherTextState(root, "work/job/log.md", undefined), null)
 })

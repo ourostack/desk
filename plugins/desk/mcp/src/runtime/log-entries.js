@@ -565,7 +565,7 @@ export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
     if (answer.error || answer.status === null) cutOff = true
     return answer
   }
-  asked.real = spawnGit.real ?? spawnGit
+  asked.real = spawnGit?.real ?? spawnGit
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)

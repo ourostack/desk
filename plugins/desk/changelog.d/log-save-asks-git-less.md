@@ -1,1 +1,1 @@
-- Saving a log entry starts Git fewer times. Desk reads the branch and its own refs from `.git` itself, as it already did for card saves. On a busy computer each of those starts could take seconds. (#4405)
+- Saving a log entry starts Git fewer times. Desk reads the branch, the remote's default branch and its own refs from `.git` itself. Card, track, lesson and archive saves that look for newer text read Desk's own refs that way too. On a busy computer each of those starts could take seconds. (#4405)
