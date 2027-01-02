@@ -828,6 +828,7 @@ test("retiring a dead review worker preserves the prior claimant", async () => {
 
 test("a shared pickup tells the worker to claim and start free work, not send a receipt", async () => {
   const { offer } = await pendingPickup()
+  assert.match(offer.message, /Before drafting a comment.*finished stdin text.*fresh private folder.*If preparation fails, don't post.*Compare the full saved comment.*answerMarker without claiming/u)
   assert.match(offer.message, /free and you can start it now.*post a claim.*claimMarker.*Read back the marked claim and new replies.*still needed, authorized and not held, start it.*not just acknowledge/u)
   assert.match(offer.message, /configured account.*matching marker on its own line at the end/u)
   assert.match(offer.message, /only needs a substantive answer.*answerMarker without claiming.*Read it back with any new replies.*still answers the question/u)

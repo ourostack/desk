@@ -7,7 +7,7 @@ description: Use before drafting, opening, or editing a PR description, marking 
 
 People who did not watch a PR get written read its description and comments, often long after. Content that rots faster than anyone refreshes it misleads them, and content a pipeline already enforces is noise. Findings from `pr-self-review` and other evaluators cite these rules as `PSH-NNN`.
 
-In scope: the PR description, top-level PR comments and replies not inside a reviewer thread. PSH-014 covers everything a public repository holds. "PR ready" chat posts follow their own section below. Out of scope: replies inside a reviewer's thread (the thread anchors the location), commit messages (the spirit still applies), doing logs and task cards.
+In scope: the PR description, top-level PR comments and replies not inside a reviewer thread. PSH-014 covers everything a public repository holds. PSH-015 also covers posting and editing GitHub issue comments. "PR ready" chat posts follow their own section below. Out of scope: replies inside a reviewer's thread (the thread anchors the location), commit messages (the spirit still applies), doing logs and task cards.
 
 ## PSH-001 — pipeline-enforced signals belong to the pipeline
 
@@ -150,4 +150,8 @@ Leave greeting, mentions and formality to the operator; `operator-voice-comments
 
 Every session on a machine shares `/tmp`. Two that both chose `/tmp/body.md` each changed the other's pull request. Write the body in the folder `mktemp -d` prints, and use that one file for the check and for `--body-file`. Save a description you download to edit there too. Short text needs no file: `gh ouro-pr`, `gh pr create`, `gh pr edit` and `gh issue comment` take it on standard input with `--body-file -`.
 
-After you publish or edit, read the title and the whole description back from GitHub and check that they're yours.
+Finish creating the body before running the publish command. If writing the file or preparing the stdin text fails, don't publish. A pipe from a generator that can fail may still send part of the text.
+
+When Desk needs evidence that you opened a PR, run the publishing command by itself with the exact private body-file path written out and quoted. A pipeline, heredoc or shell variable does not count as creation evidence.
+
+After you publish or edit, read the whole saved description or comment back from GitHub and compare it with the text you intended to send. For a pull request, compare the saved title too.

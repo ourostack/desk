@@ -503,6 +503,7 @@ function pickupBody({ drain: { repo } }, event, token) {
     code: "drains_pickup_unconfirmed",
     message: [
       `Read ${repo}#${event.number}, use the draining-issues skill, and check current instructions, holds and ownership.${existing}${hold}${review}${hold || review ? ` ${HOLD_SOURCE}` : ""}`,
+      "Before drafting a comment, follow `pr-surface-hygiene` (PSH-015): prepare finished stdin text or write the body in a fresh private folder. If preparation fails, don't post. Compare the full saved comment with the one you meant to send.",
       "Do not claim or start held work or work someone else owns. Recheck the issue just before posting. Post from the configured account and put the matching marker on its own line at the end of the comment.",
       "If implementation work is free and you can start it now with the authority you have, post a claim with claimMarker. Read back the marked claim and new replies on the issue. If you own the claim and the work is still needed, authorized and not held, start it; do not just acknowledge it.",
       "If the issue only needs a substantive answer, post it with answerMarker without claiming. Read it back with any new replies to check that it still answers the question.",
