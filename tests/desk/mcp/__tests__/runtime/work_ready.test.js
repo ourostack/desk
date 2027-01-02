@@ -1109,6 +1109,30 @@ test("an issue stays with the card that has it when that card's own ask comes ba
   assert.deepEqual(order.slice(7), ["o/r#7"])
 })
 
+test("what an ask waits for is offered though a card up the line names it, a red main's place stays with its own card, and a waiting issue's stopped pull request counts", { skip }, () => {
+  const { host, github, publish } = world()
+  const stopped = (number, closes = []) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", headRefName: `topic-${number}`, closingIssuesReferences: { nodes: closes.map((one) => ({ number: one, state: "OPEN", repository: { nameWithOwner: "o/r" } })) } })
+  const issues = [
+    issue("o/r#1", { labels: ["asked-for", "waiting"], body: "Waits for #3 to close" }), issue("o/r#2", { labels: ["enhancement"] }),
+    issue("o/r#3", { labels: ["waiting"], body: "Waits for 2099-01-05" }), issue("o/r#6", { labels: ["fixes-main", "blocked"] }), issue("o/r#7", { labels: ["bug"] }),
+  ]
+  const pulls = [stopped(32), stopped(33, [3])]
+  github({ issues, pulls, refs: Object.fromEntries([...issues, ...pulls].map((node) => [`o/r#${node.number}`, node])) })
+  const steps = (...evidence) => evidence.map((text, index) => [`s${index}`, "pending", text])
+  publish({
+    // It can't start before `part`, and `part` can't before the issue.
+    umbrella: card("umbrella", { steps: steps("task:garden/part", "task:garden/part, then check o/r#2"), asked: "- [ ] A door (2026-12-20T00:00:00Z)" }),
+    part: card("part", { steps: steps("Waits for o/r#2 to close") }),
+    has: card("has", { steps: [["land", "in review", "https://github.com/o/r/pull/33"]] }),
+    red: card("red", { steps: [["fix", "pending", "For o/r#6"], ["land", "in review", "https://github.com/o/r/pull/32. Waits for o/r#32 to merge"], ["rest", "pending", "task:garden/needed"]] }),
+    needed: card("needed", { steps: steps("dig") }),
+  })
+  const order = ids(host("oak", { issues: "org:o" }).ready().ready)
+  assert.equal(order[0], "home/garden/red")
+  assert.deepEqual(order.slice(1, 3).sort(), ["home/garden/has", "o/r#2"])
+  assert.deepEqual(order.slice(3), ["o/r#7", "home/garden/needed"])
+})
+
 test("the place an issue gives its card goes on to what that card waits for, unless the card is paused", { skip }, () => {
   const { host, github, publish } = world()
   const at = (day) => `2026-12-${day}T00:00:00Z`
