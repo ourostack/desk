@@ -151,7 +151,7 @@ async function inspect(git, toplevel, gitDir, branch, logFailure, ownsIndex = fa
 // A merge writes the index before locking HEAD and can inherit squash or autostash.
 // Prepare the exact branch update first. Desk's normal repair lock keeps the
 // proposed index private until the ref commits, including across an interruption.
-async function advance({ root, gitDir, branch, head, target, timeoutMs, run, env, local, logFailure, upstreamTip }) {
+async function advance({ root, gitDir, branch, head, target, timeoutMs, run, local, logFailure, upstreamTip }) {
   const index = path.join(gitDir, "index")
   const prepared = `${index}.desk-${process.pid}`
   let owned = false
@@ -179,7 +179,7 @@ async function advance({ root, gitDir, branch, head, target, timeoutMs, run, env
         reason = "merge_refused"
         copyIndex(index, prepared, constants.COPYFILE_EXCL)
         copied = true
-        const checkout = args => run({ cwd: root, args, indexFile: prepared, env: { ...env, ...local } })
+        const checkout = args => run({ cwd: root, args, indexFile: prepared, env: { ...process.env, ...local } })
         // Read-only status does not refresh stale file timestamps, but read-tree requires them.
         if (!(await checkout(["update-index", "--refresh"])).ok || !locked()) return false
         written = (await checkout(["read-tree", "-m", "-u", head, target])).ok
@@ -244,8 +244,9 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     const upstreamTip = () => run({ cwd: toplevel, args: ["rev-parse", "--verify", "@{upstream}^{commit}"] })
     const target = await upstreamTip()
     if (!target.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(target.stdout)) return { result: "skipped", reason: "no_upstream" }
-    const local = { GIT_NO_REPLACE_OBJECTS: "1" }
-    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", `${after.sha}...${target.stdout}`], env: { ...env, ...local } })
+    // Like inspection, local writes must use the checkout's Git configuration, not a caller's partial fetch environment.
+    const local = { GIT_NO_REPLACE_OBJECTS: "1", GIT_LFS_SKIP_SMUDGE: process.env.GIT_LFS_SKIP_SMUDGE }
+    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", `${after.sha}...${target.stdout}`], env: { ...process.env, ...local } })
     const [ahead, behind] = counts.stdout.split(/\s+/u).map(Number)
     if (!counts.ok || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return { result: "skipped", reason: "no_upstream" }
     if (ahead > 0) return { result: "skipped", reason: "diverged" }
@@ -254,7 +255,7 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
       return { result: "skipped", reason: "not_a_checkout" }
     if (historyRewritten(runner(spawnSync, toplevel))) return { result: "skipped", reason: "merge_refused" }
     const reason = await advance({
-      root: toplevel, gitDir, branch, head: after.sha, target: target.stdout, timeoutMs, run, env, local, logFailure, upstreamTip,
+      root: toplevel, gitDir, branch, head: after.sha, target: target.stdout, timeoutMs, run, local, logFailure, upstreamTip,
     })
     if (reason) return { result: "skipped", reason }
     try {

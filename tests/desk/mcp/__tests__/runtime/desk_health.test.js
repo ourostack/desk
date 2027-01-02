@@ -486,7 +486,9 @@ test("a clean file with a stale timestamp updates under the index lock, without 
     }
     return runGit(options)
   }
-  assert.deepEqual(await fastForwardStateBranch({ env, root, git: whileUpdating }), { result: "fast_forwarded", commits: 1 })
+  // A caller's fetch environment need not have the checkout's Git configuration.
+  const fetchEnv = { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.autocrlf", GIT_CONFIG_VALUE_0: "true" }
+  assert.deepEqual(await fastForwardStateBranch({ env: fetchEnv, root, git: whileUpdating }), { result: "fast_forwarded", commits: 1 })
   assert.ok(protectedCheckout)
   assert.equal(await fs.readFile(file, "utf8"), "incoming\n")
   assert.equal(git(root, "status", "--porcelain"), "")
