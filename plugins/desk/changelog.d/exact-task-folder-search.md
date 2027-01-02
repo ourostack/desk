@@ -1,0 +1,1 @@
+`desk_search` now puts a card whose folder matches your query ahead of ordinary word matches, even when the card never mentions its slug. If a registered desk takes too long to search, Desk can still return that card and tells you which full-text results are missing.

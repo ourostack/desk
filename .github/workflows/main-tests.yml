@@ -23,13 +23,14 @@ jobs:
   base:
     name: Find the last tested commit
     if: github.run_attempt > 1
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
     outputs:
       base: ${{ steps.base.outputs.base }}
+      share: ${{ steps.base.outputs.share }}
     # A failed step leaves the job green with no base, which the suites read as "unknown", so a fault here can neither skip the suites nor turn a passing run red.
     steps:
       - name: Check out the turn script
@@ -44,6 +45,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/main-turn.mjs base
+      # Without this mark the next run times the files again, which only costs machines.
+      - name: Mark this as a run that times each file on its own
+        if: steps.base.outputs.share == 'false'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/main-timing-run.txt"
+      - name: Keep the mark
+        if: steps.base.outputs.share == 'false'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-timing-run
+          path: ${{ runner.temp }}/main-timing-run.txt
+          retention-days: 7
+          overwrite: true
 
   # Even a lost runner in `base` still runs both suites. The caller starts Windows alongside Linux
   # so it can wake Desk release after both verdicts, without waiting for its Mac job.
@@ -58,3 +75,4 @@ jobs:
     uses: ./.github/workflows/desk-mcp-tests.yml
     with:
       base: ${{ needs.base.outputs.base }}
+      share-machines: ${{ needs.base.outputs.share == 'true' }}
