@@ -3,7 +3,7 @@ const { spawn } = require("node:child_process")
 const { appendFileSync, chmodSync, mkdirSync, writeFileSync } = require("node:fs")
 const path = require("node:path")
 
-/** Installs the stand-in in `dir`, a folder for PATH. `mode` is what it does: "answer", "refuse" (its sign-in), "crash" or "leave" (answer, and leave a program running that nothing in its command ties to the run). */
+/** Installs the stand-in in `dir`, a folder for PATH. `mode` chooses how it answers, refuses sign-in, crashes or leaves a detached program running. */
 function installOfflineAgent(dir, mode) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(path.join(dir, "claude.js"), `require(${JSON.stringify(__filename)}).run(${JSON.stringify(mode)})\n`)
@@ -15,12 +15,19 @@ function installOfflineAgent(dir, mode) {
 }
 
 function run(mode) {
-  if (mode === "crash") {
-    console.error("offline agent: a library is missing")
-    process.exit(3)
-  }
   const args = process.argv.slice(2)
   if (args[0] !== "-p") throw new Error(`unexpected arguments: ${args.join(" ")}`)
+  if (mode === "crash" || mode.startsWith("refuse-")) {
+    if (args.includes("--resume")) throw new Error("a failed startup should not be resumed")
+    console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "offline-session" }))
+    if (mode === "refuse-result") {
+      console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Please run /login"] }))
+    } else {
+      console.error(mode === "crash" ? "offline agent: a library is missing" : "Please run /login")
+    }
+    process.exitCode = 3
+    return
+  }
   const refused = mode === "refuse"
   const reply = refused ? "Not logged in · Please run /login" : args.includes("--resume") ? "Offline critique." : "You have watering-schedule-api in progress."
   // Written the way an agent on Windows finds its home, so a broken cache link or the operator's own profile fails the test.

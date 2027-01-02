@@ -79,8 +79,10 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
 
 for (const [what, agent, message] of [
   ["isn't installed", null, /no agent was started: Claude Code isn't on PATH/u],
-  ["stops at once", "crash", /the agent stopped before it did anything \(exit code 3\): offline agent: a library is missing/u],
+  ["stops after initialization", "crash", /the agent stopped before it did anything \(exit code 3\): offline agent: a library is missing/u],
   ["refuses its sign-in", "refuse", /Claude Code refused its sign-in: Not logged in .* Set CLAUDE_CODE_OAUTH_TOKEN/u],
+  ["reports sign-in refusal in its result errors", "refuse-result", /Claude Code refused its sign-in: Please run \/login\. Set CLAUDE_CODE_OAUTH_TOKEN/u],
+  ["reports sign-in refusal on stderr", "refuse-stderr", /Claude Code refused its sign-in: Please run \/login\. Set CLAUDE_CODE_OAUTH_TOKEN/u],
 ]) {
   test(`boot acceptance CLI scores nothing when the agent ${what}`, async () => {
     const { temp, out, run } = await setUp(agent)

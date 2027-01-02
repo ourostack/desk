@@ -25,7 +25,7 @@ import * as path from "node:path"
 import * as process from "node:process"
 
 import { findClaudeBinary, runBinary } from "./launch.mjs"
-import { CLAUDE_SIGN_IN_HELP, claudeSignInProblem, cleanupRunDir, reapRunProcesses, materializeFixture, breakOriginForFailure, addMissingCloneTask, materializeGreenhouseClone, createIsolatedHome, claudeCredentialsLink, buildPluginDir, sourcePaths, freshTempDir, REAL_HOME } from "./lib.mjs"
+import { CLAUDE_SIGN_IN_HELP, claudeSignInProblem, cleanupRunDir, materializeFixture, breakOriginForFailure, addMissingCloneTask, materializeGreenhouseClone, createIsolatedHome, claudeCredentialsLink, buildPluginDir, sourcePaths, freshTempDir, REAL_HOME } from "./lib.mjs"
 import { SCENARIOS, CRITIQUE_PROMPT, findScenario } from "./scenarios.mjs"
 import { discountCancelledStart, gateReport, readCopilotSessionEvents, reduceCopilotEvents } from "./gates.mjs"
 import { buildChildEnv, countTokenLeaks, findRealGh, ghGuardProblem, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
@@ -163,6 +163,7 @@ export function buildContext(events) {
     assistantTexts,
     allText,
     finalResultText: finalResult?.result ?? "",
+    resultErrors: Array.isArray(finalResult?.errors) ? finalResult.errors.filter((message) => typeof message === "string") : [],
     ghDenials: [],
     sessionId,
     cwd,
@@ -273,10 +274,19 @@ function runHost(binary) {
 export function notRunProblem({ turn, ctx, host }) {
   if (turn.startError) return `no agent was started: ${turn.startError}`
   const said = `${turn.stderr ?? ""}`.split("\n").map((line) => line.trim()).find((line) => line !== "")
-  // Copilot's transcript always reads as a session with a result, so its own events say whether it did anything. It opens a turn before it calls the model.
-  const events = host === "copilot" ? parseCopilotJsonl(turn.stdout ?? "").filter((event) => /^(?:assistant\.(?:message|reasoning)|tool\.)/u.test(event?.type)) : parseTranscript(turn.stdout ?? "", host)
-  if (events.length === 0) return `the agent ${turn.timedOut ? "did nothing before its time limit" : `stopped before it did anything (exit code ${turn.status ?? "none"})`}${said === undefined ? "" : `: ${said}`}`
-  if (host === "claude" && ctx.isError === true && ctx.toolCalls.length === 0 && ([401, 403].includes(ctx.apiErrorStatus) || SIGN_IN_REFUSED.test(ctx.finalResultText))) return `Claude Code refused its sign-in: ${ctx.finalResultText.trim().split("\n")[0]}. ${CLAUDE_SIGN_IN_HELP}`
+  if (host === "claude" && ctx.toolCalls.length === 0 && (ctx.isError === true || turn.status !== 0)) {
+    const lines = [ctx.finalResultText, ...ctx.resultErrors, turn.stderr ?? ""].join("\n").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
+    const refusal = lines.find((line) => SIGN_IN_REFUSED.test(line))
+    if (refusal !== undefined || [401, 403].includes(ctx.apiErrorStatus)) return `Claude Code refused its sign-in: ${refusal ?? lines[0] ?? `API error ${ctx.apiErrorStatus}`}. ${CLAUDE_SIGN_IN_HELP}`
+  }
+  // Copilot's normalized transcript always has a result, even when the agent only opened a turn.
+  const worked = host === "copilot"
+    ? parseCopilotJsonl(turn.stdout ?? "").some((event) => /^(?:assistant\.(?:message|reasoning)|tool\.)/u.test(event?.type))
+    : ctx.toolCalls.length > 0 || ctx.assistantTexts.some((text) => text.trim() !== "") || ctx.finalResultText.trim() !== ""
+  if (!worked) {
+    const detail = said ?? ctx.resultErrors.find((message) => message.trim() !== "")
+    return `the agent ${turn.timedOut ? "did nothing before its time limit" : `stopped before it did anything (exit code ${turn.status ?? "none"})`}${detail === undefined ? "" : `: ${detail}`}`
+  }
   return null
 }
 // For a Claude Code whose result has no `api_error_status`.
@@ -303,8 +313,7 @@ async function runOne(options) {
   try {
     return await runInTemp({ ...options, runTmp, runId })
   } finally {
-    if (args.keepFixtures) await reapRunProcesses(runTmp)
-    else await cleanupRunDir(runTmp)
+    if (!args.keepFixtures) await cleanupRunDir(runTmp)
   }
 }
 

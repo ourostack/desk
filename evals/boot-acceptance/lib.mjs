@@ -526,27 +526,16 @@ export function runFolderSpellings(dir) {
   return [...spellings]
 }
 
-/**
- * Every process as a line of its pid, command and environment, where a run's HOME shows. macOS hides the environment of its own programs, such as the shell, so there each process's working folder is listed too.
- * The text holds other programs' secrets: never print or save it.
- */
-function runningProcesses() {
-  const read = (command, args) => spawnSync(command, args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).stdout ?? ""
-  if (process.platform !== "darwin") return read("ps", ["axeww", "-o", "pid=,command="])
-  const folders = read("lsof", ["-w", "-a", "-d", "cwd", "-u", String(process.getuid()), "-Fpn"]).replace(/^p(\d+)\nfcwd\nn/gmu, "$1 ")
-  return `${read("ps", ["-axEwwo", "pid=,command="])}\n${folders}`
-}
-
-/** The pids of processes (never this one) whose command, environment or working folder names `dir`: what the agent started that outlives the session, such as Desk's factory `derive --wait-quiet` worker. Empty on Windows, where all of it ended with the agent (see launch.mjs). */
-export function processesNaming(dir, { list = runningProcesses, self = process.pid, platform = process.platform } = {}) {
+/** The pids of processes (never this one) whose command line names `dir`: the agent's detached helpers, such as Desk's factory `derive --wait-quiet` worker, that outlive the session. Empty on Windows, where the job object ends those processes. */
+export function processesNaming(dir, { list = () => spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "", self = process.pid, platform = process.platform } = {}) {
   if (platform === "win32") return []
   const named = new RegExp(`(?:${runFolderSpellings(dir).map((spelling) => spelling.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?:[/\\s]|$)`, "u")
-  const found = new Set()
+  const found = []
   for (const line of list().split("\n")) {
     const match = /^\s*(\d+)\s+(.*)$/u.exec(line)
-    if (match && Number(match[1]) !== self && named.test(match[2])) found.add(Number(match[1]))
+    if (match && Number(match[1]) !== self && named.test(match[2])) found.push(Number(match[1]))
   }
-  return [...found]
+  return found
 }
 
 /** Kills every process still naming the run's folder, so none can recreate state under a HOME that is about to be deleted, and waits briefly for them to be gone. */
