@@ -1811,6 +1811,199 @@ for (const what of ["email", "app", "both app settings"]) {
   });
 }
 
+test("a slow directory after an update doesn't recreate anything the run already found", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  await context.go();
+  const { graph } = context.cloud;
+  const gateway = graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  const record = context.readRecord();
+  gateway.api.requestedAccessTokenVersion = null;
+  graph.grants[0].scope = "openid";
+  const start = context.fake.calls.length;
+  let hideGrant = false;
+  let hideApple = false;
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app update")) {
+      for (const item of [...graph.apps, ...graph.sps, ...graph.flows]) item.hiddenFor = 2;
+      hideGrant = hideApple = true;
+    }
+    if (hideGrant && isCall(args, "rest --method get") && args[4].includes("oauth2PermissionGrants?")) {
+      hideGrant = false;
+      return { stdout: JSON.stringify({ value: [] }) };
+    }
+    return answer;
+  };
+  const fetch = async (url, options) => {
+    const answer = await context.fake.fetch(url, options);
+    if (hideApple && options.method === "GET" && url.endsWith("/identity/identityProviders")) {
+      hideApple = false;
+      return Response.json({ value: [] });
+    }
+    return answer;
+  };
+  await context.go({}, { runner, fetch });
+  assert.deepEqual(context.fake.calls.slice(start).filter(({ write }) => write).map(({ args }) => args.slice(0, 3).join(" ")), ["ad app update", "rest --method patch"]);
+  assert.equal(hideGrant || hideApple, false);
+  assert.equal(gateway.api.requestedAccessTokenVersion, 2);
+  assert.equal(graph.grants[0].scope, "openid profile");
+  assert.deepEqual(context.readRecord(), record);
+});
+
+test("an incomplete reread cannot replace a gateway secret, drop consent or add existing links again", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  await context.go();
+  const { graph, vault } = context.cloud;
+  const original = structuredClone(vault.secrets["entra-client-secret-test"]);
+  graph.grants[0].scope = "User.Read openid";
+  const start = context.fake.calls.length;
+  const hidden = new Set();
+  let updated = false;
+  const hideOnce = (key) => {
+    if (!updated || hidden.has(key)) return false;
+    hidden.add(key);
+    return true;
+  };
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "rest --method patch")) updated = true;
+    if (isCall(args, "ad app list") && args.includes("ouro-desk-hosted") && hideOnce("credential")) {
+      return { stdout: JSON.stringify([{ ...JSON.parse(answer.stdout)[0], passwords: 0, access: [] }]) };
+    }
+    if (isCall(args, "ad app federated-credential list") && hideOnce("federation")) return { stdout: "" };
+    if (isCall(args, "rest --method get")) {
+      if (args[4].includes("servicePrincipals?") && hideOnce("Graph")) return { stdout: '{"value":[]}' };
+      if (args[4].includes("oauth2PermissionGrants?")) {
+        const scope = hideOnce("consent") ? "openid" : hideOnce("reordered") ? "openid User.Read" : null;
+        if (scope) return { stdout: JSON.stringify({ value: [{ ...graph.grants[0], scope }] }) };
+      }
+      if (args[4].endsWith("/appRoleAssignments") && hideOnce("role")) return { stdout: '{"value":[]}' };
+    }
+    return answer;
+  };
+  const fetch = async (url, options) => {
+    const answer = await context.fake.fetch(url, options);
+    if (options.method === "GET" && url.includes("/authenticationEventsFlows/") && hideOnce(url)) return Response.json({ value: [] });
+    return answer;
+  };
+  await context.go({}, { runner, fetch });
+  assert.equal(hidden.size, 8);
+  assert.equal(context.fake.calls.slice(start).filter(({ write }) => write).length, 1);
+  assert.deepEqual(vault.secrets["entra-client-secret-test"], original);
+  assert.equal(graph.grants[0].scope, "User.Read openid profile");
+});
+
+test("a credential seen while waiting for permissions isn't replaced when another replica misses it", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  await context.go();
+  const { graph } = context.cloud;
+  graph.sps.find(({ appId }) => appId === adminApp(context.cloud).appId).appRoleAssignments.pop();
+  const start = context.fake.calls.length;
+  let reads = 0;
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app list") && args.includes("ouro-desk-hosted")) {
+      const [app] = JSON.parse(answer.stdout);
+      reads += 1;
+      if (reads === 1 || reads === 3) app.passwords = 0;
+      if (reads === 2) app.access = [];
+      return { stdout: JSON.stringify([app]) };
+    }
+    return answer;
+  };
+  await context.go({}, { runner });
+  assert.ok(reads >= 4);
+  assert.equal(context.fake.calls.slice(start).filter(({ write }) => write).length, 1);
+});
+
+for (const older of [0, 1]) {
+  test(`setup stops if the new gateway credential stays invisible (prior count: ${older})`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    if (older) {
+      await context.go();
+      delete context.cloud.vault.secrets["entra-client-secret-test"];
+      context.fake.calls.length = 0;
+      context.logs.length = 0;
+    }
+    context.cloud.credentialListLag = 1000;
+    const runner = async (cmd, args, options) => {
+      const answer = await context.fake.runner(cmd, args, options);
+      if (isCall(args, "ad app list") && args.includes("ouro-desk-hosted")) {
+        return { stdout: JSON.stringify(JSON.parse(answer.stdout).map((app) => ({ ...app, passwords: older }))) };
+      }
+      return answer;
+    };
+    await assert.rejects(context.go({}, { runner }), /credentials.*ouro-desk-hosted.*Graph doesn't show/);
+    const gateway = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+    assert.equal(gateway.passwordCredentials.length, older + 1);
+    assert.equal(gateway.passwordCredentials.at(-1).secretText, context.cloud.vault.secrets["entra-client-secret-test"].value);
+    assert.equal(context.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set") && args.includes("entra-client-secret-test")).length, 1);
+    assert.equal(credentialDeletes(context.fake).length, 0);
+    assert.ok(!context.logs.some((line) => line.includes("everything is in place")));
+  });
+}
+
+for (const missing of ["vault secret", "email provider", "email provider seen during retry"]) {
+  test(`a missing ${missing} on reread stops setup without replacing it or blaming Apple`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    await context.go();
+    context.cloud.graph.email.state = "disabled";
+    const start = context.fake.calls.length;
+    let updated = false;
+    let lists = 0;
+    const runner = async (cmd, args, options) => {
+      const answer = await context.fake.runner(cmd, args, options);
+      if (updated && missing === "vault secret" && isCall(args, "keyvault secret list")) return { stdout: "" };
+      return answer;
+    };
+    const fetch = async (url, options) => {
+      const answer = await context.fake.fetch(url, options);
+      if (options.method === "PATCH") updated = true;
+      if (missing !== "vault secret" && url.includes("/authenticationEventsFlows/") && url.endsWith("/identityProviders")) {
+        lists += 1;
+        if (missing === "email provider" && !updated) return answer;
+        const id = missing === "email provider seen during retry" && lists === 2 ? "EmailOtpSignup-OAUTH" : context.cloud.graph.providers[0].id;
+        return Response.json({ value: [{ id }] });
+      }
+      return answer;
+    };
+    await assert.rejects(context.go({}, { runner, fetch }), missing === "vault secret" ? /Key Vault no longer lists.*--query tags/ : /full list of identity providers/);
+    assert.equal(context.fake.calls.slice(start).filter(({ write }) => write).length, 1);
+  });
+}
+
+for (const result of ["missing", "replaced", "duplicated"]) {
+  test(`an updated app is ${result} in the list: check the original before rerunning`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    await context.go();
+    const gateway = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+    gateway.api.requestedAccessTokenVersion = null;
+    const start = context.fake.calls.length;
+    let updated = false;
+    let waits = 0;
+    const runner = async (cmd, args, options) => {
+      const answer = await context.fake.runner(cmd, args, options);
+      if (isCall(args, "ad app update")) updated = true;
+      if (updated && isCall(args, "ad app list") && args.includes(gateway.displayName)) {
+        const [app] = JSON.parse(answer.stdout);
+        const other = { ...app, appId: "another-app" };
+        return { stdout: JSON.stringify(result === "missing" ? [] : result === "replaced" ? [other] : [app, other]) };
+      }
+      return answer;
+    };
+    await assert.rejects(context.go({}, { runner, sleep: async () => { waits += 1; } }), (error) => {
+      assert.match(error.message, /az ad app list --display-name ouro-desk-hosted/);
+      assert.ok(error.message.includes(gateway.appId));
+      assert.doesNotMatch(error.message, /created by this run|delete/i);
+      if (result === "replaced") assert.match(error.message, /another-app/);
+      return true;
+    });
+    if (result === "missing") assert.ok(waits > 0);
+    assert.equal(context.readRecord().gatewayApp.appId, gateway.appId);
+    assert.equal(context.fake.calls.slice(start).filter(({ write }) => write).length, 1);
+  });
+}
+
 for (const [what, makes, reads, behind] of [
   ["the gateway's permissions", (args) => isCall(args, "ad app permission add"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, access: [] })))],
   ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
@@ -2061,8 +2254,12 @@ test("round 2 m4: a brand-new service principal's first role grants are retried 
   const adminSp = cloud.graph.sps.find(({ appId }) => appId === adminApp(cloud).appId);
   assert.deepEqual([...adminSp.appRoleAssignments].sort(), ADMIN_ROLE_NAMES.map((name) => GRAPH_ROLES[name]).sort());
   // A stale read plans grants that exist; Graph's "already exists" is success.
-  cloud.staleRoleReads = 1;
+  cloud.staleRoleReads = 5;
+  const start = context.fake.calls.length;
   await context.go();
+  const grants = context.fake.calls.slice(start).filter(({ args }) => restPost(args, "appRoleAssignments")).map(({ input }) => input);
+  assert.ok(grants.length > 0);
+  assert.equal(grants.length, new Set(grants).size);
   assert.equal(adminSp.appRoleAssignments.length, ADMIN_ROLE_NAMES.length);
 });
 
@@ -2156,7 +2353,10 @@ for (const [answer, stderr, stops] of [["a 503", 'ERROR: Service Unavailable({"m
     const runner = async (cmd, args, options) => {
       if (cmd !== "az" || !restPost(args, "appRoleAssignments")) return context.fake.runner(cmd, args, options);
       sent.push(JSON.stringify([args, options?.input]));
-      if (sent.length === 1) throw Object.assign(new Error(`az rest failed: ${stderr}`), { stderr });
+      if (sent.length === 1) {
+        if (!stops) await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error(`az rest failed: ${stderr}`), { stderr });
+      }
       return context.fake.runner(cmd, args, options);
     };
     if (!stops) return context.go({}, { runner });
