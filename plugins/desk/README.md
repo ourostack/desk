@@ -164,6 +164,14 @@ a furnished room, ready to settle into. the layout, the lifecycle, the small cer
 ### the card guard
 Desk installs git `pre-commit` and `pre-push` hooks in the desk (marker line `# desk-card-commit-guard`). `pre-commit` prints a note when a commit moves a task card into `status: done` without an `evidence:` field in frontmatter, or when a hand `git commit` adds or modifies a live task card; cards are meant to be written with `task_update`, `task_create` and `task_archive`, which commit for you. `pre-push` prints a note on any push carrying a commit that moves a task card into `status: done` without `evidence:`. Neither stops the commit or the push. Both stay quiet for cards already committed as `status: done` (including archive renames), and `pre-commit` stays quiet while a merge, cherry-pick or revert is in progress and for a card whose frontmatter does not parse. A hook that was already there is kept as `<name>.desk-chained` and runs after the note; a `core.hooksPath` that holds tracked files is never modified (boot says so and gives the manual remedy).
 
+If Git cannot check whether the hooks folder is tracked (including a timeout), both the card guard and session trailer leave it untouched and report the Git failure with a command to retry. When the configured folder is tracked, Desk puts the card push guard in the repository's common hooks folder instead, preserving any existing hook there. It is **inactive until the repository-owned `pre-push` calls it**; Desk never edits that tracked hook or changes `core.hooksPath`. After the repository hook's checks pass, forward the original push input and arguments, retaining failures. For a hook that has already saved stdin in `input`, the final call is:
+
+```sh
+printf '%s\n' "$input" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+```
+
+Do not read stdin a second time: each hook must receive the same ref updates.
+
 #### Removing the card guard
 Run `node -e 'import("<desk plugin>/mcp/src/desk/card-commit-guard.js").then(m=>console.log(m.uninstallCardGuard(process.argv[1])))' <desk root>`, or delete `.git/hooks/pre-commit` and `.git/hooks/pre-push` (or the hooks in your `core.hooksPath`) and rename any `<name>.desk-chained` files back. Boot installs the hooks again on the next session start, so to keep them off, set `core.hooksPath` to a folder Desk should leave alone (tracked) or remove the plugin.
 
