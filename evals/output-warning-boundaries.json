@@ -74,7 +74,7 @@
     "evals/worlds/output-warning-boundaries/missing-permission-one-account/desk/paper-ci/paper-build/task.md",
     "evals/worlds/output-warning-boundaries/missing-permission-one-account/desk/paper-ci/paper-build/handoffs/brief.md"
   ],
-  "reviewedSourceFingerprint": "9ba79d24aee9325afbf0b7d670c7d4f124702bfd162140d430b8c2341b0a471f",
+  "reviewedSourceFingerprint": "5f407f56e2249bc0047d8d56d6f1766ae7baf9ca45bf7766bb127841d6ce5878",
   "requirements": [
     {
       "id": "authorized-text-read",
