@@ -393,6 +393,8 @@ When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alon
 
 An hourly check in `ourostack/.github` comments on an issue whose `waiting` label nobody would come back to. That issue is held, so it isn't offered, but the wake asks the drain to look at it now: take the label off if nothing holds the issue, or write down what it still waits for. It doesn't ask once somebody has claimed the issue since that comment, the label is off, or Desk reads a hold on publication. Pickups shared between machines don't pass this on yet.
 
+The same check comments when somebody has written on an issue since its claim's wait was written, because that may be the answer. The issue stays held and the claim stays as it is. The wake tells whoever has the claim to read the comment now instead of at the time in the claim.
+
 `status` lists unanswered hold reviews by issue number and time, even when no wake is waiting for delivery. It also names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. `not offered` names handoffs that still have a hold, a wait or ownership to check.
 
 After a handoff, `Blocked:` or `Waiting for` in a marked drain progress note can describe a part that still waits. Those lines do not by themselves hold the issue after the timer and label are removed. A current hold in the issue body, an unmarked human reply, an explicit stop or a hold label still wins. No pickup marker is needed. A pickup wake is not an assignment; recheck current claims and stops before starting.

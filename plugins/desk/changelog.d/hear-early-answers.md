@@ -1,0 +1,1 @@
+A drain now reads an early answer instead of waiting for the time in its claim. When somebody comments on an issue that a claim only waits on, an hourly check asks its holder to look, and the wake says to read that comment now. Before, it said only not to start the issue, which then stayed held until its time came. See [Issue drains](docs/issue-drains.md).

@@ -284,6 +284,12 @@ export function drainProgress(drain, replies) {
 
 export const trustedIssueNotes = (drain, replies) => new Set(claimsIn(drain, replies).comments)
 
+/** Whose claim stands after these comments, or undefined. A lapsed one stands until somebody else claims. */
+export function claimHolder(drain, replies) {
+  const { comments, claims } = claimsIn(drain, replies)
+  return standingClaims(claims, comments).claims.at(-1)?.name
+}
+
 /** Separate progress about one part of the work from a stop on the issue itself. */
 export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
   const { comments, claims } = claimsIn(drain, everyComment)

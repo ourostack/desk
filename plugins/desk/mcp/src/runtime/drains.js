@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { ACTIVITY_PAGE, MERGE_KEEPER, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
+import { ACTIVITY_PAGE, MERGE_KEEPER, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimHolder, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -376,7 +376,8 @@ const UNVERIFIED_HANDOFF = "handoff not verified"
 // The claim was released and something still holds the work. "Release on hold" read as a hold on releasing it.
 const RELEASED_HELD = "released, not on offer: held, waiting, assigned, closed or unverified"
 // The check asks only where nobody live has the issue, so an old claim is no reason against a look. Another reason than a hold may be somebody's.
-const lookAsked = event => Boolean(event.look && ["on hold", "waiting", RELEASED_HELD].includes(event.pickupHeld) && !event.localOnly)
+const mayLook = event => ["on hold", "waiting", RELEASED_HELD].includes(event.pickupHeld) && !event.localOnly
+const lookAsked = event => Boolean(event.look && mayLook(event))
 const pickupOffer = event => event.released || event.lapsed || event.why === READY_PICKUP
 
 export function wakeMessage(repo, events, claimAs) {
@@ -430,12 +431,15 @@ export function wakeMessage(repo, events, claimAs) {
     : ""
   const handOnReview = stopped.filter(event => (event.lookAgain || lookAsked(event)) && !event.localOnly)
   const looks = stopped.filter(lookAsked).map(event => `#${event.number}`)
+  // Only its own words go with this one: what a review of held work says about other agents' notes would take a live holder's wait away.
+  const answers = stopped.filter(event => event.answered && mayLook(event)).map(event => `#${event.number}`)
   // "Keep the source private" here made a drain tell a worker not to push a reviewed fix, though only a merge was waiting.
   const checkStopped = "A due time or hold notice is a reminder to check, not permission. If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized. Otherwise keep the hold and reschedule any due reminder in place. Waiting only for your own review has no source: do it now. Your own go-ahead isn't a hold either, once someone who didn't write the newest commit has reviewed it and every required check has passed on it. Before any push, read the issue, all its comments and the pull request. If any of them holds publication, or you can't read them all, push nothing and keep the source private. Otherwise, unless a person's stop, a written rule or a named risk covers it, a worker may push independently reviewed work to its draft's branch, without force and with auto-merge off. That ends no hold. Trace a stop on pushing to its source. Take it back, everywhere you wrote it, only if your own records show you set it just to await your review or go-ahead; a worker repeating it adds nothing. Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too. The same words from anyone else, or from a source you can't trace, still count. The account name proves nothing: agents and people share it. If it passes on a person's words, a rule or a risk, or you can't tell, keep it. If a worker's run has ended, have whoever started it check for a pushed branch and save unpushed work from its machine, and keep that checkout. Send another worker only once the run is confirmed over and its claim is released or has lapsed. Remake the fix only if it can't be recovered, and have it reviewed."
   const heldNews = stopped.length ? [
     `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that part of one is free or that one only waits for an agent who has stopped" : ""}.${stopped.some(event => !event.localOnly) ? " Opening a reviewed change's pull request, as said above, isn't starting its issue." : ""}`,
     stopped.some(event => event.localOnly) && `Publication is held on ${stopped.filter(event => event.localOnly).map(event => `#${event.number}`).join(", ")}: do not publish, and keep the source private.`,
     looks.length > 0 && `Look now at ${looks.join(", ")}: an hourly check found that nobody would come back to ${looks.length > 1 ? "them" : "it"}. First run \`gh ouro-pr status <issue link>\` and leave live work to its owner. Then read the whole issue. If nothing holds it, say so, take the \`waiting\` label off, and claim it or leave it free. If it still waits, say what for in a comment of your own, with a new \`Look again by:\` time, or change the line another note already has for that wait. The check's own comment doesn't count: Desk reads no time there. A date or a stop that a person gave still stands.`,
+    answers.length > 0 && `An answer may have come on ${answers.join(", ")}: somebody has commented since the claim's wait was written. Run \`gh ouro-pr status <issue link>\`. If the claim is yours or your worker's, read that comment and the ones around it now, without waiting for the time in the claim. If it settles the wait, renew the claim, take the wait out of it and carry on, or release the issue with what is left. If it doesn't, add a line \`Checked: <what you read, and what is still missing>\` to the claim. If somebody else has the claim, leave it to them. A date or a stop that a person gave still stands.`,
     stopped.some(event => hasReview(event) || lookAsked(event)) && checkStopped,
     handOnReview.length > 0 && `For ${handOnReview.map(event => `#${event.number}`).join(", ")}: ${PARTLY_HELD} ${REVIEW_HAND_ON}`,
     (looks.length > 0 || stopped.some(event => event.lookAgain)) && REVIEW_ACTION,
@@ -901,7 +905,9 @@ const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.nam
 
 // The hourly waiting-label check in ourostack/.github asks for a look at an issue whose wait nobody would come back to. That issue is held, so
 // its wake said only not to start it (ourostack/ouroboros#4461). The ask is kept apart from `why`, so other news can't hide it.
-const asksForLook = comment => comment.user?.login === MERGE_KEEPER && /^<!-- waiting-label: /mu.test(comment.body)
+const asksForLook = comment => comment.user?.login === MERGE_KEEPER && /^<!-- waiting-label: (?!answered )/mu.test(comment.body)
+// The same bot's other ask: somebody has commented since a claim's holder wrote what it waits for (ourostack/ouroboros#5867). The label says nothing about that.
+const asksAboutAnswer = comment => comment.user?.login === MERGE_KEEPER && /^<!-- waiting-label: answered -->/mu.test(comment.body)
 const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
 
 // Older markers had no per-comment clock. Bound the old cutoff to the prior count,
@@ -2387,7 +2393,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       if (verdict?.baseline) seen[key].edits = verdict.baseline
       let why
       let look
+      let answered
       let lookOver = false
+      let answerOver = false
       if (pickups) why = await inspectPickup(api, drain, state, item, rules, seen, now)
       else {
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
@@ -2435,7 +2443,10 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           seen[key].readAhead = readAhead
         }
         const comments = replies
-        if (previous) look = replies.findLast(reply => asksForLook(reply) && newComment(reply, previous))
+        if (previous) {
+          look = replies.findLast(reply => asksForLook(reply) && newComment(reply, previous))
+          answered = replies.findLast(reply => asksAboutAnswer(reply) && newComment(reply, previous))
+        }
         let unread = false
         let stale = false
         if (refs[key]) {
@@ -2453,9 +2464,13 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           if (before && state.seeded && !unread && (before.unjudged || judged.replies.some(reply => reply.isNew))) item.baseline = false
         }
         const asked = replies.findLast(asksForLook)
-        const lastClaim = asked && replies.filter(reply => reply.created_at > asked.created_at && /<!-- ouro-claim(?:-release)?: /u.test(reply.body))
+        const people = trustedIssueNotes(self, replies)
+        const lastClaim = asked && replies.filter(reply => people.has(reply) && reply.created_at > asked.created_at && /^\s*<!-- ouro-claim(?:-release)?: /mu.test(reply.body))
           .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1)
         lookOver = !issue.labels?.some(label => /^waiting$/iu.test(label?.name ?? label ?? "")) || Boolean(lastClaim?.body.includes("<!-- ouro-claim: "))
+        // The word of an answer is for whoever had the issue when it was asked. Their own renewal doesn't show that they've read it.
+        const told = replies.findLast(asksAboutAnswer)
+        answerOver = Boolean(told) && claimHolder(self, replies) !== claimHolder(self, replies.filter(reply => reply.created_at <= told.created_at))
         const progressNotes = drainProgress(self, replies)
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
           ? trustedIssueNotes(self, replies) : undefined
@@ -2589,7 +2604,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       // A look that hasn't gone out yet is over once the label is off or somebody has claimed the issue since.
       if (lookOver) seen[key].lookOver = true
       else delete seen[key].lookOver
-      if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), ...(rules.newsAt.has(issue.number) && { newsAt: rules.newsAt.get(issue.number) }), ...(look && { look: look.id }), why })
+      if (answerOver) seen[key].answerOver = true
+      else delete seen[key].answerOver
+      if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), ...(rules.newsAt.has(issue.number) && { newsAt: rules.newsAt.get(issue.number) }), ...(look && { look: look.id }), ...(answered && { answered: answered.id }), why })
       complete(key)
     } catch (error) {
       leave(item, error)
@@ -2732,6 +2749,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
     if (prior && hasReview(prior)) setReviews(event, [...reviewKeys(prior), ...reviewKeys(event)])
     // Later news replaces a new issue nobody has answered yet, so the wake still has to offer it.
     if (prior?.look) event.look ??= prior.look
+    if (prior?.answered) event.answered ??= prior.answered
     if ((prior?.why === "new issue" || prior?.unanswered) && !state.seen[event.number].claimed) event.unanswered = true
     pending.delete(event.number)
   }
@@ -2757,6 +2775,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
       else if (marker.releaseHeld) event.pickupHeld = RELEASED_HELD
       else delete event.pickupHeld
       if (marker.lookOver) delete event.look
+      if (marker.answerOver) delete event.answered
     }
   }
   if (retryingRelease) state.pending.sort((a, b) => (order.get(a.number) ?? Infinity) - (order.get(b.number) ?? Infinity))
