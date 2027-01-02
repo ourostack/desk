@@ -45,8 +45,9 @@ test("the agent reads the whole private brief before acting, and the seat is fre
   const template = readFileSync(new URL("../../../../../plugins/desk/mcp/src/runtime/work-brief.md", import.meta.url), "utf8")
   assert.equal(brief, `${template}\n${extra}`.replaceAll("{id}", ID).replaceAll("{card}", `card-${HASH}`).replaceAll("{worker}", argv[4]).replaceAll("{reason}", "step build is pending"))
   assert.equal(refs(), "")
-  const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
+  const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.env.DESK_WORK_CARD); console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
   assert.equal(own.status, 0, own.stderr)
+  assert.ok(own.stdout.includes(ID))
   assert.match(own.stdout, /^a b\|--config\|\{brief\}$/mu)
 })
 

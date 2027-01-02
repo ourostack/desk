@@ -75,6 +75,8 @@ Put `Look again by:` at the end. It sets a deadline for all the waits. A note in
 
 For a `blocked` step, put the wait in `reason`. When a step already has a reason, `task_update` keeps separate `evidence` as history, not as a new wait.
 
+When you replace a step's evidence, keep any wait that still applies. If a step saved as `in progress` loses a wait that hasn't ended, `task_update` saves your change and shows the old wait in `steps_notes`. Without a wait, `work` will open another worker when the card is ready.
+
 A link to a pull request comment, discussion thread or review is a citation. It doesn't change the step's state or give an agent that pull request to work on. To track delivery, link to the pull request itself, its files or its commits. An explicit `Waits for` still counts.
 
 Mentioning a pull request in the next step or in a step that isn't `in review` leaves it in line for an agent if it stops. A card keeps pull requests on its own branch and those it has `in review`, even while paused. If a review names several pull requests, one it explicitly waits for is a prerequisite and stays in line. To wait without taking a pull request, use `Waits for owner/repo#12 to merge` without naming it as review evidence too.

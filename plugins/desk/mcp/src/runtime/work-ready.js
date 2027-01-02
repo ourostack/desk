@@ -205,13 +205,13 @@ async function readIssues(q, env, problems) {
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
-export async function readRefs(refs, env, issueFields = "number title state url") {
+export async function readRefs(refs, env, issueFields = "number title state url", ask = (args, options) => gh(args, env, options)) {
   const known = new Map()
   for (let at = 0; at < refs.length; at += 40) {
     const some = refs.slice(at, at + 40).map((ref) => ({ ref, parts: /^(.+)\/(.+)#(\d+)$/u.exec(ref) }))
     const fields = `issueOrPullRequest(number:$){__typename ... on Issue{${issueFields}} ...pull} releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft}}`
     const asked = some.map(({ parts: [, owner, name, number] }, index) => `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields.replace("$", number)}}`)
-    const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
+    const { data, errors = [] } = await ask(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], { partial: true })
     const unsure = new Set(errors.filter(({ type }) => type !== "NOT_FOUND").map(({ path: where }) => where?.[0]))
     some.forEach(({ ref }, index) => {
       const found = data?.[`a${index}`]
@@ -253,8 +253,8 @@ function requiredFailure(checks) {
   return red.length > 0 && Math.min(...red.map(({ completedAt, createdAt }) => Date.parse(completedAt ?? createdAt) || 1))
 }
 
-async function readChecks(id, number, env) {
-  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`], env)
+async function readChecks(id, number, ask) {
+  const pages = await ask(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`])
   return pages.flatMap((page) => page.data.node.contexts.nodes)
 }
 
@@ -264,8 +264,8 @@ function failedRollup(pull) {
 }
 
 /** Follow cancellations in workflow order. A later push mustn't hide an earlier replacement's result. */
-async function readRun(ref, env) {
-  const run = await gh([`repos/${ref}`], env).catch((error) => { if (error.message.includes("HTTP 404")) return null; throw error })
+async function readRun(ref, ask) {
+  const run = await ask([`repos/${ref}`]).catch((error) => { if (error.message.includes("HTTP 404")) return null; throw error })
   if (!run) return null
   const stateOf = ({ status, head_sha: head }) => ({ state: status === "completed" ? "CLOSED" : "OPEN", head })
   if (run.conclusion !== "cancelled" || !run.head_branch || !run.head_repository) return stateOf(run)
@@ -274,7 +274,7 @@ async function readRun(ref, env) {
   let next
   let until
   for (;;) {
-    const pages = await gh([`repos/${repo}/actions/workflows/${run.workflow_id}/runs?${query}`, "--paginate", "--slurp"], env)
+    const pages = await ask([`repos/${repo}/actions/workflows/${run.workflow_id}/runs?${query}`, "--paginate", "--slurp"])
     const runs = pages.flatMap((page) => page.workflow_runs)
     const later = runs.filter((other) => other.workflow_id === run.workflow_id && other.event === run.event && other.head_branch === run.head_branch &&
       other.head_repository?.id === run.head_repository.id && other.run_number > run.run_number).sort((a, b) => a.run_number - b.run_number)
@@ -290,15 +290,15 @@ async function readRun(ref, env) {
   return { ...stateOf(next), replacement: `${repo}/actions/runs/${next.id} (replaced ${ref})` }
 }
 
-async function readAll(node, field, fields, env) {
+async function readAll(node, field, fields, ask) {
   const query = `query($id:ID!,$endCursor:String){node(id:$id){... on ${node.__typename}{${field}(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${fields}}}}}}`
-  const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${node.id}`], env)
+  const pages = await ask(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `id=${node.id}`])
   return pages.flatMap((page) => page.data.node[field].nodes)
 }
 
 /** A thread or a reply outside the search result can change whose turn it is. */
-async function readReviews(pull, env) {
-  const all = (field, fields) => readAll(pull, field, fields, env)
+async function readReviews(pull, ask) {
+  const all = (field, fields) => readAll(pull, field, fields, ask)
   if (pull.reviewThreads.pageInfo?.hasNextPage) pull.reviewThreads.nodes = await all("reviewThreads", "isResolved")
   if (pull.latestOpinionatedReviews?.pageInfo?.hasNextPage) pull.latestOpinionatedReviews.nodes = await all("latestOpinionatedReviews", REVIEW)
   if (pull.comments?.pageInfo?.hasPreviousPage && unanswered(pull)) pull.replies = await all("comments", "createdAt viewerDidAuthor")
@@ -353,30 +353,31 @@ async function readUndecided(pulls, env, attempt, { now, seconds = SECONDS.undec
 }
 
 /** Puts what GitHub says of `names` in `refs`, workflow runs too. What couldn't be read stays out. */
-async function readInto(refs, names, env, attempt, times) {
+async function readInto(refs, names, env, attempt, { ask = (args, options) => gh(args, env, options), checkOnly, ...times }) {
   const runs = names.filter((name) => !name.includes("#"))
-  for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env))) refs.set(ref, found)
-  await readUndecided([...refs.values()], env, attempt, times)
+  for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env, undefined, ask))) refs.set(ref, found)
+  // A card save asks only about its own waits, and has no time to ask again.
+  if (!checkOnly) await readUndecided([...refs.values()], env, attempt, times)
   // Searches and direct reads share the verdict until the next GitHub poll.
-  const open = [...refs.values()].filter((pull) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && !pull.mergeQueueEntry && pull.mergeable !== "CONFLICTING")
+  const open = [...refs].filter(([ref]) => !checkOnly || checkOnly.has(ref)).map(([, pull]) => pull).filter((pull) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && !pull.mergeQueueEntry && pull.mergeable !== "CONFLICTING")
   for (const pull of open.filter((one) => isTheirs(one) && one.reviewsRead === undefined)) {
     pull.reviewsRead = false
-    await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
+    await attempt(async () => { await readReviews(pull, ask); pull.reviewsRead = true })
   }
   for (const pull of open) if (pull.requiredFailure === undefined) pull.requiredFailure = queueFailure(pull)
   const failed = open.filter((pull) => (pull.autoMergeRequest || setToMerge(pull)) && pull.requiredFailure === undefined && failedRollup(pull))
   for (let at = 0; at < failed.length; at += 20) {
     const some = failed.slice(at, at + 20)
     // Together they cost as much as one. Those it can't tell, or that have more checks, are asked one by one.
-    const { data } = await gh(["graphql", "-f", `query=query{${some.map((pull, index) => `a${index}:node(id:${JSON.stringify(failedRollup(pull).id)}){${checksOf(pull.number)}}`).join(" ")}}`], env).catch(() => ({}))
+    const { data } = await ask(["graphql", "-f", `query=query{${some.map((pull, index) => `a${index}:node(id:${JSON.stringify(failedRollup(pull).id)}){${checksOf(pull.number)}}`).join(" ")}}`]).catch(() => ({}))
     for (const [index, pull] of some.entries()) {
       const first = data?.[`a${index}`]?.contexts
       // A failed read leaves the checks unknown for this poll, but not the rest of the pull request.
       pull.requiredFailure = null
-      await attempt(async () => { pull.requiredFailure = requiredFailure(first && !first.pageInfo.hasNextPage ? first.nodes : await readChecks(failedRollup(pull).id, pull.number, env)) })
+      await attempt(async () => { pull.requiredFailure = requiredFailure(first && !first.pageInfo.hasNextPage ? first.nodes : await readChecks(failedRollup(pull).id, pull.number, ask)) })
     }
   }
-  for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, env)))
+  for (const run of runs) await attempt(async () => refs.set(run, await readRun(run, ask)))
 }
 
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
@@ -466,15 +467,48 @@ async function ahead(wait, { refs, now, env, branch, needsWork, own }) {
     return stopped === undefined ? `${ref} (${unsureOf(found)})` : stopped ? null : ref
   }
   if (!tag || found.state !== "MERGED") return null
-  const glob = new RegExp(`^${tag.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&")).join(".*")}$`, "u")
   if (!found.releases) return `the release of ${ref} (${UNREAD})`
-  const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
   try {
-    const { status } = release ? await gh([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`], env) : {}
-    return ["ahead", "identical"].includes(status) ? null : `the release of ${ref} in ${tag}`
+    return await released(wait, found, (args) => gh(args, env)) ? null : `the release of ${ref} in ${tag}`
   } catch {
     return `the release of ${ref} (${UNREAD})`
   }
+}
+
+async function released({ ref, tag }, found, ask) {
+  const glob = new RegExp(`^${tag.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&")).join(".*")}$`, "u")
+  const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
+  if (!release) return false
+  const { status } = await ask([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`])
+  return ["ahead", "identical"].includes(status)
+}
+
+/**
+ * Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. Without `workerCard` (outside the card's own worker) the
+ * card's desk and so its branch aren't known, so a stopped pull request on a card's branch may be the card's own work, and that isn't known either.
+ */
+export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
+  const refs = new Map()
+  const targets = new Set(pending.map(({ ref }) => ref))
+  const reviewed = (ref) => reviews.some((name) => name.toLowerCase() === ref.toLowerCase())
+  // Count other reviews, but don't let their pages or checks consume the wait's budget.
+  const names = [...targets].some(reviewed) ? [...new Set([...targets, ...reviews])] : [...targets]
+  await readInto(refs, names, undefined, (read) => read().catch(() => []), { ask, checkOnly: targets })
+  const branch = workerCard && cardName(workerCard)
+  const alone = reviews.every((ref) => refs.has(ref)) && soleReview(reviews, refs)
+  for (const wait of pending) {
+    const found = refs.get(wait.ref)
+    if (found === undefined) return null
+    if (found?.state === "MERGED" && wait.tag && !(await released(wait, found, ask))) return true
+    if (found?.state !== "OPEN") continue
+    const own = (branch && found.headRefName === branch) || (alone && reviewed(wait.ref))
+    if (!own && !branch && found.__typename === "PullRequest" && /^card-[0-9a-f]{12}$/u.test(found.headRefName ?? "") && stoppedBy(found) !== null) return null
+    if (!own || found.__typename !== "PullRequest") return true
+    const stopped = stoppedBy(found)
+    if (stopped === undefined) return null
+    if (!stopped) return true
+  }
+  return false
 }
 
 /** What of `waits` isn't over yet, in words. */
@@ -513,7 +547,7 @@ async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
     for (const [ref, claim, node] of await readClaims(unread, prefix, env, { card: true })) {
       if (node?.comments?.pageInfo?.hasPreviousPage && !latestClaim(null, node)) {
         await attempt(async () => {
-          node.comments.nodes = await readAll(node, "comments", "body updatedAt viewerDidAuthor", env)
+          node.comments.nodes = await readAll(node, "comments", "body updatedAt viewerDidAuthor", (args) => gh(args, env))
           claims.set(ref, latestClaim(claim, node))
         })
       } else claims.set(ref, latestClaim(claim, node))

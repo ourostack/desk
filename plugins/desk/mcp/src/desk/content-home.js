@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import * as path from "node:path"
-import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { fastGitAnswer, writeGitDir } from "../runtime/fast-refs.js"
+import { rebaseDir } from "../util/rebase.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { commandArgument } from "../runtime/pr-publication.js"
 import { catchUpBehind, lostToCheckout } from "../runtime/deliver.js"
@@ -221,7 +222,7 @@ export function assertPublishedContentBase(root, admission, tool) {
   if (base !== undefined) {
     // A squash or rebase merge published these commits as new ones, so the checkout never became an ancestor of the base: it holds no bytes the base lacks, and is moved onto the base, keeping any local edits.
     // An ignored file in the way stops the move, as Git itself stops it for a local edit or an untracked file.
-    if (lostToCheckout({ root, from: tip, to: base, spawnGit: gitSeam.spawn })?.length === 0) git(root, ["reset", "--keep", "-q", base])
+    if (lostToCheckout({ root, from: tip, to: base, spawnGit: gitSeam.spawn })?.length === 0 && !rebaseDir(writeGitDir(root))) git(root, ["reset", "--keep", "-q", base])
     return
   }
   throw new Error(deskFailure({

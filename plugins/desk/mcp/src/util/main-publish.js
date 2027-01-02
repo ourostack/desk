@@ -22,8 +22,9 @@ import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
 import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/deliver.js"
-import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { fastGitAnswer, writeGitDir } from "../runtime/fast-refs.js"
 import { SHELF_FILE } from "../runtime/lessons-shelf.js"
+import { REBASE_HELD, rebaseDir } from "./rebase.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { stoppable } from "../runtime/spawn-git-sync.js"
@@ -158,6 +159,7 @@ function catchUp(git, target, { root, spawnGit, moveBranch }) {
   const ancestor = git(["merge-base", "--is-ancestor", head, target])
   if (ancestor.status !== 0) return { state: "behind", reason: ancestor.status === 1 ? "diverged" : "ancestry_unread" }
   const inWay = lostToCheckout({ root, from: head, to: target, spawnGit, env: {} })
+  if (rebaseDir(writeGitDir(root))) return { state: "behind", reason: "rebase" }
   if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { state: "behind", reason: "branch_changed" }
   return inWay?.length === 0 && git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
     ? { state: "caught_up" }
@@ -234,11 +236,11 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
       const [meta, file] = detailsAndPath(record)
       return `${meta.split(" ").slice(0, 2).join(" ")}\t${file}`
     }).sort()
-    if (current.status === 0 && same(held, wanted)) {
+    if (current.status === 0 && same(held, wanted) && !rebaseDir(writeGitDir(root))) {
       if (moveBranch) {
         const original = treeLines(spawnGit, root, "HEAD", relPaths)
         const unstage = original && indexMerge(spawnGit, root, wanted, original)
-        if (unstage && readCurrentBranch(spawnGit, root).branch === moveBranch) git(unstage)
+        if (unstage && readCurrentBranch(spawnGit, root).branch === moveBranch && !rebaseDir(writeGitDir(root))) git(unstage)
       } else git(["reset", "--quiet", "--", ...relPaths])
     }
     return { ok: true, stderr: "", published: true, commit: receipt }
@@ -462,6 +464,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   }
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
+  const guardedBase = guarded.length > 0 ? treeLines(spawnGit, top, "HEAD", guarded) : null
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
   const checked = !worktreePublication() && !requireUnchanged && !movedFolders && !logs
@@ -515,6 +518,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     let branchOnly = {}
     for (let attempt = 1; attempt <= PUSH_ATTEMPTS; attempt += 1) {
       const fetched = lane ? null : git(["fetch", "--quiet", "--no-tags", "--refmap=", REMOTE, `+refs/heads/${defaultBranch}:${fetchedRef}`], NETWORK_TIMEOUT_MS)
+      if (rebaseDir(gitDir)) return { ok: false, stderr: REBASE_HELD, readback: "absent" }
       if (fetched && fetched.status !== 0) {
         return fail(relPaths, `Desk could not fetch ${REMOTE}/${defaultBranch}: ${fetched.stderr.split("\n")[0] || "git fetch failed"}`, "the remote is unreachable, refused this machine's credentials, or is not configured", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still on disk and staged, so the next write publishes it too; retry once the remote answers", fetched.timedOut ? "unknown" : "absent")
       }
@@ -554,13 +558,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (files.length) return stoppedMove(`${REMOTE}/${defaultBranch} changed ${namesOf(files)} since this branch took it in`)
       }
       if (guarded.length > 0) {
-        const held = treeLines(spawnGit, top, "HEAD", guarded)
-        if (held === null) return fail(relPaths, "Git returned no readable entries for the cards in HEAD", "git ls-tree failed or timed out", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the check")
+        if (guardedBase === null) return fail(relPaths, "Git returned no readable entries for the cards in HEAD", "git ls-tree failed or timed out", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the check")
         const known = readToolCommits(top)
         const newer = guarded.filter((file) => {
           const now = lineOf(previous, file)
-          return now !== lineOf(held, file) && now !== lineOf(wanted, file) && !known.has(lastChange(onto, file))
+          return now !== lineOf(guardedBase, file) && now !== lineOf(wanted, file) && !known.has(lastChange(onto, file))
         })
+        if (rebaseDir(gitDir)) return { ok: false, stderr: REBASE_HELD, readback: "absent" }
         if (newer.length > 0) {
           const again = `Copy what you need from the file, run git -C ${top} restore --source=HEAD --staged --worktree -- ${newer.join(" ")} and then git -C ${top} merge ${REMOTE}/${defaultBranch}, and make the change again`
           return {
@@ -650,6 +654,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return { ...answer, ...readers, ...joinedAnswer({ joined, brought, over }, defaultBranch), ...branchOnly }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
+      if (rebaseDir(gitDir)) return { ok: false, stderr: REBASE_HELD, readback: "absent" }
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
       if (lane?.prepareOnly) return { ok: true, stderr: "", commit, published: false }
       if (lane) return linkedMoveFailure() ?? { ...lane.publish(top, commit, folders), ...readers }
@@ -662,6 +667,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (checked.length > 0) rememberSent({ gitDir, files: checked, wanted, onto, commit, head, branch: checkout.branch, merging })
       const stopped = linkedMoveFailure()
       if (stopped) return stopped
+      if (rebaseDir(gitDir)) return { ok: false, stderr: REBASE_HELD, readback: "absent" }
       let target
       let publication
       if (policy !== null) {

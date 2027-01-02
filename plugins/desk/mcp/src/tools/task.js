@@ -31,8 +31,10 @@ import {
 } from "../util/fm.js"
 import { explainReturn, move, needsReturnReason, NO_RETURN_REASON, parseReturn, readRecord, RETURN_REASONS, returnUnexplained, STATUSES, toFrontmatter } from "../factory/outcome.js"
 import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
-import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout } from "../util/git-stage.js"
-import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/route-around.js"
+import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout, UNMERGED_HELD } from "../util/git-stage.js"
+import { pullStarting, writeGitDir } from "../runtime/fast-refs.js"
+import { REBASE_BUSY, REBASE_HELD, rebaseDir, waitForRebase } from "../util/rebase.js"
+import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
@@ -58,10 +60,10 @@ import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, links
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
-import { nextStepOf } from "../desk/active-tasks.js"
+import { nextStepOf, shownRepos } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
-import { stepRuns } from "./settled-links.js"
+import { droppedWaitNotes, stepRuns } from "./settled-links.js"
 import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -715,7 +717,11 @@ function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null,
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
-  const staged = stagePaths(dir, paths, spawnGit)
+  // A pull during the track check can leave a conflict in the replay or
+  // when restoring the autostash. Never let `git add` resolve it for the owner.
+  const staged = hasUnmergedPath(dir, paths, spawnGit)
+    ? { ok: false, stderr: rebaseDir(writeGitDir(dir)) ? REBASE_HELD : UNMERGED_HELD }
+    : stagePaths(dir, paths, spawnGit, undefined, { refuseUnmerged: true })
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
   return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
@@ -1120,21 +1126,33 @@ export async function task_create(args) {
 }
 
 // The task itself is already saved. Only include the track in the commit if we wrote it.
+const TRACK_REBASE_NOTE = "Desk left track.md alone because a Git rebase started. Check the row after it finishes."
 async function updateTrackRow({ trackFile, slug, status, spawnGit }) {
   try {
     // A peer can commit while Git checks the track. Build the edit from the bytes after that check.
     const dir = path.dirname(trackFile)
     const unstaged = isGitRepository(dir, spawnGit) && hasUnstagedWork(dir, ["track.md"], spawnGit)
-    const next = setTaskState(await readCardTextForUpdate(trackFile), slug, String(status))
+    const read = await readCardTextForUpdate(trackFile)
+    const next = setTaskState(read, slug, String(status))
     if (next === null) return null
+    const rebaseStarted = () => rebaseDir(writeGitDir(dir))
+    if (rebaseStarted()) return { note: TRACK_REBASE_NOTE }
     if (unstaged) {
       return { note: `Desk left the row in track.md alone because the file has unstaged changes. Check those edits and set State to ${status}.` }
     }
     worktreePublication()?.capture(trackFile, next)
-    await writeFileAtomic(trackFile, next)
+    // A pull can finish while the rename waits. Its row must not be replaced by one made from older bytes.
+    await writeFileAtomic(trackFile, next, {
+      before: async () => {
+        if (rebaseStarted()) throw Object.assign(new Error(TRACK_REBASE_NOTE), { code: "track_rebase" })
+        if (await readCardTextForUpdate(trackFile) !== read) throw Object.assign(new Error("track.md changed"), { code: "track_changed" })
+      },
+    })
     return { file: trackFile }
   } catch (error) {
     if (error.code === "ENOENT") return null
+    if (error.code === "track_rebase") return { note: TRACK_REBASE_NOTE }
+    if (error.code === "track_changed") return { note: `Desk left the row in track.md alone because the file changed while Desk was saving it. Check the row and set State to ${status}.` }
     if (error.code === "fm_invalid_utf8") {
       return { note: `Desk did not update the row in track.md because the file is not valid UTF-8. Open it in its original encoding, set State to ${status} and save it as UTF-8.` }
     }
@@ -1330,6 +1348,7 @@ const BLOCKER_KEYS = new Set(["blocker", "blockers", "blocked", "blockedby", "bl
 const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
+const BLOCKED_NOTE = "`blocked` keeps every agent off this card until somebody changes it, also after what it waits for has happened. Only for what a person has to decide or do: put that question in a step set to `blocked`. For anything else set the card back to the status it had and end the step or next step with `Waits for owner/repo#12 to merge`, `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`."
 
 // The answer to an update waits this long at most, and a check that took all of it isn't tried again for a while.
 const UNPUSHED_BUDGET_MS = 5_000
@@ -1374,6 +1393,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   ) {
     throw Object.assign(new Error("task_update: Pass `track` and `slug`: `track` and `slug` are required"), { code: "task_update_track_and_slug_are_required" })
   }
+  const gitDir = writeGitDir(deskRoot)
+  const checkRebase = (reason = null) => {
+    if (reason || rebaseDir(gitDir)) throw Object.assign(new Error(`task_update: Leave the checkout alone. ${reason ?? REBASE_BUSY}`), { code: "write_rebase_in_progress" })
+    if (pullStarting(deskRoot, gitDir)) throw Object.assign(new Error("task_update: Wait for the recent pull to finish, then retry. A Git rebase may be starting. Desk wrote nothing."), { code: "write_rebase_in_progress" })
+  }
+  checkRebase(await waitForRebase(gitDir))
   const admitUpdate = (declaration) => admitContent({
     deskRoot,
     tool: "task_update",
@@ -1399,9 +1424,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   let logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
   const logCompanions = []
-  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
+  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions, checkRebase })
   if (logText !== undefined && carriedSteps.length === 0 && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
-    logged = (await prepareLog())()
+    const append = await prepareLog()
+    checkRebase()
+    logged = append()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
       if (failure) return withNext({ status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure })
@@ -1535,7 +1562,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       actual: await fileRevision(filePath),
     })
   }
-  const existing = await readMarkdown(filePath, { forUpdate: true })
+  const source = await readCardTextForUpdate(filePath)
+  const existing = parseMarkdownText(source, filePath)
   const committed = readCommittedCard(filePath, spawnGit)
   const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
   const droppedLocalOnly = []
@@ -1710,10 +1738,26 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   const appendLog = logText === undefined ? null : await prepareLog()
+  checkRebase()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
+  // A short pull can start and finish while the card is being checked.
+  const changed = onGit && await readCardTextForUpdate(filePath) !== source
+  checkRebase()
+  if (changed)
+    throw Object.assign(new Error("task_update: Read the card again and retry. It changed while Desk was preparing the update, so nothing was written."), { code: "task_update_frontmatter_conflict" })
   if (appendLog) logged = appendLog(filePath)
+  // Checked again just before the card is replaced: a pull can finish while the write waits, and its bytes must never be overwritten.
+  const stillSource = async () => {
+    if (!onGit) return
+    const moved = !await pathExists(filePath) || await readCardTextForUpdate(filePath) !== source
+    if (appendLog && (moved || rebaseDir(gitDir)))
+      throw Object.assign(new Error("task_update: Check the card and log after any Git rebase finishes. Desk appended the log but the checkout changed before it could write the card. Retry only the missing fields, without `log` or `child_session`."), { code: "task_update_card_changed_after_log" })
+    if (moved)
+      throw Object.assign(new Error("task_update: Read the card again and retry. It changed while Desk was preparing the update, so nothing was written."), { code: "task_update_frontmatter_conflict" })
+    checkRebase()
+  }
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
-  await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
+  await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined, before: stillSource })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
@@ -1769,6 +1813,13 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   refreshed.ready = refreshed.ready.filter(stillReady)
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result))
+  if (finalSteps.rows && (stepsChanged || frontmatter?.repos !== undefined)) {
+    const notes = await droppedWaitNotes(readSteps(existing.content).rows ?? [], finalSteps.rows, {
+      oldRepo: shownRepos(existing.data.repos)[0]?.name, repo: shownRepos(merged.repos)[0]?.name, env, gh,
+      card: `${track}/${slug}`, cardStatus: cardStatusIn(deskRoot, person),
+    })
+    if (notes.length) result.steps_notes = [...(result.steps_notes ?? []), ...notes]
+  }
   if (resourceResults !== null) {
     if (resource !== undefined) result.resource = resourceResults[0]
     if (values.resources !== undefined) result.resources = resourceResults.slice(resource === undefined ? 0 : 1)
@@ -1803,6 +1854,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const ignored = Object.keys(frontmatter ?? {}).filter((key) => LOOKS_BODY_READ.test(looseKey(key)))
   if (ignored.length > 0) result.ignored_frontmatter_keys = ignored
   if (ignored.some((key) => BLOCKER_KEYS.has(looseKey(key)))) result.blocker_note = BLOCKER_NOTE
+  if (statusChanged && merged.status === "blocked" && !finalSteps.rows?.some((row) => row.state === "blocked")) result.blocked_note = BLOCKED_NOTE
   if (droppedLocalOnly.length > 0) result.local_only_note = `Leave \`local_only\` out of \`repos\`: Desk sets it itself when it can see that a clone has no remote. It was not saved for ${droppedLocalOnly.join(", ")}; everything else was.`
   if (nextStep === undefined && !terminal && (note !== undefined || merged.status !== existing.data.status)) {
     result.next_step = currentStep
@@ -1842,7 +1894,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The note is the second field, right after `status`, so it is read before the rest of the response (in boot round H a Copilot run ran `git push` on the desk after this response, with the note as the last of several fields).
   const answer = deskCommit !== null ? { status: result.status, desk_note: result.desk_note, ...result } : result
   // A commit that did not finish says what to do first, as the answer's first key: the route is easy to read past in a long answer (#623).
-  return commit?.route_around ? { next: unfinishedNext(commit.route_around, "commit.route_around"), ...answer } : answer
+  return withNext(answer)
 }
 
 // The refresh's part of the answer, with the steps it made ready joined to any the call's own step made ready.

@@ -49,6 +49,7 @@ import { ensureBootDependencies } from "./boot-dependencies.js"
 import { preserveCrewDrafts, sameCrewBytes } from "./crew-drafts.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
+import { rebaseDir } from "../util/rebase.js"
 import { replayDiagnostic, scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
@@ -4944,7 +4945,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   const changed = { state: "behind", reason: "moved" }
   const onBranch = () => {
     const branch = git(["symbolic-ref", "--short", "-q", "HEAD"])
-    return branch.status === 0 && !branch.error && branch.stdout.trim() === upstream.branch
+    return branch.status === 0 && !branch.error && branch.stdout.trim() === upstream.branch && !rebaseDir(path.dirname(index))
   }
   const stillAtHead = () => onBranch() && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const now = git(["rev-parse", "HEAD"]).stdout.trim()

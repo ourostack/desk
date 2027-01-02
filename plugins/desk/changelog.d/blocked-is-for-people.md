@@ -1,0 +1,1 @@
+When an agent sets a card to `blocked` and no step on it is blocked, Desk now answers that no agent will take the card until somebody changes it, and how to write a wait for a pull request, a release or a date on the card instead. Agents used `blocked` for any wait, so cards stayed untouched after what they waited for had happened.

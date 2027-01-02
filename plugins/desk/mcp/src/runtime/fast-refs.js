@@ -11,6 +11,8 @@ import * as path from "node:path"
 import { deflateSync, inflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, cardCounterpartPath, cardDoneEvidenceState, hookScript, isCardPath } from "../desk/card-commit-guard.js"
 import { branchLockHolder, clearDeadBranchLock, withBranchLock } from "../util/branch-lock.js"
+import { REBASE_HELD, rebaseDir } from "../util/rebase.js"
+import { canonicalPath } from "../util/paths.js"
 
 const SHA = /^[0-9a-f]{40,64}$/u
 const IDENT_TIMEOUT_MS = 10_000
@@ -46,6 +48,29 @@ export function gitDirs(root) {
     if (parent === dir) return null
     dir = parent
   }
+}
+
+// Unlike the fast path for Git commands, the write guard must also find a
+// checkout opened through a symlink, including from a folder below the link.
+export const writeGitDir = root => gitDirs(canonicalPath(root))?.gitDir
+
+// Git can read orig-head before creating rebase-merge. In that gap a pull
+// that fetched a new tip has already named itself in the upstream reflog.
+// This is only a hint: never let an old or cancelled pull block later saves.
+export function pullStarting(root, gitDir) {
+  if (!gitDir) return false
+  const modified = file => statSync(file, { throwIfNoEntry: false })?.mtimeMs
+  const fetchFile = path.join(gitDir, "FETCH_HEAD")
+  const fetched = modified(fetchFile)
+  const moved = modified(path.join(gitDir, "logs/HEAD"))
+  if (!fetched || Date.now() - fetched > 3000 || moved >= fetched) return false
+  const top = canonicalPath(root)
+  const refs = readUpstreamRefs(top)
+  if (!refs || refs.head === refs.target || !readText(fetchFile).startsWith(`${refs.target}\t\t`)) return false
+  const log = path.join(gitDirs(top).commonDir, "logs", refs.tracking)
+  if (modified(log) <= moved) return false
+  const latest = readText(log).trimEnd().split("\n").at(-1)
+  return latest.includes(` ${refs.target} `) && /\tpull .*--rebase\b/u.test(latest)
 }
 
 function branchSettings(config, branch) {
@@ -725,6 +750,7 @@ function moveBranch(root, dirs, branch, args, env, active) {
   const all = lines.some((line) => line.startsWith("core.repositoryformatversion="))
   if (who === undefined || !all || lines.some((line) => OWN_REF_RULES.test(line))) return null
   return withBranchLock({ commonDir: dirs.commonDir, file, commit }, (install) => {
+    if (rebaseDir(dirs.gitDir) || pullStarting(root, dirs.gitDir)) return { status: 128, stdout: "", stderr: REBASE_HELD }
     const now = refValue(dirs.commonDir, ref)
     if (now !== from) return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': is at ${now} but expected ${from}\n` }
     if (!readText(path.join(dirs.gitDir, "HEAD")).startsWith(`ref: ${ref}\n`)) return null

@@ -343,7 +343,7 @@ function updatedKey(task) {
 
 // The card's code repositories, so session start and status need not open the
 // card: each entry's name, local path and mode, redacted like any other text.
-function shownRepos(repos) {
+export function shownRepos(repos) {
   if (!Array.isArray(repos)) return []
   return repos
     .filter((repo) => repo !== null && typeof repo === "object")

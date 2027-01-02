@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
+import { cardName } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { readWait } from "../../../../../plugins/desk/mcp/src/desk/waits.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
@@ -98,6 +99,175 @@ test("two updates to different rows both stay, and a stale expect is refused wit
   await assert.rejects(update(root, { id: "a", state: "blocked", reason: "x", expect: "pending" }), /step "a" is not as you last saw it \(expect "pending"\); now a: state in progress, depends on nothing, repo widgets, evidence none; no step was changed\./u)
   await assert.rejects(update(root, { id: "zzz", state: "pending", expect: "pending" }), /there is no such step/u)
   assert.equal(await fs.readFile(file, "utf8"), before)
+})
+
+test("an evidence update saves the new words and tells the writer which live wait it lost", async () => {
+  const wait = "Look again by: 2099-01-05T10:30Z"
+  const { root, file } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: `Started the job. ${wait}` }] })
+  const evidence = "The build job has it"
+  const answer = await update(root, { id: "build", evidence })
+  assert.equal(answer.status, "updated")
+  assert.equal((await rows(file))[0].evidence, evidence)
+  const note = (answer.steps_notes ?? []).join("\n")
+  assert.ok(note.includes('"Waits for 2099-01-05T10:30Z."'), note)
+  assert.doesNotMatch(note, /Started the job/u)
+  assert.match(note, /build.*worker/iu)
+  assert.match(note, /task_update.*evidence/u)
+  assert.match(note, /Put "Look again by: [^"]+" at the end/u)
+  assert.match(note, /Waits for .*to merge.*to close.*to be released in/u)
+  assert.match(note, /actions\/runs\/\d+/u)
+  assert.match(note, /Look again by: YYYY-MM-DDThh:mmZ/iu)
+  assert.equal((await update(root, { id: "build", evidence: "Still building" })).steps_notes, undefined)
+})
+
+test("the lost-wait reply restores first and middle waits without quoting other evidence", async () => {
+  const prior = "Waits for 2099-01-05 and Waits for 2099-01-06. Started the job. Waits for 2099-01-07; review o/widgets#7. Look again by: 2099-01-08"
+  const { root } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: prior }] })
+  const answer = await update(root, { id: "build", evidence: "The build job has it" })
+  const restored = JSON.parse(/lost its wait: ("[^"]+")/u.exec(answer.steps_notes[0])[1])
+  assert.equal(restored, "Waits for 2099-01-05 and 2099-01-06 and 2099-01-07.")
+  assert.deepEqual(readWait(restored).waits, readWait(prior).waits)
+})
+
+test("a readable replacement, an expired wait or a step leaving progress needs no warning", async () => {
+  const { root } = await newCard(undefined, { repos: [{ name: "o/widgets" }] })
+  const save = (evidence, state = "in progress") => update(root, { id: "build", state, evidence })
+  for (const evidence of [
+    "Waits for 2099-01-05", "Waits for #7 to merge", "Waits for https://github.com/o/widgets/actions/runs/34",
+  ]) assert.equal((await save(evidence)).steps_notes, undefined, evidence)
+  assert.equal((await save("Stopped", "pending")).steps_notes, undefined)
+  for (const evidence of ["Waits for o/widgets#7. Look again by: 2001-01-01T10:00Z", "Building"])
+    assert.equal((await save(evidence)).steps_notes, undefined, evidence)
+  await save("Waits for 2099-01-05")
+  assert.equal((await save("Stopped", "pending")).steps_notes, undefined)
+})
+
+test("replacing the Steps section checks the old GitHub waits, even when the rows move", async () => {
+  const run = "https://github.com/o/widgets/actions/runs/34"
+  const table = (entries) => `${HEAD}\n${entries.map(([id, evidence]) => `| ${id} | — | o/widgets | in progress | ${evidence} |`).join("\n")}`
+  const before = [["release", "Waits for #7 to be released in v2-*"], ["merged", "Waits for #7 to merge"], ["shipped", "Waits for #7 to be released in v1-*"], ["run", `Waits for ${run}`]]
+  const { root } = await newCard(`## Steps\n\n${table(before)}\n`, { repos: [{ name: "o/widgets" }] })
+  const markdown = table(before.toReversed().map(([id]) => [id, "The job has it"]))
+  const gh = async (args) => {
+    const pull = { __typename: "PullRequest", state: "MERGED", mergeCommit: { oid: "abc" } }
+    const data = { a0: { issueOrPullRequest: pull, releases: { nodes: [{ tagName: "v1-1", isDraft: false }] } } }
+    const body = args[1] === "graphql" ? { data } : args[1].includes("/compare/") ? { status: "ahead" } : { status: "completed", conclusion: "success" }
+    return { code: 0, stdout: JSON.stringify(body) }
+  }
+  const answer = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", replace_section: { heading: "Steps", markdown } }, gh })
+  assert.equal(answer.steps_notes?.length, 1)
+  assert.match(answer.steps_notes[0], /release.*Waits for o\/widgets#7 to be released in v2-\*/u)
+})
+
+test("an unreadable GitHub wait is named as unchecked and never blocks the save", async () => {
+  const { root, file } = await newCard(undefined, { repos: [{ name: "o/widgets" }], steps: [{ id: "build", state: "in progress", evidence: "Waits for #7 to close" }] })
+  const step = { id: "build", evidence: "The job has it" }
+  const gh = async () => ({ code: 1, stderr: "offline", stdout: "" })
+  const answer = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", step }, gh })
+  assert.equal((await rows(file))[0].evidence, step.evidence)
+  assert.match(answer.steps_notes[0], /Waits for o\/widgets#7 to close.*couldn't check/u)
+})
+
+test("a handoff to an unfinished card replaces a wait and can itself be lost", async () => {
+  const { root } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: "Waits for 2099-01-05" }] })
+  await task_create({ deskRoot: root, input: { track: "t", slug: "other", title: "Build", body: "Build it." } })
+  const replace = (evidence) => update(root, { id: "build", evidence })
+  assert.equal((await replace("task:t/other")).steps_notes, undefined)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "check", title: "Check", body: "Check it." } })
+  assert.equal((await replace("task:t/other and task:t/check and task:t/missing")).steps_notes, undefined)
+  const note = (await replace("The job has it")).steps_notes[0]
+  assert.match(note, /task:t\/other.*task:t\/check.*worker/u)
+  assert.doesNotMatch(note, /task:t\/missing/u)
+})
+
+test("a conflict ends the wait for the worker's own pull request, not another branch's", async () => {
+  const env = { ...process.env, DESK_WORK_CARD: "home/t/chain" }
+  const prev = "Waits for o/widgets#7 to merge"
+  const { root } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: prev }] })
+  const save = async (headRefName) => {
+    const pull = { __typename: "PullRequest", state: "OPEN", headRefName, mergeable: "CONFLICTING" }
+    const gh = async () => ({ code: 0, stdout: JSON.stringify({ data: { a0: { issueOrPullRequest: pull, releases: { nodes: [] } } } }) })
+    return task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: { id: "build", state: "in progress", evidence: "The job has it" } }, env, gh })
+  }
+  assert.equal((await save(cardName(env.DESK_WORK_CARD))).steps_notes, undefined)
+  await update(root, { id: "build", evidence: prev })
+  assert.match((await save("somebody-else")).steps_notes[0], /Waits for o\/widgets#7 to merge/u)
+  await update(root, { id: "build", state: "in review", evidence: `Review o/widgets#7. ${prev}` })
+  assert.equal((await save("somebody-else")).steps_notes, undefined)
+})
+
+test("a bare number without a repository the work reader can use does not replace a wait", async () => {
+  const { root } = await newCard(undefined, { repos: ["o/widgets"], steps: [{ id: "build", state: "in progress", evidence: "Waits for 2099-01-05" }] })
+  const answer = await update(root, { id: "build", evidence: "Waits for #7" })
+  assert.match(answer.steps_notes[0], /Waits for 2099-01-05/u)
+})
+
+test("clearing the step repository can make the same wait unreadable, and the words put back name its repository", async () => {
+  const { root } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", repo: "o/other", evidence: "Waits for #7 to close" }] })
+  const answer = await update(root, { id: "build", repo: "—" })
+  const restored = JSON.parse(/lost its wait: ("[^"]+")/u.exec(answer.steps_notes[0])[1])
+  for (const repo of [undefined, "o/widgets"]) assert.deepEqual(readWait(restored, repo).waits, [{ ref: "o/other#7", closes: true }])
+})
+
+test("a replacement that no longer holds the step names only the lost waits still ahead", async () => {
+  const { root, file } = await newCard(undefined, { repos: [{ name: "o/widgets" }], steps: [{ id: "build", state: "in progress", evidence: "Waits for 2099-01-05" }] })
+  const expired = await update(root, { id: "build", evidence: "Look again by: 2001-01-01" })
+  assert.equal((await rows(file))[0].evidence, "Look again by: 2001-01-01")
+  assert.match(expired.steps_notes[0], /lost its wait: "Waits for 2099-01-05\."/u)
+  const both = "Waits for o/widgets#7 to close and o/widgets#8 to close"
+  const gh = async (args) => {
+    const closed = args.join(" ").includes("number:7")
+    const issue = { __typename: "Issue", state: closed ? "CLOSED" : "OPEN" }
+    return { code: 0, stdout: JSON.stringify({ data: { a0: { issueOrPullRequest: issue, releases: { nodes: [] } } } }) }
+  }
+  const save = (evidence) => task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: { id: "build", evidence } }, gh })
+  for (const evidence of ["Waits for o/widgets#7 to close", "The job has it"]) {
+    await update(root, { id: "build", evidence: both })
+    const answer = await save(evidence)
+    assert.equal((await rows(file))[0].evidence, evidence)
+    const restored = JSON.parse(/lost its wait: ("[^"]+")/u.exec(answer.steps_notes[0])[1])
+    assert.deepEqual(readWait(restored).waits, [{ ref: "o/widgets#8", closes: true }], evidence)
+  }
+  await update(root, { id: "build", evidence: both })
+  assert.equal((await save("Waits for o/widgets#8 to close")).steps_notes, undefined)
+})
+
+test("outside a worker, a stopped pull request on a card's branch is not named as a sure lost wait", async () => {
+  const env = { ...process.env }
+  delete env.DESK_WORK_CARD
+  const prev = "Waits for o/widgets#7 to merge"
+  const { root } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: prev }] })
+  const save = async (headRefName) => {
+    await update(root, { id: "build", evidence: prev })
+    const pull = { __typename: "PullRequest", state: "OPEN", headRefName, mergeable: "CONFLICTING" }
+    const gh = async () => ({ code: 0, stdout: JSON.stringify({ data: { a0: { issueOrPullRequest: pull, releases: { nodes: [] } } } }) })
+    return (await task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: { id: "build", state: "in progress", evidence: "The job has it" } }, env, gh })).steps_notes?.[0] ?? ""
+  }
+  assert.match(await save(cardName("home/t/chain")), /couldn't check/u)
+  const other = await save("somebody-else")
+  assert.match(other, /Waits for o\/widgets#7 to merge/u)
+  assert.doesNotMatch(other, /couldn't check/u)
+})
+
+test("a partial GitHub answer neither singles out a review nor keeps an unrelated wait alive", async () => {
+  const review = "Review o/widgets#1 and o/other#2."
+  const { root } = await newCard(undefined, { steps: [
+    { id: "both", state: "in review", evidence: `${review} Waits for o/widgets#1 to merge` },
+    { id: "closed", state: "in review", evidence: `Review o/widgets#1 for o/shop#3. Waits for o/shop#3 to close` },
+  ] })
+  const pull = { __typename: "PullRequest", state: "OPEN", mergeable: "CONFLICTING" }
+  const entry = (issueOrPullRequest) => ({ issueOrPullRequest, releases: { nodes: [] } })
+  const gh = async (args) => {
+    if (args.includes("--paginate")) return new Promise(() => {})
+    if (args.join(" ").includes("number:3")) {
+      const other = { ...pull, mergeable: "MERGEABLE", repository: { viewerPermission: "READ" }, reviewThreads: { pageInfo: { hasNextPage: true } } }
+      return { code: 0, stdout: JSON.stringify({ data: { a0: entry({ __typename: "Issue", state: "CLOSED" }), a1: entry(other) } }) }
+    }
+    return { code: 1, stdout: JSON.stringify({ data: { a0: entry(pull), a1: entry(pull) }, errors: [{ type: "FORBIDDEN", path: ["a1", "releases"] }] }) }
+  }
+  const save = (id) => task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: { id, state: "in progress", evidence: "The job has it" } }, gh })
+  assert.match((await save("both")).steps_notes[0], /Waits for o\/widgets#1 to merge/u)
+  assert.equal((await save("closed")).steps_notes, undefined)
 })
 
 test("a step needs only a name, and a repo outside the card is taken with a note", async () => {

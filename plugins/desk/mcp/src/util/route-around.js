@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
 import { literalPath } from "./git-stage.js"
 import { namesUnownedLock } from "./index-lock.js"
+import { REBASE_HELD } from "./rebase.js"
 import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
@@ -385,6 +386,9 @@ export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
  * `commit`'s (#623). `kind` is what the answer's own `route_around` is; a commit's route is always a commit.
  */
 export function withNext(answer, kind = UNFINISHED.COMMIT) {
+  const failure = answer.commit ?? answer
+  if (failure.route_around && typeof failure.reason === "string" && failure.reason.includes(REBASE_HELD))
+    return { next: `Wait for the rebase to finish. Then check ${answer.commit ? "commit." : ""}route_around.steps step 1 before repeating any edit.`, ...answer }
   if (answer.route_around) return { next: unfinishedNext(answer.route_around, "route_around", kind), ...answer }
   if (answer.commit?.route_around) return { next: unfinishedNext(answer.commit.route_around, "commit.route_around"), ...answer }
   return answer

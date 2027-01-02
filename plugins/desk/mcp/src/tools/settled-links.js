@@ -4,10 +4,14 @@
 import { linksIn } from "../desk/card-links.js"
 import { readStepLinks } from "../desk/step-delivery.js"
 import { readSteps, SETTLED } from "../desk/steps.js"
+import { readWait } from "../desk/waits.js"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { commandRunner } from "../runtime/boot.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
+import { gitHubWaitAhead } from "../runtime/work-ready.js"
 import { ghChildEnv } from "./delivery-gate.js"
+import { handedTo } from "./ready.js"
+import { redactCredentialLikeText } from "../util/redact.js"
 
 const TIMEOUT_MS = 2000
 // On a busy machine `gh` can take half a minute. A run's lookup goes on this long after the reply, for the next one to use.
@@ -105,6 +109,86 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
     if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...(job ? { kind: "job" } : {}), ...answer })
   }
   return shown.length === 0 ? {} : { step_runs: shown }
+}
+
+/** A date in words Desk reads, to the minute. */
+const dayOf = (at) => {
+  const iso = new Date(at).toISOString()
+  return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : `${iso.slice(0, 16)}Z`
+}
+/** One wait in words Desk reads the same way under any repository. */
+const waitWords = (wait) => wait.at !== undefined ? dayOf(wait.at)
+  : wait.ref.includes("/actions/runs/") ? `https://github.com/${wait.ref}`
+  : `${wait.ref} ${wait.tag ? `to be released in ${wait.tag}` : wait.closes ? "to close" : "to merge"}`
+// `kept` holds only GitHub waits: a date in it holds the step by itself.
+const sameRef = (one, kept) => one.ref?.toLowerCase() === kept.ref.toLowerCase()
+
+/**
+ * Compare the rows actually replaced and saved, including edits made with `correct` or `replace_section`. A step keeps its wait while a wait in its
+ * new words is still ahead. Otherwise each wait it dropped that is still ahead is named, in full, so the words put back wait for the same thing.
+ */
+export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, card, cardStatus }) {
+  const prior = new Map(before.map((row) => [row.id, row]))
+  const lost = []
+  const now = Date.now()
+  const live = ({ at, by }) => (at ?? by ?? Infinity) > now
+  const workerCard = env.DESK_WORK_CARD?.endsWith(`/${card}`) ? env.DESK_WORK_CARD : undefined
+  const handoffs = async (row) => {
+    const active = []
+    for (const ref of handedTo(row)) {
+      if (ref === card) continue
+      const status = await cardStatus(...ref.split("/")).catch(() => null)
+      if (status && !TERMINAL_STATES.includes(status)) active.push(`task:${ref}`)
+    }
+    return active
+  }
+  for (const row of after) {
+    const old = prior.get(row.id)
+    if (row.state !== "in progress" || !old) continue
+    if (old.evidence === row.evidence && (old.repo ?? oldRepo) === (row.repo ?? repo)) continue
+    const kept = (readWait(row.evidence, row.repo ?? repo).waits ?? []).filter(live)
+    // A date still ahead holds the step by itself.
+    if (kept.some(({ at }) => at !== undefined)) continue
+    const { waits, names } = readWait(old.evidence, old.repo ?? oldRepo)
+    const dropped = (waits ?? []).filter(live).filter((wait) => !kept.some((one) => sameRef(wait, one)))
+    const others = await handoffs(old)
+    if ((!dropped.length && !others.length) || (await handoffs(row)).length) continue
+    lost.push({ id: row.id, kept, dropped, others, reviews: old.state === "in review" ? names : [] })
+  }
+  if (!lost.length) return []
+  const links = lost.flatMap((row) => [
+    ...(row.kept.length ? [{ url: `${row.id}\0kept`, row, pending: row.kept }] : []),
+    ...row.dropped.filter(({ ref }) => ref).map((wait) => ({ url: `${row.id}\0${wait.ref}`, row, pending: [wait] })),
+  ])
+  const run = githubReader(gh, env)
+  const answers = await readStepLinks(links, async ({ row, pending }, remaining) => {
+    if (!gh && looksLikeNodeTestRunner(env)) return null
+    const until = Date.now() + remaining
+    try {
+      return await gitHubWaitAhead({ pending, reviews: row.reviews }, async (args, { partial = false } = {}) => {
+        const timeoutMs = until - Date.now()
+        if (timeoutMs <= 0) throw Object.assign(new Error("Check the wait on GitHub: Desk ran out of time."), { code: "step_wait_timeout" })
+        const response = await run(["api", ...args, "--hostname", "github.com"], { timeoutMs })
+        if (response.code !== 0 && !partial) throw new Error(response.stderr)
+        return JSON.parse(response.stdout)
+      }, workerCard)
+    } catch {
+      return null
+    }
+  }, TIMEOUT_MS)
+  return lost.flatMap(({ id, kept, dropped, others }) => {
+    // Words that may still hold the step are taken as holding it.
+    if (kept.length && answers.get(`${id}\0kept`) !== false) return []
+    const ahead = dropped.filter((wait) => !wait.ref || answers.get(`${id}\0${wait.ref}`) !== false)
+    if (!ahead.length && !others.length) return []
+    const unsure = ahead.some((wait) => wait.ref && !answers.has(`${id}\0${wait.ref}`)) ? " Desk couldn't check whether that wait ended on GitHub." : ""
+    const by = ahead.find((wait) => wait.by !== undefined)?.by
+    const words = [
+      ...(others.length ? [others.join(" and ")] : []),
+      ...(ahead.length ? [`Waits for ${ahead.map(waitWords).join(" and ")}.${by === undefined ? "" : ` Look again by: ${dayOf(by)}`}`] : []),
+    ].join(". ")
+    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(words))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to put the wait in step.evidence. Desk reads a sentence like "Waits for owner/repo#12 to merge", "Waits for owner/repo#12 to close", "Waits for owner/repo#12 to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34" or "Waits for YYYY-MM-DD" (join waits with "and"). Put "Look again by: YYYY-MM-DDThh:mmZ" at the end. For a handoff, use "task:track/slug".`]
+  })
 }
 
 export async function settledLinks(input) {

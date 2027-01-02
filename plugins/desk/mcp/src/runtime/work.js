@@ -215,7 +215,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     // Another machine may have no desk, so what guards an issue is its claim, and it's noted in its own repository. This comes before the claim, which would stay if it failed.
     const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
     const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
-    const agentEnv = pushes ? watchPushes(pushes) : env
+    const agentEnv = { ...(pushes ? watchPushes(pushes) : env), DESK_WORK_CARD: issue ? undefined : id }
     const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
     if (release && !seat) idle = () => { try { noteWork(env, id, { worker }) } catch { /* the claim then has to lapse first */ } }
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.

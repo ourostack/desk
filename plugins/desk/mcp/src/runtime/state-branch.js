@@ -17,7 +17,8 @@ import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { Worker } from "node:worker_threads"
-import { fastGitAnswer } from "./fast-refs.js"
+import { fastGitAnswer, gitDirs } from "./fast-refs.js"
+import { REBASE_BUSY, rebaseDir, waitForRebase } from "../util/rebase.js"
 import { spawnGitAsync } from "./spawn-git-async.js"
 import { reachesRemote } from "./spawn-git-sync.js"
 
@@ -83,8 +84,12 @@ export async function inspectStateBranch({ root, branch, git = runGit, exists = 
     return { checked: false, ok: true, kind: "not_a_checkout", branch }
   }
   const [toplevel, gitDir] = located.stdout.split(/\r?\n/u)
+  const waiting = await waitForRebase(gitDir)
   const { detached, headBranch, sha } = await readHead(git, toplevel)
   const base = { checked: true, branch, toplevel, gitDir, head: { branch: headBranch, sha } }
+  if (waiting || rebaseDir(gitDir, exists)) {
+    return { ...base, ok: false, kind: detached ? "detached" : "rebase", blockers: ["operation_in_progress"], repairable: false, automatic: false, rebase: waiting ?? REBASE_BUSY }
+  }
   if (headBranch === branch) {
     return { ...base, ok: true, kind: "on_state_branch", blockers: [], repairable: false, automatic: false }
   }
@@ -118,7 +123,11 @@ export async function inspectWriteBranch({ root, branch, git }) {
   const located = await git({ cwd: root, args: ["rev-parse", "--show-toplevel"] })
   if (!located.ok) return { ok: true }
   const toplevel = located.stdout.split(/\r?\n/u)[0]
+  const gitDir = gitDirs(toplevel)?.gitDir
+  const waiting = await waitForRebase(gitDir)
+  if (waiting) return { ok: false, kind: "rebase", fix: waiting }
   const head = await git({ cwd: toplevel, args: ["symbolic-ref", "--quiet", "--short", "HEAD"] })
+  if (rebaseDir(gitDir)) return { ok: false, kind: "rebase", fix: REBASE_BUSY }
   if (!head.ok) return { ok: false, kind: "detached", found: null, expected: null }
   const remote = await git({ cwd: toplevel, args: ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"] })
   const expected = remote.ok && remote.stdout.startsWith("origin/") ? remote.stdout.slice("origin/".length) : null
@@ -130,6 +139,7 @@ export async function inspectWriteBranch({ root, branch, git }) {
 
 /** The degraded answer for a refused write from `inspectWriteBranch`, with a fix the agent can act on. */
 export function writeBranchProblem(inspection) {
+  if (inspection.kind === "rebase") return { code: "write_rebase_in_progress", fix: inspection.fix }
   if (inspection.kind === "detached") {
     return { code: "write_branch_detached", fix: "The desk checkout is on a detached HEAD, so Desk wrote nothing. Switch it to a branch (git switch <branch>), then retry." }
   }
@@ -180,6 +190,7 @@ export async function repairStateBranch({ inspection, git = runGit, filesInWay =
     const message = lost ? `it would replace ${lost.join(", ")}, and Git has no other copy: move or rename what is named here` : "Git did not say whether it would replace a file it has no copy of"
     return { repaired: false, reason: "switch_failed", message, blockers: inspection.blockers }
   }
+  if (rebaseDir(inspection.gitDir)) return { repaired: false, reason: "rebase", blockers: ["operation_in_progress"] }
   const switched = await git({ cwd: inspection.toplevel, args: ["switch", "--no-guess", inspection.branch] })
   if (!switched.ok) {
     return { repaired: false, reason: "switch_failed", message: switched.stderr, blockers: inspection.blockers }
@@ -199,6 +210,8 @@ export async function repairStateBranch({ inspection, git = runGit, filesInWay =
  */
 export function stateBranchProblem(inspection, { failedRepair = null, automatic = false } = {}) {
   const code = inspection.kind === "detached" ? "state_branch_detached" : "state_branch_mismatch"
+  if (inspection.rebase || failedRepair?.reason === "rebase" || rebaseDir(inspection.gitDir))
+    return { code, summary: "Desk serves reads. Writes are paused for a Git rebase.", fix: inspection.rebase ?? REBASE_BUSY, blockers: ["operation_in_progress"] }
   const where = inspection.toplevel
   const here = inspection.kind === "detached"
     ? `HEAD in ${where} is detached at ${shortSha(inspection.head.sha)}`

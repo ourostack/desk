@@ -68,7 +68,7 @@ function extractDependencies(data, defaultTrack) {
 }
 
 /** The cards an unfinished `## Steps` row is handed to: every `task:<track>/<slug>` in its evidence. */
-const handedTo = ({ state, evidence }) => (SETTLED.includes(state) ? [] : [...new Set([...evidence.matchAll(/\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/giu)].map(([, ref]) => ref))])
+export const handedTo = ({ state, evidence }) => (SETTLED.includes(state) ? [] : [...new Set([...evidence.matchAll(/\btask:([a-z0-9._-]+\/[a-z0-9._-]+)\b/giu)].map(([, ref]) => ref))])
 
 /** The card's folder in its desk, such as `api/fix-login`, or `desks/<alias>/api/fix-login` in a shared one. */
 const cardPath = ({ desk, track, slug }) => [...(desk ? ["desks", desk] : []), track, slug].join("/")
