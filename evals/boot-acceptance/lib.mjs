@@ -396,9 +396,24 @@ export const CLAUDE_CREDENTIALS = ".credentials.json"
 /** The profile folder under a HOME. A run never gets CLAUDE_CONFIG_DIR (buildChildEnv), so the profile is this folder under the run's own HOME, and the operator's is the same name under the real one. */
 export const CLAUDE_PROFILE = ".claude" // a run never gets CLAUDE_CONFIG_DIR
 
-/** Whether the run should link the operator's Claude sign-in file: Claude host, no `CLAUDE_CODE_OAUTH_TOKEN` in the environment, and the file exists. */
-export function claudeCredentialsLink({ host, env = process.env, realHome = REAL_HOME }) {
-  return host === "claude" && !env.CLAUDE_CODE_OAUTH_TOKEN && existsSync(path.join(realHome, CLAUDE_PROFILE, CLAUDE_CREDENTIALS))
+// What the run passes on that Claude Code can sign in with (see safety.mjs `PASS_THROUGH`).
+const CLAUDE_SIGN_IN = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+// With one of these on, Claude Code signs in with AWS or Google credentials instead, and a run is given none.
+const CLOUD_SIGN_IN = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
+export const CLAUDE_SIGN_IN_HELP = "Set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token` gives you one) or ANTHROPIC_API_KEY, and run again."
+
+/** Whether the run should link the operator's Claude sign-in file: Claude host, no `CLAUDE_CODE_OAUTH_TOKEN` in the environment (on Windows, where a link needs a right few people have, nothing else to sign in with either), and the file exists. */
+export function claudeCredentialsLink({ host, env = process.env, realHome = REAL_HOME, platform = process.platform }) {
+  return host === "claude" && !(platform === "win32" ? CLAUDE_SIGN_IN : CLAUDE_SIGN_IN.slice(0, 1)).some((name) => env[name]) && existsSync(path.join(realHome, CLAUDE_PROFILE, CLAUDE_CREDENTIALS))
+}
+
+/** Why Claude Code couldn't sign in inside a run on Windows, or null. Elsewhere the keychain may hold the sign-in, so only Claude Code can tell. */
+export function claudeSignInProblem({ env = process.env, realHome = REAL_HOME, platform = process.platform } = {}) {
+  if (platform !== "win32") return null
+  const cloud = CLOUD_SIGN_IN.find((name) => /^(?:1|true|yes|on)$/iu.test(env[name] ?? ""))
+  if (cloud !== undefined) return `no agent was started: ${cloud} is on, and a run isn't given your AWS or Google credentials. Unset it. ${CLAUDE_SIGN_IN_HELP}`
+  if (CLAUDE_SIGN_IN.some((name) => env[name]) || claudeCredentialsLink({ host: "claude", env, realHome, platform })) return null
+  return `no agent was started: Claude Code has nothing to sign in with. ${CLAUDE_SIGN_IN_HELP}`
 }
 
 /**
@@ -412,6 +427,7 @@ export function claudeCredentialsLink({ host, env = process.env, realHome = REAL
 export function createIsolatedHome({ homeDir, sharedCacheDir, host = "claude", keychain = host !== "copilot", ghAccounts = host !== "copilot", credentials = false, realHome = REAL_HOME }) {
   mkdirSync(homeDir, { recursive: true })
   mkdirSync(path.join(homeDir, "Library"), { recursive: true })
+  if (process.platform === "win32") for (const name of ["Roaming", "Local"]) mkdirSync(path.join(homeDir, "AppData", name), { recursive: true })
   // The login keychain is linked in only when the host cannot sign in without it (Claude Code, unless `CLAUDE_CODE_OAUTH_TOKEN` is set). Copilot signs in from an environment variable, and the `gh` shim reaches the operator's `gh` login through the real HOME (see `installGhShim` `realEnv`), so its run gets no link at all.
   if (keychain) symlinkSync(path.join(realHome, "Library", "Keychains"), path.join(homeDir, "Library", "Keychains"))
   if (sharedCacheDir) {
@@ -443,7 +459,14 @@ export function createIsolatedHome({ homeDir, sharedCacheDir, host = "claude", k
   const claudeDir = path.join(homeDir, ".claude") // the run never gets CLAUDE_CONFIG_DIR (buildChildEnv), so Claude Code's profile is under this home
   mkdirSync(claudeDir, { recursive: true })
   // Claude Code's sign-in file, linked and never copied (see the header). Only `settings.json` is written into this folder by the harness, so nothing here replaces the link with a file.
-  if (credentials) symlinkSync(path.join(realHome, CLAUDE_PROFILE, CLAUDE_CREDENTIALS), path.join(claudeDir, CLAUDE_CREDENTIALS))
+  if (credentials) {
+    try {
+      symlinkSync(path.join(realHome, CLAUDE_PROFILE, CLAUDE_CREDENTIALS), path.join(claudeDir, CLAUDE_CREDENTIALS))
+    } catch (error) {
+      if (process.platform !== "win32" || error.code !== "EPERM") throw error
+      throw new Error(`no agent was started: Windows doesn't let this account link your Claude sign-in file, and the harness never copies it. ${CLAUDE_SIGN_IN_HELP}`)
+    }
+  }
   writeFileSync(path.join(claudeDir, "settings.json"), `${JSON.stringify({ attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false }, null, 2)}\n`)
   return homeDir
 }
@@ -503,7 +526,7 @@ export function runFolderSpellings(dir) {
   return [...spellings]
 }
 
-/** The pids of processes (never this one) whose command line names `dir`: the agent's detached helpers, such as Desk's factory `derive --wait-quiet` worker, that outlive the session. Empty on Windows, which has no `ps`. */
+/** The pids of processes (never this one) whose command line names `dir`: the agent's detached helpers, such as Desk's factory `derive --wait-quiet` worker, that outlive the session. Empty on Windows, where the job object ends those processes. */
 export function processesNaming(dir, { list = () => spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "", self = process.pid, platform = process.platform } = {}) {
   if (platform === "win32") return []
   const named = new RegExp(`(?:${runFolderSpellings(dir).map((spelling) => spelling.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?:[/\\s]|$)`, "u")

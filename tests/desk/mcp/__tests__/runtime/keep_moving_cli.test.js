@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { fileURLToPath } from "node:url"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { endingsDir, progressOf } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
-import { ensureIdentity, loadIdentity, signHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
+import { ensureIdentity, loadIdentity, signHeartbeat, verifyHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
 import { findings, keepersCheck, publish, readKeeperConfig } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 
 const owned = []
@@ -340,6 +340,9 @@ function heartbeatRepo(peerAt) {
   return { home, repo, bare, options, run }
 }
 
+// A setting that changes how Git makes a commit, so the keeper leaves its heartbeat's commit to Git.
+const leaveCommitsToGit = (repo, options) => execFileSync("git", ["-C", repo, "config", "i18n.commitEncoding", "UTF-8"], options)
+
 function interceptKeeperGit(t, repo, handle) {
   const spawn = childProcess.spawnSync
   const stub = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
@@ -408,9 +411,26 @@ test("keepers check and poll judge a peer at the end of its Git read without ret
   }
 })
 
+test("a heartbeat starts Git once, for its push, and a keeper that reads it with Git verifies it", t => {
+  const { home, repo, bare, options } = heartbeatRepo()
+  const identity = loadIdentity(path.join(home, "keeper-identity"))
+  const started = []
+  interceptKeeperGit(t, repo, (args, execute) => { started.push(args[0]); return execute() })
+  const now = Date.parse("2026-12-24T13:00:00Z")
+  assert.equal(publish({ repo, host: "mini", identity, now, context: "here" }), true)
+  assert.deepEqual(started, ["push"])
+  const git = (...args) => execFileSync("git", ["-C", bare, ...args], options)
+  assert.equal(git("ls-tree", "--name-only", "refs/heartbeats/mini"), "heartbeat.json\n")
+  assert.equal(git("log", "--format=%P|%s", "refs/heartbeats/mini"), "|heartbeat mini\n")
+  const { publicKey } = ensureIdentity(path.join(home, "keeper-identity"))
+  const raw = git("cat-file", "-p", "refs/heartbeats/mini:heartbeat.json")
+  assert.deepEqual(verifyHeartbeat({ raw, host: "mini", publicKey, context: "here" }), { ok: true, at: now })
+})
+
 test("only the schedule that runs a keeper can give its push and read-back longer, and the other Git calls keep their limit", async t => {
-  const { home, repo, run } = heartbeatRepo()
+  const { home, repo, options, run } = heartbeatRepo()
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
+  leaveCommitsToGit(repo, options)
   const before = process.env.DESK_KEEPER_PUSH_TIMEOUT_MS
   t.after(() => { if (before === undefined) delete process.env.DESK_KEEPER_PUSH_TIMEOUT_MS; else process.env.DESK_KEEPER_PUSH_TIMEOUT_MS = before })
   let limits
@@ -481,9 +501,10 @@ test("a push address that resolves to another remote or to multiple destinations
 })
 
 test("readback requires a single full SHA-1 or SHA-256 commit ID even when Git echoes a malformed ID", t => {
-  const { home, repo } = heartbeatRepo()
+  const { home, repo, options } = heartbeatRepo()
   const identity = loadIdentity(path.join(home, "keeper-identity"))
   const ref = "refs/heartbeats/mini"
+  leaveCommitsToGit(repo, options)
   const sha1 = "a".repeat(40)
   const sha256 = "b".repeat(64)
   let id
