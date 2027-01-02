@@ -38,6 +38,7 @@ test("only complete records of confirmed-dead runners are removed", async () => 
     const denied = make("denied", record(105))
     const otherForm = make("other-form", record(106))
     const changed = make("changed", record(107))
+    const isolatedChanged = make("isolated-changed", record(108, start, true))
     const broken = make("broken", "{")
     const invalid = make("invalid", record(101, "unreadable"))
     const unmarked = make("unmarked")
@@ -58,6 +59,10 @@ test("only complete records of confirmed-dead runners are removed", async () => 
       keep,
       stop: async (directory, isIsolated) => {
         stopped.push([directory, isIsolated])
+        if (directory === isolatedChanged) {
+          fs.renameSync(path.join(directory, ".skill-eval-runner.json"), path.join(directory, "old-record.json"))
+          fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), record(108, later, true))
+        }
         await stopAbandoned(directory, false)
       },
       removeIsolated: directory => {
@@ -66,7 +71,7 @@ test("only complete records of confirmed-dead runners are removed", async () => 
         removeTreeSync(directory)
       },
       kill: pid => {
-        if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
+        if (pid === 101 || pid === 108) throw Object.assign(new Error("gone"), { code: "ESRCH" })
         if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
         if (pid === 107) {
           fs.renameSync(path.join(changed, ".skill-eval-runner.json"), path.join(changed, "old-record.json"))
@@ -76,10 +81,10 @@ test("only complete records of confirmed-dead runners are removed", async () => 
       },
       startOf: pid => ({ 102: later, 103: start, 104: null, 106: process.platform === "darwin" ? "linux:00000000-0000-0000-0000-000000000001:123" : "darwin:2026-01-01T00:00:00.000Z", [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
     })
-    assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
+    assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated, isolatedChanged]))
     assert.deepEqual(removedIsolated, [isolated])
     for (const directory of [absent, reused, isolated, emptied]) assert.equal(fs.existsSync(directory), false)
-    for (const directory of [live, unknown, denied, otherForm, changed, broken, invalid, unmarked, markedByFolder, retained, used, own]) assert.equal(fs.existsSync(directory), true)
+    for (const directory of [live, unknown, denied, otherForm, changed, isolatedChanged, broken, invalid, unmarked, markedByFolder, retained, used, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
     removeTreeSync(root)
   }
