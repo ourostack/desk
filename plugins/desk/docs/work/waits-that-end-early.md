@@ -1,6 +1,6 @@
 # When a stopped pull request ends a wait early
 
-Once its own pull request, set to merge by itself, has a conflict or failed a required check, a wait for that pull request or for a run of its newest commit is over, even while the run's other jobs go on.
+Once an issue's own pull request, set to merge by itself, has a conflict or failed a required check, a wait for that pull request or for a run of its newest commit is over, even while the run's other jobs go on.
 
 A wait in which Desk can read only a time ends early too when that pull request has a conflict, or when its required check failed after the comment with the time was last changed.
 
