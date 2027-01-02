@@ -28,6 +28,11 @@ on:
         type: string
         required: false
         default: ""
+      # Up to four test groups share a machine, as on a pull request. main-tests.yml leaves it off for the runs that time each file on its own.
+      share-machines:
+        type: boolean
+        required: false
+        default: false
   # The scheduled Superpowers refresh dispatches this workflow on its branch, because pull request events raised by
   # the workflow token start no runs. A dispatched run has no base, so the coverage gate falls back to origin/main.
   workflow_dispatch:
@@ -44,7 +49,7 @@ jobs:
   # Each step has a limit and may fail, because a copy no job needed must not turn the run red.
   checkout-copy:
     name: Keep a copy of the code
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 7
     permissions:
       contents: read
@@ -118,7 +123,7 @@ jobs:
   # to main or a dispatch has no base here, so both are true and everything runs.
   quick-checks:
     name: Quick checks
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 50
     permissions:
       actions: read
@@ -126,7 +131,8 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
       evals: ${{ steps.scope.outputs.evals }}
-      shard-list: ${{ steps.shards.outputs.shard-list }}
+      shards: ${{ steps.shards.outputs.shards }}
+      machine-list: ${{ steps.shards.outputs.machine-list }}
       windows-shards: ${{ steps.windows-shards.outputs.shards }}
       windows-shard-list: ${{ steps.windows-shards.outputs.shard-list }}
     steps:
@@ -210,11 +216,14 @@ jobs:
 
       - name: Count the coverage shards the measured test times need
         id: shards
+        env: &share-env
+          SHARE_MACHINES: ${{ github.event_name == 'pull_request' || inputs.share-machines || false }}
         run: node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"
 
       # Counted here, so the Windows suite doesn't wait for a runner that only counts them (#4585).
       - name: Count the Windows shards the measured test times need
         id: windows-shards
+        env: *share-env
         run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
@@ -266,7 +275,7 @@ jobs:
     name: Browser fresh and mine (${{ matrix.os }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -313,7 +322,7 @@ jobs:
     name: Crew member binding (${{ matrix.os }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}
     timeout-minutes: 25
     permissions:
       actions: read
@@ -371,7 +380,7 @@ jobs:
     name: Paired Shepherd tests
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -447,7 +456,7 @@ jobs:
     name: Black-box tester (${{ matrix.os }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -524,25 +533,25 @@ jobs:
         shell: bash
         run: cat "$RUNNER_TEMP"/blackbox/*.md >> "$GITHUB_STEP_SUMMARY" || true
 
-  # The instrumented suite runs as parallel shards, each on its own runner so no timing-sensitive test competes with
-  # another shard for CPU. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
+  # The instrumented suite runs as parallel shards, each running one file at a time. Up to four share a
+  # machine, except in the runs on main that time each file without company. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
   # coverage gate once, over the combined result.
   desk-mcp-coverage-shards:
-    name: desk MCP tests (shard ${{ matrix.shard }})
+    name: desk MCP tests (shard ${{ matrix.shards }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 20 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
-    timeout-minutes: 20
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    # Its stuck-shard watchdog fires at 9 minutes, so 23 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
+    timeout-minutes: 23
     permissions:
       actions: read
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. A step
-        # takes about the sum of its files' weights, so the 7-minute watchdog has twice that. The split size is strategy.job-total.
-        shard: ${{ fromJSON(needs.quick-checks.outputs.shard-list) }}
+        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. Up to
+        # four share a machine, one for each of its cores ("1 13 25 37"), as the Windows groups do. In a timing run on main, or a dispatch, each has its own.
+        shards: ${{ fromJSON(needs.quick-checks.outputs.machine-list) }}
     steps:
       # Checkout once took 567 seconds of this job's time, so a stalled one stops after a minute.
       - name: Check out repository
@@ -575,67 +584,94 @@ jobs:
         env:
           # When main-tests.yml does not know its base, compare with 30 merges back, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
           DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~30' || '' }}
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SHARDS: ${{ matrix.shards }}
+          TOTAL: ${{ needs.quick-checks.outputs.shards }}
           DESK_STATUS_DIAGNOSTICS: "1"
-          DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
-          DESK_CONTROLLER_FAILURES_OUTPUT: ${{ github.workspace }}/controller-failures.jsonl
-        # A shard that has not finished after 7 minutes (the step takes about 2 to 3) is stuck, not slow. The
-        # shard runs in its own process group so the watchdog can stop exactly it and everything it started: it prints
-        # what is still running (the deepest node process names the test file that is not finishing), then signals
-        # that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
+        # A shard that has not finished after 9 minutes is stuck, not slow. Each shard runs in its own process group so the watchdog can
+        # stop exactly it and everything it started: it prints what is still running (the deepest node process names the test file that
+        # is not finishing), then signals that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
+        # Each has its own output folder, diagnostics and log, and the logs are printed one after another.
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
             echo "::error::Coverage needs the pull request merge checkout with both parents."
             exit 1
           fi
-          mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
-          setsid npm run test:coverage -- --shard "$SHARD" --output "$RUNNER_TEMP/desk-coverage-shard" &
-          shard=$!
+          folder() { echo "$RUNNER_TEMP/desk-coverage-shards/desk-coverage-shard-$1-attempt-$GITHUB_RUN_ATTEMPT"; }
+          group=()
+          for n in $SHARDS; do
+            mkdir -p "$(folder "$n")"
+            DESK_STATUS_DIAGNOSTICS_OUTPUT="$GITHUB_WORKSPACE/status-request-diagnostics-$n.jsonl" \
+              DESK_CONTROLLER_FAILURES_OUTPUT="$GITHUB_WORKSPACE/controller-failures-$n.jsonl" \
+              setsid npm run test:coverage -- --shard "$n/$TOTAL" --output "$(folder "$n")" > "$RUNNER_TEMP/shard-$n.log" 2>&1 &
+            group[$n]=$!
+          done
           (
-            sleep 420 & sleeper=$!
+            sleep 540 & sleeper=$!
             trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
             wait "$sleeper"
-            echo "::error title=Coverage shard ${SHARD} is stuck::still running after 7 minutes; the process tree follows."
-            # Kept in the shard's artifact too, because a stuck job's log has been lost before (#932).
-            mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
-            ps -ww -eo pid,pgid,ppid,etimes,stat,time,args --forest | tee "$RUNNER_TEMP/desk-coverage-shard/stuck-process-tree.txt"
-            echo "Coverage file timings and currently running file:"
-            if [ -f "$RUNNER_TEMP/desk-coverage-shard/timings.json" ]; then
-              cat "$RUNNER_TEMP/desk-coverage-shard/timings.json"
-            else
-              echo "No timing snapshot was produced before the watchdog."
-            fi
-            touch "$RUNNER_TEMP/shard-stuck"
-            kill -TERM -- "-$shard" 2>/dev/null || true
+            for n in $SHARDS; do
+              kill -0 "${group[$n]}" 2>/dev/null || continue
+              touch "$RUNNER_TEMP/shard-$n-stuck"
+              out="$(folder "$n")"
+              echo "::error title=Coverage shard $n/$TOTAL is stuck::still running after 9 minutes; the process tree follows."
+              # Kept in the shard's artifact too, because a stuck job's log has been lost before (#932).
+              ps -ww -eo pid,pgid,ppid,etimes,stat,time,args --forest | tee "$out/stuck-process-tree.txt"
+              echo "Coverage file timings and currently running file:"
+              if [ -f "$out/timings.json" ]; then
+                cat "$out/timings.json"
+              else
+                echo "No timing snapshot was produced before the watchdog."
+              fi
+              kill -TERM -- "-${group[$n]}" 2>/dev/null || true
+            done
             sleep 10
-            kill -KILL -- "-$shard" 2>/dev/null || true
+            for n in $SHARDS; do
+              if [ -e "$RUNNER_TEMP/shard-$n-stuck" ]; then kill -KILL -- "-${group[$n]}" 2>/dev/null || true; fi
+            done
           ) &
           watchdog=$!
-          status=0
-          wait "$shard" || status=$?
+          failed=0
+          for n in $SHARDS; do
+            status=0
+            wait "${group[$n]}" || status=$?
+            echo "::group::Shard $n/$TOTAL exited $status"
+            cat "$RUNNER_TEMP/shard-$n.log"
+            echo "::endgroup::"
+            # A shard the watchdog stopped fails even if it exited 0 on the signal.
+            if [ "$status" != 0 ] || [ -e "$RUNNER_TEMP/shard-$n-stuck" ]; then
+              echo "::error::Coverage shard $n/$TOTAL failed. Its log is in the group above."
+              failed=1
+            fi
+          done
           kill "$watchdog" 2>/dev/null || true
           wait "$watchdog" 2>/dev/null || true
-          # A shard the watchdog stopped fails even if it exited 0 on the signal.
-          if [ -e "$RUNNER_TEMP/shard-stuck" ]; then exit 1; fi
-          exit "$status"
+          exit "$failed"
 
       # Guarded fixtures write only inside their checkout. Copy after the runner has exited, even on failure;
       # putting the staging file in the shard directory would violate its empty-output-at-start contract.
       - name: Retain status request diagnostics
         if: ${{ !cancelled() }}
+        env:
+          SHARDS: ${{ matrix.shards }}
         run: |
-          if [ -f "$GITHUB_WORKSPACE/status-request-diagnostics.jsonl" ]; then
-            cp "$GITHUB_WORKSPACE/status-request-diagnostics.jsonl" "$RUNNER_TEMP/desk-coverage-shard/status-request-diagnostics.jsonl"
-          else
-            echo "No status request receipt: this shard may not contain the fixture, or it exited before publication."
-          fi
+          for n in $SHARDS; do
+            if [ -f "$GITHUB_WORKSPACE/status-request-diagnostics-$n.jsonl" ]; then
+              cp "$GITHUB_WORKSPACE/status-request-diagnostics-$n.jsonl" "$RUNNER_TEMP/desk-coverage-shards/desk-coverage-shard-$n-attempt-$GITHUB_RUN_ATTEMPT/status-request-diagnostics.jsonl"
+            else
+              echo "No status request receipt for shard $n: it may not contain the fixture, or it exited before publication."
+            fi
+          done
 
       - name: Retain controller failure timings
         if: ${{ !cancelled() }}
+        env:
+          SHARDS: ${{ matrix.shards }}
         run: |
-          if [ -f "$GITHUB_WORKSPACE/controller-failures.jsonl" ]; then
-            cp "$GITHUB_WORKSPACE/controller-failures.jsonl" "$RUNNER_TEMP/desk-coverage-shard/controller-failures.jsonl"
-          fi
+          for n in $SHARDS; do
+            if [ -f "$GITHUB_WORKSPACE/controller-failures-$n.jsonl" ]; then
+              cp "$GITHUB_WORKSPACE/controller-failures-$n.jsonl" "$RUNNER_TEMP/desk-coverage-shards/desk-coverage-shard-$n-attempt-$GITHUB_RUN_ATTEMPT/controller-failures.jsonl"
+            fi
+          done
 
       # A failed shard still writes its manifest with its status, so it is uploaded too and the merge names it.
       - name: Retain the shard's raw coverage
@@ -645,8 +681,8 @@ jobs:
         timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/desk-coverage-shard
+          name: desk-coverage-machine-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desk-coverage-shards
           if-no-files-found: error
           retention-days: 7
       - name: Retain the shard's raw coverage (retry)
@@ -654,8 +690,8 @@ jobs:
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-retry
-          path: ${{ runner.temp }}/desk-coverage-shard
+          name: desk-coverage-machine-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}-retry
+          path: ${{ runner.temp }}/desk-coverage-shards
           if-no-files-found: error
           retention-days: 7
 
@@ -667,7 +703,7 @@ jobs:
     name: offline eval tests (shard ${{ matrix.shard }})
     needs: quick-checks
     if: needs.quick-checks.outputs.evals == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
     permissions:
       actions: read
@@ -715,7 +751,7 @@ jobs:
     name: Eval walls (Linux)
     needs: quick-checks
     if: needs.quick-checks.outputs.evals == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -758,7 +794,7 @@ jobs:
     name: Release dry run (${{ matrix.stage }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -805,7 +841,7 @@ jobs:
     name: Unused code
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -941,7 +977,7 @@ jobs:
     # Runs even when a shard failed, so this check reports coverage and fails naming the shard. Without it the
     # job would be skipped, and the CI gate would have to tell that skip from a docs-only one.
     if: ${{ !cancelled() && needs.quick-checks.outputs.code == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     # Public, read-only and credential-free. This job carries no secret, no Microsoft or private Desk record and no
     # model access, so it can publish a relevant-revision request and status but can never mint a scored evaluation.
     permissions:
@@ -981,8 +1017,9 @@ jobs:
         timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
-          pattern: desk-coverage-shard-*
+          pattern: desk-coverage-machine-*
           path: ${{ runner.temp }}/desk-coverage-shards
+          merge-multiple: true
 
       - name: Clean partial coverage shards before retry
         if: ${{ steps.collect-coverage-shards.outcome == 'failure' }}
@@ -993,8 +1030,9 @@ jobs:
         timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
-          pattern: desk-coverage-shard-*
+          pattern: desk-coverage-machine-*
           path: ${{ runner.temp }}/desk-coverage-shards
+          merge-multiple: true
 
       # Reports the combined shards, then admits only a complete, passing split with the same changed files and
       # exactly the test files of one whole-suite run, subject to the 100% coverage gate.
@@ -1126,7 +1164,7 @@ jobs:
   desk-runtime-packs:
     name: desk runtime pack (${{ matrix.target }})
     # It waits for no job, not even Quick checks (see below).
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || matrix.runner }}
     timeout-minutes: 50
     # Desk's production runtime dependencies are pure JavaScript (SQLite uses Node's built-in `node:sqlite`), so one
     # universal pack serves every OS, CPU architecture and Node version >= 22.18.0. This lane stays independent: it
@@ -1177,7 +1215,7 @@ jobs:
     name: desk on native Windows
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ github.event_name == 'push' && 'windows-2025' || 'windows-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -1278,7 +1316,7 @@ jobs:
     # It runs after a failed or skipped job. A cancelled pull request run takes no runner for it: a new push can't start until the run it replaces
     # has finished, so waiting here for a runner held every new push back (#4585).
     if: ${{ !cancelled() || github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1325,6 +1363,7 @@ jobs:
     uses: ./.github/workflows/desk-windows-suite.yml
     with:
       base: ${{ inputs.base }}
+      share-machines: ${{ inputs.share-machines }}
 
   # On main every test runs. The ordinary CI gate still waits for macOS and reports red main.
   release-checks:
@@ -1347,7 +1386,7 @@ jobs:
       - main-windows
       - windows-suite-result
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1364,7 +1403,7 @@ jobs:
     name: Start Desk release
     needs: release-checks
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-checks.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -1392,6 +1431,7 @@ jobs:
     uses: ./.github/workflows/desk-windows-suite.yml
     with:
       judged-by-caller: true
+      share-machines: true
       shards: ${{ needs.quick-checks.outputs.windows-shards }}
       shard-list: ${{ needs.quick-checks.outputs.windows-shard-list }}
       checkout-copy: desk-mcp-tests-checkout-copy
@@ -1404,7 +1444,7 @@ jobs:
     name: ${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}
     needs: [quick-checks, windows]
     if: ${{ !cancelled() || github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -1484,7 +1524,7 @@ jobs:
     name: Report main health
     needs: ci-gate
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read
