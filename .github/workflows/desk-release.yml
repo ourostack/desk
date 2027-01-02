@@ -75,7 +75,7 @@ concurrency:
 jobs:
   main-ci:
     name: Check main is not red
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -145,7 +145,7 @@ jobs:
     needs: main-ci
     # A held release builds nothing; main's run finishing starts it.
     if: needs.main-ci.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -234,7 +234,7 @@ jobs:
     name: Recheck main after the build
     needs: [main-ci, build]
     if: needs.build.outputs.released == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -274,7 +274,7 @@ jobs:
     name: Push the Desk release to main
     needs: [main-ci, build, confirm]
     if: needs.build.outputs.released == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
     permissions:
@@ -582,7 +582,7 @@ jobs:
     name: Start the automatic releases again
     needs: push
     if: always() && github.event_name == 'workflow_dispatch' && inputs.stage != 'auto' && needs.push.outputs.handed_off != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
@@ -602,7 +602,7 @@ jobs:
     name: Mark the pull requests the releases carry
     needs: [main-ci, build, push]
     if: always() && needs.build.result == 'success' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.build.outputs.released != 'true' || needs.push.result == 'success') && needs.push.outputs.handed_off != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Two runs marking together would each miss the other's comment and post it twice. Runs wait here instead of being replaced.
     concurrency:
@@ -678,7 +678,7 @@ jobs:
     name: Report the failed release
     needs: [main-ci, build, confirm, push, announce]
     if: always() && contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       # Only to open and comment on the "Desk release needs attention" issue.

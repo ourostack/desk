@@ -1,13 +1,17 @@
 // Paces main's full suites. Every push to main makes a main-tests.yml run whose first attempt skips itself; `start` (main-turn.yml) waits until
 // PACE_MS after the last start and re-runs the newest of them, so a day has at most 48 starts however many merges land.
 // `base` (main-tests.yml) writes `base=<sha>` to $GITHUB_OUTPUT: the last commit whose tests started before this one, so `base..this commit` is
-// what this run covers. It is empty when that commit could not be found.
+// what this run covers. It is empty when that commit could not be found. It also writes `share=<true|false>`: whether this run's test groups share
+// machines. One run in TIMING_MS has each on its own instead, and its file times plan the groups (refresh-suite-durations.mjs).
 import { appendFileSync } from "node:fs"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { gh, neverStarted } from "./release-gate.mjs"
 
 export const PACE_MS = 30 * 60_000
+export const TIMING_MS = 6 * 60 * 60_000
+// The artifact a timing run leaves, so the refresh and the next run can find it.
+export const TIMING_ARTIFACT = "main-timing-run"
 const NEARBY = 5
 const POLL_MS = 10_000
 const APPEAR_MS = 5 * 60_000
@@ -96,6 +100,21 @@ export function lastTested({ repo, runId, sha, api }) {
   return listRuns(repo, api).find((run) => run.id !== runId && started(run) && api(`repos/${repo}/compare/${run.head_sha}...${sha}`).status === "ahead")?.head_sha ?? ""
 }
 
+/** The main runs that timed each file on its own, newest first, as { id, at }. */
+export function timingRuns({ repo, api }) {
+  const { artifacts } = api(`repos/${repo}/actions/artifacts?name=${TIMING_ARTIFACT}&per_page=100`)
+  if (!Array.isArray(artifacts)) throw new Error("Missing artifacts")
+  // A rerun of the same run leaves a second one.
+  return [...new Map(artifacts.filter((item) => item.workflow_run?.head_branch === "main").map((item) => [item.workflow_run.id, { id: item.workflow_run.id, at: Date.parse(item.created_at) }])).values()].sort((a, b) => b.at - a.at)
+}
+
+/** Whether this run times main's files on their own. A full rerun gives every group its own machine: a lost base job may have left no mark, and replacing all old shards is safe. */
+export function timingDue({ repo, runId, attempt, api, now = Date.now }) {
+  const runs = timingRuns({ repo, api })
+  if (attempt > 2) return true
+  return !runs.some((run) => run.at + TIMING_MS > now())
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID, GITHUB_SHA: sha, GITHUB_OUTPUT } = process.env
   const api = (path) => JSON.parse(gh(["api", path]))
@@ -105,5 +124,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const base = lastTested({ repo, runId: Number(GITHUB_RUN_ID), sha, api })
     console.log(base ? `These tests cover ${base}..${sha}` : `Could not find the last commit tested before ${sha}, so these tests may cover earlier merges too.`)
     appendFileSync(GITHUB_OUTPUT, `base=${base}\n`)
+    const due = timingDue({ repo, runId: Number(GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT), api })
+    console.log(due ? "This run times each file on its own, so every test group gets a machine." : "Up to four test groups share a machine.")
+    appendFileSync(GITHUB_OUTPUT, `share=${!due}\n`)
   }
 }

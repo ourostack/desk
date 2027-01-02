@@ -598,12 +598,16 @@ describe("runtime cache and host launch contract", () => {
           const { spawn } = require("node:child_process");
           const fs = require("node:fs");
           const readline = require("node:readline");
-          const worker = spawn(process.execPath, ["-e", "process.stdin.resume(); process.stdin.on('end', () => setTimeout(() => process.exit(0), 1500));"], {
-            cwd: ${JSON.stringify(workerRoot)}, stdio: ["pipe", "ignore", "ignore"]
+          const worker = spawn(process.execPath, ["-e", "process.stdin.resume(); process.stdin.on('end', () => setTimeout(() => process.exit(0), 1500)); process.stdout.write('ready');"], {
+            cwd: ${JSON.stringify(workerRoot)}, stdio: ["pipe", "pipe", "ignore"]
           });
+          // On Windows a new process opens its working directory while it starts, after spawn has returned.
+          const ready = new Promise((resolve) => worker.stdout.once("data", resolve));
+          worker.stdout.resume();
           const input = readline.createInterface({ input: process.stdin });
-          input.on("line", (line) => {
+          input.on("line", async (line) => {
             const request = JSON.parse(line);
+            await ready;
             let held = false;
             if (request.method === "tools/list" && process.platform === "win32") {
               try { fs.rmdirSync(${JSON.stringify(workerRoot)}); }
