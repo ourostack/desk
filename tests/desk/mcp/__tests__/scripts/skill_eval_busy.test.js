@@ -29,7 +29,7 @@ function answering(text, timing) {
   process.nextTick(() => {
     child.emit("spawn")
     child.stdout.end(`${text}\n`)
-    const now = Date.now()
+    const now = Number(process.hrtime.bigint() / 1000000n)
     child.stderr.end(timing ? `${timing.tag}start ${now}\n${timing.tag}end ${now} 0\n` : "")
     child.emit("exit", 0)
     child.emit("close", 0)

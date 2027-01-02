@@ -132,6 +132,9 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
+// The runner and supervisor share the host's monotonic clock, even when the wall clock is adjusted mid-turn.
+const monotonicMs = () => Number(process.hrtime.bigint() / 1000000n);
+
 function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, input }) {
   return new Promise((resolve) => {
     let stdout = "";
@@ -144,7 +147,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
     let started = false;
     // The wall time of the subject (or judge) process alone, spawn to exit, so a case's own speed can be read apart from the
     // evidence collection and judging that follow it (ourostack/desk#3376).
-    const startedMs = Date.now();
+    const startedMs = monotonicMs();
     if (deadline !== undefined && startedMs >= deadline) {
       resolve({ code: null, stdout, stderr, timedOut: true, busy: busyNumbers(), started, durationMs: null });
       return;
@@ -174,10 +177,10 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      const endedAt = endedMs ?? Date.now();
+      const endedAt = endedMs ?? monotonicMs();
       resolve({ code, stdout, stderr, timedOut, busy, started, endedAt, durationMs: started ? endedAt - startedMs : null });
     };
-    const timeLeft = deadline === undefined ? timeoutSeconds * 1000 : deadline - Date.now();
+    const timeLeft = deadline === undefined ? timeoutSeconds * 1000 : deadline - monotonicMs();
     const timer = setTimeout(() => {
       timedOut = true;
       hardKill = killProcessTree(child, { kill });
@@ -193,7 +196,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
     // A detached grandchild (for example a live preview server) can inherit stdio and keep `close` waiting after the
     // subject exits; settle shortly after `exit` so case cleanup can stop the stray process instead of hanging.
     child.on("exit", (code) => {
-      endedMs = Date.now();
+      endedMs = monotonicMs();
       clearTimeout(timer);
       if (deadline !== undefined && endedMs >= deadline) timedOut = true;
       drainTimer = setTimeout(() => {
@@ -211,7 +214,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
 function measuredSubject({ tag, deadline }, command) {
   // The walls pass only standard streams. Keep timing out of the transcript and don't wait for inherited pipes to drain.
   const receipt = (data) => process.stderr.write(`${tag}${data}\n`);
-  const start = Date.now();
+  const start = monotonicMs();
   if (start >= deadline) {
     receipt("expired");
     process.exitCode = 125;
@@ -226,7 +229,7 @@ function measuredSubject({ tag, deadline }, command) {
     process.exitCode = 125;
   });
   child.on("exit", code => {
-    receipt(`end ${Date.now()} ${code}`);
+    receipt(`end ${monotonicMs()} ${code}`);
     process.exitCode = code ?? 125;
   });
 }
@@ -2601,7 +2604,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
-  const deadline = startedAt.getTime() + budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds) * 1000;
+  const deadline = monotonicMs() + budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds) * 1000;
   const turns = subjectTurns(testCase, subjectArgs);
   if (options.printReplies) workspace.standIns.source = standInSource(workspace.standIns);
   // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.

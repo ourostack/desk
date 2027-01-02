@@ -862,19 +862,34 @@ for (const outcome of ["before", "after", "expired"]) {
     const { context, workspace, keep } = await hookFixture(t)
     const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
     context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", reply]
-    context.options.timeoutSeconds = 3
+    context.options.timeoutSeconds = 10
     context.deadline = Date.now() + 15000
     context.isolated.environment = () => ({})
     const lines = []
     context.log = line => lines.push(line)
     t.mock.method(isolation, "killAsSubject", process.kill)
+    let deadline
     context.isolated.confined = (command, directory, env) => {
-      if (env.DESK_EVAL_TURN !== "3") return ["/bin/sh", "-c", 'sleep 1.2; exec "$@"', "launcher", ...command]
+      const timing = JSON.parse(command[3])
+      deadline ??= timing.deadline
+      assert.equal(timing.deadline, deadline)
+      if (env.DESK_EVAL_TURN !== "3") return command
       if (outcome === "expired") {
-        const late = Date.now() + 1000
-        t.mock.method(Date, "now", () => late)
+        t.mock.method(process.hrtime, "bigint", () => BigInt(deadline) * 1000000n)
+        return command
       }
-      return outcome === "after" ? [...command.slice(0, 4), "/bin/sh", "-c", 'sleep 0.9; exec "$@"', "subject", ...command.slice(4)] : command
+      // Give the actual supervisor a deterministic last 100 ms. Do not race three Node startups against a short timer.
+      const clock = path.join(directory, "clock.cjs")
+      const finish = deadline + (outcome === "before" ? -1 : 1)
+      writeFileSync(clock, `let now = ${deadline - 100}n
+process.hrtime.bigint = () => now * 1000000n
+const { spawn } = require("node:child_process")
+require("node:child_process").spawn = (...args) => {
+  const child = spawn(...args)
+  child.once("exit", () => { now = ${finish}n })
+  return child
+}`)
+      return [command[0], "--require", clock, ...command.slice(1)]
     }
     context.isolated.evidence = () => { throw new Error("stop before judging") }
     const scenario = { id: "deadline", earlierPrompts: ["First.", "Second."], prompt: "Answer." }
@@ -885,6 +900,7 @@ for (const outcome of ["before", "after", "expired"]) {
     assert.equal(metadata.subjectStarted, outcome !== "expired")
     assert.equal(metadata.subjectLauncher.started, outcome !== "expired")
     assert.equal(metadata.subjectTimedOut, outcome === "after")
+    assert.equal(metadata.subjectDurationMs, outcome === "before" ? 99 : outcome === "after" ? 101 : null)
     assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), outcome !== "expired")
   })
 }
