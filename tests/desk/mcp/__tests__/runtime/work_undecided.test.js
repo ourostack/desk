@@ -88,3 +88,17 @@ test("GitHub is asked until it decides, and no longer", { skip }, async () => {
   assert.equal(why(ready, "o/r#1"), "o/r#11 for it has a conflict")
   assert.equal(asked().split("asked again: ").length - 1, 2)
 })
+
+test("a pull request that merges while GitHub is asked again passes no ask's place on", { skip }, () => {
+  const { host, publish, github } = world()
+  const merges = pull("o/r#11", { ...auto, ...unknown, body: "Waits for #3 to close", labels: { nodes: [{ name: "waiting" }] }, comments: { nodes: [] } })
+  const issues = [
+    issue("o/r#1", { labels: ["asked-for", "waiting"], body: "Waits for #2 to close" }), issue("o/r#2", { ...fixedBy(11), labels: ["waiting"], body: "Waits for 2099-01-05" }),
+    issue("o/r#3", { labels: ["enhancement"] }), issue("o/r#4", { labels: ["bug"] }),
+  ]
+  github({ issues, pulls: [merges], refs: Object.fromEntries([...issues, merges].map((node) => [`o/r#${node.number}`, node])), decided: { "o/r#11": { state: "MERGED" } } })
+  publish({ has: card("has", { steps: [["land", "in review", "https://github.com/o/r/pull/11"], ["next", "pending", "\u2014"]] }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#4", "o/r#3", "home/garden/has"])
+  assert.equal(why(waiting, "o/r#2"), "o/r#11 for it has just merged")
+})

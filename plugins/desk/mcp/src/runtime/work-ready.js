@@ -1015,13 +1015,76 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }))
   // Of several with `priority`, the newest counts, because those go newest first.
   const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort((a, b) => nearest(a, b) || Date.parse(b.created) - Date.parse(a.created))[0]
-  // A card gives its place to the cards it needs, unless theirs is nearer the front.
+  const urgentFirst = (usual, names, at) => [usual, urgentOf(names, at)].filter(Boolean).sort(nearest)[0]
+  const withIssues = (pull) => (pull ? [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)] : [])
+  // An issue lists at most five of its pull requests, so the others are found by the issues they name.
+  const ownPulls = new Map(issues.map((issue) => {
+    const id = refOf(issue)
+    const branch = cardName(id)
+    return [issue, [...new Set([...fixing(fixes(issue), refs), ...github.pulls.filter((pull) => (pull.state === "OPEN" || justMerged(pull)) && (pull.headRefName === branch || withIssues(pull).includes(id)))])]]
+  }))
+  const holders = new Map()
+  for (const card of cards) for (const ref of new Set(held(card).map((name) => name.toLowerCase()))) holders.set(ref, [...(holders.get(ref) ?? []), card])
+  // A card has the pull requests on its own branch and those it has in review. One it only mentions is offered itself.
+  const reviewed = new Map(cards.map((card) => [card, reviewPulls(reviewsOf(card), refs)]))
+  const hasPull = (card, pull) => cardName(card.id) === pull.headRefName || reviewed.get(card).has(refOf(pull).toLowerCase())
+  // An issue and its pull requests are one piece of work, so what one of them waits for holds up the others too.
+  const pieces = new Map()
+  for (const [issue, own] of ownPulls) {
+    // One that has just merged holds nothing up any more.
+    const open = own.filter((pull) => pull?.state === "OPEN")
+    pieces.set(refOf(issue).toLowerCase(), [issue, ...open])
+    for (const pull of open) {
+      const ref = refOf(pull).toLowerCase()
+      pieces.set(ref, [...(pieces.get(ref) ?? [pull]), issue])
+    }
+  }
+  for (const pull of refs.values()) if (pull?.__typename === "PullRequest" && pull.state === "OPEN" && !pieces.has(refOf(pull).toLowerCase())) pieces.set(refOf(pull).toLowerCase(), [pull])
+  // What a card needs or waits for takes its place, unless its own is nearer the front, and so does what that waits for in turn. Only what somebody asked for, or what is urgent, gives its place to issues and pull requests.
   const placeOfCard = new Map()
+  const places = new Map()
   const neededBy = (card, dep) => cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep))
-  const give = (card, place) => {
-    if (placeOfCard.has(card) && nearest(placeOfCard.get(card), place) <= 0) return
+  const nearer = (known, key, place) => !known.has(key) || nearest(place, known.get(key)) < 0
+  const first = new Map([...judged].flatMap(([card, { names = [] }]) => [urgentOf(names, card.asked_at ?? 0)].filter(Boolean).map((place) => [card, place])))
+  // The cards and refs that wait for each, with the nearest place each of them gave it.
+  const askers = new Map()
+  const note = (what, place, by) => {
+    if (!by) return
+    const known = askers.get(what) ?? new Map()
+    askers.set(what, known)
+    if (nearer(known, by, place)) known.set(by, place)
+  }
+  const give = (card, place, by) => {
+    note(card, place, by)
+    if (!nearer(placeOfCard, card, place)) return
     placeOfCard.set(card, place)
-    for (const dep of card.status === "paused" ? [] : card.needs) give(neededBy(card, dep), place)
+    if (card.status === "paused") return
+    for (const dep of card.needs) give(neededBy(card, dep), place, card)
+    handWaits(card, place)
+  }
+  // What a step about something urgent waits for is as urgent, and what the card's other steps wait for isn't.
+  const handWaits = (card, usual) => {
+    for (const { names, waits } of rowsOf(card)) {
+      const { group, place } = urgentFirst(usual, WORKED.includes(card.status) ? names : [], card.asked_at ?? 0)
+      if (group <= 0) for (const { ref } of waits ?? []) if (ref) hand(ref, { group, place }, card)
+    }
+  }
+  const hand = (name, place, by) => {
+    const ref = name.toLowerCase()
+    note(ref, place, by)
+    if (!nearer(places, ref, place)) return
+    places.set(ref, place)
+    const piece = pieces.get(ref) ?? []
+    for (const next of piece.flatMap(waitRefs)) hand(next, place, ref)
+    // A stopped pull request that a card has isn't offered by itself, nor through an issue it fixes, so the card takes the place.
+    // A card that only has the issue takes it too, unless that issue isn't waiting, because then it's offered itself.
+    const offered = piece[0]?.__typename !== "PullRequest" && !piece.slice(0, 1).flatMap(labelsOf).includes("waiting")
+    for (const pull of piece.filter((node) => node.__typename === "PullRequest" && stoppedBy(node))) {
+      const fixed = offered ? [] : [...piece.filter((node) => node.__typename !== "PullRequest"), ...pull.closingIssuesReferences.nodes.filter(({ state }) => state === "OPEN")].map(refOf)
+      const having = [...fixed.flatMap((name) => holders.get(name.toLowerCase()) ?? []), ...cards.filter((card) => hasPull(card, pull))]
+      // A card about something as urgent has that place already, and doesn't give it to all it needs.
+      for (const card of having) if (card.status !== "paused" && !(place.group < 0 && first.has(card) && nearest(first.get(card), place) <= 0)) give(card, place, ref)
+    }
   }
   for (const [card, { names = [] }] of judged) {
     const place = -(card.asked_at ?? 0)
@@ -1029,15 +1092,15 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     // A step about something urgent puts first what holds that step up, which isn't all the card needs.
     const rows = WORKED.includes(card.status) ? rowsOf(card) : []
     for (const { names: about, cards: deps } of [{ names, cards: card.waits_on }, ...rows]) {
-      const first = urgentOf(about, card.asked_at ?? 0)
-      for (const dep of first ? deps : []) give(neededBy(card, dep), first)
+      const near = urgentOf(about, card.asked_at ?? 0)
+      for (const dep of near ? deps : []) give(neededBy(card, dep), near, card)
     }
   }
-  const urgentFirst = (usual, names, at) => [usual, urgentOf(names, at)].filter(Boolean).sort(nearest)[0]
-  // What an asked-for card waits for takes that card's place, the one nearest the front. What a step about something urgent waits for is as urgent, and what the card's other steps wait for isn't.
-  const places = new Map()
-  const asking = cards.filter(({ status }) => status !== "paused").flatMap((card) => rowsOf(card).map(({ names, waits }) => ({ card, waits: waits ?? [], ...urgentFirst(placeOfCard.get(card), WORKED.includes(card.status) ? names : [], card.asked_at ?? 0) }))).filter(({ group }) => group <= 0).sort(nearest)
-  for (const { card, waits, group, place } of asking) for (const { ref } of waits) if (ref && !places.has(ref.toLowerCase())) places.set(ref.toLowerCase(), { group, place, card })
+  for (const [ref, place] of wanted) {
+    if (place.group > 0) continue
+    for (const card of holders.get(ref) ?? []) note(ref, place, card)
+    for (const next of pieces.get(ref).flatMap(waitRefs)) hand(next, place, ref)
+  }
   // When something urgent waits for an issue that a card can go on with now, that card goes there and keeps the issue, so that it gets one agent.
   const inHand = new Set()
   // What a step could go on with now while its card as a whole can't.
@@ -1046,33 +1109,32 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     if (waits) for (const name of names) leftOver.add(name.toLowerCase())
     const its = waits ? [] : names.map((name) => name.toLowerCase())
     for (const ref of its) inHand.add(ref)
-    const near = its.flatMap((ref) => places.get(ref) ?? []).filter(({ group }) => group < 0).map(({ group, place }) => ({ group, place }))
+    const near = its.flatMap((ref) => places.get(ref) ?? []).filter(({ group }) => group < 0)
     placeOfCard.set(card, [urgentFirst(placeOfCard.get(card), names, card.asked_at ?? 0), ...near].sort(nearest)[0])
   }
+  const handed = new Map(places)
   for (const ref of inHand) if (places.get(ref)?.group < 0) places.delete(ref)
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
-
-  const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
-  const taken = (node) => onCards.has(refOf(node).toLowerCase())
-  const pullsOnCards = reviewPulls(reviews, refs)
-  const cardBranches = new Set(cards.map(({ id }) => cardName(id)))
-  const onCard = (pull) => pull?.state === "OPEN" && (cardBranches.has(pull.headRefName) || pullsOnCards.has(refOf(pull).toLowerCase()))
+  const taken = (node) => holders.has(refOf(node).toLowerCase())
+  const onCard = (pull) => pull?.state === "OPEN" && cards.some((card) => hasPull(card, pull))
   // Our stopped pull requests can also be offered through an issue they fix. Leave that route to the same card.
   const covered = new Set([...refs.values()].filter((pull) => pull?.__typename === "PullRequest" && (pull.viewerDidAuthor || searchedPulls.has(refOf(pull).toLowerCase())) && onCard(pull) && stoppedBy(pull)).map(refOf))
   const branches = new Set(issues.map((issue) => cardName(refOf(issue))))
-  // An issue an asked-for card waits for is free though another card mentions it.
+  /** The cards that gave `ref` its place, through however many others. */
+  const askedBy = (ref) => {
+    const found = new Set([ref])
+    for (const one of found) for (const [by, place] of askers.get(one) ?? []) if (nearest(place, handed.get(ref)) <= 0) found.add(by)
+    return found
+  }
+  // An issue that something asked for waits for is free though another card mentions it, but not when a card that waits for it has it. One that waits for it only through others keeps it while it can start, or each would wait for the other.
   const free = (node) => {
     const ref = refOf(node).toLowerCase()
-    return !taken(node) || (places.has(ref) && !held(places.get(ref).card).some((name) => name.toLowerCase() === ref))
+    if (!taken(node)) return true
+    if (!places.has(ref)) return false
+    const askedFor = askedBy(ref)
+    return !holders.get(ref).some((card) => askedFor.has(card) && (!judged.get(card).waits || rowsOf(card).some(({ waits }) => waits?.some((wait) => wait.ref?.toLowerCase() === ref))))
   }
-  const withIssues = (pull) => (pull ? [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)] : [])
-  // An issue lists at most five of its pull requests, so the others are found by the issues they name.
-  const ownOf = (issue) => {
-    const id = refOf(issue)
-    const branch = cardName(id)
-    return [...new Set([...fixing(fixes(issue), refs), ...github.pulls.filter((pull) => (pull.state === "OPEN" || justMerged(pull)) && (pull.headRefName === branch || withIssues(pull).includes(id)))])]
-  }
-  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !onCard(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
+  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownPulls.get(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !onCard(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)
   const claims = withSaid(github.claims, [...issues, ...refs.values()])
   // A newly published card can reveal a fresher claim, or one a page of later comments hid from the search.
@@ -1096,14 +1158,14 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
-      const linked = ownOf(issue)
+      const linked = ownPulls.get(issue)
       const own = linked.filter((pull) => !pull || !covered.has(refOf(pull)))
       const labels = labelsOf(issue)
       // A bot that says "still failing" every hour hasn't changed the work, and must not wipe out the wait after a try that got no further.
       const said = saidByPeople(issue).map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
       const somebody = free(issue) && (claimed(id, [id, ...linked.flatMap(withIssues)]) || (issue.assignees.totalCount > 0 && busy(issue)) || cloudBusy(id, linked.filter((pull) => cloudFor(id, pull))))
       const withCard = own.length === 0 && linked.length > 0 && { waits: `a card has ${refOf(linked[0])} for it` }
-      const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || withCard || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
+      const judged = (!free(issue) && { waits: `the card ${holders.get(id.toLowerCase()).at(-1).id} has it` }) || withCard || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       const usual = placeOf(id, judged.look ? 1 : labels.includes("priority") ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5)
       // One a card has goes where a wait puts it, so that the card's own agent isn't overtaken, and the step about it keeps its wait. It's urgent by itself only when nothing but the rest of its card is in the way.
