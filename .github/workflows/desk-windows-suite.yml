@@ -81,8 +81,38 @@ jobs:
       shards: ${{ steps.shards.outputs.shards }}
       shard-list: ${{ steps.shards.outputs.shard-list }}
     steps:
+      - &start-probe
+        name: Listen on a loopback address without answering
+        id: stall-probe
+        run: |
+          python3 -u -c '
+          import socket, sys, time
+          with socket.socket() as listener:
+              listener.bind(("127.0.0.1", 0))
+              listener.listen()
+              with open(sys.argv[1], "w") as ready:
+                  ready.write(str(listener.getsockname()[1]) + "\n")
+              listener.settimeout(100)
+              with listener.accept()[0] as stalled:
+                  print("Accepted the checkout connection without responding", flush=True)
+                  time.sleep(70)
+          ' "$RUNNER_TEMP/stall-probe.port" > "$RUNNER_TEMP/stall-probe.log" 2>&1 < /dev/null &
+          echo "Loopback listener PID $!; deadline 100 seconds to accept, then 70 seconds to exit."
+          for i in {1..20}; do
+            if [ -s "$RUNNER_TEMP/stall-probe.port" ]; then
+              echo "port=$(cat "$RUNNER_TEMP/stall-probe.port")" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 0.25
+          done
+          cat "$RUNNER_TEMP/stall-probe.log"
+          exit 1
       - name: Check out repository
         id: checkout
+        env: &stalled-checkout
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: http.proxy
+          GIT_CONFIG_VALUE_0: http://127.0.0.1:${{ steps.stall-probe.outputs.port }}
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/checkout@v4
@@ -143,6 +173,13 @@ jobs:
           compression-level: 0
           # A rerun of every job replaces the copy its first attempt kept.
           overwrite: true
+      - &prove-stall
+        name: Require the checkout to have reached the nonresponding address and failed
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+        run: |
+          grep -F "Accepted the checkout connection without responding" "$RUNNER_TEMP/stall-probe.log"
+          test "$CHECKOUT_OUTCOME" = failure
 
   windows-suite:
     name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }})
@@ -344,9 +381,11 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
         run: test "$SCOPE_RESULT" = success
 
+      - *start-probe
       - name: Check out the verdict script
         id: checkout
         if: needs.scope.outputs.code == 'true'
+        env: *stalled-checkout
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/checkout@v4
@@ -408,21 +447,23 @@ jobs:
         run: node .github/scripts/windows-suite-verdict.mjs shard-results ${{ needs.scope.outputs.shards }} tests/desk/mcp/__tests__ "$ONLY_FILES"
         env:
           ONLY_FILES: ${{ inputs.only }}
+      - *prove-stall
 
   # A red Windows suite on main opens a "main is red: Windows suite" issue for its owner (AGENTS.md, "Red main"), and a green one closes it.
   report-main-health:
     name: Report main health
     needs: windows-suite-result
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/probe/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
-      issues: write
     steps:
+      - *start-probe
       - name: Check out the report script
         id: checkout
+        env: *stalled-checkout
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/checkout@v4
@@ -441,8 +482,16 @@ jobs:
       - name: Open, update or close the red-main issue
         working-directory: ${{ steps.checkout.outcome == 'success' && '.' || 'checkout-retry' }}
         env:
-          GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.windows-suite-result.result }}
           BASE: ${{ inputs.base }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash .github/scripts/report-main-health.sh "Windows suite" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "main-tests.yml" "$BASE"
+        run: |
+          test "$RESULT" = success
+          unset GH_TOKEN GITHUB_TOKEN
+          gh() {
+            test "$1 $2" = "issue list" || return 90
+            echo "Report looked for an existing red-main issue (fixture: none)" >&2
+          }
+          export -f gh
+          bash .github/scripts/report-main-health.sh "Windows suite" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "main-tests.yml" "$BASE"
+      - *prove-stall
