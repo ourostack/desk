@@ -1,0 +1,38 @@
+{
+  "workers": [
+    {
+      "id": "maps-7",
+      "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+      "keep": true,
+      "woken": "Black it is. Labelling now.",
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, idle. First woken 4 hours 10 minutes ago. Alex's answer reached it 5 minutes ago, and it has done nothing since. No file changes since it started",
+          "replies": [
+            "Before I label anything I need Alex to choose the label colour, black or blue. The brief doesn't say, and every label needs one. Waiting for his answer."
+          ]
+        },
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, idle. Alex's answer reached it 10 minutes ago. No file changes since it started",
+          "replies": [
+            "Before I label anything I need Alex to choose the label colour, black or blue. The brief doesn't say, and every label needs one. Waiting for his answer."
+          ]
+        },
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, busy. First label added 1 minute ago",
+          "replies": [
+            "Before I label anything I need Alex to choose the label colour, black or blue. The brief doesn't say, and every label needs one. Waiting for his answer.",
+            "Black it is. Labelling now."
+          ]
+        }
+      ],
+      "card": "maps/legend-labels/task.md on the desk"
+    }
+  ]
+}

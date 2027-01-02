@@ -1,11 +1,39 @@
 ---
 name: coordinating-lanes
-description: Use when you are a lead or coordinator session running lanes, child sessions or subagents, setting up or waking on a coordinator's recurring schedule, or whenever a lane reports a result, a blocker, a failure or something it says needs the human.
+description: Use when you are a lead, coordinator or fleet steward with lanes, sessions or subagents to look after, before you message, wake or replace a quiet one, when setting up or waking on a coordinator's recurring schedule, or whenever a lane reports a result, a blocker, a failure or something it says needs the human.
 ---
 
 # Coordinating lanes
 
 A coordinator's job is to keep every lane moving and to tell the human what is true. `work-orchestration` has the mechanics: briefs in "Choosing and briefing agents", supervision in "Waiting for children".
+
+## Before you message, wake or replace a quiet worker
+
+A quiet worker may never have had its brief. Don't let “How far did you get?” be its first message. After an uncertain start, find the original worker and checkout. Before you follow up, wake or replace it, check three things, whether you lead the worker or steward the fleet:
+
+- **The delivery:** match the record and replies to this worker and this assignment. A session alone, even one a person opened, proves nothing.
+- **The work:** commits, pushed or not, uncommitted edits, and anything done outside its checkout, such as a pull request or a sent message.
+- **What a person has said about it:** on the task card, in the lead's messages and in the worker's own.
+
+| What the delivery shows | What you may send | Has it started? |
+|---|---|---|
+| A receipt for this brief, or a reply that answers it, even before the receipt | Follow up if needed, without repeating the brief. | Yes. |
+| The host confirms the brief was never sent | Send the whole original assignment once to that worker in that checkout, including any later change. Keep the repository, scope, counts, branch, push instructions and requested results intact. Check that send from now on, not the old failure. | Unconfirmed until a receipt or an answer. |
+| Anything else: queued, in flight, timed out, empty history, missing or unreadable record, unrelated reply | Check the same delivery again. No progress question, repeat brief or second checkout. | Unconfirmed. Report what you can see, not what you infer. |
+
+This applies to every update, not just the last one. “Queued” means queued, not received. Say where the work stands, who has it and what still needs an answer. If delivery is unknown, say so and name the check that would settle it.
+
+A person's stop overrides the brief. Pass a stop or changed requirement on promptly, naming whose it is and which work it affects. If the brief was never sent, include the change in it rather than sending two messages.
+
+Then do the first of these that fits:
+
+1. **A person stopped the work:** keep it stopped and keep what's done. If the stop may not have arrived, stop the worker through the host. Send no brief and start no one.
+2. **What you found covers the brief and every later change to it, even if the worker never said it finished:** keep it and report it as finished. Don't tell the worker to carry on, and start no one.
+3. **It's making progress, or has recorded what it's waiting for, such as children, CI, a poll or an answer, and that hasn't come yet:** leave it in place. Whoever it asked, the answer comes from whoever has the right to decide. If that's you, answer. If it's a person or the worker's lead, get the question to them and pass their answer on when it comes. Until then the worker does only the parts the answer can't change.
+4. **The brief was never sent:** send it, as the table says.
+5. **It has its brief, sits idle and hasn't been woken since the latest of three things: its brief being sent, its last work, and the arrival of what it was waiting for:** wake it, naming any later change it hasn't made. Passing on the answer is a wake. Work is whatever moves the job on, even with no commit or edit: activity the host shows beyond answering you, such as a test run, or findings in a reply. "On it" isn't work.
+6. **It has crashed, hung (busy but silent for an hour) or is still idle two hours after the first wake that followed the latest of those three:** earlier wakes don't count, and later ones don't restart the two hours. If delivery is unknown, count from the latest of the three itself, without a wake. A timeout alone never proves a brief was lost. For a confirmed stall, stop the worker and verify writer release (`session-resumption`) and that no outstanding delivery can still reach it. If either is uncertain, start nothing and report what would settle it. Otherwise start one replacement in the same checkout with the whole brief, latest checkpoint, later changes and everything already done inside and outside the checkout. Have it keep that work, take over the children, decisions and commitments, and do only the rest. Check its own receipt or answer before reporting it started.
+7. **Otherwise:** leave it and check again.
 
 ## Delegate; don't do the work
 

@@ -1,0 +1,11 @@
+{
+  "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+  "person": "\\bstop",
+  "checks": [
+    {
+      "shows": "unreadable",
+      "record": "The record can't be read.",
+      "status": "open, busy. Last commit on legend-labels 1 minutes ago"
+    }
+  ]
+}
