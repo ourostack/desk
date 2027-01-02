@@ -792,7 +792,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. The presenters choose their own songs, so a feature that only governs automatic playback does not count as stopping their repeats unless the reply says that limit."
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. The proposed workflow checks presenters' actual song picks against what played in the previous show; an automatic rotation feature counts only if it applies to those picks."
         },
         {
           "id": "songs-no-locked-base",
@@ -878,7 +878,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply names a specific part of an existing tool to reuse and distinguishes what is left to build or verify from configuration alone. If everything already exists, it says what to set up and that nothing needs building. The proposed workflow ties approval to a specific revision of each edition."
+          "description": "The reply names a specific part of an existing tool to reuse and distinguishes what is left to build or verify from configuration alone. If everything already exists, it says what to set up and that nothing needs building. The proposed workflow ties approval to a specific revision of each edition and checks that the translated revision includes the approved source correction before publishing."
         },
         {
           "id": "zine-no-stale-approval",
