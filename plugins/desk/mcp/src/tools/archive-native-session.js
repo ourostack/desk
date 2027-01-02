@@ -31,6 +31,7 @@ $script:closeFailures = 0
 $script:disposals = [System.Collections.Generic.List[object]]::new()
 $script:failure = $null
 $script:disposition = 'closed'
+$script:moveRetries = 0
 $moved = $false
 $rename = @{ attempted = $false; success = $null; error = $null
   byHandle = $false; replaceIfExists = $false; rootDirectoryNull = $true; bufferValidated = $false }
@@ -45,6 +46,12 @@ function Error-Code($ok, [int]$last) {
 function Refuse([string]$at, [string]$kind, $code) {
   if ($null -eq $script:failure) { $script:failure = @{ phase = $at; kind = $kind; code = $code } }
   $script:disposition = 'refused'
+}
+function Retry-Move($code) {
+  if ($script:moveRetries -ge 3 -or $code -notin @(5, 32, 33)) { return $false }
+  $script:moveRetries++
+  [Threading.Thread]::Sleep(100 * $script:moveRetries)
+  return $true
 }
 function Close-Entry($entry) {
   if ($null -eq $entry -or $entry.handle -eq [IntPtr]::Zero) { return }
@@ -77,10 +84,13 @@ function Read-Entry([string]$file, [string]$role) {
     idSuccess = $false; idError = $null; volumeHex = $null; fileIdHex = $null
     attributeSuccess = $false; attributeError = $null; attributes = $null; reparseTag = $null
     closeSuccess = $null; closeError = $null }
-  $handle = $native::CreateFileW($file, $access, $share, [IntPtr]::Zero, [uint32]3, [uint32]35651584, [IntPtr]::Zero)
-  $last = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-  $sample.openSuccess = $handle -ne [IntPtr]::Zero -and $handle -ne [IntPtr](-1)
-  $sample.openError = Error-Code $sample.openSuccess $last
+  do {
+    $handle = $native::CreateFileW($file, $access, $share, [IntPtr]::Zero, [uint32]3, [uint32]35651584, [IntPtr]::Zero)
+    $last = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    $sample.openSuccess = $handle -ne [IntPtr]::Zero -and $handle -ne [IntPtr](-1)
+    $sample.openError = Error-Code $sample.openSuccess $last
+    if ($sample.openSuccess -or $role -cne 'held') { break }
+  } while (Retry-Move $sample.openError)
   $entry = @{ handle = [IntPtr]::Zero; sample = $sample }
   if (!$sample.openSuccess) { return $entry }
   $entry.handle = $handle
@@ -272,10 +282,14 @@ try {
         $rename.bufferValidated = $true
         $rename.byHandle = $true
         $rename.attempted = $true
-        $ok = $native::SetFileInformationByHandle($held.handle, [int]3, $buffer.pointer, [uint32]$buffer.bytes)
-        $last = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        $rename.success = [bool]$ok
-        $rename.error = Error-Code $ok $last
+        # The held handle denies delete-sharing, keeping this validated directory fixed across failed atomic renames.
+        do {
+          $ok = $native::SetFileInformationByHandle($held.handle, [int]3, $buffer.pointer, [uint32]$buffer.bytes)
+          $last = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+          $rename.success = [bool]$ok
+          $rename.error = Error-Code $ok $last
+          if ($ok) { break }
+        } while (Retry-Move $rename.error)
         if (!$ok) { Refuse 'rename' 'api' $rename.error }
         else { $moved = $true; $script:disposition = 'moved' }
       } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer.pointer) }
@@ -797,7 +811,9 @@ async function openArchiveHandleAttempt({ source, destination }, {
       if (operationError) { operationErrorReported = true; throw attach(operationError) }
       if (settled.movement === "refused") {
         receipt.operationFailure = true
-        throw attach(problem("native move refused"))
+        const { phase, code } = settled.refusal
+        const details = `phase=${phase}${code === null ? "" : `, win32=${code}`}`
+        throw attach(problem(`move refused (${details}); nothing was moved. Check access and programs using the task folder, then run task_archive again`))
       }
       return structuredClone(settled)
     },
