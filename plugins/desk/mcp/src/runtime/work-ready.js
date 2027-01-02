@@ -899,52 +899,69 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const places = new Map()
   const neededBy = (card, dep) => cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep))
   const nearer = (known, key, place) => !known.has(key) || nearest(place, known.get(key)) < 0
-  const give = (card, place) => {
+  // The cards and refs that wait for each.
+  const askers = new Map()
+  const note = (what, by) => by && askers.set(what, (askers.get(what) ?? new Set()).add(by))
+  const give = (card, place, by) => {
+    note(card, by)
     if (!nearer(placeOfCard, card, place)) return
     placeOfCard.set(card, place)
     if (card.status === "paused") return
-    for (const dep of card.needs) give(neededBy(card, dep), place)
+    for (const dep of card.needs) give(neededBy(card, dep), place, card)
     handWaits(card, place)
   }
   const handWaits = (card, place) => {
-    if (place.group <= 0) for (const { ref } of rowsOf(card).flatMap(({ waits }) => waits ?? [])) if (ref) hand(ref, place, [card])
+    if (place.group <= 0) for (const { ref } of rowsOf(card).flatMap(({ waits }) => waits ?? [])) if (ref) hand(ref, place, card)
   }
-  /** `from` are the cards that wait for it, or that have the issue that does. */
-  const hand = (name, { group, place }, from) => {
+  const hand = (name, place, by) => {
     const ref = name.toLowerCase()
-    if (!nearer(places, ref, { group, place })) return
-    places.set(ref, { group, place, from })
+    note(ref, by)
+    if (!nearer(places, ref, place)) return
+    places.set(ref, place)
     const piece = pieces.get(ref) ?? []
-    for (const next of piece.flatMap(waitRefs)) hand(next, { group, place }, from)
+    for (const next of piece.flatMap(waitRefs)) hand(next, place, ref)
     // A stopped pull request that a card has isn't offered by itself, so the card takes the place.
     const [pull] = piece
     if (pull?.__typename !== "PullRequest" || !stoppedBy(pull)) return
-    const having = [...piece.flatMap((node) => holders.get(refOf(node).toLowerCase()) ?? []), ...cards.filter(({ id }) => cardName(id) === pull.headRefName)]
-    for (const card of having) if (card.status !== "paused") give(card, { group, place })
+    const names = [...piece, ...pull.closingIssuesReferences.nodes.filter(({ state }) => state === "OPEN")].map(refOf)
+    const having = [...names.flatMap((one) => holders.get(one.toLowerCase()) ?? []), ...cards.filter(({ id }) => cardName(id) === pull.headRefName)]
+    for (const card of having) if (card.status !== "paused") give(card, place, ref)
   }
   for (const [card, { names = [] }] of judged) {
     const place = -(card.asked_at ?? 0)
     give(card, orWanted({ group: card.asked_at === null ? 6 : 0, place }, held(card)))
     // A step about a red main puts first what holds that step up, which isn't all the card needs.
     const rows = WORKED.includes(card.status) ? rowsOf(card).filter((row) => aboutRed(row.names)) : []
-    for (const dep of [...(aboutRed(names) ? card.waits_on : []), ...rows.flatMap((row) => row.cards)]) give(neededBy(card, dep), { group: -1, place })
+    for (const dep of [...(aboutRed(names) ? card.waits_on : []), ...rows.flatMap((row) => row.cards)]) give(neededBy(card, dep), { group: -1, place }, card)
   }
-  for (const [card, { names = [] }] of judged) if (aboutRed(names)) {
-    placeOfCard.set(card, [placeOfCard.get(card), { group: -1, place: -(card.asked_at ?? 0) }].sort(nearest)[0])
-    if (card.status !== "paused") handWaits(card, placeOfCard.get(card))
-  }
+  const first = new Map([...judged].filter(([, { names = [] }]) => aboutRed(names)).map(([card]) => [card, { group: -1, place: -(card.asked_at ?? 0) }]))
+  for (const [card, place] of first) if (card.status !== "paused") handWaits(card, place)
   for (const [ref, place] of wanted) {
     const having = holders.get(ref) ?? []
-    const from = having.filter(({ status }) => status !== "paused")
-    if (having.length === 0 || from.length > 0) for (const next of (pieces.get(ref) ?? []).flatMap(waitRefs)) hand(next, place, from)
+    const active = having.filter(({ status }) => status !== "paused")
+    if (having.length > 0 && active.length === 0) continue
+    for (const card of active) note(ref, card)
+    for (const next of (pieces.get(ref) ?? []).flatMap(waitRefs)) hand(next, place, ref)
   }
+  // Last, because a card about a red main gives the cards it needs only the place it has without that.
+  for (const [card, place] of first) if (nearer(placeOfCard, card, place)) placeOfCard.set(card, place)
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
   const taken = (node) => holders.has(refOf(node).toLowerCase())
   const branches = new Set([...cards.map(({ id }) => id), ...issues.map(refOf)].map(cardName))
-  // An issue that something asked for waits for is free though another card mentions it.
+  /** The cards that gave `ref` its place, through however many others. */
+  const askedBy = (ref) => {
+    const placeNow = (one) => (typeof one === "string" ? [places.get(one), wanted.get(one)].filter(Boolean).sort(nearest)[0] : placeOfCard.get(one))
+    const found = new Set([ref])
+    for (const one of found) for (const by of askers.get(one) ?? []) if (nearest(placeNow(by), places.get(ref)) <= 0) found.add(by)
+    return found
+  }
+  // An issue that something asked for waits for is free though another card mentions it, but not when a card that waits for it has it.
   const free = (node) => {
     const ref = refOf(node).toLowerCase()
-    return !taken(node) || (places.has(ref) && !places.get(ref).from.some((card) => holders.get(ref).includes(card)))
+    if (!taken(node)) return true
+    if (!places.has(ref)) return false
+    const askedFor = askedBy(ref)
+    return !holders.get(ref).some((card) => askedFor.has(card))
   }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownPulls.get(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)

@@ -1077,6 +1077,38 @@ test("an asked-for issue passes its place on though a paused card has it too, to
   assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
 })
 
+test("an issue stays with the card that has it when that card's own ask comes back to it, and a card about a red main still passes an ask on", { skip }, () => {
+  const { host, github, publish } = world()
+  const wanted = (number, body) => issue(`o/r#${number}`, { labels: ["asked-for", "waiting"], body })
+  const enhancement = (number) => issue(`o/r#${number}`, { labels: ["enhancement"] })
+  const stopped = (number, extra) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", headRefName: `topic-${number}`, ...extra })
+  const issues = [
+    wanted(1, "Waits for #31 to merge"), enhancement(2), wanted(3, "Waits for #4 to close"), enhancement(4),
+    wanted(5, "Waits for #32 to merge and #33 to merge"), issue("o/r#6", { labels: ["fixes-main", "blocked"] }), issue("o/r#7", { labels: ["bug"] }),
+  ]
+  // The issue the third fixes is in a repository that isn't searched.
+  const pulls = [stopped(31), stopped(32), stopped(33, { closingIssuesReferences: { nodes: [{ number: 8, state: "OPEN", repository: { nameWithOwner: "p/q" } }] } })]
+  github({ issues, pulls, refs: Object.fromEntries([...issues, ...pulls, issue("p/q#8")].map((node) => [`${node.repository.nameWithOwner}#${node.number}`, node])) })
+  const steps = (...evidence) => evidence.map((text, index) => [`s${index}`, "pending", text])
+  publish({
+    // Its ask waits for the pull request of `other`, which waits for an issue this card has.
+    origin: card("origin", { steps: steps("For o/r#1", "For o/r#2") }),
+    other: card("other", { steps: [["land", "in review", "https://github.com/o/r/pull/31"], ...steps("Waits for o/r#2 to close")] }),
+    // Both have the ask. One waits for what the other has.
+    one: card("one", { steps: steps("For o/r#3", "Waits for o/r#4 to close") }),
+    two: card("two", { steps: steps("For o/r#3", "For o/r#4") }),
+    red: card("red", { steps: [["fix", "pending", "For o/r#6"], ["land", "in review", "https://github.com/o/r/pull/32"], ["rest", "pending", "task:garden/needed"]] }),
+    needed: card("needed", { steps: steps("dig") }),
+    outside: card("outside", { steps: steps("For p/q#8") }),
+  })
+  const { ready, waiting } = host("oak", { issues: "repo:o/r" }).ready()
+  for (const ref of ["o/r#2", "o/r#4"]) assert.match(why(waiting, ref), /the card .* has it/u)
+  const order = ids(ready)
+  assert.equal(order[0], "home/garden/red")
+  assert.deepEqual(order.slice(1, 7).sort(), ["needed", "one", "origin", "other", "outside", "two"].map((slug) => `home/garden/${slug}`))
+  assert.deepEqual(order.slice(7), ["o/r#7"])
+})
+
 test("the place an issue gives its card goes on to what that card waits for, unless the card is paused", { skip }, () => {
   const { host, github, publish } = world()
   const at = (day) => `2026-12-${day}T00:00:00Z`
