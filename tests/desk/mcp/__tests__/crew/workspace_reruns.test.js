@@ -134,6 +134,53 @@ test("a rebuild appends to an AGENTS.md a teammate added meanwhile instead of re
   assert.match(onMain(repo.bare, "AGENTS.md"), /^# Teammate's own agent rules\n\nKeep this line\.\n\n## Crew workspace\n/u)
 })
 
+test("a start rebuild recomputes shared folders without replacing a teammate's new content", async () => {
+  const repo = await teamRepo({ ...CIT_SHAPED, "_shared/meetings/notes.md": "Old meetings\n", "_shared/decisions/notes.md": "Keep decisions\n" })
+  const { gh, state } = racing(repo, async () => {
+    const other = await secondClone(repo)
+    git(other, ["rm", "-r", "_shared/meetings"])
+    await fs.mkdir(path.join(other, "_shared/landscape"), { recursive: true })
+    await fs.writeFile(path.join(other, "_shared/landscape/README.md"), "Team's landscape\n")
+    await fs.writeFile(path.join(other, "AGENTS.md"), "# Updated team rules\n")
+    git(other, ["add", "-A"])
+    git(other, ["commit", "-qm", "Update shared folders and team rules"])
+    git(other, ["push", "-q", "origin", "main"])
+  })
+  const result = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh, wait: noWait, now: NOW, apply: true })
+  assert.equal(result.state, "published", result.message)
+  assert.match(result.message, /^Started:/u)
+  assert.ok(state.merges > 1)
+  assert.deepEqual(result.changes.filter((change) => change.path.startsWith("_shared/")), [{ path: "_shared/meetings/README.md", change: "add" }])
+  assert.ok(onMain(repo.bare, "_shared/meetings/README.md"))
+  assert.equal(onMain(repo.bare, "_shared/landscape/README.md"), "Team's landscape\n")
+  assert.equal(onMain(repo.bare, "_shared/decisions/notes.md"), "Keep decisions\n")
+  assert.equal(onMain(repo.bare, "_shared/decisions/README.md"), null)
+  assert.match(onMain(repo.bare, "AGENTS.md"), /^# Updated team rules\n\n## Crew workspace\n/u)
+})
+
+test("start does not say Started when a kept shared folder disappears after its merge", async () => {
+  const repo = await teamRepo({ ...CIT_SHAPED, "_shared/meetings/notes.md": "Team meetings\n" })
+  const fake = fakeGh(repo.bare)
+  let removed = false
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0 && !removed) {
+      removed = true
+      const other = await secondClone(repo)
+      git(other, ["rm", "-r", "_shared/meetings"])
+      git(other, ["commit", "-qm", "Remove meetings after the start merged"])
+      git(other, ["push", "-q", "origin", "main"])
+    }
+    return answer
+  }
+  const result = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh, wait: noWait, now: NOW, apply: true })
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "verify")
+  assert.match(result.reason, /_shared\/meetings\//u)
+  assert.match(result.message, /Check what the team's main branch holds, then run the same command again/u)
+  assert.doesNotMatch(result.message, /Started:/u)
+})
+
 test("start run again after it left a pull request open reuses that pull request and merges it", async () => {
   const repo = await teamRepo(CIT_SHAPED)
   let blocked = true

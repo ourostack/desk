@@ -10,7 +10,7 @@ import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, teamRepo, toBare } from "./_fixtures.js"
+import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, secondClone, teamRepo, toBare } from "./_fixtures.js"
 import { crewStatus, joinWorkspace, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
 import { newInitiative } from "../../../../../plugins/desk/mcp/src/crew/initiative.js"
 import { checkMeetings } from "../../../../../plugins/desk/mcp/src/crew/meetings.js"
@@ -333,6 +333,51 @@ test("start brings a clone that is behind up to date before writing", async () =
   assert.equal(result.state, "published", result.message)
   assert.ok(mainFiles(repo.bare).includes("context/collection-gamma/notes.md"))
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
+})
+
+test("start restores a shared folder removed while the clone was behind and keeps the other folders", async () => {
+  for (const removed of ["landscape", "decisions", "meetings"]) {
+    const shared = Object.fromEntries(["landscape", "decisions", "meetings"].map((name) => [`_shared/${name}/notes.md`, `Team's ${name} notes\n`]))
+    const repo = await teamRepo({ ...CIT_SHAPED, ...shared })
+    const other = await secondClone(repo)
+    git(other, ["rm", "-r", `_shared/${removed}`])
+    git(other, ["commit", "-qm", "Remove shared folder"])
+    git(other, ["push", "-q", "origin", "main"])
+    const head = git(repo.clone, ["rev-parse", "HEAD"])
+    const plan = await startWorkspace(startCit(repo))
+    assert.equal(plan.state, "plan")
+    assert.equal(plan.changes.some((change) => change.path.startsWith("_shared/")), false)
+    assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), head)
+    assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+
+    const result = await startWorkspace(startCit(repo, { apply: true }))
+    assert.equal(result.state, "published", result.message)
+    assert.match(result.message, /^Started:/u)
+    assert.deepEqual(result.changes.filter((change) => change.path.startsWith("_shared/")), [{ path: `_shared/${removed}/README.md`, change: "add" }])
+    for (const name of ["landscape", "decisions", "meetings"]) {
+      if (name === removed) assert.ok(onMain(repo.bare, `_shared/${name}/README.md`))
+      else {
+        assert.equal(onMain(repo.bare, `_shared/${name}/notes.md`), shared[`_shared/${name}/notes.md`])
+        assert.equal(onMain(repo.bare, `_shared/${name}/README.md`), null)
+      }
+    }
+    const commit = bareGit(repo.bare, ["rev-parse", "main"])
+    assert.equal((await startWorkspace(startCit(repo, { apply: true }))).state, "already_crew")
+    assert.equal(bareGit(repo.bare, ["rev-parse", "main"]), commit)
+  }
+})
+
+test("start keeps a shared folder a teammate added since the preview", async () => {
+  const repo = await teamRepo(CIT_SHAPED)
+  const plan = await startWorkspace(startCit(repo))
+  assert.ok(plan.changes.some((change) => change.path === "_shared/meetings/README.md"))
+  await pushFromElsewhere(repo, { "_shared/meetings/README.md": "Team's meeting index\n", "_shared/meetings/notes.md": "Team's meeting notes\n" })
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "published", result.message)
+  assert.match(result.message, /^Started:/u)
+  assert.equal(result.changes.some((change) => change.path.startsWith("_shared/meetings/")), false)
+  assert.equal(onMain(repo.bare, "_shared/meetings/README.md"), "Team's meeting index\n")
+  assert.equal(onMain(repo.bare, "_shared/meetings/notes.md"), "Team's meeting notes\n")
 })
 
 test("start: a new repository gets Crew's shape and a plain front page", async () => {
