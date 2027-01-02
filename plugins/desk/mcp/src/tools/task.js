@@ -724,7 +724,7 @@ async function commitPreparedCard(filePath, message, spawnGit, companions, card,
   const staged = await save.stage()
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
   const committed = save.commit()
-  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
+  return committed.ok ? { published: committed.published === true, ref: committed.commit }
     : { commit: commitFailure({ root, paths, message, committed, card, deskRoot }) }
 }
 
@@ -1795,16 +1795,17 @@ async function updateCard({ deskRoot, input, person = null, search, statusContex
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow?.file) search?.noteChange(relPath(deskRoot, trackRow.file))
-  const rowNote = trackRow?.note ? { track_row_note: trackRow.note } : {}
-  if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit, ...rowNote, ...(recovered && { recovered_save: recovered }), ...(recoveredRow && { recovered_track_save: recoveredRow }) })
+  const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
+  if (trackRow?.note) result.track_row_note = trackRow.note
+  if (recovered) result.recovered_save = recovered
+  if (recoveredRow) result.recovered_track_save = recoveredRow
+  if (lane && commit) return withNext({ ...result, commit })
   // A note on an archived card doesn't start its job's evaluation again.
   const finishedNow = !archived || statusChanged || given !== undefined
   if (finishedNow && TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })
   // A return asks the factory to re-derive the job's sessions, as a terminal move does; a return to a terminal status was asked for just above.
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
-  const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath), ...rowNote, ...archivedAnswer({ deskRoot, found, track, slug }) }
-  if (recovered) result.recovered_save = recovered
-  if (recoveredRow) result.recovered_track_save = recoveredRow
+  Object.assign(result, archivedAnswer({ deskRoot, found, track, slug }))
   if (pause || keptPause) result.pause_reason = shownPauseReason(merged.pause_reason)
   else if (pauseGiven && !pausing) result.pause_note = PAUSE_NOT_USED
   if (pauseMissing !== undefined) result.pause_note = pauseNote(pauseMissing, { track, slug, resume: resumeStatus(existing.data, committed) })
