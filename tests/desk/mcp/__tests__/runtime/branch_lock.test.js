@@ -208,19 +208,27 @@ test("#4088: on a disk without hard links the save goes through Git", async (t) 
   assert.deepEqual(records(desk), [])
 })
 
-test("#4088: a Desk killed just after the branch moved leaves nothing that stops or outlasts the next save", async () => {
+for (const viaGit of [false, true]) test(`#4088: a Desk killed just after the branch moved leaves nothing that outlasts the next saves${viaGit ? " when Git moves the branch" : ""}`, async () => {
   const desk = await fresh()
   const to = spare(desk)
-  spawnSync(...node(`
+  const killed = spawnSync(...node(`
     import { withBranchLock } from ${source("util/branch-lock.js")}
     withBranchLock({ commonDir: ${JSON.stringify(path.join(desk, ".git"))}, file: ${JSON.stringify(branch(desk))}, commit: ${JSON.stringify(to)} }, (install) => {
       install()
       process.kill(process.pid, "SIGKILL")
     })
   `), { timeout: 60_000, windowsHide: true })
+  assert.ifError(killed.error)
+  assert.notEqual(killed.status, 0)
   assert.equal(head(desk), to)
-  assert.equal(records(desk).length, 1)
-  for (const name of ["one.md", "two.md"]) assert.equal((await saveTo(desk, name)).status, "committed")
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.match(records(desk).join("\n"), new RegExp(`^${killed.pid}-[0-9a-f]{16}-${to}-[0-9a-f-]{36}$`, "u"))
+  for (const name of ["one.md", "two.md"]) {
+    if (viaGit && name === "two.md") git(desk, ["config", "core.logAllRefUpdates", "false"])
+    const saved = await saveTo(desk, name)
+    assert.equal(saved.status, "committed", JSON.stringify(saved))
+    assert.equal(git(desk, ["show", `HEAD:${name}`]), `${name}\n`)
+  }
   assert.deepEqual(records(desk), [])
 })
 
@@ -307,6 +315,32 @@ test("#4088: a lock another writer takes while a dead Desk's is being cleared is
   assert.equal(answer, null)
   assert.equal(readFileSync(lockOf(desk), "utf8"), "another writer\n")
   assert.equal(head(desk), from)
+})
+
+test("#4088: a Desk killed while taking over a dead owner's lock leaves it recoverable", async () => {
+  const desk = await fresh()
+  await (await holdLock(desk))()
+  const [dead] = records(desk)
+  const interrupted = spawnSync(...node(`
+    import fs from "node:fs"
+    import { syncBuiltinESMExports } from "node:module"
+    import { clearBranchLock } from ${source("util/branch-lock.js")}
+    const rename = fs.renameSync
+    fs.renameSync = (from, to) => {
+      rename(from, to)
+      if (from.endsWith(${JSON.stringify(dead)})) process.kill(process.pid, "SIGKILL")
+    }
+    syncBuiltinESMExports()
+    clearBranchLock(${JSON.stringify(path.join(desk, ".git"))}, ${JSON.stringify(branch(desk))})
+  `), { timeout: 60_000, windowsHide: true })
+  assert.ifError(interrupted.error)
+  assert.notEqual(interrupted.status, 0)
+  assert.equal(existsSync(lockOf(desk)), true)
+  assert.match(records(desk).join("\n"), new RegExp(`^${interrupted.pid}-`, "u"))
+  const saved = await saveTo(desk, "recovered.md")
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.deepEqual(records(desk), [])
 })
 
 test("#4088: a file in the records folder that Desk didn't name is left there and stops nothing", async () => {

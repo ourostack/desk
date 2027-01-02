@@ -68,8 +68,7 @@ export function branchLockHolder(commonDir, lock) {
   }
 }
 
-/** Removes `lock`, a branch's lock file, if a Desk process that is now dead certainly made it. Any other lock is left alone. Never throws. */
-export function clearDeadBranchLock(commonDir, lock) {
+function clearDeadBranchLock(commonDir, lock) {
   try {
     const record = recordOf(commonDir, lock)
     const { ended, commit } = (record && ownerOf(record)) ?? {}
@@ -82,14 +81,27 @@ export function clearDeadBranchLock(commonDir, lock) {
   } catch { /* No records, or another process cleared it first. */ }
 }
 
-// A Desk that died after its lock was gone leaves only its record. One that is still linked may be another branch's lock.
-function clearOldRecords(commonDir) {
-  for (const name of readdirSync(recordsIn(commonDir))) {
-    try {
-      const record = path.join(recordsIn(commonDir), name)
-      if (lstatSync(record).nlink === 1 && ownerOf(record)?.ended) removeWithRetry(record, { force: true })
-    } catch { /* Its own process, or another one tidying, removed it first. */ }
-  }
+/** Clears a dead Desk's lock and retired records before a move, even if Git will make the move. Never throws. */
+export function clearBranchLock(commonDir, file) {
+  clearDeadBranchLock(commonDir, `${file}.lock`)
+  try {
+    const names = readdirSync(recordsIn(commonDir))
+    if (names.length === 0) return
+    const installed = fileAt(file)
+    for (const name of names) {
+      try {
+        const record = path.join(recordsIn(commonDir), name)
+        const found = fileAt(record)
+        if (!found?.isFile()) continue
+        // A move renames the lock to the branch, so that branch can still be the record's second name.
+        // Any other link could be a different branch's lock, including one being recovered.
+        const moved = found.nlink === 2n && isSameFile(found, installed)
+        if (found.nlink !== 1n && !moved) continue
+        const owner = ownerOf(record)
+        if (owner?.ended && (!moved || readFileSync(record, "utf8") === `${owner.commit}\n`)) removeWithRetry(record, { force: true })
+      } catch { /* Its own process, or another one tidying, removed it first. */ }
+    }
+  } catch { /* The records or the branch cannot be read. Leave them alone. */ }
 }
 
 /**
@@ -99,7 +111,7 @@ function clearOldRecords(commonDir) {
 export function withBranchLock({ commonDir, file, commit }, move) {
   const lock = `${file}.lock`
   if (here() === null) return null
-  clearDeadBranchLock(commonDir, lock)
+  clearBranchLock(commonDir, file)
   mkdirSync(recordsIn(commonDir), { recursive: true })
   const record = newRecord(commonDir, commit)
   // Somebody may have moved this lock aside and another writer taken the name since.
@@ -126,7 +138,6 @@ export function withBranchLock({ commonDir, file, commit }, move) {
       return null
     }
     locked = true
-    clearOldRecords(commonDir)
     return move(() => {
       if (!stillOurs()) throw Object.assign(new Error(`Use desk_save on the files on disk once the other writer is done: '${lock}' was replaced while Desk held it, so the branch was not moved.`), { code: "branch_lock_replaced" })
       renameWithRetry(lock, file)
