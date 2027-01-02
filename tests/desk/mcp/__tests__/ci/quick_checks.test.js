@@ -51,13 +51,16 @@ test("the budget runs the lightest files first and defers the rest", () => {
   assert.deepEqual(plan(["tests/desk/mcp/__tests__/new.test.js"], table, noScans).run, ["new.test.js"])
 })
 
-test("no usable base or a failed diff gives no file list, and a diff lists added and modified files", () => {
+test("no usable base or a failed diff gives no file list, and a diff lists every file, removed ones too", () => {
   const git = (diff) => (args) => (args[0] === "cat-file" ? { status: 0 } : diff)
   assert.equal(changedFiles(""), null)
   assert.equal(changedFiles("0000000000000000000000000000000000000000"), null)
   assert.equal(changedFiles("base", () => ({ status: 128 })), null)
   assert.equal(changedFiles("base", git({ status: 1, stdout: "" })), null)
   assert.deepEqual(changedFiles("base", git({ status: 0, stdout: "a.js\nb.json\n" })), ["a.js", "b.json"])
+  const asked = []
+  changedFiles("base", (args) => (asked.push(args), { status: 0, stdout: "" }))
+  assert.ok(!asked.at(-1).some((arg) => arg.startsWith("--diff-filter")), "a change that only removes code still runs the tests that read all of it")
 })
 
 test("the command line with no base checks nothing and passes", () => {

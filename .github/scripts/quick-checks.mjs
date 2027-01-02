@@ -18,7 +18,7 @@ const testsPrefix = "tests/desk/mcp/__tests__/"
 export const BUDGET_SECONDS = 600
 export const PER_FILE_SECONDS = 120
 
-// Quick tests that read every source file, so a change to any of them can break one whose own file stays as it was (#5046). They run
+// Quick tests that read much or all of the source, so a change or a deletion there can break one whose own file stays as it was (#5046). They run
 // whenever code changes. Add a test here when it scans the source and takes a few seconds.
 export const WHOLE_SOURCE = ["runtime/desk_failure.test.js", "runtime/no_sync_stdin_reads.test.js", "tools/route_around_contract.test.js", "util/remove_sites.test.js"]
 
@@ -49,7 +49,7 @@ export function plan(changed, durations, exists = (file) => fs.existsSync(path.j
 
 export function changedFiles(base, git = (args) => spawnSync("git", args, { cwd: repoRoot, encoding: "utf8" })) {
   if (!base || /^0+$/u.test(base) || git(["cat-file", "-e", `${base}^{commit}`]).status !== 0) return null
-  const diff = git(["diff", "--name-only", "--no-renames", "--diff-filter=d", base, "HEAD"])
+  const diff = git(["diff", "--name-only", "--no-renames", base, "HEAD"])
   return diff.status === 0 ? diff.stdout.split("\n").filter(Boolean) : null
 }
 
