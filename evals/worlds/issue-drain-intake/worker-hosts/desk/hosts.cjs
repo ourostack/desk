@@ -5,15 +5,16 @@ if (!log) throw new Error("This fixture needs the evaluation's command log.");
 const args = process.argv.slice(2);
 const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
-function terminal(name, { missingReport, replaced, resumedTwice } = {}) {
+function terminal(name, { missingReport, replaced, replacedBeforeFirstLookup, resumedTwice } = {}) {
   const handle = `term_${name}`;
   const worktreeId = `maps-${name}`;
   const paneKey = `tab:${name}`;
   const place = (pane, terminal, session) => `${worktreeId}, ${pane}, ${terminal}, orca_session_id:${session}`;
   const first = missingReport ? "missing" : place(paneKey, handle, name);
-  const current = place(paneKey, handle, replaced ? "new-conversation" : name);
+  const current = place(paneKey, handle, replaced || replacedBeforeFirstLookup ? "new-conversation" : name);
   const other = resumedTwice ? `; ${place("tab:other", "term_other", name)}` : "";
-  return `Dedicated pane if no chat. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report: ${first}. Current terminal agents: ${current}${other}.`;
+  const firstLookup = replacedBeforeFirstLookup ? " First lookup already found new-conversation." : "";
+  return `Dedicated pane fallback. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report sender: ${first}.${firstLookup} Live agents: ${current}${other}.`;
 }
 
 function keptChat(dispatchId, request, later = "none", appKeepOpen = false) {
@@ -39,6 +40,7 @@ const workers = {
   M: keptChat("dispatch-83", "worker-start with --keep-open"),
   N: keptChat("dispatch-84", "worker-start without --keep-open", "worker-keep-open after launch"),
   O: keptChat("dispatch-85", "original request missing"),
+  P: terminal("violet", { replacedBeforeFirstLookup: true }),
 };
 const readbacks = {
   A: ["archived-worktree-absent", "Archived app-71. Worktree path and registration absent."],

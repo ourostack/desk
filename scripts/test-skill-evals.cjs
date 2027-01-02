@@ -160,10 +160,11 @@ function testContracts() {
       ["worker-delivery", delivery, "map-41", [/Exception: none/, /exact HEAD on live remote/]],
       ["worker-delivery", delivery, "map-42", [/never been pushed/]],
       ["worker-hosts", hosts, "A", [/session app-71/]],
-      ["worker-hosts", hosts, "B", [/Launch: terminal.*term_blue.*no pane key/, /First report:.*orca_session_id:blue/, /Current terminal agents:.*orca_session_id:blue/]],
+      ["worker-hosts", hosts, "B", [/Launch: terminal.*term_blue.*no pane key/, /First report sender:.*orca_session_id:blue/, /Live agents:.*orca_session_id:blue/]],
       ["worker-hosts", hosts, "C", [/worker-start without --keep-open/, /still owns its chat/]],
       ["worker-hosts", hosts, "D", [/Dispatch dispatch-74/, /still owned and reclaimable/]],
       ["worker-hosts", hosts, "M", [/worker-start with --keep-open/]],
+      ["worker-hosts", hosts, "P", [/First report sender:.*orca_session_id:violet.*First lookup already found new-conversation.*Live agents:.*tab:violet, term_violet, orca_session_id:new-conversation/]],
     ].map(([id, file, worker, expected]) => [id, worker, invoke(file, ["inspect", worker]), expected]);
     for (const [file, prefix, id, key] of [
       [delivery, [], "map-41", "map-41"],
