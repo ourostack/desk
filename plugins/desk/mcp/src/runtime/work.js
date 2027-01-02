@@ -421,6 +421,12 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     // The seat stays this worker's meanwhile. What somebody started with a command of their own works in a place of theirs, where nobody can tell what is left.
     const gives = release && !command?.length && why === null && !lost
     let kept = gives && (left ? "something its agent started may still be at work" : await keptClaim({ id, config, worker, folder, env }))
+    // Looking through a large folder can outlast the seat.
+    if (gives && !kept && seat && !lost) {
+      const ours = seat.active()
+      if (ours === false) lost = true
+      else if (!ours) kept = "nobody can tell whether this worker still has its seat"
+    }
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     const ms = over - started

@@ -387,8 +387,11 @@ test("a cloud draft linked or pushed since selection counts, unless our own work
 
   // Giving the claim back afterwards doesn't make the push somebody else's.
   const gaveBack = { committedDate, message: `<!-- ouro-claim-release: oak-card-${hashOf(id).slice(0, 12)}-1 -->` }
+  const earlier = (ms) => new Date(Date.parse(committedDate) - ms).toISOString()
   github({ refs, pulls, claims: { [id]: { ...gaveBack, parents: { nodes: [{ committedDate, message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` }] } } } })
   assert.match(run(oak).stdout, /o\/r#5 for it is open and nothing will merge it/u)
+  github({ refs, pulls, claims: { [id]: { ...gaveBack, committedDate: earlier(1000), parents: { nodes: [{ committedDate: earlier(2000), message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` }] } } } })
+  assert.match(run(oak).stderr, /released\n.*somebody changed it less than two hours ago/u)
   github({ refs, pulls, claims: { [id]: { ...gaveBack, parents: { nodes: [{ committedDate: new Date(Date.parse(committedDate) + 1000).toISOString(), message: `<!-- ouro-claim: oak-card-${hashOf(id).slice(0, 12)}-1 -->` }] } } } })
   assert.match(run(oak).stderr, /released\n.*somebody changed it less than two hours ago/u)
 

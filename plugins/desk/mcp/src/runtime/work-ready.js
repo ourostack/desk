@@ -809,10 +809,12 @@ function activity(claims, now, ended) {
     const at = touched(node) + BUSY_MS
     return at > now && !ours(claims.get(refOf(node))?.message, refOf(node)) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
-  // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, also once it gave the claim back, and the seat tells about it.
+  // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, unless it came after the claim was given back, and the seat tells about it.
   const pushedByOurs = (id, pull) => {
     const last = claims.get(id)
-    const { committedDate, message = "" } = (last?.message.includes("ouro-claim-release:") ? last.before ?? last.parents?.nodes[0] : last) ?? {}
+    const released = last?.message.includes("ouro-claim-release:")
+    const { committedDate, message = "" } = (released ? last.before ?? last.parents?.nodes[0] : last) ?? {}
+    if (released && touched(pull) > Date.parse(last.committedDate)) return false
     const sinceClaim = touched(pull) - Date.parse(committedDate)
     return message.includes("ouro-claim:") && ours(message, id) && sinceClaim >= 0 && sinceClaim < BUSY_MS
   }
