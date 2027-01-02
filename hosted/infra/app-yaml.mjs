@@ -28,7 +28,7 @@
 //   node hosted/infra/app-yaml.mjs --verify --before <show.json> --after <show.json> --secret-list <list.json>
 //     [--identity-record <file>] [--forbid-identity <name>]... [--registry-identity <id>]   the check after a write
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -205,11 +205,16 @@ export function maskSecrets(text) {
 // Writes the document to a 0600 file in a new 0700 directory under `parent`.
 export function writeAppYaml(text, { parent = tmpdir() } = {}) {
   const dir = mkdtempSync(join(parent, "app-yaml-"));
-  chmodSync(dir, 0o700);
-  const file = join(dir, "app.yaml");
-  writeFileSync(file, text, { mode: 0o600 });
-  chmodSync(file, 0o600);
-  return { file, dir };
+  try {
+    chmodSync(dir, 0o700);
+    const file = join(dir, "app.yaml");
+    writeFileSync(file, text, { mode: 0o600 });
+    chmodSync(file, 0o600);
+    return { file, dir };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function splitAssignment(text, flag) {

@@ -2,7 +2,7 @@
 // Creates the "Ouro Desk" GitHub App with GitHub's manifest flow and stores its
 // credentials in the hosted Desk Container App, without printing any of them.
 //
-//   node hosted/infra/create-github-app.mjs [--public-url https://desk.ouro.bot]
+// Do not run this script. The new storage path has only been tested offline.
 //
 // Open http://127.0.0.1:8787/ in a browser signed in to GitHub as an ourostack
 // owner. The page posts the App's manifest to GitHub; confirming there sends the
@@ -82,13 +82,27 @@ export function manifestFormPage({ org, manifest, state }) {
 const coded = (code, message) => Object.assign(new Error(message), { code });
 
 export async function convertManifestCode(code, { fetch = globalThis.fetch } = {}) {
-  if (!/^[\w-]+$/.test(code ?? "")) throw coded("github-refused", "GitHub sent back no usable code.");
-  const response = await fetch(`https://api.github.com/app-manifests/${code}/conversions`, {
-    method: "POST",
-    headers: { accept: "application/vnd.github+json", "user-agent": "ouro-desk-hosted", "x-github-api-version": "2022-11-28" },
-  });
-  if (!response.ok) throw coded("github-refused", `GitHub answered ${response.status} to the manifest conversion.`);
-  return response.json();
+  if (!/^[\w-]+$/.test(code ?? "")) throw coded("invalid-code", "GitHub sent back no usable code. No exchange was sent.");
+  let response;
+  try {
+    response = await fetch(`https://api.github.com/app-manifests/${code}/conversions`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { accept: "application/vnd.github+json", "user-agent": "ouro-desk-hosted", "x-github-api-version": "2022-11-28" },
+    });
+    if (response.ok) {
+      const conversion = await response.json();
+      if (!/^[\w-]+$/.test(conversion?.slug ?? "") || conversion.html_url !== `https://github.com/apps/${conversion.slug}`) {
+        throw new Error("Invalid App details");
+      }
+      return conversion;
+    }
+  } catch {
+    // Neither the URL in a network error nor a partial conversion body is safe to print.
+    throw coded("conversion-unclear", "api.github.com did not return a readable answer to the manifest conversion.");
+  }
+  const refused = response.status >= 400 && response.status < 500;
+  throw coded(refused ? "github-refused" : "conversion-unclear", `GitHub answered ${response.status} to the manifest conversion.`);
 }
 
 export function secretsFromConversion(conversion) {
@@ -102,12 +116,12 @@ export function secretsFromConversion(conversion) {
   });
 }
 
-// Runs a command and resolves with its stdout. A failure names the command's
-// first three words and its stderr, never its arguments.
+// Azure may echo input in its diagnostics. Never forward stderr to the terminal or browser.
 function runCommand(command, args) {
   return new Promise((resolve, reject) => {
     execFile(command, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) reject(coded("command-failed", `${[command, ...args.slice(0, 3)].join(" ")} failed: ${stderr.trim() || `exit ${error.code}`}`));
+      if (error && /^ERROR: \(AuthorizationFailed\)/m.test(stderr)) reject(coded("access-denied", "Azure refused the command (AuthorizationFailed)."));
+      else if (error) reject(coded("command-failed", "Azure CLI failed."));
       else resolve(stdout);
     });
   });
@@ -115,98 +129,120 @@ function runCommand(command, args) {
 
 const azTarget = ({ app, resourceGroup, subscription }) => ["--name", app, "--resource-group", resourceGroup, "--subscription", subscription];
 
-function refuseKeyVaultReferences(shown, action) {
-  if ((shown.properties?.configuration?.secrets ?? []).some(({ keyVaultUrl }) => keyVaultUrl)) {
-    throw coded("unsupported-app", `The Container App has a Key Vault reference. Azure CLI may not preserve it during this update; resolve the update path before ${action}.`);
+async function readApp(run, target, action) {
+  try {
+    const shown = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
+    const listed = JSON.parse(await run("az", ["containerapp", "secret", "list", ...azTarget(target), "--show-values", "--output", "json"]));
+    const valid = (entries) => Array.isArray(entries) && entries.every((entry) => typeof entry?.name === "string") &&
+      new Set(entries.map(({ name }) => name)).size === entries.length;
+    if (valid(shown?.properties?.configuration?.secrets) && valid(listed)) return { shown, listed };
+  } catch {
+    // A parse error can quote secret values too.
   }
+  throw coded("command-failed", `Could not read the Container App ${action}. Check Azure access. The answer may contain credentials, so it is not shown.`);
+}
+
+async function checkPlaceholders(run, target, action) {
+  const { shown, listed } = await readApp(run, target, action);
+  const secrets = shown.properties.configuration.secrets;
+  if ([...secrets, ...listed].some((entry) => entry?.keyVaultUrl)) {
+    throw coded("unsupported-app", `The Container App has a Key Vault reference. Azure CLI may not preserve it during this update; resolve the update path ${action}.`);
+  }
+  const values = new Map(listed.map(({ name, value }) => [name, value]));
+  if (values.size !== secrets.length || secrets.some(({ name }) => typeof values.get(name) !== "string") ||
+      APP_SECRETS.some((name) => values.get(name) !== "unset")) {
+    throw coded("unsupported-app", `Could not confirm the four unset placeholders and other secrets ${action}. No credentials were written. Check the existing app; do not overwrite it.`);
+  }
+  return { shown, values };
 }
 
 export async function ensureAppCanStoreSecrets({ run = runCommand, ...target }) {
-  let shown;
-  try {
-    shown = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
-  } catch {
-    throw coded("command-failed", "Could not read the Container App. Check az sign-in and access before creating the GitHub App.");
-  }
-  refuseKeyVaultReferences(shown, "creating the GitHub App");
+  await checkPlaceholders(run, target, "before creating the GitHub App");
 }
 
 export async function setSecrets({ secrets, run = runCommand, ...target }) {
-  let before;
-  try {
-    before = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
-  } catch {
-    throw coded("command-failed", "az containerapp show failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
-  }
-  refuseKeyVaultReferences(before, "storing credentials");
+  const { shown: before, values } = await checkPlaceholders(run, target, "before storing credentials");
   const text = buildAppYaml({ shownYaml: before, setSecrets: Object.fromEntries(secrets.map(({ name, value }) => [name, value])) });
   const { file, dir } = writeAppYaml(text);
   try {
-    try {
-      await run("az", ["containerapp", "update", ...azTarget(target), "--yaml", file, "--output", "none"]);
-    } catch {
-      throw coded("command-failed", "az containerapp update failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
+    await run("az", ["containerapp", "update", ...azTarget(target), "--yaml", file, "--output", "none"]);
+  } catch (error) {
+    if (error?.code === "access-denied") {
+      throw coded("access-denied", "Azure refused the update (AuthorizationFailed). Check write access to the Container App.");
     }
+    throw coded("write-unclear", `Azure did not confirm the update. The credentials may already be stored in ${target.app}. Check the Container App before making another change.`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  let after;
-  let secretList;
-  try {
-    after = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
-    secretList = JSON.parse(await run("az", ["containerapp", "secret", "list", ...azTarget(target), "--show-values", "--output", "json"]));
-  } catch {
-    throw coded("command-failed", "Could not check the app after the update; the answer may contain credentials, so it is not shown. Check the app before trying again.");
-  }
-  try {
-    checkWritten({ before, after, secretList });
-  } catch (error) {
-    if (missingIdentities(after, Object.keys(before.identity?.userAssignedIdentities ?? {})).length) {
-      error.message += ` Restore missing identities before restarting: az containerapp identity assign --name ${target.app} --resource-group ${target.resourceGroup} --subscription ${target.subscription} --user-assigned <identity-resource-id>.`;
-    }
-    throw error;
-  }
+  const { shown: after, listed: secretList } = await readApp(run, target, "after the update; storage is unconfirmed");
   for (const { name, value } of secrets) {
     const stored = secretList.find((entry) => entry.name === name);
     if (!stored || stored.keyVaultUrl || stored.value !== value) {
-      throw coded("write-check-failed", `${name} did not match the stored credential. Check the app before trying again.`);
+      throw coded("write-check-failed", `${name} did not match the stored credential. Check the Container App before restarting.`);
     }
+  }
+  try {
+    checkWritten({ before, after, secretList });
+    for (const { name, value } of secretList) {
+      if (values.has(name) && !APP_SECRETS.includes(name) && value !== values.get(name)) {
+        throw coded("write-check-failed", `Another Container App secret changed. Check the configuration before restarting.`);
+      }
+    }
+  } catch (error) {
+    const missing = missingIdentities(after, Object.keys(before.identity?.userAssignedIdentities ?? {}));
+    const restore = missing.length ? ` Restore missing identities before restarting: az containerapp identity assign ${azTarget(target).join(" ")} --user-assigned ${missing.join(" ")}` : "";
+    throw coded("write-check-failed", `The four App credentials were verified. ${error.message}${restore}`);
   }
 }
 
 // Secrets reach a container's environment and volumes only when it starts.
 export async function restartRevision({ run = runCommand, ...target }) {
-  const revision = (await run("az", ["containerapp", "show", ...azTarget(target), "--query", "properties.latestReadyRevisionName", "--output", "tsv"])).trim();
+  let revision;
+  try {
+    revision = (await run("az", ["containerapp", "show", ...azTarget(target), "--query", "properties.latestReadyRevisionName", "--output", "tsv"])).trim();
+  } catch {
+    throw coded("command-failed", `Could not read the ready revision. No restart was sent. ${restartAdvice(target)}`);
+  }
   if (!revision) throw coded("no-ready-revision", `${target.app} has no ready revision to restart; it reads the secrets when its next revision starts.`);
-  await run("az", ["containerapp", "revision", "restart", ...azTarget(target), "--revision", revision, "--output", "none"]);
+  try {
+    await run("az", ["containerapp", "revision", "restart", ...azTarget(target), "--revision", revision, "--output", "none"]);
+  } catch {
+    throw coded("command-failed", `Azure did not confirm the restart. Check ${target.app}'s revision logs before restarting again. ${restartAdvice(target)}`);
+  }
 }
 
 export const installUrl = (conversion) => `${conversion.html_url}/installations/new`;
+
+function restartAdvice(target) {
+  const args = azTarget(target).join(" ");
+  return `After confirming installation, restart ${target.app} with: az containerapp revision restart ${args} --revision "$(az containerapp show ${args} --query properties.latestReadyRevisionName -o tsv)"`;
+}
 
 // Resolves once the App is installed on `repo`. The gateway clones the desk at
 // start and exits if it cannot, so its revision restarts only after this.
 export async function waitForInstallation({ conversion, repo, fetch = globalThis.fetch, sleep, now = Date.now, timeoutMs = 30 * 60_000, target = TARGET }) {
   const deadline = now() + timeoutMs;
-  let unanswered = false;
+  const recover = `Check installation on ${repo} at ${installUrl(conversion)}. ${restartAdvice(target)}`;
+  let lastStatus;
   for (;;) {
     const remaining = deadline - now();
     if (remaining <= 0) {
-      const reason = unanswered ? "api.github.com did not give a clear answer" : `The App was not installed on ${repo}`;
-      throw coded("install-timeout", `${reason} within ${Math.round(timeoutMs / 60_000)} minutes. After confirming the App is installed on ${repo}, restart ${target.app} with: az containerapp revision restart --name ${target.app} --resource-group ${target.resourceGroup} --subscription ${target.subscription} --revision "$(az containerapp show --name ${target.app} --resource-group ${target.resourceGroup} --subscription ${target.subscription} --query properties.latestReadyRevisionName -o tsv)"`);
+      const reason = lastStatus === 404 ? `api.github.com reported no installation on ${repo}` : "api.github.com did not give a clear answer";
+      throw coded("install-timeout", `${reason} within ${timeoutMs / 60_000} minutes. ${recover}`);
     }
     const jwt = appJwt({ appId: conversion.id, privateKeyPem: conversion.pem, now: Math.floor(now() / 1000) });
     let response;
     try {
       response = await fetch(`https://api.github.com/repos/${repo}/installation`, {
         headers: { accept: "application/vnd.github+json", authorization: `Bearer ${jwt}`, "user-agent": "ouro-desk-hosted", "x-github-api-version": "2022-11-28" },
-        signal: AbortSignal.timeout(remaining),
+        signal: AbortSignal.timeout(Math.min(10_000, remaining)),
       });
     } catch {
-      unanswered = true;
+      // This GET is safe to repeat even when the previous answer was lost.
     }
     if (response?.ok) return;
-    if (response && response.status !== 404 && (response.status < 500 || response.status >= 600)) throw coded("github-refused", `GitHub answered ${response.status} when asked for the App's installation on ${repo}.`);
-    if (response) unanswered = response.status !== 404;
+    lastStatus = response?.status;
+    if (response && lastStatus !== 404 && (lastStatus < 500 || lastStatus >= 600)) throw coded("github-refused", `api.github.com answered ${lastStatus}. ${recover}`);
     await sleep(Math.max(0, Math.min(5000, deadline - now())));
   }
 }
@@ -219,17 +255,18 @@ export function createdHandler({ state, app, resourceGroup, subscription, fetch,
   return async (query) => {
     if (query.get("state") !== state) {
       print("Refused a /created request whose state does not match this run's.");
-      return { ok: false, html: page(`<p>This link does not belong to this run. Start again from http://127.0.0.1:${PORT}/.</p>`) };
+      return { ok: false, html: page("<p>This link does not belong to this run. Check the terminal.</p>") };
     }
     if (exchanged) return { ok: false, html: page("<p>This run already handled a creation request. See the terminal.</p>") };
     if (/^[\w-]+$/.test(query.get("code") ?? "")) exchanged = true;
     let conversion;
     try {
       conversion = await convertManifestCode(query.get("code"), { fetch });
-      print(`Created GitHub App ${conversion.slug} (id ${conversion.id}).`);
+      print(`Created GitHub App ${conversion.slug}.`);
     } catch (error) {
-      print(`Failed: ${error.message}\nThe App may exist and its one-time code may have been used. Check the organization's GitHub App settings before starting again.`);
-      return { ok: false, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal.</p>`) };
+      const uncertain = error.code === "conversion-unclear" ? "The App may exist and its one-time code may have been used. " : "";
+      print(`Failed: ${error.message}\n${uncertain}Check https://github.com/organizations/${ORG}/settings/apps. Do not repeat setup.`);
+      return { ok: false, finished: exchanged, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal.</p>`) };
     }
     try {
       await setSecrets({ secrets: secretsFromConversion(conversion), app, resourceGroup, subscription, run });
@@ -242,14 +279,9 @@ export function createdHandler({ state, app, resourceGroup, subscription, fetch,
         html: page(`<p>The Ouro Desk App exists and hosted Desk has its credentials.</p><p>Next, <a href="${escapeHtml(url)}">install it on ${DESK_REPO}</a>. The terminal finishes once it is installed.</p>`),
       };
     } catch (error) {
-      // GitHub hands over the client secret and private key only once. The
-      // App exists, and a failed write may still have stored its credentials.
       const settings = `https://github.com/organizations/${ORG}/settings/apps/${conversion.slug}`;
-      print(
-        `Failed: ${error.message}\nThe App exists, but its credentials may not have been stored. Check ${app} before trying again. ` +
-          `If the credentials are missing, open ${settings} to generate a new client secret and a new private key; store them without putting their values in command arguments.`,
-      );
-      return { ok: false, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal for how to recover.</p>`) };
+      print(`Failed: ${error.message}\nThe App exists at ${settings}. Do not repeat setup or restart ${app} until its configuration is verified.`);
+      return { ok: false, finished: true, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal for how to recover.</p>`) };
     }
   };
 }
@@ -272,7 +304,13 @@ async function main() {
     if (req.method === "GET" && url.pathname === "/created") {
       const result = await handle(url.searchParams);
       res.writeHead(result.ok ? 200 : 400, { "content-type": "text/html; charset=utf-8" }).end(result.html);
-      if (!result.ok) return;
+      if (!result.ok) {
+        if (result.finished) {
+          process.exitCode = 1;
+          server.close();
+        }
+        return;
+      }
       server.close();
       try {
         print(`Waiting for the App to be installed on ${DESK_REPO}…`);
