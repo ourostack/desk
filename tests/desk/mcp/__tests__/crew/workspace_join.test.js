@@ -8,6 +8,7 @@ import { strict as assert } from "node:assert"
 import { appendFileSync, mkdirSync, promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
+import { removeTree } from "../_remove_tree.js"
 import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, secondClone, startedTeamRepo, teamRepo } from "./_fixtures.js"
 import { crewStatus, joinWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
 import { readCrewRoster } from "../../../../../plugins/desk/mcp/src/desk/crew-roster.js"
@@ -169,7 +170,7 @@ test("a join says to move a personal file before getting back the template folde
   const repo = await adopted()
   git(repo.clone, ["update-index", "--skip-worktree", "desks/_template/_meta/friction.md"])
   const mine = path.join(repo.clone, "desks", "_template", "_meta")
-  await fs.rm(mine, { recursive: true })
+  await removeTree(mine)
   await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/desks/_template/_meta\n")
   await fs.writeFile(mine, "mine\n")
   const result = await joinWorkspace(join(repo))
