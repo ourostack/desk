@@ -437,18 +437,32 @@ test("serve that fails every look tells somebody once, and reads GitHub again th
   const [watched, told] = ["watched", "told"].map((name) => path.join(dir, name))
   writeFileSync(watched, "")
   const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
-  github({ issues: [{ ...issue("o/r#1"), labels: null }] })
+  github({ issues: [issue("o/r#1", { assignees: null })] })
   const serve = host("oak", { desks: [], issues: "org:o", agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], watch: [watched], retrySeconds: 3, githubSeconds: 5, alarmSeconds: 2, alarm }).start("serve")
   const events = setInterval(() => appendFileSync(watched, "."), 300)
   t.after(() => { clearInterval(events); serve.child.kill("SIGTERM") })
   const say = () => serve.text
   // Somebody already knows about a single issue. That every look fails is told all the same.
-  await until(() => read(told).includes("couldn't judge o/r#1: GitHub didn't say its labels\n"), { ms: 60_000, say })
-  github({ issues: [{ ...issue("o/r#1"), labels: { nodes: [null] } }] })
+  await until(() => read(told).includes("couldn't judge o/r#1: "), { ms: 60_000, say })
+  github({ issues: [{ ...issue("o/r#1"), labels: null }] })
   await until(() => count(serve.text, " couldn't look") > 5 && read(told).includes("couldn't look"), { ms: 60_000, say })
   github({ issues: [issue("o/r#1")] })
   await until(() => /opened o\/r#1/u.test(serve.text), { ms: 60_000, say })
   assert.match(read(told), /^couldn't judge .*\ncouldn't look: .*\n$/u)
+})
+
+test("serve tells somebody when every start fails, and not for one that failed once", { skip }, async (t) => {
+  const { dir, host, github } = world()
+  const told = path.join(dir, "told")
+  github({ issues: [issue("o/r#1")] })
+  const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
+  const serve = host("oak", { desks: [], issues: "org:o", open: ["node", "-e", "process.exit(1)"], agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], retrySeconds: 3, githubSeconds: 1, alarmSeconds: 2, alarm }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const say = () => serve.text
+  await until(() => serve.text.includes("refused o/r#1"), { ms: 60_000, say })
+  assert.equal(read(told), "")
+  await until(() => serve.text.includes("raised the alarm"), { ms: 60_000, say })
+  assert.match(read(told), /^couldn't start o\/r#1: its terminal didn't open: exit 1\n$/u)
 })
 
 test("serve opens the rest and tells somebody about one it can't judge, again after an alarm that failed", { skip }, async (t) => {

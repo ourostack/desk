@@ -919,7 +919,7 @@ function activity(claims, now, ended) {
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map(), broken: new Map() })
+export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
 
 /**
  * Who has a seat now (`seats`), and whose worker was cut off halfway (`left`): one that ends by itself takes its seat away.
@@ -965,14 +965,6 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     await attempt(async () => {
       [github.issues, github.pulls] = await Promise.all([readIssues(config.issues, env, github.problems), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env, github.problems) : []])
     })
-    // GitHub may leave out part of one. Nothing below could go on with it.
-    const whole = (fields) => (node) => {
-      const missing = fields.find((field) => !node[field])
-      if (missing) github.broken.set(refOf(node), { title: node.title, why: `GitHub didn't say its ${missing}` })
-      return !missing
-    }
-    github.issues = github.issues.filter(whole(["labels", "comments", "closedByPullRequestsReferences"]))
-    github.pulls = github.pulls.filter(whole(["labels", "commits", "reviewThreads", "closingIssuesReferences"]))
     linkCloudWork(github.issues, github.pulls)
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)
     await attempt(async () => { github.saved = await savedBranches(github.issues, env, github.problems) })
@@ -987,7 +979,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
 
   // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
   const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
-  const unjudged = new Map([...github.broken].map(([id, { why }]) => [id, why]))
+  const unjudged = new Map()
   // One that can't be judged mustn't keep everybody else waiting.
   const orLeftOut = async (id, judge) => {
     try { return await judge() } catch (error) {
@@ -1077,7 +1069,6 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]), ...((judged.reason && (claimed(refOf(pull), withIssues(pull)) || busy(pull))) || judged) }
     }))),
-    ...[...github.broken].map(([id, { title, why }]) => ({ id, title, group: 5, waits: `Desk couldn't judge it: ${why}` })),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
   const given = new Set()

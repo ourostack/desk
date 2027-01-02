@@ -113,12 +113,10 @@ test("a card, an issue or a pull request that can't be judged is left out with t
   const { host, publish, github } = world()
   const broken = { ...auto, reviewThreads: null }
   publish({ a: card("a", { steps: [["land", "in review", "https://github.com/o/r/pull/11"]] }), b: card("b", { next: "Water it." }) })
-  github({ issues: [issue("o/r#1", { assignees: null }), issue("o/r#2"), { ...issue("o/r#3"), labels: null }], pulls: [pull("o/r#12", broken)], refs: { "o/r#11": pull("o/r#11", broken) } })
+  github({ issues: [issue("o/r#1", { assignees: null }), issue("o/r#2")], pulls: [pull("o/r#12", broken)], refs: { "o/r#11": pull("o/r#11", broken) } })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
   assert.deepEqual(ids(ready).sort(), ["home/garden/b", "o/r#2"])
-  for (const id of ["home/garden/a", "o/r#1"]) assert.match(why(waiting, id), /^Desk couldn't judge it: Cannot read/u)
-  assert.equal(why(waiting, "o/r#3"), "Desk couldn't judge it: GitHub didn't say its labels")
-  assert.equal(why(waiting, "o/r#12"), "Desk couldn't judge it: GitHub didn't say its reviewThreads")
+  for (const id of ["home/garden/a", "o/r#1", "o/r#12"]) assert.match(why(waiting, id), /^Desk couldn't judge it: Cannot read/u)
 })
 
 test("one that couldn't be judged for a while still waits after a worker that found nothing to do", { skip }, async () => {

@@ -518,7 +518,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let quick = 0
   let problems = ""
   let unjudged = ""
-  // What goes wrong now, since when, and whether somebody was told: looking, opening, and each id that can't be judged.
+  // What goes wrong now, since when, and whether somebody was told: looking, starting an agent, and each id that can't be judged.
   const troubles = new Map()
   let stepping = false
   let timer
@@ -559,6 +559,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     }
     const seat = end?.seated ? ". Its seat couldn't be taken away, so others can take it only once it's stale" : ""
     log((end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`) + seat)
+    if (end?.failed && end.refused) noteTrouble("start", `couldn't start ${id}: ${end.refused}`)
     if (end?.failed || end?.early) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
@@ -566,12 +567,13 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     event()
   }
 
-  const noteTrouble = (what, text) => troubles.set(what, { since: Date.now(), ...troubles.get(what), text })
+  const noteTrouble = (what, text) => troubles.set(what, { since: Date.now(), ...troubles.get(what), text, seen: Date.now() })
   // Trouble that stays is told once. Serve's own log is read by nobody.
   const raiseAlarm = () => {
     if (!config.alarm) return
     const untold = () => [...troubles.values()].filter(({ told }) => !told)
-    const due = untold().filter(({ since }) => Date.now() - since >= seconds("alarm"))
+    // Seen only once, it may be long over.
+    const due = untold().filter(({ since, seen }) => seen - since >= seconds("alarm"))
     if (due.length > 0) {
       const trouble = due.map(({ text }) => text).join("; ")
       const [command, ...args] = fill(config.alarm, { trouble })
@@ -581,7 +583,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       for (const one of due) Object.assign(one, told ? { told } : { since: Date.now() })
       log(told ? `raised the alarm: ${trouble}` : `couldn't raise the alarm: ${saidBy(done)}`)
     }
-    for (const { since } of untold()) nextLook = Math.min(nextLook, since + seconds("alarm"))
+    for (const { since } of untold()) if (since + seconds("alarm") > Date.now()) nextLook = Math.min(nextLook, since + seconds("alarm"))
   }
 
   const look = async (read) => {
@@ -612,7 +614,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const leftOut = [...found.unjudged].map(([id, why]) => `couldn't judge ${id}: ${why}`).join("; ")
     if (leftOut !== unjudged && leftOut) log(leftOut)
     unjudged = leftOut
-    for (const what of troubles.keys()) if (what === "open" ? queue.length === 0 : !found.unjudged.has(what)) troubles.delete(what)
+    troubles.delete("look")
+    // What couldn't be read may still be wrong.
+    if (!now) for (const what of troubles.keys()) if (what !== "start" && !found.unjudged.has(what)) troubles.delete(what)
     for (const [id, why] of found.unjudged) noteTrouble(id, `couldn't judge ${id}: ${why}`)
     tidy()
   }
@@ -698,9 +702,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           if (still.length < queue.length) event()
           queue = still
           if (queue.length > 0) {
-            doing = "open"
+            doing = "start"
             await open(next())
-            troubles.delete("open")
           }
         }
       }
@@ -731,6 +734,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) ?? memory[id]?.print }
         connected.add(id)
         if (!started) continue
+        troubles.delete("start")
         if (opening?.id === id) stuckWent = opening.stuck ?? stuckWent
         closeLaunch(id)
         openAt = Math.max(openAt, Date.now() + seconds("settle"))
