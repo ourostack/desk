@@ -997,7 +997,10 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   for (const { card, waits, group, place } of asking) for (const { ref } of waits) if (ref && !places.has(ref.toLowerCase())) places.set(ref.toLowerCase(), { group, place, card })
   // When something urgent waits for an issue that a card can go on with now, that card goes there and keeps the issue, so that it gets one agent.
   const inHand = new Set()
+  // What a step could go on with now while its card as a whole can't.
+  const leftOver = new Set()
   for (const [card, { names = [], waits }] of judged) {
+    if (waits) for (const name of names) leftOver.add(name.toLowerCase())
     const its = waits ? [] : names.map((name) => name.toLowerCase())
     for (const ref of its) inHand.add(ref)
     const near = its.flatMap((ref) => places.get(ref) ?? []).filter(({ group }) => group < 0).map(({ group, place }) => ({ group, place }))
@@ -1045,8 +1048,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       const usual = placeOf(id, judged.look ? 1 : labels.includes("priority") ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5)
-      // One that a card can go on with now goes where a wait puts it, so that the card's own agent isn't overtaken.
-      const place = urgentFirst(orWanted(usual, [id]), inHand.has(id.toLowerCase()) ? [] : [id], Date.parse(sinceOf(issue)))
+      // One a card has goes where a wait puts it, so that the card's own agent isn't overtaken, and the step about it keeps its wait. It's urgent by itself only when nothing but the rest of its card is in the way.
+      const byItself = !taken(issue) || (leftOver.has(id.toLowerCase()) && !inHand.has(id.toLowerCase()))
+      const place = urgentFirst(orWanted(usual, [id]), byItself ? [id] : [], Date.parse(sinceOf(issue)))
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
