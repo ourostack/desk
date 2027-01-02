@@ -1,0 +1,1 @@
+When an issue drain can investigate but can't change code, it now says so in the issue comment with its findings. If the fix is free to take, that same comment asks someone with write access to fix and test the problem.
