@@ -81,6 +81,7 @@ import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
+import { prepareLinkedUpdate, commitLinkedUpdate } from "./task-linked-card.js"
 
 // Said in the first lines of the response and in plain imperatives: an agent that has just made a change expects to publish it, and one that read only the tail of the response ran `git push` on the desk after this call.
 // It is also about the card only: three Copilot boot-acceptance runs (rounds P, V and W) read "pushing it in the background" as their own project commit having been pushed and reported "commit 4c90a44 pushed to the branch" with no push of the project's code run. The harness reads the phrase "is pushing it in the background" (evals/boot-acceptance/claims.mjs), so it stays.
@@ -1490,9 +1491,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
 
   const trackFile = trackCardOf(filePath)
+  const linked = await prepareLinkedUpdate({ file: filePath, deskRoot, trackFile, admission: contentAdmission, spawnGit })
   // The steps are refreshed from GitHub first, from this read of the card. The card is then read again, whole, and everything this call writes
   // (its frontmatter, its step, the refreshed cells, the done check) is built from that second read, so nothing another session wrote during the wait is overwritten.
-  const seen = await readMarkdown(filePath, { forUpdate: true })
+  const seen = linked === null ? await readMarkdown(filePath, { forUpdate: true }) : parseMarkdownText(linked.text)
   assertStaysFinished({ deskRoot, found, track, slug, status: frontmatter?.status, current: seen.data.status, code: "task_update_task_is_archived" })
   const pauseGiven = values.pause_reason !== undefined && values.pause_reason !== null
   const pausing = (frontmatter?.status ?? seen.data.status) === "paused" && (frontmatter?.status === "paused" || pauseGiven)
@@ -1535,7 +1537,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       actual: await fileRevision(filePath),
     })
   }
-  const existing = await readMarkdown(filePath, { forUpdate: true })
+  if (linked !== null) await prepareLinkedUpdate({ file: filePath, deskRoot, trackFile, admission: contentAdmission, spawnGit, previous: linked })
+  const existing = linked === null ? await readMarkdown(filePath, { forUpdate: true }) : parseMarkdownText(linked.text)
   const committed = readCommittedCard(filePath, spawnGit)
   const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
   const droppedLocalOnly = []
@@ -1710,10 +1713,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   const appendLog = logText === undefined ? null : await prepareLog()
-  lane?.capture(filePath, serializeMarkdown(merged, newBody))
+  if (linked !== null) await prepareLinkedUpdate({ file: filePath, deskRoot, trackFile, admission: contentAdmission, spawnGit, previous: linked })
+  const writtenFile = linked?.target ?? filePath
+  lane?.capture(writtenFile, serializeMarkdown(merged, newBody))
   if (appendLog) logged = appendLog(filePath)
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
-  await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
+  await writeMarkdown(writtenFile, merged, newBody, { atomic: linked !== null || step !== undefined || stepsNow !== null || resourceRows !== undefined })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
@@ -1723,7 +1728,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
   if (lane && logged) companions.push("log.md", ...logCompanions)
-  const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
+  const { commit, published, ref } = linked !== null ? await commitLinkedUpdate({
+    linked, text: serializeMarkdown(merged, newBody), companions: companions.map(file => path.relative(linked.root, path.resolve(path.dirname(filePath), file)).split(path.sep).join("/")),
+    message: `task_update: ${track}/${slug}`, card: `${track}/${slug}`, deskRoot, spawnGit,
+  }) : stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
