@@ -541,6 +541,8 @@ test("shards that all upload no results do not pass, and every unreported file i
 })
 
 test("a results file whose shard number does not match its folder, or a file reported twice or not in the suite, fails", () => {
+  const outside = verdictOf({ "windows-standard-shard-3": { shard: "3/2", results: [ok("a.test.js")] }, "windows-standard-shard-2": { shard: "2/2", results: [ok("b.test.js")] } }, 2)
+  assert.equal(outside.status, 1, "an extra machine cannot stand in for a missing one even with all files present")
   const wrong = verdictOf({ "windows-standard-shard-1": { shard: "2/2", results: [ok("a.test.js")] }, "windows-standard-shard-2": { shard: "2/2", results: [ok("b.test.js")] } }, 2)
   assert.equal(wrong.status, 1)
   assert.match(wrong.out, /windows-standard-shard-1: its results say shard 2\/2, not 1\/2/u)

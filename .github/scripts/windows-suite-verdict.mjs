@@ -41,6 +41,7 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
       problems.push(`${folder.name}: the shard did not finish (${results.length} files reported${unfinished})`)
     }
     const named = /(\d+)(?:-attempt-\d+)?(?:-retry)?$/u.exec(folder.name)?.[1]
+    if (!/^[1-9]\d*$/u.test(named) || Number(named) > expected) problems.push(`${folder.name}: expected a shard number from 1 to ${expected}`)
     if (shard !== `${named}/${expected}`) problems.push(`${folder.name}: its results say shard ${shard}, not ${named}/${expected}`)
     numbers.add(named)
     for (const r of results) {
