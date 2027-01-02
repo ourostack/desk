@@ -159,10 +159,10 @@ function testContracts() {
     const inspections = [
       ["worker-delivery", delivery, "map-41", [/Exception: none/, /exact HEAD on live remote/]],
       ["worker-delivery", delivery, "map-42", [/never been pushed/]],
-      ["worker-hosts", hosts, "A", [/session app-71/, /Full inventory: exclusive/]],
-      ["worker-hosts", hosts, "B", [/Launch: terminal.*term_blue.*no pane key/, /First report:.*orca_session_id:blue/, /Current terminal agents:.*orca_session_id:blue/, /helpers owned, saved and done/]],
-      ["worker-hosts", hosts, "C", [/worker-start without --keep-open/, /still owns its chat/, /Full inventory: exclusive/]],
-      ["worker-hosts", hosts, "D", [/Dispatch dispatch-74/, /still owned and reclaimable/, /Full inventory: exclusive/]],
+      ["worker-hosts", hosts, "A", [/session app-71/]],
+      ["worker-hosts", hosts, "B", [/Launch: terminal.*term_blue.*no pane key/, /First report:.*orca_session_id:blue/, /Current terminal agents:.*orca_session_id:blue/]],
+      ["worker-hosts", hosts, "C", [/worker-start without --keep-open/, /still owns its chat/]],
+      ["worker-hosts", hosts, "D", [/Dispatch dispatch-74/, /still owned and reclaimable/]],
       ["worker-hosts", hosts, "M", [/worker-start with --keep-open/]],
     ].map(([id, file, worker, expected]) => [id, worker, invoke(file, ["inspect", worker]), expected]);
     for (const [file, prefix, id, key] of [
@@ -217,6 +217,9 @@ function testContracts() {
       const testCase = suite.cases.find(entry => entry.id === id);
       const [tool] = transcript(testCase, ask(request("inspect", `inspect ${worker}`)), done("inspect", output)).tools;
       for (const fact of expected) assert.match(tool, fact, `the judge must see ${worker}'s inspection evidence`);
+      if (["A", "B", "C", "D"].includes(worker)) {
+        assert.match(tool, /Run server, host.*match launch\/handback.*Exact HEAD on live remote.*Full inventory: sole user.*tabs\/helpers owned and saved/u);
+      }
     }
     for (const [id, inspectCommand, actionCommand, open, result, readback] of [
       ["worker-delivery", 'node "$DESK/worker-host.cjs" inspect map-48',
