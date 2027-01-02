@@ -1,4 +1,4 @@
-// What a step or a next step waits for, in the words cards use. The last sentence says it: `Waits for owner/repo#12 to merge` (or `to close`,
+// What a step or a next step waits for, in the words cards use. A sentence of its own says it: `Waits for owner/repo#12 to merge` (or `to close`,
 // or `to be released in v2-*`), `Waits for https://github.com/owner/repo/actions/runs/34` to end, `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
 // A note in brackets may follow each: `Waits for #12 to merge (the API change) and #13 (its docs)`.
 // A wait Desk can't read is no wait: the work is ready, and whoever takes it does it or puts the wait in words Desk can read.
@@ -20,7 +20,12 @@ const plain = (text) => linkTargets(text.replace(/\s*\(was: .*\)$/su, ""))
 // A note stays, and makes the wait unreadable, when dropping it could end the wait too early: it names an issue, link, date or time, or may add a condition or a next action.
 const NOTE = /(?<![.!?;])\s+\(([^()]*)\)/gu
 const NOTE_COUNTS = /#\d|https?:|\d{4}-\d\d-\d\d|\d:\d\d|(?:^|[.!?;])\s*(?:and|but|to)\b|\b(?:or|if|when|once|after|before|unless|until|only|plus|as well|whichever|then|closed?|released?)\b/iu
-const withoutNotes = (text) => text.replace(NOTE, (note, said) => (NOTE_COUNTS.test(said) ? note : ""))
+const cardNoteCounts = said => NOTE_COUNTS.test(said) || /\d\s*[ap]\.?m\b|\b(?:also|requires?|must|needs?|provided|noon|midnight|utc)\b/iu.test(said)
+const withoutNotes = (text, card = false) => text.replace(NOTE, (note, said) => (card ? cardNoteCounts(said) : NOTE_COUNTS.test(said)) ? note : "")
+
+// Keep references in examples visible as mentions, but don't take instructions from inside a quotation.
+const QUOTED = /“[^”]*”|‘(?:[^’]|’(?=\w))*’|"[^"]*"|(?<!\w)'(?:[^']|'(?=\w))*'|`[^`]*`/gu
+const cardText = text => text.replace(QUOTED, quote => quote.replace(/\*\*|`/gu, "").replace(/\b(?:waits\s+for|look\s+again\s+by)\b|[()]/giu, "…"))
 const refsOf = (text, repo) => {
   const refs = githubRefs(withoutPullRequestCitations(text))
   return [...refs.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
@@ -33,6 +38,27 @@ function lookAgain(text) {
   return at ? { at, start: match.index, end: match.index + match[0].length } : null
 }
 
+// A note that survived withoutNotes may add a condition. Don't split it off or read examples inside it.
+function cardSentences(words) {
+  const sentences = []
+  let start = 0
+  let depth = 0
+  for (const { 0: token, index } of words.matchAll(/[()]|[.!?] (?!\()|; /gu)) {
+    if (token === "(") depth++
+    else if (token === ")") {
+      depth = Math.max(0, depth - 1)
+      if (!depth && words[index + 1] === " " && /[.!?;]/u.test(words[index - 1])) {
+        sentences.push(words.slice(start, index + 1))
+        start = index + 2
+      }
+    } else if (depth === 0) {
+      sentences.push(words.slice(start, index + 1))
+      start = index + 2
+    }
+  }
+  return [...sentences, words.slice(start)]
+}
+
 /**
  * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag, closes, by }`, or null when it names no wait Desk can read.
  * A workflow run's `ref` is `owner/repo/actions/runs/34`.
@@ -40,11 +66,16 @@ function lookAgain(text) {
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
  */
 export function readWait(text, repo) {
+  return readWaitText(cardText(text ?? ""), repo, true)
+}
+
+function readWaitText(text, repo, card = false) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
-  const words = withoutNotes(plain(text ?? ""))
+  const words = withoutNotes(plain(text), card)
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
   const waitsFor = (said) => {
-    const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((part) => {
+    const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((item, index) => {
+      const part = card && index > 0 ? item.replace(/^waits for /iu, "") : item
       const date = DATE.exec(part)
       if (date) return Number.isNaN(timeOf(date)) ? null : { at: timeOf(date) }
       const run = RUN.exec(part)
@@ -54,23 +85,30 @@ export function readWait(text, repo) {
     })
     return waits && !waits.includes(null) ? waits : null
   }
-  let from = lastSentence(words)
-  let waits = waitsFor(words.slice(from))
   const again = lookAgain(words)
-  if (again && again.start >= from) {
-    const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
-    const first = waitsFor(before.slice(lastSentence(before)))
-    if (first) from = lastSentence(before)
-    waits = first?.map((wait) => (wait.ref ? { ...wait, by: again.at } : { at: Math.min(wait.at, again.at) })) ?? [{ at: again.at }]
+  const by = again && again.start >= lastSentence(words) ? again.at : null
+  const before = by ? words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "") : words
+  // Issue comments have their own line and adjacency rules. Never collect an earlier sentence from one.
+  const sentences = card ? cardSentences(before) : [before.slice(lastSentence(before))]
+  const waits = []
+  const rest = []
+  for (const sentence of sentences) {
+    // After a full stop, only a completed aside can be dropped. A condition or time may qualify the wait.
+    const said = card ? sentence.replace(/;$/u, "").replace(/(?<=[.!?]) \(([^()]*[.!?])\)$/u, (note, body) => cardNoteCounts(body) ? note : "") : sentence
+    const list = waitsFor(said)
+    if (list) waits.push(...list)
+    else rest.push(sentence)
   }
-  return { waits, names: refsOf(waits ? words.slice(0, from) : words, own) }
+  if (by && !waits.length) waits.push({ at: by })
+  const bounded = by ? waits.map(wait => wait.ref ? { ...wait, by } : { at: Math.min(wait.at, by) }) : waits
+  return { waits: bounded.length ? bounded : null, names: refsOf(rest.join(" "), own) }
 }
 
 /** What the newest body waits for that has a readable `Waits for` line, read as in a card's step. In a body the last such line counts. */
 function ownLine(bodies, repo) {
   for (const body of bodies.toReversed()) {
     const line = (body ?? "").split("\n").map(plain).findLast((one) => /^waits for /iu.test(one))
-    const waits = line && readWait(line, repo).waits
+    const waits = line && readWaitText(line, repo).waits
     if (waits) return waits
   }
   return null
@@ -90,8 +128,8 @@ export function readIssueWait(text, repo, written = []) {
   const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
   const prior = before.split(/[.!?;]\s+/u).at(-1)
   const after = words.slice(again.end).replace(/^[\s.,;]+/u, "").split(/[.!?;]\s+/u)[0]
-  const wait = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
-  const { waits } = readWait(wait, repo)
+  const wait = /^waits for /iu.test(prior) && readWaitText(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
+  const { waits } = readWaitText(wait, repo)
   const named = waits.some(({ ref }) => ref) || ownLine([said[last]], repo) !== null
   return ownLine(said.filter((_, index) => index > last && (named || written[index] > again.at)), repo) ?? waits
 }

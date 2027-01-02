@@ -2272,9 +2272,19 @@ async function pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJour
     }
   }
   const journals = new Map()
-  for (const relay of configured) journals.set(relay.name, await openRelayJournal(relay, env, Boolean(stored[relay.name]?.journalPin)))
+  // A journal Git can't reach in time stops only its own relay; one whose settings are wrong still stops the pass before any relay runs.
+  const unreached = new Map()
+  for (const relay of configured) {
+    try {
+      journals.set(relay.name, await openRelayJournal(relay, env, Boolean(stored[relay.name]?.journalPin)))
+    } catch (error) {
+      if (error.code !== "work_journal_unreachable") throw error
+      unreached.set(relay.name, error)
+    }
+  }
   for (const [name, pin] of pins) {
-    if (stored[name]?.journalPin) continue
+    // A journal never opened left no mark of what this clone saw, so pinning it would refuse the clone on every later pass.
+    if (stored[name]?.journalPin || unreached.has(name)) continue
     states[name].journalPin = pin
     save(name)
   }
@@ -2379,6 +2389,7 @@ async function pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJour
     let readApi = null
     const meter = { counted: 0, free: 0 }
     try {
+      if (unreached.has(relay.name)) throw unreached.get(relay.name)
       api = await connectOnce(account)
       if (readAccount) readApi = await connectOnce(readAccount)
       const ctx = { api: metered(api, meter), ...(readApi ? { readApi: metered(readApi, meter) } : {}), now, save: () => save(relay.name), moved: () => movedSince(paths.state, stored, relay.name), touched: new Set(),
