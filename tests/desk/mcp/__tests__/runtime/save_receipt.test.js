@@ -1603,3 +1603,66 @@ test("a fold sent again goes on only while nobody has changed the card that stay
     }
   }
 })
+
+const WRONG = "The API listens on 4410."
+const CORRECTIONS = {
+  "new words": { wrong: WRONG, right: "It listens on 4700.", checked: "the config" },
+  "new words that hold the old ones": { wrong: WRONG, right: `${WRONG} Only on localhost.`, checked: "the config" },
+}
+
+test("a correction is made and logged once, whatever cut the call off and whoever edited the card since", async () => {
+  for (const [kind, item] of Object.entries(CORRECTIONS)) {
+    for (const how of ["answer unread", "died after the card", "died after the log"]) {
+      for (const edited of [false, true]) {
+        for (const extra of [{}, { next_step: "Mine" }]) {
+          const label = `${kind}, ${how}, edited ${edited}, ${JSON.stringify(extra)}`
+          const made = await desk({ onGit: false })
+          const { root, send, crash, read } = made
+          await plainly(root, { ...SLOW, body_append: WRONG })
+          // One item, a list and JSON text are all accepted.
+          const input = { ...SLOW, ...extra, correct: how === "answer unread" ? JSON.stringify([item]) : how === "died after the card" ? item : [item] }
+          if (how === "answer unread") {
+            await send(input, { heard: false })
+            crash()
+          } else await dieAt(made, input, how === "died after the card" ? "card" : "log", { after: true })
+          if (edited) await plainly(root, { ...SLOW, note: "Somebody's note." })
+          const again = await send({ ...input, ...(edited && { expected_hash: hashOf(path.join(root, "work", "slow", "task.md")) }) })
+          // All of it is there, but nothing says that this call wrote it, so the caller is asked to read the card.
+          const unsure = how === "died after the card" && edited && !extra.next_step
+          assert.equal(again.status, unsure ? "unfinished" : "updated", `${label}: ${JSON.stringify(again)}`)
+          const card = read("work", "slow", "task.md")
+          assert.equal(count(card, item.right), 1, label)
+          assert.equal(count(card, "(checked "), 1, label)
+          assert.equal(count(card.split(item.right).join(""), WRONG), 0, label)
+          assert.equal(count(read("work", "slow", "log.md"), "Corrected the card."), 1, label)
+          if (extra.next_step) assert.match(card, /\*\*Next step:\*\* Mine/u, label)
+          if (edited) assert.match(card, /Somebody's note\./u, label)
+        }
+      }
+    }
+  }
+})
+
+test("a correction whose commit failed is finished by the same call, and one somebody has undone since is named", async () => {
+  const { root, send, block, clear, read } = await desk()
+  await plainly(root, { ...SLOW, body_append: WRONG })
+  const input = { ...SLOW, correct: [CORRECTIONS["new words"]] }
+  block()
+  assert.equal((await send(input)).commit.status, "failed")
+  clear()
+  await send(input, { heard: false })
+  assert.match(git(root, "show", "HEAD:work/slow/task.md"), /It listens on 4700\./u)
+  const file = path.join(root, "work", "slow", "task.md")
+  writeFileSync(file, read("work", "slow", "task.md").replace("It listens on 4700.", WRONG))
+  const again = await send(input)
+  assert.deepEqual([again.status, again.no_longer_there], ["already_saved", ["correct"]], JSON.stringify(again))
+  assert.equal(count(read("work", "slow", "task.md"), WRONG), 1)
+})
+
+test("a correction Desk can't read is refused each time, and nothing is written", async () => {
+  const { root, send, read } = await desk({ onGit: false })
+  const before = read("work", "slow", "task.md")
+  for (let i = 0; i < 2; i += 1) await assert.rejects(send({ ...SLOW, correct: [{ wrong: "Old." }] }), /Pass `correct` as a list/u)
+  assert.equal(read("work", "slow", "task.md"), before)
+  assert.equal(existsSync(path.join(root, "work", "slow", "log.md")), false)
+})

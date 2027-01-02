@@ -16,7 +16,7 @@ import { stillToDo, TASK_MOVE_FIELDS, shownRelPath, taskMoveRequested } from "./
 import { oneLine, sectionText } from "./task-body.js"
 import { findCard } from "./task-card-file.js"
 import { commitLogEntry } from "./task-log.js"
-import { finishCardSave, ordinaryForm } from "./task.js"
+import { correctionList, finishCardSave, ordinaryForm } from "./task.js"
 
 const TARGET_FIELDS = ["track", "slug", "display_label", "content_home"]
 const plain = (text) => text.replace(/\r\n/gu, "\n")
@@ -49,19 +49,36 @@ function landed(step) {
 }
 
 const GUARDS = ["expected_hash", "expected_mtime", "child_session"]
-const ADDED = ["note", "body_append", "log"]
+const ADDED = ["note", "body_append", "correct", "log"]
+// What the call corrects, or nothing: the update itself refuses a `correct` that can't be read.
+function correctionsIn(input) {
+  try {
+    return correctionList(input.correct) ?? []
+  } catch {
+    return []
+  }
+}
+// The new text can hold the old one, so the old one counts only where it stands outside the new.
+function isCorrected(text, { wrong, right }) {
+  const [old, now] = [wrong, right].map((words) => plain(words).trim())
+  return text.includes(now) && !text.split(now).some((rest) => rest.includes(old))
+}
 /** Which of the call's added texts are in the card at `file` and its log now. Each is `true`, `false`, or left out when the call has none. */
 function textsThere(input, file, entry) {
   const text = existsSync(file) ? plain(readFileSync(file, "utf8")) : ""
   const logFile = path.join(path.dirname(file), "log.md")
   const log = existsSync(logFile) ? plain(readFileSync(logFile, "utf8")) : ""
+  const corrections = correctionsIn(input)
   const there = {
+    correct: () => corrections.every((item) => isCorrected(text, item)),
     log: () => entry === undefined ? false : log.includes(entry.id),
     note: () => text.split("\n").some((line) => /^- \d{4}-\d\d-\d\d: /u.test(line) && line.slice(14) === oneLine(input.note)),
     // Whole lines, since other text can hold the same words.
     body_append: () => `\n${text}\n`.includes(`\n${plain(input.body_append).trim()}\n`),
   }
-  return Object.fromEntries(ADDED.filter((name) => typeof input[name] === "string").map((name) => [name, there[name]()]))
+  // A correction writes its own log entry, also without `log`.
+  const asked = (name) => typeof input[name] === "string" || (corrections.length > 0 && (name === "correct" || (name === "log" && entry !== undefined)))
+  return Object.fromEntries(ADDED.filter(asked).map((name) => [name, there[name]()]))
 }
 
 /** Somebody else's later change to the card is no loss when this call only added text and all of it is still there. */
@@ -104,7 +121,7 @@ async function alreadySaved({ deskRoot, person = null, input }, { steps, result,
   if (file === undefined) return { ...answer, already_saved_note: `Look for the card with desk_search: this call was saved at \`path\`, and the card has moved since. ${note}` }
   if (fileHash(file) === card.hash) return { ...result, ...answer, already_saved_note: note }
   const there = textsThere(input, file, steps.find(({ part }) => part === "log"))
-  const gone = ADDED.filter((name) => there[name] === false)
+  const gone = ADDED.filter((name) => input[name] !== undefined && there[name] === false)
   return {
     ...answer, ...(gone.length > 0 ? { no_longer_there: gone } : {}),
     already_saved_note: `Read the card before you send more: it has changed since this call was saved.${gone.length > 0 ? ` The text in \`no_longer_there\` was changed or removed after that, so send only those fields if you still want it there.` : ""} ${note}`,
@@ -128,7 +145,7 @@ async function stillMissing(args, steps) {
   if (file === undefined) return null
   const log = steps.find(({ part }) => part === "log")
   const texts = textsThere(input, file, log)
-  const there = ADDED.filter((name) => texts[name])
+  const there = ADDED.filter((name) => input[name] !== undefined && texts[name])
   // A card that has begun to move is left to the caller, who is told where it is.
   if (steps.some((step) => step.part === "move" && step.landed !== false)) return null
   const left = Object.entries(input).filter(([name]) => !there.includes(name))

@@ -597,7 +597,7 @@ const STEP_INPUT = { tool: "task_update", field: "step", effect: "no step was ch
 const REPLACE_SECTION_INPUT = { tool: "task_update", field: "replace_section", effect: "no section was changed", example: '{"heading": "Progress log", "markdown": "- 2026-10-22: shortened; history moved to the iteration folder"}' }
 
 // `correct` as a list of `{ wrong, right, checked }`, each a nonempty string; one object, or JSON text, is read the same way.
-function correctionList(given) {
+export function correctionList(given) {
   if (given === undefined) return undefined
   let items = given
   if (typeof items === "string") {
