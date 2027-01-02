@@ -295,18 +295,27 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   const ideas = [1, 2, 3].map((number) => issue(`o/r#${number}`, { labels: ["idea"], createdAt: at(`0${number}`) }))
   const issues = [...asks, ...ideas]
   github({ issues, refs: Object.fromEntries(issues.map((one) => [`o/r#${one.number}`, one])) })
-  // Nobody gets the oldest idea.
-  const claim = ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 1 : 0)", "{issue}"]
+  // "opened" is logged before spawn. Stop serve while the sixth worker is claiming, before its agent starts.
+  const claiming = path.join(dir, "claiming")
+  const claim = ["node", "-e", `
+    if (process.argv[1] === "o/r#1") process.exit(1)
+    if (process.argv[1] === "o/r#25") {
+      const fs = require("fs")
+      fs.writeFileSync(process.argv[2], "")
+      setInterval(() => { if (!fs.existsSync(process.argv[2])) process.exit(0) }, 50)
+      setTimeout(() => process.exit(1), 60_000)
+    }
+  `, "{issue}", claiming]
   const oak = host("oak", { issues: "org:o", turn: { label: "idea", every: 3 }, agent: staying(dir), claim, settleSeconds: 0, githubSeconds: 60, retrySeconds: 600, retryMaxSeconds: 600, staleSeconds: 60 })
   const serves = []
   const start = () => { serves.push(oak.start("serve")); return serves.at(-1) }
   const opened = () => serves.flatMap(({ text }) => [...text.matchAll(/opened o\/r#(\d+):/gu)].map(([, number]) => number))
   const say = () => serves.map(({ text }) => text).join("\n--\n")
   const first = start()
-  await until(() => opened().length >= 6, { ms: 120_000, say })
-  // It ends as soon as it opened one, which is when an update ends it. That one starts all the same, and counts.
+  await until(() => existsSync(claiming), { ms: 120_000, say })
   first.child.kill("SIGKILL")
   await first.ended
+  rmSync(claiming)
   const before = opened().length
   await until(() => pids(dir).length >= before - 1, { ms: 60_000, say })
   start()
