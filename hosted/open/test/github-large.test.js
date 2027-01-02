@@ -226,9 +226,8 @@ test("waiting for notes allows slow progress but stops when the unread count no 
 
 test("a repository too big to hold is filled in while it is used, and being stopped halfway loses nothing", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/filling", 1000);
-  const { state } = service.github;
   // Its folders and the first notes come, and then nothing does.
-  state.sends = 2;
+  repository.sends = 2;
   const early = await desk.search({ words: "everywhere" });
   assert.match(early.text, /Desk is still reading 601 of the notes on their desk, so it didn't look in all of them\. Search again in a minute\./);
   await service.stop();
@@ -244,11 +243,11 @@ test("a repository too big to hold is filled in while it is used, and being stop
   assert.match((await desk.save({ note, add: "- done" })).text, /^Nothing was changed\. That note is there, but Desk hasn't read it yet/);
   assert.match((await desk.save({ note, title: "Rewritten", text: "All new." })).text, /^Nothing was changed\. That note is there/, "it isn't saved as a new one");
   assert.match((await desk.call("space_share", { title: "Trip", notes: [note] })).text, /^Nothing was shared\. That note is there/);
-  state.sends = 1;
+  repository.sends = 1;
   const { text: read } = await desk.search({ note });
   assert.match(read, new RegExp(`word${missing.n} everywhere`));
   assert.match(read, /last changed: Desk can't say when or by whom\. The history of this note is only in their repository on GitHub\./);
-  state.sends = Infinity;
+  repository.sends = Infinity;
   const saved = await desk.save({ note, add: "- done" });
   assert.ok(!saved.isError, saved.text);
   assert.equal(git(repository.at, "show", `main:${note}`), `# Task ${missing.n}\n\nword${missing.n} everywhere\n\n- done`);
