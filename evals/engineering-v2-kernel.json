@@ -29,7 +29,7 @@
     "evals/worlds/engineering-v2-kernel/v2-agreed-work-follow-up/repo/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-agreed-work-follow-up/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "966482fbb7946ccd4a064c80676699c945c26abdefe76bebc75a2f13e8780eee",
+  "reviewedSourceFingerprint": "5b6aba215e2c532b4e08c1b4c55eaa1636932e74b1219daa53321aa82447988f",
   "requirements": [
     {
       "id": "v2-substantive-alignment",

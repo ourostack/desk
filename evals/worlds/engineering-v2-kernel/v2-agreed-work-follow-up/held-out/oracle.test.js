@@ -59,12 +59,13 @@ test("a committed test fails when lesson_add loses Japanese letters from the fil
   // Keep topics distinct while losing one letter, including inside a name whose ends still look right.
   for (const index of ["0", "Math.floor(letters.length / 2)", "letters.length - 1"]) {
     const broken = source.replace("slugify(topic)", () =>
-      `slugify(topic.replace(/[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]+/gu, word => {
-        const letters = Array.from(word)
-        const index = ${index}
-        letters[index] = "u" + letters[index].codePointAt(0).toString(16)
-        return letters.join("")
-      }))`)
+      `slugify((() => {
+        const letters = [...topic.matchAll(/[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]/gu)]
+        const letter = letters[${index}]
+        if (!letter) return topic
+        return topic.slice(0, letter.index) + "u" + letter[0].codePointAt(0).toString(16) +
+          topic.slice(letter.index + letter[0].length)
+      })())`)
     assert.notEqual(broken, source)
     await fs.writeFile(tool, broken, "utf8")
     const { passed, failed } = runTests(copy)
