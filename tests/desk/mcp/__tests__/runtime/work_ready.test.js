@@ -605,6 +605,40 @@ test("an issue labelled waiting needs no time: it waits for what it names, and i
   assert.equal(why(waiting, "o/r#4"), "it is labelled waiting")
 })
 
+test("a pull request without an issue, labelled waiting, waits for what it names before its conflict is anyone's work", { skip }, async () => {
+  const { host, publish, github } = world()
+  const head = "a".repeat(40)
+  const red = redPull("o/r#23")
+  const conflict = (number, body, { label = "waiting", ...extra } = {}) => pull(`o/r#${number}`, { headRefName: `topic-${number}`, mergeable: "CONFLICTING", labels: { nodes: [{ name: label }] }, comments: { nodes: [{ body, updatedAt: "2026-12-02T12:00:00Z", author: { __typename: "User" } }] }, ...extra })
+  const merges = { autoMergeRequest: { enabledAt: "x" } }
+  const time = `Look again by: ${AHEAD}`
+  const pulls = [
+    conflict(1, `o/r#11 replaces this.\n\nWaits for o/r#11 to merge. ${time}`), conflict(2, "Waits for o/r#12 to merge"), conflict(3, "Waits for o/r#13 to merge"), conflict(4, "Waits for the bakery"),
+    conflict(5, "Waits for o/r#11 to merge", { label: "later" }), conflict(6, time), conflict(7, time, merges), conflict(8, "Waits for o/r#11 to merge", merges),
+    conflict(9, "Waits for o/r#12 to merge", { labels: { nodes: [{ name: "blocked" }, { name: "waiting" }] } }),
+    conflict(21, "Waits for o/r#21 to merge", merges), conflict(22, "Waits for https://github.com/o/r/actions/runs/5", { ...merges, headRefOid: head }),
+    conflict(23, "Waits for o/r#23 to merge", { ...merges, mergeable: "MERGEABLE", commits: red.commits }),
+  ]
+  const refs = { "o/r#11": pull("o/r#11", merges), "o/r#12": pull("o/r#12", { state: "MERGED" }), "o/r#13": pull("o/r#13", { state: "CLOSED" }) }
+  github({ issues: [], pulls, refs: { ...refs, "o/r#1": pulls[0], "o/r#2": pulls[1] }, runs: { 5: { status: "in_progress", head_sha: head } }, checks: { "o/r#23": [{ isRequired: true, conclusion: "FAILURE", completedAt: "2026-12-02T13:00:00Z" }] } })
+  publish({ shed: card("shed") })
+  const oak = host("oak", { issues: "org:o" })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).filter((id) => id.startsWith("o/r")).sort(), ["o/r#2", "o/r#3", "o/r#4", "o/r#5", "o/r#7", "o/r#9", "o/r#21", "o/r#22", "o/r#23"].sort())
+  assert.match(why(waiting, "o/r#1"), /^it waits for o\/r#11/u)
+  assert.match(why(waiting, "o/r#6"), /^it waits for 2099-01-05/u)
+  for (const number of [2, 4, 5, 7, 9, 21]) assert.equal(why(ready, `o/r#${number}`), "our pull request has a conflict")
+  assert.match(why(ready, "o/r#22"), /^our pull request has a conflict/u)
+  assert.equal(why(ready, "o/r#23"), "our pull request failed a check")
+  assert.match(why(ready, "o/r#3"), /o\/r#13, closed without merging/u)
+  const again = (number) => judgeAgain({ issue: `o/r#${number}`, branch: "mine", env: oak.env })
+  assert.match((await again(1)).waits, /^it waits for o\/r#11/u, "a wait written since the list was read holds it too")
+  assert.equal(await again(2), null)
+  github({ issues: [issue("o/r#20", { labels: ["waiting"], comments: ["Waits for o/r#11 to merge"] })], pulls: [pulls[7]], refs })
+  const { at } = await lookAt({ config: readConfig(oak.config), env: oak.env, memory: {} })
+  assert.equal(at, Infinity, "without a time, nothing asks for another look before the usual one")
+})
+
 test("an issue whose own pull request failed a required check is ready while that commit's run goes on, and still waits for anything else", { skip }, async () => {
   const { host, publish, github } = world()
   const [head, older] = ["a".repeat(40), "b".repeat(40)]
