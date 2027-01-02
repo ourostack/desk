@@ -464,13 +464,14 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   }
 }
 
-// A Git file URL can have a literal ? or # in its path. In an SSH home path the user names the directory.
+// Git treats ? and # literally on its own transports. In an SSH home path the user names the directory.
 function servedDesk({ repo, branch }) {
   const url = /^([a-z][a-z0-9+.-]*:\/\/)(?:([^/?#]*)@)?(.*)$/iu.exec(repo)
-  if (!url) return { repo, branch }
+  if (!url) return { repo: /^[^/]+:/u.test(repo) ? repo : path.resolve(repo), branch }
   const [, scheme, login, address] = url
-  let name = /^file:/iu.test(scheme) ? address : address.split(/[?#]/u, 1)[0]
-  if (login && /^(?:ssh|git\+ssh|ssh\+git):/iu.test(scheme)) name = name.replace(/^([^/]+)\/~\//u, (_, host) => `${host}/~${login.split(":")[0]}/`)
+  const ssh = /^(?:ssh|git\+ssh|ssh\+git):/iu.test(scheme)
+  let name = ssh || /^(?:file|git):/iu.test(scheme) ? address : address.split(/[?#]/u, 1)[0]
+  if (login && ssh) name = name.replace(/^([^/]+)\/(?:~|%7e)(?=\/|%2f|$)/iu, (_, host) => `${host}/~${login.split(":")[0]}`)
   return { repo: scheme + name, branch }
 }
 
@@ -548,16 +549,22 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
 
   const look = async (read) => {
     const begun = Date.now()
+    // Something may have happened on GitHub since it was read, but it's too early to ask again.
+    nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // A look can run while a config change is restarting serve. Publish a changed list even if the fetch
     // fails, without keeping the heartbeat fresh just because a failing fetch is retried.
-    config.desks = readConfig(file).desks
-    const desks = config.desks.map(servedDesk)
+    const current = readConfig(file)
+    const desks = current.desks.map(servedDesk)
     if (!isDeepStrictEqual(memory.desks, desks)) {
       writeStates(memoryFile, { ...memory, desks })
       memory.desks = desks
     }
-    // Something may have happened on GitHub since it was read, but it's too early to ask again.
-    nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
+    // Don't start work from a new desk with the old starter's settings.
+    if (!isDeepStrictEqual(current.desks, config.desks)) {
+      queue = []
+      owed = false
+      return
+    }
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
