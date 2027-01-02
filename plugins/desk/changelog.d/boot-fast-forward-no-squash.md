@@ -1,0 +1,1 @@
+Desk now locks the branch before updating files at startup. A busy branch or a squash preference no longer leaves incoming changes staged, and Desk does not automatically stash your edits. When staged changes appear during a boot check, the warning can now tell you which entries matched, changed, cleared or were unmerged on recheck.
