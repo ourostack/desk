@@ -41,6 +41,7 @@ import { renameWithRetry } from "../util/rename-retry.js"
 import { isGitRepository, gitRepositoryState, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, changedBetween, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines, withLocksNamed } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { git, same, treeLines, indexMerge } from "../util/cas-commit.js"
+import { cleanLinkedCard } from "../util/linked-card.js"
 import { afterSteps, commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
@@ -425,29 +426,17 @@ async function folderLinkWouldChange(moved, link, destination) {
 // Git stages a link itself, not the card it leads to. Only a clean, tracked
 // target can be included without taking somebody else's work into this move.
 async function linkedCardForMove({ file, root, tool, moved, destination, tables = [], spawnGit }) {
-  if (!lstatSync(file).isSymbolicLink()) return null
-  const repository = gitRepositoryState(root, spawnGit)
-  if (repository.state === "not_git") return null
-  const target = await fs.realpath(file)
-  const realRoot = await fs.realpath(root)
-  const rel = relPath(realRoot, target)
   const unusable = () => {
     const action = tool === "task_update" ? "moved" : "renamed"
     return Object.assign(new Error(`${tool}: Commit or finish work on the linked card at ${shownRelPath(root, file)}, or replace its link with a real file, then try again. Git could not safely include the linked target: it must be a clean tracked file in this desk's repository, separate from the track table this move edits. Nothing was ${action}`), { code: "move_linked_card_not_clean_or_tracked" })
   }
-  if (repository.state !== "git" || !isPathContained(realRoot, target) || literalPath(rel) !== rel) throw unusable()
+  const linked = await cleanLinkedCard({ file, root, spawnGit, refuse: unusable })
+  if (linked === null) return null
+  const { target, root: realRoot, rel, text, asIs, entry } = linked
   for (const table of new Set(tables)) if (await pathExists(table) && await fs.realpath(table) === target) throw unusable()
-  const status = git(spawnGit, realRoot, ["--literal-pathspecs", "status", "--porcelain=v1", "--untracked-files=all", "--", rel])
-  const entries = status.ok && status.stdout === "" ? indexEntries(realRoot, [rel], spawnGit) : null
-  if (entries?.length !== 1 || entries[0].stage !== "0") throw unusable()
-  const text = await readCardTextForUpdate(file)
-  const holds = (how) => git(spawnGit, realRoot, ["hash-object", how, "--stdin"], { input: text }).stdout.trim() === entries[0].sha
-  // Git may hold Windows line endings as they are, although it would convert them in a new file.
-  const asIs = !holds(`--path=${rel}`)
-  if (asIs && !holds("--no-filters")) throw unusable()
   const realMoved = await fs.realpath(moved)
   const after = isPathContained(realMoved, target) ? path.join(await prospectiveArchiveDir(destination), path.relative(realMoved, target)) : target
-  return { target: after, file: path.join(root, path.relative(realRoot, after)), text, asIs, entry: entries[0], was: rel }
+  return { target: after, file: path.join(root, path.relative(realRoot, after)), text, asIs, entry, was: rel }
 }
 
 // ── Git plumbing ─────────────────────────────────────────────────────────
