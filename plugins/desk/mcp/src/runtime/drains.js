@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
+import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -321,10 +321,13 @@ const DRAIN_ACTION = [
 
 const RENEW_CLAIM = "Run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`. In the claim's last hour, or once it has lapsed, that gives it a fresh two hours. Before then it posts nothing and says when it can: check on the worker again a minute after that time, and renew if it is still going. Never renew on a timer alone. If it refuses, read why: someone else has the issue, or it was released. If someone else has it, leave it to them."
 
+const COPY_REPORT = "For unfinished work, write the next step on the claim and end the notes with `Saved copy: <commit URL>` or `Saved copy: coordinator verified transfer <SHA-256>` on its own line. Only for finished work, use `Ready for review:` instead. Share a digest only if allowed. When releasing unfinished work, give the release command the commit URL and next step in quotes, so whoever claims it sees them."
+
 const CARRY_ACTION = [
   "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
   "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
   "If the only copy of the work is with its worker, save it somewhere else before anything else.",
+  COPY_REPORT,
   "If a model provider refused a request on content grounds, that is not a finding that the work breaks a rule. Carry on with the rest by another route and keep the claim while someone is working. Do not resend or reword the refused request to get it past the check, or hand it to another agent or model to do that. On the issue, say what is done, what is left, which part a refusal stopped (without its private details), its category and what happens next. Keep the request ID, the raw request and the reply off it. Tell the agent that coordinates the work too.",
   "If somebody is on it, do not start another writer.",
   RENEW_CLAIM,
@@ -336,15 +339,17 @@ const CARRY_ACTION = [
   "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
   "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
   "Keep a claim that waits for something you follow up yourself, such as an answer a person or a live worker owes you.",
-  "Review the work.",
+  "Check the notes before reviewing: older transfers can say `Ready for review:` while work remains. Review only the finished change.",
   "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
+  "Before opening it, check which results the merge needs.",
   "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
   "If a running worker says your brief omits pushing or opening a pull request, check the recorded authority. If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits. Seek approval only for a step it doesn't cover, and name that step.",
   "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check. An app's pull request tool that couldn't sign in hasn't refused.",
   "If the claim says it belongs in another pull request, take it there.",
   "Publish only a clean copy without private history.",
-  "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
-  "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
+  "If a test needs the merge or release, or only decides when to close the issue, record it on the open issue. Use `Relates to #n` instead of `Fixes #n` and merge when everything else is clear.",
+  "For an evaluation required before merging, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
+  "If you cannot run it, say why. Open the pull request with auto-merge off from the start, report the pending evaluation there and do not merge until it passes.",
   "If the work waits for something you follow up yourself, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back with other news, at most once a day.",
   "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
   "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal. Give its exact words and ask whoever can change it.",
@@ -361,7 +366,7 @@ export const openPull = repo => [
   "If a person, a rule, the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands. Give its exact words.",
   '"An authorized publisher" with no name is nobody: that is no wait, and never release a reviewed change to one.',
   'This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review. An issue that waits only for such a publisher, or for that tool, is yours to open now.',
-  "Opening a pull request isn't merging it: keep auto-merge off while anything holds the merge.",
+  "Opening a pull request isn't merging it: keep auto-merge off while anything holds the merge. Check before opening: if the usual command would turn it on, use a permitted way to open without it.",
   "Put these rules in the brief of each worker you start, and have it send you the title and body if it can't open its own.",
 ].join(" ")
 
@@ -415,7 +420,7 @@ export function wakeMessage(repo, events, claimAs) {
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${PARTLY_HELD} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
-    ? `Claim each issue and start its worker in one command: ${startWorker(claimAs)}. It lets go at once if no worker starts, so never claim first and start one in a later step. Make a new name for each start, and use that name for everything you write on that claim. The worker claims under it before anything else: see https://github.com/ourostack/desk/blob/main/plugins/desk/docs/issue-drains.md#start-a-worker. If you do an issue yourself, claim it as ${claimAs}. If a claim says someone else has the issue, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as <that claim's name> --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On that claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim.`
+    ? `Claim each issue and start its worker in one command: ${startWorker(claimAs)}. It lets go at once if no worker starts, so never claim first and start one in a later step. Make a new name for each start, and use that name for everything you write on that claim. The worker claims under it before anything else: see https://github.com/ourostack/desk/blob/main/plugins/desk/docs/issue-drains.md#start-a-worker. If you do an issue yourself, claim it as ${claimAs}. If a claim says someone else has the issue, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as <that claim's name> --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help.${first ? "" : ` ${COPY_REPORT}`} If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit. Ask for any answer there, because comments on a pull request don't wake you. If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first. For anybody else, add nothing on the pull request. End each with <!-- ouro-drain-status: ${claimAs} --> on its own last line. Leave the plain marker out, because it hides them from whoever waits for comments. Workers answer in separate comments without your named marker.` : ""
   const release = ordinary.some(event => event.released)
@@ -433,7 +438,9 @@ export function wakeMessage(repo, events, claimAs) {
   ].filter(Boolean).join(" ") : ""
   const claimed = restricted.length > 0 || events.some(event => hasReview(event) || event.lapsed || event.carryOn)
   const scope = (limited || waits || heldNews) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
-  return [wakePrefix(repo), scope, first, news, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, claimed && HOLD_SOURCE, (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT, limited, waits, heldNews, status].filter(Boolean).join(" ")
+  const saved = events.filter(event => event.savedAt && !event.carryOn).map(event => `#${event.number} ${claimSource(repo, event.number, event.savedAt)}`)
+  const notes = saved.length && `Unfinished work: check the saved notes before using an older handoff. ${saved.join(", ")}.`
+  return [wakePrefix(repo), scope, first, news, notes, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, claimed && HOLD_SOURCE, (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT, limited, waits, heldNews, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -2495,6 +2502,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           if (drain.claimAs) seen[key].issueHeld = current.reason === "on hold"
           // Somebody can have claimed the issue since the release, in a commit Desk couldn't read or doesn't know of.
           Object.assign(seen[key], claim, stale && claim.released ? { releaseHeld: true, releaseUnread: true } : {})
+          // A corrected premature handoff may later be ready with the very same contents.
+          if (claim.savedAt && !stale) delete seen[key].notifiedHandoffs
           if (drain.claimAs && claim.claimed) {
             seen[key].peer ??= null
             if (claim.peer) claim.peer.revision = peerRevision(issue, comments)
@@ -2723,6 +2732,9 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
     markLocalOnly(state, state.pending)
     for (const event of state.pending) {
       const marker = state.seen[event.number]
+      const savedAt = event.lapsed ? marker.peer?.savedAt : marker.savedAt
+      if (savedAt) event.savedAt = savedAt
+      else delete event.savedAt
       if (marker.quietHandoff && ![READY_PICKUP, UNVERIFIED_HANDOFF].includes(marker.quietHandoff) && !marker.claim) event.pickupHeld = marker.quietHandoff
       else if (marker.releaseHeld) event.pickupHeld = RELEASED_HELD
       else delete event.pickupHeld
