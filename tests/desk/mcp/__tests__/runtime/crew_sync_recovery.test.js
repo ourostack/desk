@@ -11,6 +11,41 @@ import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliv
 import { runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, readSyncStatus, runPushWorker, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
+test("Crew rollback keeps an editor's replacement of an incoming link", { skip: process.platform === "win32" }, async t => {
+  const { root, env, peer, head } = await mixedSquash()
+  git(root, "config", "user.name", "Test")
+  git(root, "config", "user.email", "test@example.invalid")
+  fs.symlinkSync("notes", join(peer, "pointer"))
+  git(peer, "add", "pointer")
+  git(peer, "commit", "-qm", "Add link")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const recover = `${head}:${git(root, "rev-parse", "origin/main")}`
+  await interruptCard(t, root, env, { track: "work", slug: "plan", note: "Interrupted" }, "red")
+  const link = fs.symlinkSync
+  const rename = fs.renameSync
+  const top = fs.realpathSync(root)
+  let edited = false
+  t.mock.method(fs, "symlinkSync", (source, to) => {
+    link(source, to)
+    if (to !== join(top, "pointer")) return
+    fs.unlinkSync(to)
+    writeFileSync(to, "An editor's replacement")
+    edited = true
+  })
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (edited && to === join(top, ".git/index")) throw new Error("index replacement refused")
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const result = await pushCli(root, env, { recover })
+  assert.equal(result.code, 1, result.output)
+  assert.ok(edited, result.output)
+  assert.equal(readFileSync(join(root, "pointer"), "utf8"), "An editor's replacement")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
 test("Crew recovery keeps the interrupted card in the named backup and moves only past that exact edit", { skip: process.platform === "win32" }, async t => {
   const { root, env, recover, head, target } = await mixedSquash()
   git(root, "config", "user.name", "Test")

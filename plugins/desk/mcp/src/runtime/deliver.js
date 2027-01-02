@@ -2068,7 +2068,7 @@ function crewCheckout(git, local, ref, recovering) {
           const source = lstatSync(path.join(files, file), { bigint: true })
           if (!installCrewFile(top, files, file)) return false
           const installedStamp = stamp(file)
-          if (!source.isSymbolicLink() && !installedStamp.startsWith(`${source.dev}:${source.ino}:`)) return false
+          if (source.isSymbolicLink() ? !lstatSync(path.join(top, file)).isSymbolicLink() : !installedStamp.startsWith(`${source.dev}:${source.ino}:`)) return false
           stamps.set(file, installedStamp)
         }
         for (const [file, before] of stamps) if (stamp(file) !== before) return false
