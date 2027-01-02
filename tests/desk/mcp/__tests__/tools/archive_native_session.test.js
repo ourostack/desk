@@ -10,6 +10,7 @@ import path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { openArchiveHandleSession } from "../../../../../plugins/desk/mcp/src/tools/archive-native-session.js"
 import { openArchiveMoveSession } from "../../../../../plugins/desk/mcp/src/tools/archive-move.js"
+import { task_create, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 
 // PowerShell cold start on a busy CI runner can exceed several seconds.
 const POWERSHELL_TIMEOUT_MS = 60_000
@@ -187,6 +188,10 @@ for (const [phase, code] of [["delete_open", 32], ["rename", 183], ["rename", 5]
     await assert.rejects(session.move(async () => {}), error => {
       assert.equal(error.archiveMove.movement, "refused")
       assert.equal(error.archiveMove.refusal.code, code)
+      assert.match(error.message, new RegExp(`phase=${phase}, win32=${code}`, "u"))
+      assert.match(error.message, /nothing was moved.*run task_archive again/u)
+      assert.equal(error.message.includes(pair.source), false)
+      assert.equal(error.message.includes(pair.destination), false)
       assert.equal(error.handleReceipt.handles.confirmedDisposed, true)
       return true
     })
@@ -610,7 +615,7 @@ test("production factory with synthetic transport selects the actual native sour
   await session.move(async () => {})
   await session.close()
   assert.equal(session.receipt.scope, "archive_native_preadmission_session")
-  assert.equal(session.receipt.programSha256, "97dc5fee998b1a775bafb493b748ad4cdfcdd72d97ab9288b72f6e3215693136")
+  assert.equal(session.receipt.programSha256, "4848cb60cccac02e6b957d3d91697f65064b922912c724c80c043b71e479c258")
   assert.equal(session.receipt.capturedValidated, true)
   assert.equal(session.receipt.admissionValidated, true)
   assert.equal(session.receipt.archiveMove.movement, "confirmed")
@@ -618,6 +623,123 @@ test("production factory with synthetic transport selects the actual native sour
 
 const parserExecutable = () => process.platform === "win32" ?
   path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || "", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "pwsh"
+
+async function holdWithoutDeleteSharing(t, file, directory) {
+  const program = `
+$ErrorActionPreference = 'Stop'
+$request = ConvertFrom-Json ([Console]::ReadLine())
+if ($request.directory) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ArchiveLock {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool CloseHandle(IntPtr handle);
+}
+'@
+  $handle = [ArchiveLock]::CreateFileW($request.file, [uint32]2147483648, 3, [IntPtr]::Zero, 3, 33554432, [IntPtr]::Zero)
+  if ($handle -eq [IntPtr](-1) -or $handle -eq [IntPtr]::Zero) { throw 'fixture_open_failed' }
+} else {
+  $stream = [IO.FileStream]::new($request.file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+}
+try {
+  [Console]::WriteLine('held')
+  [Console]::Out.Flush()
+  [void][Console]::ReadLine()
+} finally {
+  if ($request.directory) {
+    if (![ArchiveLock]::CloseHandle($handle)) { throw 'fixture_close_failed' }
+  } else { $stream.Dispose() }
+}
+`
+  const child = spawn(parserExecutable(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", program],
+    { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] })
+  let stderr = "", stdout = ""
+  child.stderr.on("data", chunk => { stderr += chunk })
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject)
+    child.once("close", (code, signal) => resolve({ code, signal }))
+  })
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+    await closed
+  })
+  const ready = new Promise((resolve, reject) => {
+    child.stdout.on("data", chunk => {
+      stdout += chunk
+      if (stdout.includes("\n")) {
+        if (stdout.trim() === "held") resolve()
+        else reject(new Error("unexpected lock fixture output"))
+      }
+    })
+  })
+  child.stdin.write(JSON.stringify({ file, directory }) + "\n")
+  await Promise.race([ready, closed.then(() => { throw new Error(`lock fixture exited before ready: ${stderr}`) })])
+  return async () => {
+    child.stdin.end("\n")
+    assert.deepEqual(await closed, { code: 0, signal: null }, stderr)
+    assert.equal(stderr, "")
+  }
+}
+
+for (const directory of [false, true]) for (const transient of [false, true]) {
+  test(`Windows: cancelled task with ${transient ? "brief" : "persistent"} ${directory ? "directory" : "file"} sharing refusal`,
+    { skip: process.platform !== "win32", timeout: POWERSHELL_TIMEOUT_MS }, async t => {
+      const root = await mkTempRoot("archive-sharing-")
+      const input = { track: "t", slug: "cancelled" }
+      await task_create({ deskRoot: root, input: { ...input, title: "Cancelled", status: "cancelled" }, schedulePush() {} })
+      const source = path.join(root, "t", "cancelled"), destination = path.join(root, "t", "_archive", "cancelled")
+      const card = await fs.readFile(path.join(source, "task.md"))
+      const release = await holdWithoutDeleteSharing(t, directory ? source : path.join(source, "task.md"), directory)
+      let released, timer, moves = 0, receipt, started
+      const archive = () => task_archive({ deskRoot: root, input, schedulePush() {},
+        openArchiveMove: async fixedPair => {
+          const session = await openArchiveMoveSession(fixedPair)
+          return {
+            admit: () => session.admit(),
+            move: atUse => session.move(async () => {
+              await atUse()
+              moves++
+              started = performance.now()
+              if (transient) timer = setTimeout(() => { released = release() }, 200)
+            }),
+            async close() { try { return await session.close() } finally { receipt = session.receipt } },
+          }
+        } })
+      try {
+        if (transient) {
+          assert.equal((await archive()).status, "archived")
+          assert.ok(released, "the move waited for the competing handle to release")
+          await released
+          assert.equal((await archive()).status, "already_archived")
+          assert.equal(moves, 1)
+          await assert.rejects(fs.access(source), { code: "ENOENT" })
+          assert.equal((await fs.readFile(path.join(destination, "task.md"))).equals(card), true)
+          assert.deepEqual(await fs.readdir(path.dirname(destination)), ["cancelled"])
+          assert.equal(receipt.archiveMove.movement, "confirmed")
+        } else {
+          await assert.rejects(archive(), error => {
+            const phase = directory ? "delete_open" : "rename", code = directory ? 32 : 5
+            assert.match(error.message, new RegExp(`phase=${phase}, win32=${code}`, "u"))
+            assert.equal(error.archiveMove.movement, "refused")
+            return true
+          })
+          assert.ok(performance.now() - started >= 500, "persistent refusal exhausted the bounded retry delays")
+          assert.equal((await fs.readFile(path.join(source, "task.md"))).equals(card), true)
+          await assert.rejects(fs.access(destination), { code: "ENOENT" })
+          await release()
+        }
+        assert.equal(receipt.handles.confirmedDisposed, true)
+        assert.equal(receipt.archiveMove.retirement, "confirmed")
+        assert.equal(receipt.archiveMove.forced, false)
+      } finally {
+        clearTimeout(timer)
+        if (released) await released
+      }
+    })
+}
 
 function correlateMetadataClock(times, clocks) {
   const unavailable = reason => ({ kind: "utc_correlated_estimate", state: "unavailable", reason,
