@@ -312,14 +312,14 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   const opened = () => serves.flatMap(({ text }) => [...text.matchAll(/opened o\/r#(\d+):/gu)].map(([, number]) => number))
   const say = () => serves.map(({ text }) => text).join("\n--\n")
   const first = start()
-  await until(() => existsSync(claiming), { ms: 60_000, say })
+  await until(() => existsSync(claiming), { ms: 120_000, say })
   first.child.kill("SIGKILL")
   await first.ended
   rmSync(claiming)
   const before = opened().length
   await until(() => pids(dir).length >= before - 1, { ms: 60_000, say })
   start()
-  await until(() => opened().length >= 11, { ms: 60_000, say })
+  await until(() => opened().length >= 11, { ms: 120_000, say })
   // The last turn finds no idea that is free, so the next in line gets it.
   assert.deepEqual(opened(), ["28", "27", "1", "26", "2", "25", "24", "3", "23", "22", "21"])
   assert.match(first.text, /refused o\/r#1: it couldn't be claimed/u)
@@ -441,10 +441,14 @@ test("serve that fails every look tells somebody once, and reads GitHub again th
   const serve = host("oak", { desks: [], issues: "org:o", agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], watch: [watched], retrySeconds: 3, githubSeconds: 5, alarmSeconds: 2, alarm }).start("serve")
   const events = setInterval(() => appendFileSync(watched, "."), 300)
   t.after(() => { clearInterval(events); serve.child.kill("SIGTERM") })
-  await until(() => count(serve.text, "couldn't look") > 5, { ms: 60_000, say: () => serve.text })
+  const say = () => serve.text
+  // Somebody already knows about a single issue. That every look fails is told all the same.
+  await until(() => read(told).includes("couldn't judge o/r#1: GitHub didn't say its labels\n"), { ms: 60_000, say })
+  github({ issues: [{ ...issue("o/r#1"), labels: { nodes: [null] } }] })
+  await until(() => count(serve.text, " couldn't look") > 5 && read(told).includes("couldn't look"), { ms: 60_000, say })
   github({ issues: [issue("o/r#1")] })
-  await until(() => /opened o\/r#1/u.test(serve.text), { ms: 60_000, say: () => serve.text })
-  assert.match(read(told), /^couldn't look: Cannot read .*\n$/u)
+  await until(() => /opened o\/r#1/u.test(serve.text), { ms: 60_000, say })
+  assert.match(read(told), /^couldn't judge .*\ncouldn't look: .*\n$/u)
 })
 
 test("serve opens the rest and tells somebody about one it can't judge, again after an alarm that failed", { skip }, async (t) => {

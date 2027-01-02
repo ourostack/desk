@@ -518,8 +518,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let quick = 0
   let problems = ""
   let unjudged = ""
-  let troubleSince = 0
-  let alarmed = false
+  // What goes wrong now, since when, and whether somebody was told: looking, opening, and each id that can't be judged.
+  const troubles = new Map()
   let stepping = false
   let timer
   let tidying = false
@@ -566,21 +566,22 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     event()
   }
 
+  const noteTrouble = (what, text) => troubles.set(what, { since: Date.now(), ...troubles.get(what), text })
   // Trouble that stays is told once. Serve's own log is read by nobody.
-  const noteTrouble = (trouble) => {
-    if (!trouble) {
-      troubleSince = 0
-      alarmed = false
-      return
+  const raiseAlarm = () => {
+    if (!config.alarm) return
+    const untold = () => [...troubles.values()].filter(({ told }) => !told)
+    const due = untold().filter(({ since }) => Date.now() - since >= seconds("alarm"))
+    if (due.length > 0) {
+      const trouble = due.map(({ text }) => text).join("; ")
+      const [command, ...args] = fill(config.alarm, { trouble })
+      const done = spawnSync(command, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
+      const told = done.status === 0
+      // A failed alarm is tried again after the same wait.
+      for (const one of due) Object.assign(one, told ? { told } : { since: Date.now() })
+      log(told ? `raised the alarm: ${trouble}` : `couldn't raise the alarm: ${saidBy(done)}`)
     }
-    troubleSince ||= Date.now()
-    if (!config.alarm || alarmed || Date.now() - troubleSince < seconds("alarm")) return
-    const [command, ...args] = fill(config.alarm, { trouble })
-    const done = spawnSync(command, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
-    alarmed = done.status === 0
-    // A failed alarm is tried again after the same wait.
-    if (!alarmed) troubleSince = Date.now()
-    log(alarmed ? `raised the alarm: ${trouble}` : `couldn't raise the alarm: ${saidBy(done)}`)
+    for (const { since } of untold()) nextLook = Math.min(nextLook, since + seconds("alarm"))
   }
 
   const look = async (read) => {
@@ -588,10 +589,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
     nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
-    const judge = (now, sure) => {
+    const judge = (now, sure, unjudged) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
         // Whether a worker changed anything can't be told from what was read before it ended.
-        if (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
+        if (unjudged.has(id) || (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id))))))) continue
         const more = print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, same: same + 1, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
@@ -608,11 +609,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (now) nextLook = Math.min(nextLook, Date.now() + seconds("github"))
     if (now !== problems && now) log(`couldn't read everything: ${now}`)
     problems = now
-    const leftOut = found.unjudged.length > 0 ? `couldn't judge ${found.unjudged.join("; ")}` : ""
+    const leftOut = [...found.unjudged].map(([id, why]) => `couldn't judge ${id}: ${why}`).join("; ")
     if (leftOut !== unjudged && leftOut) log(leftOut)
     unjudged = leftOut
-    noteTrouble(leftOut)
-    if (config.alarm && troubleSince && !alarmed) nextLook = Math.min(nextLook, troubleSince + seconds("alarm"))
+    for (const what of troubles.keys()) if (what === "open" ? queue.length === 0 : !found.unjudged.has(what)) troubles.delete(what)
+    for (const [id, why] of found.unjudged) noteTrouble(id, `couldn't judge ${id}: ${why}`)
     tidy()
   }
   // Goes on beside the looks, and not with each one, because it asks Git and GitHub about every folder that had to stay.
@@ -670,6 +671,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   async function step() {
     stepping = true
+    let doing = "look"
     try {
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
@@ -695,16 +697,22 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           const still = queue.filter(({ id }) => !hadElsewhere(id, github))
           if (still.length < queue.length) event()
           queue = still
-          if (queue.length > 0) await open(next())
+          if (queue.length > 0) {
+            doing = "open"
+            await open(next())
+            troubles.delete("open")
+          }
         }
       }
     } catch (error) {
-      log(`couldn't look: ${error.message}`)
+      const text = `couldn't ${doing}: ${error.message}`
+      log(text)
+      noteTrouble(doing, text)
       nextLook = Date.now() + seconds("retry")
       // GitHub is only read once `openAt` has come. Events make looks come sooner than that, so a failed one mustn't put it off again.
       if (openAt <= Date.now()) openAt = nextLook
-      noteTrouble(`couldn't look: ${error.message}`)
     }
+    raiseAlarm()
     stepping = false
     plan()
   }
@@ -720,7 +728,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       for (let line; text.includes("\n"); text = text.slice(line.length + 1)) {
         line = text.slice(0, text.indexOf("\n"))
         ;({ id, end, started } = JSON.parse(line))
-        if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
+        if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) ?? memory[id]?.print }
         connected.add(id)
         if (!started) continue
         if (opening?.id === id) stuckWent = opening.stuck ?? stuckWent

@@ -919,7 +919,7 @@ function activity(claims, now, ended) {
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
+export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map(), broken: new Map() })
 
 /**
  * Who has a seat now (`seats`), and whose worker was cut off halfway (`left`): one that ends by itself takes its seat away.
@@ -942,9 +942,9 @@ export const hadElsewhere = (id, { had, at }) => {
 
 /**
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
- * `judge(prints, sure)` may still change it, before the waits are read from it; `sure` says everything could be read.
+ * `judge(prints, sure, unjudged)` may still change it, before the waits are read from it; `sure` says everything could be read.
  * `github` keeps what GitHub said; its searches are only asked again with `read`, because they are what a look costs.
- * Returns `{ ready, ideas, turns, waiting, problems, unjudged, prints, at }`: `unjudged` are those left out because judging them failed, and why, `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
+ * Returns `{ ready, ideas, turns, waiting, problems, unjudged, prints, at }`: `unjudged` has why judging failed for each id that was left out for that, `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
  * `at` is the next time a date can change the answer.
  */
 export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
@@ -965,6 +965,14 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     await attempt(async () => {
       [github.issues, github.pulls] = await Promise.all([readIssues(config.issues, env, github.problems), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env, github.problems) : []])
     })
+    // GitHub may leave out part of one. Nothing below could go on with it.
+    const whole = (fields) => (node) => {
+      const missing = fields.find((field) => !node[field])
+      if (missing) github.broken.set(refOf(node), { title: node.title, why: `GitHub didn't say its ${missing}` })
+      return !missing
+    }
+    github.issues = github.issues.filter(whole(["labels", "comments", "closedByPullRequestsReferences"]))
+    github.pulls = github.pulls.filter(whole(["labels", "commits", "reviewThreads", "closingIssuesReferences"]))
     linkCloudWork(github.issues, github.pulls)
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)
     await attempt(async () => { github.saved = await savedBranches(github.issues, env, github.problems) })
@@ -979,11 +987,11 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
 
   // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
   const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
-  const unjudged = []
+  const unjudged = new Map([...github.broken].map(([id, { why }]) => [id, why]))
   // One that can't be judged mustn't keep everybody else waiting.
   const orLeftOut = async (id, judge) => {
     try { return await judge() } catch (error) {
-      unjudged.push(`${id}: ${error.message}`)
+      unjudged.set(id, error.message)
       return { waits: `Desk couldn't judge it: ${error.message}` }
     }
   }
@@ -1045,7 +1053,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
     return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
-  const itemOf = async (node, judge) => ({ id: refOf(node), title: node.title, print: "", ...await orLeftOut(refOf(node), () => judge(node)) })
+  const itemOf = async (node, judge) => ({ id: refOf(node), title: node.title, ...await orLeftOut(refOf(node), () => judge(node)) })
   const items = [
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map((node) => itemOf(node, async (issue) => {
@@ -1069,6 +1077,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]), ...((judged.reason && (claimed(refOf(pull), withIssues(pull)) || busy(pull))) || judged) }
     }))),
+    ...[...github.broken].map(([id, { title, why }]) => ({ id, title, group: 5, waits: `Desk couldn't judge it: ${why}` })),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
   const given = new Set()
@@ -1079,8 +1088,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const [{ group, place }] = [item, ...awaited.map((ref) => places.get(ref))].sort(nearest)
     Object.assign(item, { group, place })
   }
-  const prints = new Map(items.map(({ id, print }) => [id, hashOf(print)]))
-  judge(prints, (github.at > 0 || !config.issues) && problems.length === 0)
+  const prints = new Map(items.map(({ id, print }) => [id, print && hashOf(print)]))
+  judge(prints, (github.at > 0 || !config.issues) && problems.length === 0, unjudged)
   const ready = []
   const waiting = []
   let at = Infinity
@@ -1093,7 +1102,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const cuts = cut ? left.get(ref).record?.cuts ?? 0 : 0
     const again = cuts > 0 ? left.get(ref).at + waitMs(config, cuts) : 0
     // There was nothing to do, but it reads differently now.
-    if (memory[id]?.idle && memory[id].idle !== prints.get(id)) memory[id] = { ...memory[id], idle: undefined, until: 0 }
+    if (memory[id]?.idle && !unjudged.has(id) && memory[id].idle !== prints.get(id)) memory[id] = { ...memory[id], idle: undefined, until: 0 }
     const { fails = 0, same = 0, look, until = 0 } = memory[id] ?? {}
     const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : hadElsewhere(id, github) ? "another machine's agent has had it since GitHub was last read" : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
