@@ -71,6 +71,8 @@ A card with status `processing` or `validating` is ready when one of its open st
 
 A note in brackets may follow each wait: `Waits for owner/repo#12 to merge (the API) and 2027-01-05 (the shop opens)`. Put conditions, times and next actions outside the brackets: a note that may hold one, or that names another issue, link or date, makes the wait unreadable.
 
+When you replace a step's evidence, keep the wait at the end if it still applies. If a step saved as `in progress` loses a wait that hasn't ended, `task_update` saves your change and shows the old wait in `steps_notes`. Without a wait, `work` will open another worker when the card is ready.
+
 A link to a pull request comment, discussion thread or review is a citation. It doesn't change the step's state or give an agent that pull request to work on. To track delivery, link to the pull request itself, its files or its commits. An explicit `Waits for` still counts.
 
 A draft waits for the steps it depends on, unless one of them waits for that draft or a `Look again by:` has passed. Another pull request on the same step can still need work.

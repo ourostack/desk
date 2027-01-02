@@ -4,10 +4,14 @@
 import { linksIn } from "../desk/card-links.js"
 import { readStepLinks } from "../desk/step-delivery.js"
 import { readSteps, SETTLED } from "../desk/steps.js"
+import { readWait } from "../desk/waits.js"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { commandRunner } from "../runtime/boot.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
+import { gitHubWaitAhead } from "../runtime/work-ready.js"
 import { ghChildEnv } from "./delivery-gate.js"
+import { handedTo } from "./ready.js"
+import { redactCredentialLikeText } from "../util/redact.js"
 
 const TIMEOUT_MS = 2000
 // On a busy machine `gh` can take half a minute. A run's lookup goes on this long after the reply, for the next one to use.
@@ -105,6 +109,58 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
     if (!ACTIVE.has(answer.status)) shown.push({ step, url, ...(job ? { kind: "job" } : {}), ...answer })
   }
   return shown.length === 0 ? {} : { step_runs: shown }
+}
+
+/** Compare the rows actually replaced and saved, including edits made with `correct` or `replace_section`. */
+export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, card, cardStatus }) {
+  const prior = new Map(before.map((row) => [row.id, row]))
+  const lost = []
+  const now = Date.now()
+  const workerCard = env.DESK_WORK_CARD?.endsWith(`/${card}`) ? env.DESK_WORK_CARD : undefined
+  const handoffs = async (row) => {
+    const active = []
+    for (const ref of handedTo(row)) {
+      if (ref === card) continue
+      const status = await cardStatus(...ref.split("/")).catch(() => null)
+      if (status && !TERMINAL_STATES.includes(status)) active.push(`task:${ref}`)
+    }
+    return active
+  }
+  for (const row of after) {
+    const old = prior.get(row.id)
+    if (row.state !== "in progress" || !old) continue
+    if (old.evidence === row.evidence && (old.repo ?? oldRepo) === (row.repo ?? repo)) continue
+    if (readWait(row.evidence, row.repo ?? repo).waits) continue
+    const { waits, text, names } = readWait(old.evidence, old.repo ?? oldRepo, { includeText: true })
+    const pending = waits?.filter(({ at, by }) => (at ?? by ?? Infinity) > now)
+    const others = await handoffs(old)
+    if ((!pending?.length && !others.length) || (await handoffs(row)).length) continue
+    const local = others.length || pending.some(({ at }) => at !== undefined)
+    lost.push({ id: row.id, text: others.length ? others.join(" and ") : text, pending: local ? [] : pending, reviews: old.state === "in review" ? names : [] })
+  }
+  if (!lost.length) return []
+  const links = lost.filter(({ pending }) => pending.length).map((row) => ({ url: row.id, row }))
+  const run = githubReader(gh, env)
+  const answers = await readStepLinks(links, async ({ row }, remaining) => {
+    if (!gh && looksLikeNodeTestRunner(env)) return null
+    const until = Date.now() + remaining
+    try {
+      return await gitHubWaitAhead(row, async (args, { partial = false } = {}) => {
+        const timeoutMs = until - Date.now()
+        if (timeoutMs <= 0) throw Object.assign(new Error("Check the wait on GitHub: Desk ran out of time."), { code: "step_wait_timeout" })
+        const response = await run(["api", ...args, "--hostname", "github.com"], { timeoutMs })
+        if (response.code !== 0 && !partial) throw new Error(response.stderr)
+        return JSON.parse(response.stdout)
+      }, workerCard)
+    } catch {
+      return null
+    }
+  }, TIMEOUT_MS)
+  return lost.flatMap(({ id, text, pending }) => {
+    if (answers.get(id) === false) return []
+    const unsure = pending.length && !answers.has(id) ? " Desk couldn't check whether that wait ended on GitHub." : ""
+    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(text))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to make the wait the last sentence of step.evidence. Desk reads "Waits for owner/repo#12 to merge", "to close" or "to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34", "Waits for YYYY-MM-DD" (join waits with "and") or "Look again by: YYYY-MM-DDThh:mmZ". For a handoff, use "task:track/slug".`]
+  })
 }
 
 export async function settledLinks(input) {
