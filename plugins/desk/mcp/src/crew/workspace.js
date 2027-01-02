@@ -1064,16 +1064,21 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
 
   // Every file Crew adds, by repository-relative path.
   const files = {}
-  if (!exists(top, FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
-  if (!exists(top, DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
-  if (!exists(top, MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
   if (rootName(top, "README.md") === null) files["README.md"] = startReadme(team ?? path.basename(top))
   files[CONFIG] = `${JSON.stringify(declaration, null, 2)}\n`
   for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${TEMPLATE}${rel}`] = content
   if (founder !== undefined) {
     for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${deskOf(founder.alias)}/${rel}`] = render(content, founder)
   }
-  const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
+  // Shared folders can arrive or disappear when the clone updates or a pull request is rebuilt.
+  const filesToAdd = () => {
+    const additions = { ...files }
+    for (const [folder, content] of [[FACTS, HOME_README.facts], [DECISIONS, HOME_README.decisions], [MEETINGS, HOME_README.meetings]]) {
+      if (!exists(top, folder)) additions[`${folder}README.md`] = content
+    }
+    return additions
+  }
+  const conflicts = [...Object.keys(filesToAdd()), ROSTER].filter((rel) => present(top, rel)).sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
   const agentsProblem = rootAgentsProblem(top, git)
   if (agentsProblem !== null) return refuse(agentsProblem)
@@ -1091,8 +1096,12 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   }
 
   const agentsAtPlan = rootName(top, "AGENTS.md")
-  const changes = [{ path: agentsAtPlan ?? "AGENTS.md", change: agentsAtPlan === null ? "add" : "append" }, { path: ROSTER, change: "add" }, ...Object.keys(files).map((rel) => ({ path: rel, change: "add" }))]
-    .sort((a, b) => (a.path < b.path ? -1 : 1))
+  const changesFor = (additions) => {
+    const agents = rootName(top, "AGENTS.md")
+    return [{ path: agents ?? "AGENTS.md", change: agents === null ? "add" : "append" }, { path: ROSTER, change: "add" }, ...Object.keys(additions).map((rel) => ({ path: rel, change: "add" }))]
+      .sort((a, b) => (a.path < b.path ? -1 : 1))
+  }
+  const changes = changesFor(filesToAdd())
   const shape = parsed.setup === "dual-repo" ? SHAPE : [...SHAPE, "plugins/"]
   const outside = teamContent(tracked(git)).filter((entry) => entry.endsWith("/") && !shape.includes(entry))
   Object.assign(result, { changes, outside })
@@ -1111,7 +1120,8 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     // appends to an AGENTS.md a teammate added rather than replacing it.
     const currentLayout = workspaceForActions(top, git)
     if (currentLayout.problem) throw new Failed("rebuild", currentLayout.problem)
-    const appeared = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel))
+    const additions = filesToAdd()
+    const appeared = [...Object.keys(additions), ROSTER].filter((rel) => present(top, rel))
     if (appeared.length > 0) throw new Failed("rebuild", `${appeared.join(", ")} appeared on the default branch meanwhile, and starting a crew never overwrites a file`)
     const problem = rootAgentsProblem(top, git)
     if (problem !== null) throw new Failed("rebuild", problem)
@@ -1120,21 +1130,25 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     const eol = eolOf(current)
     const separator = current.endsWith("\n") ? eol : `${eol}${eol}`
     const roster = founder === undefined ? rosterFile() : withRosterRow(null, { ...founder, origin })
-    written = { ...files, [agents ?? "AGENTS.md"]: `${current}${separator}${section(eol)}`, [ROSTER]: roster }
+    const actualChanges = changesFor(additions)
+    written = { ...additions, [agents ?? "AGENTS.md"]: `${current}${separator}${section(eol)}`, [ROSTER]: roster }
     writeFiles(top, written, created)
+    result.changes = actualChanges
     return Object.keys(written).sort()
   }
   // What the fetched default branch lacks of this run's commit `ours`: every file the start wrote, compared as Git
   // stores it (a clone that converts line endings shows other bytes than GitHub holds).
   const blob = (ref, rel) => git(["rev-parse", "--verify", "--quiet", `${ref}:${rel}`]).stdout
-  const notHeld = (ours, held) =>
-    Object.keys(written)
+  const notHeld = (ours, held) => [
+    ...[FACTS, DECISIONS, MEETINGS].filter((folder) => blob(held, folder.slice(0, -1)) === ""),
+    ...Object.keys(written)
       .sort()
       .flatMap((rel) => {
         const there = blob(held, rel)
         if (there === "") return [rel]
         return there === blob(ours, rel) ? [] : [`${rel} as this run wrote it`]
-      })
+      }),
+  ]
   const message = "Crew: start this Crew workspace"
   try {
     const checkout = await beforeWriting(() => prepareCheckout(git, connect))
@@ -1162,9 +1176,9 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     const landed = await landByPullRequest({ git, base: checkout.base, origin, write, message, body, prefix: "crew/start-", stamp: now(), hub: checkout.hub, wait, result, reuse, created })
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, "Not in effect yet: ")
     const next = "Teammates join it with crew:join-crew."
-    if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "published", "Started", next)
+    if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "published", "The start merged", next)
     const missing = notHeld(landed.ours, `origin/${checkout.base}`)
-    if (missing.length > 0) return notConfirmed(result, checkout.base, missing, "what this start wrote", "Someone may have changed it since.")
+    if (missing.length > 0) return notConfirmed(result, checkout.base, missing, "what this start wrote and all three shared folders", "Someone may have changed it since.")
     return { ...result, state: "published", commit: landed.commit, message: `Started: this repository is now a ${parsed.setup} Crew workspace. The change merged in ${result.pr}. ${next}` }
   } catch (error) {
     return failedResult(result, error)
