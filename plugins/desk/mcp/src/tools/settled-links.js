@@ -170,7 +170,7 @@ export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, 
         const response = await run(["api", ...args, "--hostname", "github.com"], { timeoutMs })
         if (response.code !== 0 && !partial) throw new Error(response.stderr)
         return JSON.parse(response.stdout)
-      }, workerCard, { ownBranchUnknown: workerCard === undefined })
+      }, workerCard)
     } catch {
       return null
     }
