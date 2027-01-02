@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +77,20 @@ test("a tarball whose SHA-1 doesn't match the published shasum stops the run", a
 
 test("nonNpmResolved lists every resolved URL outside registry.npmjs.org", () => {
   assert.deepEqual(nonNpmResolved(fixture()), ["node_modules/jose", "node_modules/string-width-cjs"]);
+});
+
+test("the CLI finds its default lockfile beside a script in a folder with spaces", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "desk lockfile "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = path.join(root, "infra", "normalize-lockfile.mjs");
+  mkdirSync(path.dirname(script));
+  copyFileSync(fileURLToPath(new URL("../infra/normalize-lockfile.mjs", import.meta.url)), script);
+  const lock = { name: "local", lockfileVersion: 3, packages: {} };
+  writeFileSync(path.join(root, "package-lock.json"), JSON.stringify(lock));
+  const result = spawnSync(process.execPath, [script], { cwd: tmpdir(), encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /0 entries normalized/);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8")), lock);
 });
 
 test("the CI guard checks every tracked lockfile, including new nested paths", () => {

@@ -60,7 +60,7 @@ A name missing from both reads in one poll counts as removed. Deleting first or 
 
 - A schedule seen for the first time runs one interval later, not at once.
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
-- If the session is busy, the app is closed or delivery is uncertain, the runner reports the outcome with `--error`. An unchanged schedule stays due and the same wake comes back with the next poll. If an earlier attempt has no receipt or its outcome is uncertain, delivery stays unconfirmed even when a retry finds the session busy or archived. Only a successful receipt for the current wake confirms delivery. Acknowledging the owner's alert does not count.
+- If the session is busy, the app is closed or delivery is uncertain, the runner reports the outcome with `--error`. An unchanged schedule stays due and the same wake comes back with the next poll; a gated one only [for a while](#gating-a-schedule-with-when). If an earlier attempt has no receipt or its outcome is uncertain, delivery stays unconfirmed even when a retry finds the session busy or archived. Only a successful receipt for the current wake confirms delivery. Acknowledging the owner's alert does not count.
 - Each scheduled prompt names its text as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
 - The prompt also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. A runner that delivered a wake and lost the ack can recognize the same run across edits and avoid sending it twice.
 
@@ -150,7 +150,13 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 
 `whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 45, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 45. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
 
-An unconfirmed offer that Desk can still verify is different from a [held alert](#when-an-alert-is-held). The runner gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Changing that text under the same occurrence could prevent the runner from confirming a delivery that already landed. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
+An unconfirmed offer that Desk can still verify is different from a [held alert](#when-an-alert-is-held). For 20 minutes, or one check interval if that's longer, the runner gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Changing that text under the same occurrence could prevent the runner from confirming a delivery that already landed. After that the old wake is never offered again. Desk reads the destination session's own history (`session-state/<id>/events.jsonl` under the Copilot home) before each check:
+
+- If the exact message is there, Desk records that landing, as a receipt would.
+- If it isn't, the read reached back past the offer and the session's last turn had ended, and 20 more minutes have passed so no send of it can still be under way, Desk releases the offer.
+- Otherwise the offer stays unconfirmed in `schedule status`.
+
+Either way the gate runs again on its interval, and a new report gets a new wake id. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
 
 ## Running it from Shepherd
 
@@ -168,7 +174,7 @@ Give every runner the same claims folder with `--claims <folder>` on `schedule p
 
 - **One runner per due run.** The first runner to offer a due run claims it in `schedule-claims.json` in that folder. The others stand down, and `schedule status` says `claimed by another runner since <time>`. A runner that stops polling gives the claim up after two check intervals or an hour, whichever is longer, and another runner then checks the schedule afresh.
 - **The claim records the delivery first.** An acknowledgement writes the delivery into the claim before the runner's own state. If the runner's own record of the receipt is lost, its next poll takes the delivery from the claim and sends nothing again. The other runners count their next run from the same delivery.
-- **No stale reports.** A runner retrying an unconfirmed gated offer runs the `when` check again once the offer is one check interval old, instead of resending the old `Why now:` text. A new report gets a new wake id.
+- **No stale reports.** A runner retrying an unconfirmed gated offer runs the `when` check again once the offer is one check interval old, instead of resending the old `Why now:` text. A new report gets a new wake id. The destination's history settles the old offer as it does for [one runner](#gating-a-schedule-with-when).
 - **A blocked destination reaches every runner.** If the destination is archived or deleted and no owner can be told, every runner's `errors` and `schedule status` name the schedule, the session and the fix.
 
 ## When a session has no Desk tools

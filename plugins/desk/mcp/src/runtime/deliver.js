@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT, GIT_UNREACHABLE_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove, writtenBy } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, holderRuns, lockIndex, moveText, readMove, recordUnfinished, releaseHolder, unfinishedFile, unlockIndex, writeMove, writtenBy } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { shellQuotePath } from "../util/shell-quote.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
@@ -1631,6 +1631,10 @@ function failure(result, reason) {
 // A Crew checkout must not compare one history and then install or publish another.
 export function crewHistoryHeld(root, git) {
   if (!isCrewWorkspace(root)) return false
+  return historyRewritten(git)
+}
+
+export function historyRewritten(git) {
   const replacements = git(["replace", "--list"])
   if (replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== "") return true
   // Git applies legacy grafts even with GIT_NO_REPLACE_OBJECTS, and their
@@ -1709,31 +1713,49 @@ export function holdsUpstream({ root, spawnGit }) {
 // Updating HEAD locks both the symbolic ref and its referent. Git rejects
 // symref-verify HEAD alongside an update of its branch as two writes to HEAD.
 // Check the exact branch *after* prepare and keep both locks through checkout.
-function recoverUnderHeadLock({ root, local, backup, tracking, head, target, install }) {
+export function updateUnderHeadLock({ root, local, backup, tracking, head, target, install, reflog, timeoutMs = CHECKOUT_TIMEOUT_MS }) {
   return new Promise(resolve => {
-    const child = spawn("git", ["-C", root, "update-ref", "--stdin", "-m", "desk: recover Crew checkout"], {
-      windowsHide: true, env: { ...gitEnv(), ...local }, stdio: ["pipe", "pipe", "ignore"], timeout: CHECKOUT_TIMEOUT_MS,
+    const child = spawn("git", ["-C", root, "update-ref", "--stdin", "-m", reflog], {
+      windowsHide: true, env: { ...gitEnv(), ...local }, stdio: ["pipe", "pipe", "ignore"],
     })
     let reply = ""
     let committing = false
     let failed = false
+    let installing
+    // Bound Git's replies separately. The checkout has its own timeout and
+    // must not lose the ref lock in the middle of writing files.
+    const stop = () => child.kill()
+    let timer = setTimeout(stop, timeoutMs)
     child.on("error", () => { failed = true })
     child.stdin.on("error", () => { failed = true })
     child.stdout.on("error", () => { failed = true; child.stdin.destroy() })
     child.stdout.setEncoding("utf8")
-    child.stdout.on("data", chunk => {
-      reply = (reply + chunk).replaceAll("\r\n", "\n")
-      if (reply !== "start: ok\nprepare: ok\n") return
+    const finish = async () => {
+      clearTimeout(timer)
       try {
-        committing = !failed && install()
+        committing = !failed && await install(() => !failed && !child.killed && child.exitCode === null && child.signalCode === null)
       } catch {
         failed = true
       } finally {
+        timer = setTimeout(stop, timeoutMs)
         child.stdin.end(committing ? "commit\n" : "abort\n")
       }
+    }
+    child.stdout.on("data", chunk => {
+      reply = (reply + chunk).replaceAll("\r\n", "\n")
+      if (reply === "start: ok\nprepare: ok\n") installing = finish()
     })
-    child.on("close", code => resolve(!failed && committing && code === 0 && reply === "start: ok\nprepare: ok\ncommit: ok\n"))
-    child.stdin.write(`start\noption no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\nupdate HEAD ${target} ${head}\nprepare\n`)
+    child.on("close", async code => {
+      await installing
+      clearTimeout(timer)
+      resolve(!failed && committing && code === 0 && reply === "start: ok\nprepare: ok\ncommit: ok\n")
+    })
+    // A boot update installs original objects. Keep the two commits from
+    // acquiring replacement views between the history check and checkout.
+    const verify = backup
+      ? `option no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\n`
+      : `option no-deref\nverify refs/replace/${head}\noption no-deref\nverify refs/replace/${target}\n`
+    child.stdin.write(`start\n${verify}update HEAD ${target} ${head}\nprepare\n`)
   })
 }
 
@@ -1804,7 +1826,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     async function recover() {
       let installed
       try {
-        const committed = await recoverUnderHeadLock({ root, local, backup, tracking, head, target, install() {
+        const committed = await updateUnderHeadLock({ root, local, backup, tracking, head, target, reflog: "desk: recover Crew checkout", install() {
           const branch = git(["symbolic-ref", "--quiet", ref], undefined, local)
           if (branch.status !== 1 || branch.error || branch.signal || branch.stderr || !matches(["symbolic-ref", "--no-recurse", "HEAD"], ref) ||
               !current() || !saved() || !clean(head)) return false
@@ -4178,7 +4200,7 @@ function currentCheckout(git, file = indexFile(git)) {
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
   // Another writer's lock is Git at work, and so is one whose Desk is still running. An archive never moves the checkout.
   const held = deskLock(file)
-  if (!held || held.kind === "archiving" || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
+  if (!held || held.kind === "archiving" || (held.pid !== process.pid && holderRuns(file, held))) return { state: "current" }
   const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
   if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
   return unverifiedIndex("index.lock is still beside the checkout's index, so an update probably stopped before the index was installed")
@@ -4336,7 +4358,7 @@ function recordWritten(git, index, move, targets, head) {
     writeMove(move.file, text)
     Object.assign(move, { text, written, kept })
   } catch { /* The next sync tries again. */ } finally {
-    removeWithRetry(`${index}.lock`, { force: true })
+    unlockIndex(index)
   }
 }
 
@@ -4383,7 +4405,7 @@ function finishLandedMove(git, index, move, repair) {
     return "failed"
   } finally {
     try { removeScratchIndex(prepared) }
-    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+    finally { unlockIndex(index) }
   }
 }
 
@@ -4683,7 +4705,7 @@ function finishLostIndex({ git, index, branch, head, target }) {
     return stopped(`of an error (${error.code ?? error.message})`, files)
   } finally {
     try { removeScratchIndex(prepared) }
-    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+    finally { unlockIndex(index) }
   }
 }
 
@@ -4759,7 +4781,6 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   // Another Desk is moving this checkout or staging an archive in it, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
-  const lock = `${index}.lock`
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input, raw) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input, raw)
   let published = false
@@ -4767,7 +4788,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   const publish = () => {
     renameWithRetry(prepared, index)
     published = true
-    removeWithRetry(lock, { force: true })
+    unlockIndex(index)
   }
   try {
     if (existsSync(index)) copyIndex(index, prepared)
@@ -4801,8 +4822,8 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   } finally {
     if (!published && !keep) {
       try { removeScratchIndex(prepared) }
-      finally { removeWithRetry(lock, { force: true }) }
-    }
+      finally { unlockIndex(index) }
+    } else if (!published) releaseHolder(index)
   }
 }
 
