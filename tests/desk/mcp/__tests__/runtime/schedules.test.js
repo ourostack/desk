@@ -2919,26 +2919,26 @@ test("pending alert-only evidence ages from the check, even when a retry crosses
   assert.doesNotMatch(lost.status[0], /delivered/u)
   const refused = w.ack("watchdog", wake.id, checked + 6 * MIN, "held: busy")
   assert.match(refused.reason, /delivery unconfirmed/u)
-  const held = await retry(checked + 65 * MIN)
+  const held = await retry(checked + 15 * MIN)
   assert.deepEqual(held.wakes, [wake])
-  assert.match(held.status[0], /pending alert.*stale.*65m.*busy/u)
+  assert.match(held.status[0], /pending alert.*stale.*15m.*busy/u)
   for (const line of [held.status[0], held.errors[0].error]) {
     assert.match(line, /unconfirmed.*earlier attempt.*held: busy/u)
     assert.doesNotMatch(line, /not delivered|failed delivery/u)
   }
-  assert.equal(w.ack("watchdog", wake.id, checked + 66 * MIN).changed, true)
-  assert.doesNotMatch((await retry(checked + 67 * MIN)).status[0], /pending alert/u)
+  assert.equal(w.ack("watchdog", wake.id, checked + 16 * MIN).changed, true)
+  assert.doesNotMatch((await retry(checked + 17 * MIN)).status[0], /pending alert/u)
 })
 
 test("a pending alert-only wake with missing evidence remains intact and reports the unknown check time", async () => {
-  const { w, wake } = await alertWake({ ...ALERT, when: ["gate"] }, { exit: 2, stdout: "unavailable source", stderr: "private detail" })
-  const pending = await w.poll(NOW + 120 * MIN)
+  const { w, wake } = await alertWake({ ...ALERT, when: ["gate"], whenEveryMinutes: 5 }, { exit: 2, stdout: "unavailable source", stderr: "private detail" })
+  const pending = await w.poll(NOW + 70 * MIN)
   assert.match(pending.status[0], /pending alert.*stale.*gate failed.*exited 2/u)
   assert.doesNotMatch(pending.status[0], /prompt delivered/u)
   const state = readScheduleStates(w.paths.state)
   delete state.watchdog.lastGate
   writeFileSync(w.paths.state, JSON.stringify(state))
-  const retry = await pollSchedules({ paths: w.paths, now: NOW + 180 * MIN, ackCommand: [], gate: async () => assert.fail("retried the missing source") })
+  const retry = await pollSchedules({ paths: w.paths, now: NOW + 75 * MIN, ackCommand: [], gate: async () => assert.fail("retried the missing source") })
   assert.deepEqual(retry.wakes, [wake])
   assert.match(retry.status[0], /pending alert.*check time unknown/u)
   assert.doesNotMatch(wake.message, /unavailable source|private detail/u)
@@ -2946,7 +2946,7 @@ test("a pending alert-only wake with missing evidence remains intact and reports
 
 test("an incomplete gate record cannot turn an unconfirmed alert into a fresh check or a delivery", async () => {
   const { w, wake } = await alertWake({ ...ALERT, when: ["gate"] }, { exit: 2, stdout: "", stderr: "" })
-  const now = NOW + 120 * MIN
+  const now = NOW + 110 * MIN
   w.ack(wake.name, wake.id, now - MIN, "delivery may have started")
   for (const at of ["not a timestamp", new Date(now + MIN).toISOString()]) {
     const state = readScheduleStates(w.paths.state)
@@ -3040,9 +3040,9 @@ test("a failed alert retry keeps its attempt time or the original clock warning"
     assert.ok(wake.message.includes(`${expected}. The gate could not be evaluated (exit 2)`))
     assert.doesNotMatch(wake.message, /private|Gate checked at|Condition:/u)
     w.ack(wake.name, wake.id, now + MIN, "held: busy")
-    const retry = await pollSchedules({ paths: w.paths, now: now + 90 * MIN, ackCommand: [], gate: () => assert.fail("reran a failed gate") })
+    const retry = await pollSchedules({ paths: w.paths, now: now + 50 * MIN, ackCommand: [], gate: () => assert.fail("reran a failed gate") })
     assert.deepEqual(retry.wakes, first.wakes)
-    assert.equal(w.ack(wake.name, wake.id, now + 91 * MIN).changed, true)
+    assert.equal(w.ack(wake.name, wake.id, now + 51 * MIN).changed, true)
   }
 })
 
