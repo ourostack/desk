@@ -261,7 +261,7 @@ async function answerWith(args, update) {
   if (prior === null) return run(receipt, args, update)
   if (prior.complete) {
     receipt.settle()
-    return alreadySaved(args, prior)
+    return { ...await alreadySaved(args, prior), ...notWritten(input.into_task, prior.steps.findLast(({ part }) => part === "kept_card")?.not_written) }
   }
   // Nothing says what an earlier server did. Somebody has read the card since, and sends this at the revision it has now.
   if (prior.steps.some(({ part }) => part === "unknown")) return run(receipt, args, update)
@@ -294,7 +294,7 @@ async function answerWith(args, update) {
     const finished = await finishCommits(args, done)
     if (finished.commit) return has(lastWrite(input)) ? finished : stillToDo(finished, "The rest of this call has not run.", "it isn't finished yet")
     const note = "Desk had already written part of this same call, so it finished the rest and wrote nothing twice."
-    if (has(lastWrite(input))) return { ...finished, status: "updated", path: shownRelPath(deskRoot, cardFile(done)), ...(has("move") ? { to: shownRelPath(deskRoot, path.dirname(cardFile(done))) } : {}), already_saved_note: note }
+    if (has(lastWrite(input))) return { ...finished, status: "updated", path: shownRelPath(deskRoot, cardFile(done)), ...(has("move") ? { to: shownRelPath(deskRoot, path.dirname(cardFile(done))) } : {}), ...notWritten(input.into_task, kept?.not_written), already_saved_note: note }
     if (merges && has("card")) {
       const carried = kept?.done === true
       const merged = await update({ ...args, carried, input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) })

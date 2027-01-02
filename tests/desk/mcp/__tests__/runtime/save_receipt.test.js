@@ -1687,8 +1687,11 @@ test("each Git timeout before a call is finished says what is left, and followin
     for (const time of [1, 2]) {
       const answer = queuedAnswer(await send(input, { spawnGit: timesOut }))
       assert.equal(answer.status, "commit_queued", `${kind} ${time}: ${JSON.stringify(answer)}`)
-      assert.match(String(answer.still_to_do), /send exactly this call again/u, `${kind} ${time}: ${JSON.stringify(answer)}`)
-      assert.doesNotMatch(answer.next, /Do not repeat/u)
+      // Desk's own retry can commit the first part between the two sends, and then the second gets further.
+      const left = kind === "rename" ? count(read("work", "renamed", "task.md"), WORDS.note) === 0 : existsSync(path.join(root, "work", "slow", "task.md"))
+      assert.ok(left || time === 2, `${kind} ${time}: ${JSON.stringify(answer)}`)
+      assert.equal(/send exactly this call again/u.test(String(answer.still_to_do)), left, `${kind} ${time}: ${JSON.stringify(answer)}`)
+      assert.equal(/Do not repeat/u.test(answer.next), !left)
     }
     const again = await send(input)
     assert.ok(again.to, `${kind}: ${JSON.stringify(again)}`)
@@ -1723,6 +1726,31 @@ test("a rename cut off before its other fields names what somebody set since, an
       assert.deepEqual(again.replaced, named ?? undefined, `${how}: ${JSON.stringify(again)}`)
       assert.match(read("work", "renamed", "task.md"), /\*\*Next step:\*\* Mine/u)
       assert.equal(count(read("work", "renamed", "task.md"), WORDS.note), 1)
+    }
+  }
+})
+
+test("a fold that left something out still names it once its move is done, until somebody has read it", async () => {
+  for (const how of ["died after the move's commit", "answer unread"]) {
+    for (const edited of [false, true]) {
+      const made = await desk({ slugs: ["slow", "keeper"], onGit: false })
+      const { root, receipt, send, crash } = made
+      await dieBeforeKeptCard(made, FOLDED)
+      await plainly(root, { ...KEEPER, note: "Somebody's note." })
+      if (how === "answer unread") await send(FOLDED, { heard: false })
+      else {
+        const dying = receipt(FOLDED)
+        await dying.find({ deskRoot: root, person: null })
+        const { ended } = dying
+        dying.ended = (...args) => args[0]?.complete ? (() => { throw new Error("the server died here") })() : ended.call(dying, ...args)
+        await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input: FOLDED, saveReceipt: dying, schedulePush: () => "deferred" }))
+        crash()
+      }
+      const [folded] = readdirSync(path.join(root, "work", "keeper", "_iterations"))
+      const card = path.join(root, "work", "keeper", "_iterations", folded, "merged-task.md")
+      if (edited) writeFileSync(card, `${readFileSync(card, "utf8")}\nAn edit by hand.\n`)
+      const again = await send(FOLDED)
+      assert.deepEqual(again.not_written, ["status", "next_step", "step"], `${how}, edited ${edited}: ${JSON.stringify(again)}`)
     }
   }
 })
