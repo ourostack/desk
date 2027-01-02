@@ -288,6 +288,43 @@ test("#4088: a peer that acquires the lock just before dying leaves a recoverabl
   assert.deepEqual(records(desk), [])
 })
 
+test("#4088: a dead owner's record that is still the branch goes only while it names the commit it installed", async () => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  await (await holdLock(desk, to))()
+  const common = path.join(desk, ".git")
+  const [record] = records(desk)
+  // The record and the branch are one file, so rewriting the branch in place rewrites the record too.
+  writeFileSync(branch(desk), `${from}\n`)
+  clearBranchLock(common, branch(desk))
+  assert.deepEqual(records(desk), [record])
+  assert.equal(head(desk), from)
+  writeFileSync(branch(desk), `${to}\n`)
+  clearBranchLock(common, branch(desk))
+  assert.deepEqual(records(desk), [])
+  assert.equal(head(desk), to)
+})
+
+test("#4088: a record another process clears while its owner is checked stops nothing", async (t) => {
+  const desk = await fresh()
+  const to = spare(desk)
+  await (await holdLock(desk, to))()
+  const common = path.join(desk, ".git")
+  const [record] = records(desk)
+  const kill = process.kill
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid === Number(record.split("-")[0]) && signal === 0) unlinkSync(path.join(common, "desk-branch-locks", record))
+    return kill(pid, signal)
+  })
+  try {
+    clearBranchLock(common, branch(desk))
+  } finally {
+    t.mock.restoreAll()
+  }
+  assert.deepEqual(records(desk), [])
+  assert.equal(head(desk), to)
+})
+
 test("#4088: a move that fails gives the lock back", async () => {
   const desk = await fresh()
   const failing = () => withBranchLock({ commonDir: path.join(desk, ".git"), file: branch(desk), commit: head(desk) }, () => { throw new Error("stopped") })
