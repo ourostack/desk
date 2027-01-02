@@ -9,6 +9,7 @@ import { task_archive, task_create, task_update } from "../../../../../plugins/d
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { mkTempDeskRoot, readFront } from "./_helpers.js"
 import { git } from "./_archive_state_helpers.js"
+import { interruptCard } from "./_interrupt_card.js"
 
 const TRACK = "---\nschema_version: 1\ntitle: T\nstatus: active\n---\n\n## Tasks\n\n| Slug | State | Repos | Tracker link | Doing doc |\n|------|-------|-------|--------------|-----------|\n| `old` | drafting | | | |\n"
 const target = { track: "t", slug: "old" }
@@ -172,6 +173,18 @@ test("an archived task is never renamed with an update to a name a live task has
   await task_create({ deskRoot: root, input: { track: "other", slug: "old", title: "Other" }, schedulePush: () => {} })
   assert.equal((await call({ to_track: "other", note: "Not for the live one." })).code, "task_update_move_live_task_has_that_name")
   await fs.access(file)
+})
+
+test("an interrupted archive disposition keeps its receipt when retried unchanged", { skip: process.platform === "win32" }, async t => {
+  const { root, update } = await archived({ onGit: true })
+  const identity = "branch:org/repo#fix"
+  await update({ resource: { identity, intended: "Merge it" } })
+  const resource = { identity, disposition: "removed-and-absent" }
+  await interruptCard(t, root, process.env, { ...target, resource })
+  const result = await update({ resource })
+  assert.equal(result.status, "unchanged")
+  assert.match(git(root, "show", `${result.recovered_save.commit}:t/_archive/old/task.md`), /removed-and-absent/u)
+  assert.equal(git(root, "status", "--porcelain").trim(), "")
 })
 
 test("a resource disposition leaves a non-UTF-8 archived task untouched", async () => {

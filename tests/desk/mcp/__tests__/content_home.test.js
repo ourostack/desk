@@ -16,6 +16,7 @@ import { readPendingIsolations, recordedPublication } from "../../../../plugins/
 import { recordToolCommit } from "../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { removeTree } from "./_remove_tree.js"
 import { realSpawn, withSpawn } from "./tools/_other_commits.js"
+import { interruptCard } from "./tools/_interrupt_card.js"
 
 const POLICY = {
   schema_version: 1,
@@ -63,6 +64,25 @@ const snapshot = async (root) => ({
   index: git(root, ["ls-files", "--stage"]),
   status: git(root, ["status", "--porcelain"]),
   card: await fs.readFile(path.join(root, cardPath), "utf8"),
+})
+
+for (const hook of ["pre-commit", "reference-transaction"]) test(`a published desk finishes the interrupted commit before replacing its next step (${hook})`, { skip: process.platform === "win32" }, async t => {
+  const root = await fixture(t)
+  const content_home = context()
+  await interruptCard(t, root, process.env, { track: "track", slug: "existing", next_step: "Keep this step.", content_home }, null, false, hook)
+  assert.match(git(root, ["show", `:${cardPath}`]), /Keep this step/u)
+  const before = await snapshot(root)
+  await assert.rejects(update(root, { next_step: "Out of date", expected_hash: digest(CARD), content_home }), { code: "revision_conflict" })
+  assert.deepEqual(await snapshot(root), before)
+  await fs.writeFile(path.join(root, "other"), "A teammate's staged work")
+  git(root, ["add", "other"])
+  const result = await update(root, { next_step: "Now do this.", content_home })
+  assert.equal(result.status, "updated")
+  assert.equal(result.recovered_save.commit, git(root, ["rev-parse", "HEAD^"]))
+  assert.match(git(root, ["show", `HEAD^:${cardPath}`]), /Keep this step/u)
+  assert.match(git(root, ["show", `HEAD:${cardPath}`]), /Now do this/u)
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]), "other")
+  assert.equal(git(root, ["rev-list", "--count", "origin/main..HEAD"]), "2")
 })
 
 for (const [mixed, byHand] of [[true, true], [true, false], [false, true]]) test(`a locked save's path-only retry keeps the declaration for each subject (mixed: ${mixed}, path: ${byHand})`, async t => {

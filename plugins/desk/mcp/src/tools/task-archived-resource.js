@@ -4,6 +4,7 @@
 
 import * as path from "node:path"
 import { readCardTextForUpdate, writeFileAtomic } from "../util/fm.js"
+import { beginCardSave } from "../util/card-save.js"
 import { applyResource, cleanupAnswer, dueResources, openResources, readResources, rowKey } from "../desk/resources.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 
@@ -24,7 +25,7 @@ export async function onlyDispositions({ file, values, resources }) {
  * Fills the terminal cell of the archived card's existing row, for a call `onlyDispositions` accepted, and returns `{ status: "updated" | "unchanged" | "commit_failed" | "commit_unknown", path, resource }`.
  * `helpers` are task.js's own commit and publication helpers.
  */
-export async function recordArchivedDisposition({ deskRoot, file, track, slug, resources, search, env, spawnGit, helpers }) {
+export async function recordArchivedDisposition({ deskRoot, file, track, slug, resources, search, env, spawnGit, policy, helpers }) {
   const raw = await readCardTextForUpdate(file)
   const front = FRONT.exec(raw)?.[0] ?? ""
   let body = raw.slice(front.length)
@@ -46,8 +47,16 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, r
   // Judged before the write, so a card another session left changed is never adopted.
   const stage = helpers.stagingAllowed(file, spawnGit)
   // Written through a temporary file and a rename, so a reader never sees the card half written; nothing else about the card changes.
-  await writeFileAtomic(file, front + body)
-  const { commit, published } = stage ? helpers.commitCard(file, `task_update: ${track}/${slug}`, spawnGit, [], null, deskRoot) : {}
+  const message = `task_update: ${track}/${slug}`
+  const save = stage ? beginCardSave({ deskRoot, file, text: front + body, original: raw, message, spawnGit, policy }) : null
+  let saved
+  try {
+    await writeFileAtomic(file, front + body, { save })
+    saved = stage ? await helpers.commitPreparedCard(file, message, spawnGit, [], null, deskRoot, save) : {}
+  } finally {
+    save?.finish()
+  }
+  const { commit, published } = saved
   const receipt = stage && !commit ? helpers.cardReceipt({ deskRoot, env, spawnGit, schedulePush: helpers.schedulePush, published }) : null
   search?.noteChange(helpers.relPath(deskRoot, file))
   return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...reminders(), ...(commit ? { commit } : receipt) }

@@ -116,14 +116,21 @@ export async function writeMarkdown(filePath, data, content, { atomic = false } 
  * backoff; the card is never written in place, because two in-place writers interleave and leave the tail of the longer text behind. If every retry is
  * refused the write fails and the card keeps its old text.
  */
-export async function writeFileAtomic(filePath, text) {
-  const target = await fs.realpath(filePath)
-  const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
+export async function writeFileAtomic(filePath, text, { create = false, save } = {}) {
+  const target = create ? filePath : await fs.realpath(filePath)
+  const temporary = save?.temporary ?? `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
   try {
-    await fs.writeFile(temporary, text, "utf8")
+    await fs.writeFile(temporary, text, { encoding: "utf8", flag: "wx" })
+    if (create) {
+      // A second creator may have taken this name since the last look.
+      save?.beforeReplace()
+      await fs.link(temporary, target)
+      return fs.unlink(temporary)
+    }
     await fs.chmod(temporary, (await fs.stat(target)).mode & 0o7777)
     for (let attempt = 1; ; attempt += 1) {
       try {
+        save?.beforeReplace()
         return await fs.rename(temporary, target)
       } catch (error) {
         if (!HELD_OPEN.has(error.code) || attempt >= RENAME_ATTEMPTS) throw error
@@ -132,7 +139,7 @@ export async function writeFileAtomic(filePath, text) {
     }
   } catch (error) {
     // A failed cleanup never hides the error that led to it.
-    await fs.rm(temporary, { force: true }).catch(() => {})
+    if (error.code !== "EEXIST") await fs.rm(temporary, { force: true }).catch(() => {})
     throw error
   }
 }

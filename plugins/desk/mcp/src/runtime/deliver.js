@@ -47,6 +47,7 @@ import { archiveReaders, readersTold, UNREADABLE_CARD } from "../tools/task-arch
 import { processIsAlive } from "../readiness/leftovers.js"
 import { ensureBootDependencies } from "./boot-dependencies.js"
 import { preserveCrewDrafts, sameCrewBytes } from "./crew-drafts.js"
+import { interruptedCrewCards } from "../util/card-save.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { replayDiagnostic, scrubGitFailureDetail } from "./argv-safe-reason.js"
@@ -1811,8 +1812,18 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     const current = () => stillAt(head) && matches(["rev-parse", "--verify", tracking], target) &&
       !crewHistoryHeld(root, git) && !operationAnswer(spawnGit, root) && recovery.current()
     if (!current()) return moved
-    if (status.stdout) return { ...dirty, ...preserveCrewDrafts({ top: checkout.top, git, local, head, status: status.stdout,
-      current: () => current() && matches(statusArgs, status.stdout) }) }
+    let drafts, snapshot, interrupted
+    if (status.stdout) {
+      const kept = preserveCrewDrafts({ top: checkout.top, git, local, head, status: status.stdout,
+        current: () => current() && matches(statusArgs, status.stdout), onVerified: copy => { snapshot = copy } })
+      drafts = kept.drafts
+      if (drafts) interrupted = interruptedCrewCards({ root, spawnGit, files: drafts.files })
+      if (!interrupted) return { ...dirty, ...kept }
+      dirty.drafts = moved.drafts = drafts
+    } else {
+      interrupted = interruptedCrewCards({ root, spawnGit, files: [] })
+      if (!interrupted) return { ...dirty, detail: "A card save may still be in progress. Keep the checkout and retry after the writer finishes." }
+    }
     // A retry may use the exact direct ref left by an interrupted checkout.
     // Never replace someone else's ref or follow a symbolic one.
     const saved = () => matches(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", backup], `${backup} ${head}`)
@@ -1829,16 +1840,19 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
         const committed = await updateUnderHeadLock({ root, local, backup, tracking, head, target, reflog: "desk: recover Crew checkout", install() {
           const branch = git(["symbolic-ref", "--quiet", ref], undefined, local)
           if (branch.status !== 1 || branch.error || branch.signal || branch.stderr || !matches(["symbolic-ref", "--no-recurse", "HEAD"], ref) ||
-              !current() || !saved() || !clean(head)) return false
-          installed = checkout.move(head, target)
+              !current() || !saved() || (!snapshot && !clean(head))) return false
+          installed = checkout.move(snapshot?.tip ?? head, target, null, {
+            current: () => (!snapshot || snapshot.current()) && interrupted.current(), entries: interrupted.entries,
+          })
           return Boolean(installed) && current() && clean(target) && recovery.current()
         } })
         if (!installed) return installed === false ? { ...dirty, paths: checkout.inWay } : moved
         if (committed && stillAt(target) && clean(target) && matches(["rev-parse", "--verify", tracking], target)) {
           if (proof.retire) retireCrewReplays(git, proof.retire)
-          return { state: "caught_up", followed: head, backup, ...published.recovery }
+          interrupted.finish?.()
+          return { state: "caught_up", followed: head, backup, ...(drafts && { drafts }), ...(interrupted.kept?.length && { kept: interrupted.kept }), ...published.recovery }
         }
-        if (stillAt(head)) checkout.move(target, head, installed)
+        if (stillAt(head)) checkout.move(target, snapshot?.tip ?? head, installed)
         return moved
       } finally {
         if (installed) {
@@ -1982,7 +1996,7 @@ function crewCheckout(git, local, ref, recovering) {
     const stat = lstatSync(path.join(top, file), { bigint: true })
     return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`
   }
-  function move(from, to, rollback = null) {
+  function move(from, to, rollback = null, interrupted = null) {
     let scratch
     let proposal
     const run = (args, input, view = proposal) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: view }, input)
@@ -1991,19 +2005,31 @@ function crewCheckout(git, local, ref, recovering) {
       ok(run([`--work-tree=${files}`, `--attr-source=${tree}`, "update-index", "--ignore-missing", "--refresh"])))
     let owned = false
     let restore = ""
+    let restoreIndex
     let installed
     try {
       if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
+      if (recovering && !rollback && deskLock(index)?.kind === "archiving") clearDeadLock(git, index)
       if (!rollback?.release) copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
       // A Git killed while it used index.lock as its index leaves its own lock beside it. Holding index.lock, and
       // starting no Git until this is gone, means no running Git of Desk's can own that file.
       removeWithRetry(`${lock}.lock`, { force: true })
       copyIndex(index, lock)
+      // Compare the copy under Git's lock with the verified draft. An interrupted
+      // save can have reached the file but not the index. Only update our copy.
+      if (interrupted && !interrupted.current()) return false
+      if (interrupted?.entries?.length && !ok(run(["update-index", "-z", "--index-info"], `${interrupted.entries.join("\0")}\0`, lock))) return false
       // A read-only status leaves stale stat entries alone, and read-tree refuses to move such a file.
       // Refresh our locked copy before the proposal is copied from it, so neither holds one.
       if (!ok(run(["update-index", "--refresh"], undefined, lock))) return false
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
+      const savedIndex = path.join(scratch, "original-index")
+      if (interrupted?.entries?.length) {
+        copyIndex(index, savedIndex)
+        restoreIndex = path.join(scratch, "working-index")
+        copyIndex(lock, restoreIndex)
+      }
       proposal = path.join(scratch, "index")
       copyIndex(lock, proposal, constants.COPYFILE_EXCL)
       // A failed ref update can undo our own additions only if the branch
@@ -2057,16 +2083,20 @@ function crewCheckout(git, local, ref, recovering) {
           if (!ok(without) || !OBJECT_ID.test(without.stdout.trim())) return false
           before = without.stdout.trim()
         }
+        if (interrupted && !interrupted.current()) return false
         if (restore && !ok(run(["read-tree", "-m", "-u", before, retained.stdout.trim()], undefined, lock))) return false
         const stamps = new Map()
         for (const file of [...names.filter(name => !blocked.has(name) && !kept.has(name)), ...blocked]) {
+          const source = lstatSync(path.join(files, file), { bigint: true })
           if (!installCrewFile(top, files, file)) return false
-          stamps.set(file, stamp(file))
+          const installedStamp = stamp(file)
+          if (source.isSymbolicLink() ? !lstatSync(path.join(top, file)).isSymbolicLink() : !installedStamp.startsWith(`${source.dev}:${source.ino}:`)) return false
+          stamps.set(file, installedStamp)
         }
         for (const [file, before] of stamps) if (stamp(file) !== before) return false
-        if (!rollback) installed = { from, files: [...stamps], kept, originals, scratch }
+        if (!rollback) installed = { from, files: [...stamps], kept, originals, scratch, savedIndex: interrupted?.entries?.length ? savedIndex : null }
       }
-      renameSync(proposal, index)
+      renameSync(undo && rollback.savedIndex ? rollback.savedIndex : proposal, index)
       restore = ""
       if (installed) scratch = null
       // Explicit recovery keeps index.lock until Git has committed or aborted
@@ -2074,14 +2104,22 @@ function crewCheckout(git, local, ref, recovering) {
       if (recovering && installed) installed.release = () => unlinkSync(lock)
       return installed ?? true
     } catch {
+      if (restore && installed?.savedIndex) {
+        // If the index rename failed, make room for the originals only where
+        // the files still have the identity and timestamps we installed.
+        for (const [name, before] of installed.files) {
+          const file = path.join(top, name)
+          if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && stamp(name) === before) unlinkSync(file)
+        }
+      }
       return false
     } finally {
       if (owned) {
         // Restore displaced tracked files only where the path is still free.
         // Never delete a partial write: someone may already have edited it.
         try {
+          if (restore) git(["-C", top, `--attr-source=${from}`, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", ...(restoreIndex && { GIT_INDEX_FILE: restoreIndex }) }, restore)
           if (scratch) removeWithRetry(scratch, { recursive: true, force: true })
-          if (restore) git(["-C", top, `--attr-source=${from}`, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" }, restore)
         } finally {
           if (!installed?.release && !rollback?.release) unlinkSync(lock)
         }

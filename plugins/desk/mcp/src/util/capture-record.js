@@ -23,7 +23,10 @@ function pruneOld(dir, now) {
     if (!name.endsWith(".json")) continue
     const file = path.join(dir, name)
     try {
-      if (now - statSync(file).mtimeMs > KEEP_MS) rmSync(file, { force: true })
+      if (now - statSync(file).mtimeMs > KEEP_MS) {
+        const record = readCaptureRecord({ stateDir: path.dirname(dir), id: name.slice(0, -5) }).record
+        if (!record?.card || record.settled) rmSync(file, { force: true })
+      }
     } catch {
       // Another process removed it first.
     }
@@ -36,7 +39,7 @@ export function writeCaptureRecord({ stateDir, root, paths, message, capture, de
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
   if (id === null) pruneOld(dirOf(stateDir), now)
   id ??= randomUUID()
-  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, ignored: capture.ignored, created: new Date(now).toISOString() }
+  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, ignored: capture.ignored, card: capture.card, created: new Date(now).toISOString() }
   replaceRecord(stateDir, record)
   return id
 }
@@ -49,7 +52,7 @@ function replaceRecord(stateDir, record) {
 }
 
 /** The records of changes to the desk at `deskRoot` that still wait for their commit, oldest first. A record with `wrote` is left out: only `task_archive` finishes that move. */
-export function waitingCaptures({ stateDir, deskRoot }) {
+export function waitingCaptures({ stateDir, deskRoot, interruptedCards = false }) {
   let names
   try {
     names = readdirSync(dirOf(stateDir))
@@ -58,7 +61,7 @@ export function waitingCaptures({ stateDir, deskRoot }) {
   }
   return names.filter((name) => name.endsWith(".json"))
     .map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -".json".length) }).record)
-    .filter((record) => record !== undefined && record.wrote === undefined && record.settled === undefined && (record.desk_root ?? record.root) === deskRoot)
+    .filter((record) => record !== undefined && (record.card !== undefined) === interruptedCards && record.wrote === undefined && record.settled === undefined && (record.desk_root ?? record.root) === deskRoot)
     .sort((a, b) => Date.parse(a.created) - Date.parse(b.created))
 }
 

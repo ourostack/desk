@@ -530,13 +530,14 @@ for (const advance of [false, true]) test(`a note from a stale worktree never dr
   git(root, ["push", "-q", "origin", "main"])
   git(worktree, ["update-ref", "refs/remotes/origin/main", "HEAD"])
   if (advance) {
-    const write = fs.writeFile
-    t.mock.method(fs, "writeFile", async (name, ...args) => {
-      if (name === path.join(worktree, "track/existing/task.md")) {
+    const file = await fs.realpath(path.join(worktree, "track/existing/task.md"))
+    const rename = fs.rename
+    t.mock.method(fs, "rename", async (from, to) => {
+      if (to === file) {
         git(worktree, ["fetch", "-q", "origin", "main"])
         git(worktree, ["merge", "-q", "--ff-only", "origin/main"])
       }
-      return write(name, ...args)
+      return rename(from, to)
     })
   }
   const result = await update(worktree, { note: "Unrelated" })
@@ -546,7 +547,7 @@ for (const advance of [false, true]) test(`a note from a stale worktree never dr
     assert.match(remoteCard(origin), /importer/u, "main keeps the reader")
     return
   }
-  assert.equal(result.status, "updated")
+  assert.equal(result.status, "updated", result.commit?.reason)
   assert.match(result.live_readers_note, /importer/u)
   const back = JSON.parse(/call task_update (\{.*\})\./u.exec(result.live_readers_note)[1])
   assert.deepEqual(back, { track: "track", slug: "existing", frontmatter: { live_readers: ["importer"] } })

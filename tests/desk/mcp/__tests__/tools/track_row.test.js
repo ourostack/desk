@@ -9,6 +9,7 @@ import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/to
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { setTaskState, setTaskArchiveLinks } from "../../../../../plugins/desk/mcp/src/tools/track-row.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { interruptCard } from "./_interrupt_card.js"
 
 const TABLE = [
   "## Tasks",
@@ -99,6 +100,19 @@ async function trackDesk({ useGit = false } = {}) {
 const moveTo = (root, status, extra = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { status }, ...extra } })
 const trackText = (root) => fs.readFile(path.join(root, "t", "track.md"), "utf8")
 
+test("a sibling's status update finishes a staged track row with its own card", { skip: process.platform === "win32" }, async t => {
+  const root = await trackDesk({ useGit: true })
+  const quiet = { deskRoot: root, schedulePush() {} }
+  await task_create({ ...quiet, input: { track: "t", slug: "other-task", title: "Other", status: "processing" } })
+  await interruptCard(t, root, process.env, { track: "t", slug: "ship-it", status: "processing" })
+  const result = await task_update({ ...quiet, input: { track: "t", slug: "other-task", status: "validating" } })
+  assert.equal(result.recovered_track_save.commit, git(root, "rev-parse", "HEAD^"))
+  assert.match(git(root, "show", "HEAD^:t/track.md"), /`ship-it` \| processing/u)
+  assert.match(git(root, "show", "HEAD^:t/ship-it/task.md"), /status: processing/u)
+  assert.match(git(root, "show", "HEAD:t/track.md"), /`other-task` \| validating/u)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
 test("task_update reports a skipped non-UTF-8 track row and commits only the task", async () => {
   const root = await trackDesk({ useGit: true })
   const file = path.join(root, "t", "track.md")
@@ -112,6 +126,27 @@ test("task_update reports a skipped non-UTF-8 track row and commits only the tas
   assert.match(git(root, "show", "HEAD:t/ship-it/task.md"), /status: processing/u)
   assert.match(result.track_row_note, /row.*track\.md.*not .*UTF-8/iu)
   assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("a staged card edit during track replacement survives the refused status change", async t => {
+  const root = await trackDesk({ useGit: true })
+  const card = "t/ship-it/task.md"
+  const file = path.join(root, card)
+  const before = git(root, "rev-parse", "HEAD")
+  const chmod = fs.chmod
+  let calls = 0
+  t.mock.method(fs, "chmod", async (name, mode) => {
+    await chmod(name, mode)
+    if (++calls !== 2) return
+    const written = await fs.readFile(file)
+    await fs.writeFile(file, "Another writer's staged version\n")
+    git(root, "add", card)
+    await fs.writeFile(file, written)
+  })
+  await assert.rejects(moveTo(root, "processing"), { code: "task_update_interrupted_save_unresolved" })
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.equal(git(root, "show", `:${card}`), "Another writer's staged version")
+  assert.match(await trackText(root), /`ship-it` \| drafting/u)
 })
 
 test("a failed track replacement keeps the old bytes and reports why only the task changed", async (t) => {

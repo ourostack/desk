@@ -653,7 +653,7 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. `others` is there when every
  *   new commit that touches these paths was read and none can be this call's: each has another message, or changes other files too. Reads only.
  */
-function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
+export function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   const unknown = { readback: "unknown" }
   if (before === null) return unknown
   const after = headOf(root, spawnGit)

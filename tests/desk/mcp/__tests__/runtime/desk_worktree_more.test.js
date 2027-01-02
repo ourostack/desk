@@ -23,6 +23,22 @@ const url = "https://github.example/sample/desk/pull/17"
 const task = { track: "track", slug: "existing" }
 const card = "track/existing/task.md"
 
+test("a linked writer can retry after an interrupted Desk staging lock, never a live lock", async t => {
+  const { lane, call, provider } = fixture(t)
+  const lock = git(lane, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+  const owner = pid => `Desk process ${pid} is archiving in this checkout. Its prepared index is index.desk-${pid}.\n`
+  writeFileSync(lock, owner(process.pid))
+  const blocked = await call("task_update", { ...task, note: "While live" })
+  assert.equal(blocked.code, "desk_worktree_blocked")
+  assert.equal(provider.pushes.length, 0)
+  assert.equal(readFileSync(lock, "utf8"), owner(process.pid))
+  writeFileSync(lock, owner(childProcess.spawnSync(process.execPath, ["-e", ""]).pid))
+  const saved = await call("task_update", { ...task, note: "Now safe" })
+  assert.equal(saved.status, "updated", JSON.stringify(saved))
+  assert.equal(existsSync(lock), false)
+  assert.equal(provider.pushes.length, 1)
+})
+
 function fixture(t, companions = false) {
   const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "desk-lane-")))
   const primary = join(homeDir, "personal-desk")
@@ -233,12 +249,12 @@ for (const commit of [false, true]) test(`preserve a card edit while preparing a
 for (const after of [false, true]) test(`a racing card edit ${after ? "after" : "before"} the task write cannot enter the PR`, async t => {
   const { lane, call, provider } = fixture(t)
   const file = join(lane, card)
-  const method = after ? "writeFile" : "readFile"
+  const method = after ? "rename" : "readFile"
   const original = fs[method]
   let fired = false
   t.mock.method(fs, method, async (name, ...args) => {
     const result = await original(name, ...args)
-    if (!fired && name === file) {
+    if (!fired && (after ? args[0] === file : name === file)) {
       fired = true
       writeFileSync(file, `${readFileSync(file, "utf8")}\nAnother edit\n`)
       if (!after) git(lane, "add", card)

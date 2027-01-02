@@ -123,11 +123,12 @@ export function newPlace(place, file, kind, { part = "", occurrence = 1 }) {
   return { name: `${prefix(kind, record)}${randomUUID()}.json`, text: placeText(record, { ...place, at: new Date().toISOString() }) }
 }
 
-export function savePlace(place, file, kind, { part, occurrence, lane, queue } = {}) {
+export function savePlace(place, file, kind, { part, occurrence, lane, queue, save } = {}) {
   const made = newPlace(place, file, kind, { part, occurrence })
   if (made === null) return []
   const target = path.join(path.dirname(file), made.name)
   lane?.capture(target, made.text)
+  save?.add(target, made.text)
   writeFileSync(target, made.text, { flag: "wx", mode: 0o600 })
   queue?.(target, made.text)
   return [made.name]

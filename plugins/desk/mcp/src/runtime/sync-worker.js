@@ -1973,7 +1973,8 @@ async function recoverCrew({ root, env, spawnGit, input }) {
   const current = () => key === deliveryKey(root) && isDeepStrictEqual(record, readCheckedObject(file))
   const recovery = { token: input["recover-crew"], current }
   const checkout = await catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
-  const { backup, commits, files, unpublished, drafts } = checkout
+  const { backup, commits, files, unpublished, drafts, kept = [] } = checkout
+  const copies = kept.map(ref => ` Read the interrupted card with \`git show ${ref}\`.`).join("")
   const review = drafts ? ` Saved tracked edits to ${JSON.stringify(drafts.files)} at ${drafts.ref}. Review staged edits with \`git diff ${drafts.ref}~2 ${drafts.ref}~1\` and working edits with \`git diff ${drafts.ref}~1 ${drafts.ref}\`.` : ""
   if (!backup || checkout.state !== "caught_up") {
     const problem = checkout.reason === "local_changes" ? "Local changes or a checkout error prevented the update"
@@ -1985,7 +1986,7 @@ async function recoverCrew({ root, env, spawnGit, input }) {
     ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
     result: "caught_up", backup, commits, files,
-    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed. Review ${unpublished ? "unpublished" : "unverified"} commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.`,
+    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed. Review ${unpublished ? "unpublished" : "unverified"} commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.${review}${copies}`,
   }
 }
 

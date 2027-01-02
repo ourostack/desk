@@ -5,10 +5,189 @@ import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { test } from "node:test"
 import { mine, shared, other, pushCli, git, write, save, crew, mixedSquash } from "./_crew_sync_fixtures.js"
+import { interruptCard } from "../tools/_interrupt_card.js"
+import { beginCardSave } from "../../../../../plugins/desk/mcp/src/util/card-save.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, readSyncStatus, runPushWorker, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+
+function pendingCard(root, name, text) {
+  const file = join(root, name)
+  fs.mkdirSync(join(file, ".."), { recursive: true })
+  beginCardSave({ deskRoot: root, file, text, message: "task_update: work/plan", spawnGit: spawnSync })
+  const dir = join(root, ".git/desk-card-saves/pending-captures")
+  const path = join(dir, fs.readdirSync(dir)[0])
+  const original = readFileSync(path)
+  const pid = spawnSync(process.execPath, ["-e", ""]).pid
+  return { pid, release() {
+    assert.deepEqual(readFileSync(path), original)
+    const record = JSON.parse(original)
+    record.card.pid = pid
+    writeFileSync(path, JSON.stringify(record))
+  } }
+}
+
+for (const create of [false, true]) test(`Crew checks the live writer before moving a clean index and keeps its intended text (create: ${create})`, async () => {
+  const { root, env, recover, target, head } = await mixedSquash()
+  const file = create ? other : mine
+  const pending = pendingCard(root, file, "Not staged")
+  if (create) write(root, file, "Not staged")
+  const index = git(root, "ls-files", "-s")
+  const bytes = readFileSync(join(root, file))
+  const refused = await pushCli(root, env, { recover })
+  assert.equal(refused.code, 1, refused.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "ls-files", "-s"), index)
+  assert.deepEqual(readFileSync(join(root, file)), bytes)
+  pending.release()
+  write(root, ".git/index.lock", `Desk process ${pending.pid} is archiving in this checkout. Its prepared index is index.desk-${pending.pid}.\n`)
+  const answer = await pushCli(root, env, { recover })
+  assert.equal(answer.code, 0, answer.output)
+  const ref = answer.output.match(/refs\/desk\/interrupted-cards\/[\da-f-]+/u)?.[0]
+  assert.ok(ref, answer.output)
+  assert.equal(git(root, "show", ref), "Not staged")
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+  if (create) assert.equal(readFileSync(join(root, file), "utf8"), "Not staged")
+})
+
+test("Crew keeps a written but unstaged card through a refused move and restores the original index separately", async t => {
+  const { root, env, head, target, recover, publication } = await mixedSquash()
+  const pending = pendingCard(root, mine, "Not staged")
+  write(root, mine, "Not staged")
+  pending.release()
+  const index = git(root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+  const before = git(root, "ls-files", "-s")
+  const verify = () => {
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "ls-files", "-s"), before)
+    assert.equal(readFileSync(join(root, mine), "utf8"), "Not staged")
+  }
+  for (const phase of ["locked", "index", "prepared", "installed"]) {
+    let prepared = false, failed = false
+    const spawnGit = (cmd, args, opts) => {
+      const locked = fs.existsSync(join(root, ".git/index.lock"))
+      if (locked && args.includes("write-tree")) prepared = true
+      if (!failed && locked && (
+        phase === "index" && args.includes("update-index") && args.includes("--index-info") ||
+        phase === "locked" && args.includes("symbolic-ref") ||
+        phase === "prepared" && prepared && args.includes("symbolic-ref") ||
+        phase === "installed" && args.includes("symbolic-ref") && readFileSync(join(root, mine), "utf8") === "Newer decision"
+      )) {
+        failed = true
+        if (phase === "installed") updateSyncStatus(root, env, { partial_delivery: true })
+        else return { status: 1, stdout: "", stderr: "lost verification" }
+      }
+      return spawnSync(cmd, args, opts)
+    }
+    const result = await pushCli(root, env, { recover, spawnGit })
+    assert.equal(result.code, 1, `${phase}: ${result.output}`)
+    assert.ok(failed, phase)
+    verify()
+    if (phase === "installed") updateSyncStatus(root, env, { publication, partial_delivery: false })
+  }
+  const rename = fs.renameSync
+  let attempted = false
+  const fault = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === index) {
+      attempted = true
+      throw new Error("cannot install the index")
+    }
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const answer = await pushCli(root, env, { recover })
+    assert.ok(attempted, answer.output)
+    assert.equal(answer.code, 1, answer.output)
+    verify()
+  } finally { fault.mock.restore(); syncBuiltinESMExports() }
+  const result = await pushCli(root, env, { recover })
+  assert.equal(result.code, 0, result.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+})
+
+test("a failed index installation leaves an edit made after Crew installed the card", async t => {
+  const { root, env, head, recover } = await mixedSquash()
+  const pending = pendingCard(root, mine, "Interrupted")
+  write(root, mine, "Interrupted")
+  pending.release()
+  const index = git(root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+  const staged = git(root, "ls-files", "-s")
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to !== index) return rename(from, to)
+    write(root, mine, "A later edit")
+    throw new Error("index replacement refused")
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await pushCli(root, env, { recover })
+    assert.equal(result.code, 1, result.output)
+    const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
+    assert.ok(ref, result.output)
+    assert.equal(git(root, "show", `${ref}:${mine}`), "Interrupted")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "ls-files", "-s"), staged)
+    assert.equal(readFileSync(join(root, mine), "utf8"), "A later edit")
+  } finally { fault.mock.restore(); syncBuiltinESMExports() }
+})
+
+test("Crew rollback keeps an editor's replacement of an incoming link", { skip: process.platform === "win32" }, async t => {
+  const { root, env, peer, head } = await mixedSquash()
+  git(root, "config", "user.name", "Test")
+  git(root, "config", "user.email", "test@example.invalid")
+  fs.symlinkSync("notes", join(peer, "pointer"))
+  git(peer, "add", "pointer")
+  git(peer, "commit", "-qm", "Add link")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const recover = `${head}:${git(root, "rev-parse", "origin/main")}`
+  await interruptCard(t, root, env, { track: "work", slug: "plan", note: "Interrupted" }, "red")
+  const link = fs.symlinkSync
+  const rename = fs.renameSync
+  const top = fs.realpathSync(root)
+  let edited = false
+  t.mock.method(fs, "symlinkSync", (source, to) => {
+    link(source, to)
+    if (to !== join(top, "pointer")) return
+    fs.unlinkSync(to)
+    writeFileSync(to, "An editor's replacement")
+    edited = true
+  })
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (edited && to === join(top, ".git/index")) throw new Error("index replacement refused")
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const result = await pushCli(root, env, { recover })
+  assert.equal(result.code, 1, result.output)
+  assert.ok(edited, result.output)
+  assert.equal(readFileSync(join(root, "pointer"), "utf8"), "An editor's replacement")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("Crew recovery keeps the interrupted card in the named backup and moves only past that exact edit", { skip: process.platform === "win32" }, async t => {
+  const { root, env, recover, head, target } = await mixedSquash()
+  git(root, "config", "user.name", "Test")
+  git(root, "config", "user.email", "test@example.invalid")
+  await interruptCard(t, root, env, { track: "work", slug: "plan", note: "Interrupted note" }, "red")
+  const written = readFileSync(join(root, mine))
+  write(root, mine, "Later edit")
+  const held = await pushCli(root, env, { recover })
+  assert.equal(held.code, 1, held.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Later edit")
+  write(root, mine, written)
+  const result = await pushCli(root, env, { recover })
+  assert.equal(result.code, 0, result.output)
+  const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
+  assert.ok(ref, result.output)
+  assert.match(git(root, "show", `${ref}:${mine}`), /Interrupted note/u)
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
 
 for (const overlap of [false, true]) test(`a late squash follows the published cards${overlap ? " and a later edit" : ""} without another push (#3229, #3274)`, async () => {
   const { root, env, merge, peer } = await crew()

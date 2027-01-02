@@ -6,7 +6,7 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import * as os from "node:os"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
@@ -14,6 +14,7 @@ import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { clean, gapped, mkTempDeskRoot, readFront } from "./_helpers.js"
 import { notCommitted } from "./_route_around.js"
+import { interruptCard } from "./_interrupt_card.js"
 import { removeTree } from "../_remove_tree.js"
 
 function initGit(root) {
@@ -137,6 +138,200 @@ test("task_update appends to body with a blank-line separator", async () => {
     "appended content follows existing body",
   )
 })
+
+test("a failed ordinary card write leaves the previous card whole", async () => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" } })
+  const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+  const before = await fs.readFile(file, "utf8")
+  const writeFile = fs.writeFile
+  fs.writeFile = async (target, data, ...options) => {
+    if (target === file || String(target).startsWith(`${file}.`)) {
+      await writeFile(target, String(data).slice(0, 10), ...options)
+      throw new Error("interrupted write")
+    }
+    return writeFile(target, data, ...options)
+  }
+  try {
+    await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "New note" } }), /interrupted write/u)
+  } finally {
+    fs.writeFile = writeFile
+  }
+  assert.equal(await fs.readFile(file, "utf8"), before)
+})
+
+test("a killed ordinary card writer leaves the previous card whole", { timeout: 90000 }, async (t) => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" } })
+  const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+  const before = await fs.readFile(file, "utf8")
+  const taskModule = new URL("../../../../../plugins/desk/mcp/src/tools/task.js", import.meta.url).href
+  const script = `
+    import { promises as fs } from "node:fs"
+    import { task_update } from ${JSON.stringify(taskModule)}
+    const file = ${JSON.stringify(file)}
+    const write = fs.writeFile
+    fs.writeFile = async (target, data, ...options) => {
+      if (target === file || String(target).startsWith(file + ".")) {
+        await write(target, String(data).slice(0, 10), ...options)
+        process.stdout.write("writing\\n")
+        await new Promise(() => setInterval(() => {}, 1000))
+      }
+      return write(target, data, ...options)
+    }
+    await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "New note" } })
+  `
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] })
+  t.after(() => child.kill("SIGKILL"))
+  let stderr = ""
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk })
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve)
+    child.once("error", reject)
+    child.once("exit", () => reject(new Error(`writer exited before the interruption: ${stderr}`)))
+  })
+  const exited = new Promise((resolve) => child.once("exit", resolve))
+  child.kill("SIGKILL")
+  await exited
+  assert.equal(await fs.readFile(file, "utf8"), before)
+})
+
+test("retrying an interrupted create commits the card once under its original name", { skip: process.platform === "win32" }, async t => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const input = { track: "t", slug: "s", title: "Original", body: "Only once" }
+  await interruptCard(t, root, process.env, input, null, true)
+  const result = await task_create({ deskRoot: root, input, schedulePush() {} })
+  assert.equal(result.status, "already_there")
+  assert.equal(result.recovered_save.commit, spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim())
+  assert.deepEqual(lastCommitFiles(root), ["t/s/task.md"])
+  assert.equal(gitStatus(root), "")
+})
+
+for (const point of ["after atomic replacement", "after staging", "after an intervening edit", "after an index edit", "before the track row", "before the card rename"]) {
+  test(
+    point.endsWith("edit")
+      ? `task_update leaves the interrupted save untouched ${point}`
+      : `task_update recovers its exact card save killed ${point}`,
+    { timeout: 90000 },
+    async (t) => {
+      const root = await mkTempDeskRoot()
+      initGit(root)
+      await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" }, schedulePush: () => {} })
+      const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+      const row = point === "before the track row"
+      if (row) {
+        await fs.writeFile(path.join(root, "t/track.md"), "## Tasks\n\n| Slug | State |\n|---|---|\n| s | drafting |\n")
+        assert.equal(spawnSync("git", ["-C", root, "add", "t/track.md"]).status, 0)
+        assert.equal(spawnSync("git", ["-C", root, "commit", "-qm", "Add track"]).status, 0)
+      }
+      const taskModule = new URL("../../../../../plugins/desk/mcp/src/tools/task.js", import.meta.url).href
+      const script = point === "after staging"
+        ? `
+          import { spawnSync } from "node:child_process"
+          import { task_update } from ${JSON.stringify(taskModule)}
+          const spawnGit = (command, args, options) => {
+            if (command === "git" && args.includes("commit")) {
+              process.stdout.write("staged\\n")
+              for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000)
+            }
+            return spawnSync(command, args, options)
+          }
+          spawnGit.real = spawnSync
+          await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "Interrupted note" }, spawnGit })
+        `
+        : `
+          import { promises as fs } from "node:fs"
+          import { task_update } from ${JSON.stringify(taskModule)}
+          const file = ${JSON.stringify(file)}
+          const rename = fs.rename
+          fs.rename = async (from, to) => {
+            if (${row} && to.endsWith("track.md") || ${point === "before the card rename"} && to === file) {
+              process.stdout.write("renaming\\n")
+              await new Promise(() => setInterval(() => {}, 1000))
+            }
+            const result = await rename(from, to)
+            if (to === file && !${row}) {
+              process.stdout.write("written\\n")
+              await new Promise(() => setInterval(() => {}, 1000))
+            }
+            return result
+          }
+          await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "Interrupted note", ...(${row} && { status: "processing" }) } })
+        `
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] })
+      t.after(() => child.kill("SIGKILL"))
+      let stderr = ""
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk })
+      await new Promise((resolve, reject) => {
+        child.stdout.once("data", resolve)
+        child.once("error", reject)
+        child.once("exit", () => reject(new Error(`writer exited before ${point}: ${stderr}`)))
+      })
+      if (point === "after staging") {
+        const before = await fs.readFile(file, "utf8")
+        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "While writer runs" }, schedulePush: () => {} }), { code: "task_update_interrupted_save_unresolved" })
+        assert.equal(await fs.readFile(file, "utf8"), before)
+        assert.equal(gitStatus(root), "M  t/s/task.md\n")
+      }
+      const exited = new Promise((resolve) => child.once("exit", resolve))
+      child.kill("SIGKILL")
+      await exited
+
+      if (point === "after an index edit") {
+        const written = await fs.readFile(file)
+        await fs.appendFile(file, "\nOnly in the index\n")
+        const git = (...args) => {
+          const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
+          assert.equal(run.status, 0, run.stderr)
+          return run.stdout
+        }
+        git("add", "t/s/task.md")
+        await fs.writeFile(file, written)
+        const index = git("ls-files", "-s")
+        const head = git("rev-parse", "HEAD")
+        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush() {} }), /staged and working versions/u)
+        assert.equal(git("ls-files", "-s"), index)
+        assert.equal(git("rev-parse", "HEAD"), head)
+        assert.deepEqual(await fs.readFile(file), written)
+        return
+      }
+      if (point === "after an intervening edit") {
+        await fs.appendFile(file, "\nOther edit\n")
+        const edited = await fs.readFile(file, "utf8")
+        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush: () => {} }))
+        assert.equal(await fs.readFile(file, "utf8"), edited)
+        assert.equal(gitStatus(root), " M t/s/task.md\n")
+        const head = spawnSync("git", ["-C", root, "show", "HEAD:t/s/task.md"], { encoding: "utf8" })
+        assert.equal(head.status, 0, head.stderr)
+        assert.doesNotMatch(head.stdout, /Interrupted note|Other edit|Next note/u)
+        return
+      }
+
+      const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush: () => {} })
+      assert.equal(result.status, "updated")
+      if (point === "before the card rename") {
+        const kept = spawnSync("git", ["-C", root, "show", result.recovered_save.kept], { encoding: "utf8" })
+        assert.equal(kept.status, 0, kept.stderr)
+        assert.match(kept.stdout, /Interrupted note/u)
+        assert.doesNotMatch(await fs.readFile(file, "utf8"), /Interrupted note/u)
+        assert.equal(gitStatus(root), "")
+        return
+      }
+      if (row) assert.match(await fs.readFile(path.join(root, "t/track.md"), "utf8"), /\| s \| processing \|/u)
+      assert.equal(result.recovered_save.commit, spawnSync("git", ["-C", root, "rev-parse", "HEAD^"], { encoding: "utf8" }).stdout.trim())
+      const recovered = spawnSync("git", ["-C", root, "show", "HEAD^:t/s/task.md"], { encoding: "utf8" })
+      assert.equal(recovered.status, 0, recovered.stderr)
+      assert.match(recovered.stdout, /Interrupted note/u)
+      assert.doesNotMatch(recovered.stdout, /Next note/u)
+      const latest = spawnSync("git", ["-C", root, "show", "HEAD:t/s/task.md"], { encoding: "utf8" })
+      assert.equal(latest.status, 0, latest.stderr)
+      assert.match(latest.stdout, /Interrupted note/u)
+      assert.match(latest.stdout, /Next note/u)
+      assert.equal(gitStatus(root), "")
+    },
+  )
+}
 
 test("task_update appends without a separator to empty or blank-line-terminated bodies", async () => {
   const root = await mkTempDeskRoot()
