@@ -302,15 +302,15 @@ test("CI starts as many coverage shards as the measured test times need, and no 
   const files = inParts(collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } }), weights)
   const total = shardsNeeded(files, weights)
   const every = Array.from({ length: total }, (_, i) => i + 1)
-  const machines = (event) => {
-    const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event } })
+  const machines = (share) => {
+    const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8", env: { ...process.env, SHARE_MACHINES: share } })
     assert.equal(counted.status, 0, counted.stderr)
     const [, count, list] = /^shards=(\d+)\nmachine-list=(.*)\n$/u.exec(counted.stdout)
     assert.equal(Number(count), total)
     return JSON.parse(list).map((machine) => machine.split(" ").map(Number))
   }
-  for (const event of ["push", "workflow_dispatch"]) assert.deepEqual(machines(event), every.map((shard) => [shard]), "main times one file at a time")
-  const shared = machines("pull_request")
+  for (const share of ["false", ""]) assert.deepEqual(machines(share), every.map((shard) => [shard]), "a timing run times one file at a time")
+  const shared = machines("true")
   assert.equal(shared.length, Math.ceil(total / 4))
   assert.ok(shared.every((machine) => machine.length <= 4))
   assert.deepEqual(shared.flat().sort((a, b) => a - b), every, "every shard runs once")

@@ -1,6 +1,6 @@
 // Runs the Desk unit test files one process each, with a per-file time limit, and writes a JSON result.
 // A file that hangs is killed (whole process tree) and recorded as a timeout instead of stalling the shard.
-// Usage: node run-suite-files.mjs --shard 1/6 --out <results.json> [--pull-request] [--timeout-ms 1600000] [--only <file regex>] [--repeat <n>] [--tests-root <folder>] [--durations <table.json>]
+// Usage: node run-suite-files.mjs --shard 1/6 --out <results.json> [--share] [--timeout-ms 1600000] [--only <file regex>] [--repeat <n>] [--tests-root <folder>] [--durations <table.json>]
 // --repeat runs each file n times in a row (for measuring how often a file fails); the file's result is its first failing run, or its last run, with every run's outcome in `runs`.
 // --out is rewritten as each file starts and finishes (complete: false, with all running files) and last with complete: true, so a cancelled shard still reports what finished.
 // Exit code: 1 when any file failed, timed out or reported a failed test, so a job that runs this script is red whenever the suite is. 0 only when every file passed.
@@ -9,7 +9,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
-import { assignShards, loadDurations, windowsPullRequestJobs } from "./suite-shards.mjs"
+import { assignShards, loadDurations, windowsSharedJobs } from "./suite-shards.mjs"
 import { driftedFiles } from "./suite-durations.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -324,7 +324,7 @@ async function main() {
   const only = String(arg("--only", "") ?? "")
   const durations = loadDurations(arg("--durations", undefined))
   const files = suiteFiles(testsRoot, only)
-  const plan = args.includes("--pull-request") ? windowsPullRequestJobs(files, durations) : assignShards(files, total, durations).map(group => [group])
+  const plan = args.includes("--share") ? windowsSharedJobs(files, durations) : assignShards(files, total, durations).map(group => [group])
   const groups = plan[index - 1]
   if (plan.length !== total || !groups) throw new Error(`shard ${index}/${total} does not match the plan for ${plan.length} jobs`)
   const expectedFiles = groups.flatMap(group => group.files)

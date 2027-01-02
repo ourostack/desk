@@ -537,3 +537,24 @@ test("main's test jobs and releases ask for machines under names no pull request
     for (const [id, job] of Object.entries(read(file).jobs)) if (!job.uses) assert.equal(job["runs-on"], "ubuntu-24.04", `${file} ${id}`)
   }
 })
+
+test("main's test groups share machines, except in the runs that time each file, and every count is made the way its tests then run", () => {
+  const { base, linux } = read("main-tests.yml").jobs
+  assert.equal(base.outputs.share, "${{ steps.base.outputs.share }}")
+  assert.equal(linux.with["share-machines"], "${{ needs.base.outputs.share == 'true' }}", "without an answer each group has its own machine")
+  const marks = base.steps.slice(-2)
+  for (const step of marks) assert.equal(step.if, "steps.base.outputs.share == 'false'", step.name)
+  assert.equal(marks[1].with.name, "main-timing-run")
+  const suite = read("desk-mcp-tests.yml")
+  const { jobs } = suite
+  const choice = "${{ github.event_name == 'pull_request' || inputs.share-machines || false }}"
+  for (const id of ["shards", "windows-shards"]) assert.equal(jobs["quick-checks"].steps.find((step) => step.id === id).env.SHARE_MACHINES, choice, id)
+  assert.equal(jobs["main-windows"].with["share-machines"], "${{ inputs.share-machines }}")
+  assert.equal(jobs.windows.with["share-machines"], true)
+  const windows = read("desk-windows-suite.yml")
+  for (const { on } of [suite, windows]) assert.equal(on.workflow_call.inputs["share-machines"].default, false)
+  const count = windows.jobs.scope.steps.find((step) => step.id === "shards")
+  const run = windows.jobs["windows-suite"].steps.find((step) => step.name === "Run the suite (standard user)")
+  for (const step of [count, run]) assert.equal(step.env.SHARE_MACHINES, "${{ inputs.share-machines || false }}", step.name)
+  assert.match(run.run, /if \(\$env:SHARE_MACHINES -eq 'true'\) \{ \$command \+= ' --share' \}/u)
+})

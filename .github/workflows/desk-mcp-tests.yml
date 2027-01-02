@@ -28,6 +28,11 @@ on:
         type: string
         required: false
         default: ""
+      # Up to four test groups share a machine, as on a pull request. main-tests.yml leaves it off for the runs that time each file on its own.
+      share-machines:
+        type: boolean
+        required: false
+        default: false
   # The scheduled Superpowers refresh dispatches this workflow on its branch, because pull request events raised by
   # the workflow token start no runs. A dispatched run has no base, so the coverage gate falls back to origin/main.
   workflow_dispatch:
@@ -211,11 +216,14 @@ jobs:
 
       - name: Count the coverage shards the measured test times need
         id: shards
+        env: &share-env
+          SHARE_MACHINES: ${{ github.event_name == 'pull_request' || inputs.share-machines || false }}
         run: node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"
 
       # Counted here, so the Windows suite doesn't wait for a runner that only counts them (#4585).
       - name: Count the Windows shards the measured test times need
         id: windows-shards
+        env: *share-env
         run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
@@ -525,8 +533,8 @@ jobs:
         shell: bash
         run: cat "$RUNNER_TEMP"/blackbox/*.md >> "$GITHUB_STEP_SUMMARY" || true
 
-  # The instrumented suite runs as parallel shards, each running one file at a time. On a pull request up to four
-  # share a machine; on main each has its own, so a file's time is measured without company. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
+  # The instrumented suite runs as parallel shards, each running one file at a time. Up to four share a
+  # machine, except in the runs on main that time each file without company. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
   # coverage gate once, over the combined result.
   desk-mcp-coverage-shards:
     name: desk MCP tests (shard ${{ matrix.shards }})
@@ -541,8 +549,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. On a
-        # pull request up to four share a machine, one for each of its cores ("1 13 25 37"), as the Windows groups do. Elsewhere each has its own.
+        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. Up to
+        # four share a machine, one for each of its cores ("1 13 25 37"), as the Windows groups do. In a timing run on main, or a dispatch, each has its own.
         shards: ${{ fromJSON(needs.quick-checks.outputs.machine-list) }}
     steps:
       # Checkout once took 567 seconds of this job's time, so a stalled one stops after a minute.
@@ -1355,6 +1363,7 @@ jobs:
     uses: ./.github/workflows/desk-windows-suite.yml
     with:
       base: ${{ inputs.base }}
+      share-machines: ${{ inputs.share-machines }}
 
   # On main every test runs. The ordinary CI gate still waits for macOS and reports red main.
   release-checks:
@@ -1422,6 +1431,7 @@ jobs:
     uses: ./.github/workflows/desk-windows-suite.yml
     with:
       judged-by-caller: true
+      share-machines: true
       shards: ${{ needs.quick-checks.outputs.windows-shards }}
       shard-list: ${{ needs.quick-checks.outputs.windows-shard-list }}
       checkout-copy: desk-mcp-tests-checkout-copy

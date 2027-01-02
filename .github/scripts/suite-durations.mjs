@@ -145,7 +145,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const f of unlisted) console.log(`::${args.includes("--strict") ? "error" : "warning"}::${f}: not in the duration table, so it gets the default weight`)
     process.exit(invalid.length + (args.includes("--strict") ? unlisted.length : 0) > 0 ? 1 : 0)
   } else if (command === "shards") {
-    console.log(shardOutputs(suiteFiles(testsRoot), previous, { windowsPullRequest: process.env.GITHUB_EVENT_NAME === "pull_request" }))
+    console.log(shardOutputs(suiteFiles(testsRoot), previous, { share: process.env.SHARE_MACHINES === "true" }))
   } else {
     console.log("usage: suite-durations.mjs refresh <folder>... | check [--strict] | shards")
     process.exit(2)

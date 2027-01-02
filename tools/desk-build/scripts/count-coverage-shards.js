@@ -10,4 +10,4 @@ import { collectCoverageTestFiles } from "../coverage/runner.js"
 const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const files = collectCoverageTestFiles({ repoRoot: path.resolve(toolRoot, "..", ".."), offline: { selected: true } })
 const table = loadDurations(path.join(toolRoot, "config", "coverage-shards.json"))
-console.log(coverageMachines(inParts(files, table), table, { pullRequest: process.env.GITHUB_EVENT_NAME === "pull_request" }))
+console.log(coverageMachines(inParts(files, table), table, { share: process.env.SHARE_MACHINES === "true" }))

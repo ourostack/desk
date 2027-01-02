@@ -101,7 +101,7 @@ test("both groups start before either finishes", async () => {
   assert.notEqual(readFileSync(other, "utf8"), process.env.HOME)
 })
 `
-    const { status, results, summary } = run({ "a.test.js": together, "b.test.js": `${together}\ntest("intentional failure", () => assert.fail())` }, ["--pull-request", "--durations", durations])
+    const { status, results, summary } = run({ "a.test.js": together, "b.test.js": `${together}\ntest("intentional failure", () => assert.fail())` }, ["--share", "--durations", durations])
     assert.equal(status, 1)
     assert.deepEqual(results.map(r => [r.file, r.pass, r.fail]).sort(), [["a.test.js", 1, 0], ["b.test.js", 1, 1]])
     assert.match(summary, /\| 2 \| 1 \| 0 \| 2 \| 1 \|/u)

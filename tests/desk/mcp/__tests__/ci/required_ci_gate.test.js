@@ -182,6 +182,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows.uses, "./.github/workflows/desk-windows-suite.yml")
   assert.deepEqual(windows.with, {
     "judged-by-caller": true,
+    "share-machines": true,
     shards: "${{ needs.quick-checks.outputs.windows-shards }}",
     "shard-list": "${{ needs.quick-checks.outputs.windows-shard-list }}",
     "checkout-copy": jobs["checkout-copy"].steps.at(-1).with.name,
