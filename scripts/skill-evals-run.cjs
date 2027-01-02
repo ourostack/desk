@@ -296,6 +296,8 @@ function parseTranscript(stdout, testCase) {
     } catch {
       continue;
     }
+    // A child's private messages and tool results aren't visible to its parent.
+    if (timing && (event.agentId != null || event.data?.parentToolCallId != null)) continue;
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
       if (index !== undefined) {
