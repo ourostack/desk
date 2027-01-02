@@ -493,7 +493,11 @@ export function versionsSince(root, specs, base, now, spawnGit, without) {
   const commits = run(spawnGit, root, ["rev-list", base === "" ? now : `${base}..${now}`])
   if (commits.error || commits.status !== 0) return null
   // `git log` would follow the person's settings, which can put signatures among these lines.
-  const shown = run(spawnGit, root, ["diff-tree", "--stdin", "-m", "-r", "--root", "--no-commit-id", ...RAW, "--", ...(fitsCommandLine(specs) ? specs : [])], { input: String(commits.stdout).split("\n").filter((commit) => commit !== without).join("\n") })
+  const revisions = String(commits.stdout).split("\n").filter(commit => commit && commit !== without)
+  // A rewritten tip can restore a parent's tree without any incoming commit touching that file.
+  // Also compare the endpoint trees, excluding this save's own change when requested.
+  if (base && now !== without) revisions.push(`${now} ${without ?? base}`)
+  const shown = run(spawnGit, root, ["diff-tree", "--stdin", "-m", "-r", "--root", "--no-commit-id", ...RAW, "--", ...(fitsCommandLine(specs) ? specs : [])], { input: revisions.map(id => `${id}\n`).join("") })
   if (shown.error || shown.status !== 0) return null
   for (const [file, { entry }] of rawChanges(shown.stdout)) found.set(file, (found.get(file) ?? new Set()).add(entry))
   if (fitsCommandLine(specs)) return found
