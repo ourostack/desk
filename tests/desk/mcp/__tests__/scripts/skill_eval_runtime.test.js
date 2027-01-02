@@ -169,9 +169,6 @@ function exercise(t, mode, platform = "linux", keep = null) {
   const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"]
     : mode === "unchanged" ? ["--changed", "--base", "HEAD", "--isolated"] : ["fixture"]
   if (keep) {
-    // These fixtures control the verdicts. A slow scratch Git setup must not turn an empty reply into a suite timeout.
-    const now = Date.now()
-    t.mock.method(Date, "now", () => now)
     target.push("--keep", keep)
   }
   if (!listedPass) target.push("--no-receipt")
@@ -234,15 +231,15 @@ test("macOS confines every subject to read-only access to the published package"
 })
 
 test("cleanup crossing the suite deadline cannot turn a judge error into a behavior failure", async t => {
-  let now = Date.now()
-  t.mock.method(Date, "now", () => now)
+  let now = process.hrtime.bigint()
+  t.mock.method(process.hrtime, "bigint", () => now)
   const { run, trace } = exercise(t, "judge-failure", "darwin")
   const { rmSync } = fs
   let delayed = false
   t.mock.method(fs, "rmSync", (directory, options) => {
     if (path.basename(directory).startsWith("case-")) {
       delayed = true
-      now += 31000
+      now += 31000000000n
     }
     return rmSync(directory, options)
   })
@@ -443,6 +440,15 @@ test("an unlisted miss retains every verdict, including the listed case that pas
   assert.throws(() => verifyReceipt(file, root), /result receipt needs schemaVersion/u)
 })
 
+test("changing the wall clock during a run cannot remove the judge's budget", async t => {
+  const { run, trace } = exercise(t, "ready")
+  await new Promise(resolve => setImmediate(resolve))
+  const tomorrow = Date.now() + 86400000
+  t.mock.method(Date, "now", () => tomorrow)
+  await run
+  assert.equal(trace.judges, 2)
+})
+
 for (const [computer, numbers, expected] of [
   ["ordinary", null, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u],
   ["busy", "load 72 over 1 minute and 72 over 5, on 3 processors; memory pressure normal", /suite\(s\) didn't finish on a busy computer: fixture\.[\s\S]*case one: fixture ran out of its 30 s while this computer was busy \(load 72 over 1 minute and 72 over 5, on 3 processors; memory pressure normal\), so the case didn't run/u],
@@ -453,8 +459,8 @@ for (const [computer, numbers, expected] of [
     t.mock.method(busy, "busyNumbers", () => numbers)
     const { run, trace } = exercise(t, "ready", "darwin")
     await new Promise(resolve => setImmediate(resolve))
-    const expired = Date.now() + 31000
-    t.mock.method(Date, "now", () => expired)
+    const expired = process.hrtime.bigint() + 31000000000n
+    t.mock.method(process.hrtime, "bigint", () => expired)
     await assert.rejects(run, expected)
     assert.match(lines.join("\n"), /^\[\d+:\d+\] UNFINISHED fixture: 2 case\(s\) did not finish$/mu)
     assert.equal(trace.subjects.length + trace.judges, 0)
@@ -491,8 +497,8 @@ for (const recorded of [true, false]) {
 
   test(`a busy suite root cannot spend another suite's remaining judge budget, ${owner}`, async t => {
     if (!recorded) leaveUnrecorded(t)
-    let now = Date.now()
-    t.mock.method(Date, "now", () => now)
+    let now = process.hrtime.bigint()
+    t.mock.method(process.hrtime, "bigint", () => now)
     // One slot orders the two suites: the peer starts its subject as the first case releases the slot.
     const { run, trace } = exercise(t, "concurrent", "darwin")
     const { rmSync } = fs
@@ -502,11 +508,11 @@ for (const recorded of [true, false]) {
     t.mock.method(Atomics, "wait", (array, index, value, ms) => {
       if (!refused || refused === 10) return wait(array, index, value, ms)
       backoff += ms
-      now += ms
+      now += BigInt(ms) * 1000000n
     })
     t.mock.method(fs, "rmSync", (directory, options) => {
       if (!removesSuite(directory, trace.extractions[0])) return rmSync(directory, options)
-      if (refused++ === 0) now += 28000 // Two seconds left; the judge needs at least one.
+      if (refused++ === 0) now += 28000000000n // Two seconds left; the judge needs at least one.
       throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
     })
     try {

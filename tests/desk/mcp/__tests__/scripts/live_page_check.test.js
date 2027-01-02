@@ -316,7 +316,7 @@ async function attempt(agent) {
   const lines = []
   const context = {
     options: { keep, printReplies: false }, command: [process.execPath, script, path.join(site, "dev-server.mjs")], source: {}, template: { directory: root }, inputRoot: root, sources: [], pluginDirs: [],
-    suiteId: "synthetic", deadline: Date.now() + 60000, log: (line) => lines.push(line), model: { port: 1 },
+    suiteId: "synthetic", deadline: Number(process.hrtime.bigint() / 1000000n) + 60000, log: (line) => lines.push(line), model: { port: 1 },
     isolated: {
       pluginDirs: [], allowedSkills: new Set(), environment: () => ({}),
       confined: (command, _directory, _env, port) => ["/usr/bin/env", `PORT=${port}`, ...command],

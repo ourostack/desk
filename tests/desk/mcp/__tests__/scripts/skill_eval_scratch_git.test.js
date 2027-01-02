@@ -573,7 +573,7 @@ test("only the declared personal grant can supply the reference for a crew case"
 test("a failed subject still retains a bounded unknown when its isolated reader fails", { skip: process.platform === "win32" }, async t => {
   const { context, keep, workspace, retain, events } = await hookFixture(t)
   context.command = ["/usr/bin/false"]
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = (command) => command
   isolation.confined.mock.mockImplementationOnce(() => ["/usr/bin/false"])
@@ -799,7 +799,7 @@ test("only an observed subject launch counts or supplies a duration, including a
     const started = kind === "started-subject"
     context.command = kind === "missing-subject" ? ["/no-such-eval-subject"] : ["/bin/sh", "-c", "exit 125"]
     context.options.printReplies = true
-    context.deadline = Date.now() + 10000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = (command) => kind === "missing-launcher" ? ["/no-such-eval-launcher"] : kind === "failed-launcher" ? ["/bin/sh", "-c", "exit 125"] : command
     context.isolated.evidence = () => ""
@@ -831,7 +831,7 @@ test("an isolated timeout retains the subject's elapsed time while sharing the w
   context.command = ["/bin/sh", "-c", "sleep 20"]
   context.options.timeoutSeconds = 6
   context.options.printReplies = true
-  context.deadline = Date.now() + 15000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 15000
   context.isolated.environment = () => ({})
   const reply = JSON.stringify({ type: "assistant.message", data: { content: "Prepared." } })
   context.isolated.confined = (command, directory, env) => env.DESK_EVAL_TURN === "1"
@@ -863,7 +863,7 @@ for (const outcome of ["before", "after", "expired"]) {
     const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
     context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", reply]
     context.options.timeoutSeconds = 10
-    context.deadline = Date.now() + 15000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 15000
     context.isolated.environment = () => ({})
     const lines = []
     context.log = line => lines.push(line)
@@ -909,7 +909,7 @@ for (const failure of ["confine", "spawn", "argument"]) test(`a synchronous ${fa
   const { context, workspace, keep } = await hookFixture(t)
   const preparation = JSON.stringify({ type: "assistant.message", data: { content: "Ready.", toolRequests: [{ name: "view", arguments: { path: "notes.md" } }] } })
   context.command = ["/bin/sh", "-c", 'printf "%s" "$1"; printf "prepared" >&2', "subject", preparation]
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = (command, directory, env) => {
     if (failure === "confine" && env.DESK_EVAL_TURN === "2") throw new Error("environment file unavailable")
@@ -941,10 +941,12 @@ for (const delay of ["parent", "inherited pipe", "late launcher", "late answer"]
     const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
     const lateLaunch = delay === "late launcher"
     const late = lateLaunch || delay === "late answer"
-    const script = delay === "inherited pipe" ? "sleep 1.2 &" : delay === "late answer" ? "sleep 1.2;" : ""
-    context.command = ["/bin/sh", "-c", `touch "$1"; ${script} printf "%s" "$2"`, "subject", marker, reply]
+    const script = delay === "inherited pipe" ? "sleep 1.2 &" : ""
+    context.command = delay === "late answer"
+      ? [process.execPath, "-e", 'require("node:fs").writeFileSync(process.argv[1], "started"); setTimeout(() => process.stdout.write(process.argv[2]), 1200)', "--", marker, reply]
+      : ["/bin/sh", "-c", `touch "$1"; ${script} printf "%s" "$2"`, "subject", marker, reply]
     context.options.timeoutSeconds = 1
-    context.deadline = Date.now() + 10000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = command => {
       if (delay !== "inherited pipe") setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500))
@@ -960,16 +962,33 @@ for (const delay of ["parent", "inherited pipe", "late launcher", "late answer"]
     assert.equal(existsSync(marker), !lateLaunch)
     assert.equal(meta.subjectStarted, !lateLaunch)
     assert.equal(meta.subjectTurnTimings[0].outcome, late ? "timed-out" : "ok")
-    assert.equal(readFileSync(path.join(raw, "stdout.jsonl"), "utf8"), lateLaunch ? "" : reply)
+    assert.equal(readFileSync(path.join(raw, "stdout.jsonl"), "utf8"), late ? "" : reply)
     if (lateLaunch) {
       assert.equal(meta.subjectDurationMs, null)
       assert.equal(meta.subjectLauncher.timedOut, true)
       assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), false)
     } else {
-      assert.equal(meta.subjectDurationMs >= 1000, late)
+      assert.ok(meta.subjectDurationMs < 1200)
     }
   })
 }
+
+test("a malformed request leaves its raw reply and timing, not a judgment", { skip: process.platform === "win32" }, async t => {
+  const { context, workspace, keep } = await hookFixture(t)
+  const stdout = JSON.stringify({ type: "assistant.message", data: { content: "Unjudged.", toolRequests: [null] } })
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", stdout]
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = command => command
+  context.isolated.evidence = () => ""
+  await assert.rejects(runCaseIn({ id: "malformed" }, context, workspace), /malformed tool request/u)
+  const [raw] = readdirSync(keep)
+  assert.equal(readdirSync(keep).length, 1)
+  assert.equal(readFileSync(path.join(keep, raw, "stdout.jsonl"), "utf8"), stdout)
+  const meta = JSON.parse(readFileSync(path.join(keep, raw, "run.json")))
+  assert.equal(meta.stdoutSha256, createHash("sha256").update(stdout).digest("hex"))
+  assert.ok(Number.isInteger(meta.subjectDurationMs))
+})
 
 test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
@@ -978,7 +997,7 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
   // reading is unknown; the hook evidence here is unreadable; the change fields come from the gathered evidence, which seeds nothing, so
   // they read "no".
   context.command = ["/usr/bin/true"]
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = (command) => command
   const none = "Uncommitted or untracked changes:\n(none)\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)"
@@ -1000,7 +1019,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
   for (const readable of [true, false]) {
     const { context, workspace, keep } = await hookFixture(t)
     context.command = ["/usr/bin/false"]
-    context.deadline = Date.now() + 10000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = (command) => command
     context.isolated.evidence = () => { if (readable) return "what it did"; throw new Error("private detail") }
@@ -1029,7 +1048,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
   {
     const { context, workspace } = await hookFixture(t)
     context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\"}}"']
-    context.deadline = Date.now() + 10000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = (command) => command
     context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
@@ -1054,7 +1073,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   ] } })
   const stderr = "synthetic diagnostic without a trailing newline"
   context.command = ["/bin/sh", "-c", 'printf "%s" "$1"; printf "%s" "$2" >&2', "subject", stdout, stderr]
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = (command) => command
   context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
@@ -1080,7 +1099,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
 test("a card edit nobody could read is a harness error that quotes the edit, and no judge runs", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
   context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"The key hums on the hall Pi.\\"}}]}}"']
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
   let runs = 0
   context.isolated.confined = (command) => { runs += 1; return command }

@@ -198,7 +198,10 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
     child.on("exit", (code) => {
       endedMs = monotonicMs();
       clearTimeout(timer);
-      if (deadline !== undefined && endedMs >= deadline) timedOut = true;
+      if (!timedOut && deadline !== undefined && endedMs >= deadline) {
+        timedOut = true;
+        busy = busyNumbers();
+      }
       drainTimer = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -221,6 +224,9 @@ function measuredSubject({ tag, deadline }, command) {
     return;
   }
   const child = spawn(command[0], command.slice(1), { stdio: ["ignore", "inherit", "inherit"] });
+  // Another case can block the runner in synchronous evidence collection. Enforce the same deadline here too.
+  const stop = setTimeout(() => child.kill("SIGTERM"), Math.max(1, deadline - monotonicMs()));
+  stop.unref();
   // Stay with the subject through the group's TERM grace period. Exiting early would cancel the runner's KILL timer.
   process.on("SIGTERM", () => child.kill("SIGTERM"));
   child.on("spawn", () => receipt(`start ${start}`));
@@ -254,7 +260,7 @@ function measuredSubjectRun(launcher, { tag, deadline }, wrapped) {
     launcher: wrapped ? { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut || expired, durationMs: launcher.durationMs } : null,
     code: started ? code : null,
     timedOut,
-    busy: timedOut ? launcher.busy ?? busyNumbers() : null,
+    busy: timedOut ? launcher.busy : null,
     started,
     durationMs: started ? Math.max(0, (end ?? launcher.endedAt) - start) : null,
   };
@@ -388,7 +394,11 @@ function parseTranscript(stdout, testCase) {
       response = event.data.content;
       messages.push(response);
     }
-    for (const request of event.data.toolRequests ?? []) {
+    const toolRequests = event.data.toolRequests ?? [];
+    if (!Array.isArray(toolRequests) || toolRequests.some(request => typeof request?.name !== "string")) {
+      return { response: "", messages, tools, malformed: true };
+    }
+    for (const request of toolRequests) {
       if (timing) {
         repliesAtRequest.push(messages.length);
         if (child) delegated.add(tools.length);
@@ -2067,7 +2077,7 @@ let signInRefused = null;
 // Seconds a process may run: its own limit, cut to what is left of the suite's, so a suite that runs out of time stops everywhere.
 function budget(context, testCase, seconds, lost = "didn't run") {
   if (signInRefused !== null) throw new Error(`case ${testCase.id}: not run, because the model refused the sign-in`);
-  const left = (context.deadline - Date.now()) / 1000;
+  const left = (context.deadline - monotonicMs()) / 1000;
   if (left < 1) {
     const busy = busyNumbers();
     throw Object.assign(new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s${busy ? ` while this computer was busy (${busy}), so the case ${lost}` : ""}`), { busy });
@@ -2397,7 +2407,8 @@ async function runCaseOnce(testCase, context, attempt = 1) {
     return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
-    context.completedAt = Date.now();
+    context.completedAt = new Date();
+    context.finishedMs = monotonicMs();
     if (workspace) {
       workspace.stopPreview?.();
       await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
@@ -2698,6 +2709,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
   printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
+  if (subject.malformed) throw harnessError(`case ${testCase.id}: the subject returned a malformed tool request`);
   if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
@@ -2900,7 +2912,7 @@ async function runSuite(entry, context, api) {
   const progress = { started: 0, finished: 0 };
   const isolated = context.model === null ? null : isolatedSuite(template.directory, suite, context);
   // The isolated subject execs the harness by absolute path (its sandbox PATH cannot find a bare name); every other use keeps context.command.
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: monotonicMs() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
   if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
@@ -2931,7 +2943,7 @@ async function runSuite(entry, context, api) {
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
-  const completedAt = new Date(suiteContext.completedAt);
+  const completedAt = suiteContext.completedAt;
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
@@ -2950,7 +2962,7 @@ async function runSuite(entry, context, api) {
     // Every loss was a timeout on a busy computer and no check failed, so nothing here is about the wording.
     const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
     const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged, onlyUnread: rejected.every((error) => error.unread === true) };
-    if (suiteContext.completedAt >= suiteContext.deadline) {
+    if (suiteContext.finishedMs >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };

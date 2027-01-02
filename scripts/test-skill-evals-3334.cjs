@@ -662,7 +662,7 @@ async function retainedPump(id, fault) {
     };
     if (fault === "seed") fs.appendFileSync(path.join(inputRoot, world, "desk/water/replace-filter/task.md"), "\n");
     const context = { options, isolated, template, inputRoot, sources: Object.keys(files), suiteId: "pump-service",
-      model: { port: 1 }, source: {}, log: line => messages.push(line), root: directory, deadline: Date.now() + 60000, command: print(JSON.stringify({ checks })) };
+      model: { port: 1 }, source: {}, log: line => messages.push(line), root: directory, deadline: Number(process.hrtime.bigint() / 1000000n) + 60000, command: print(JSON.stringify({ checks })) };
     const result = await runCaseIn({ id, world, prompt: "Synthetic", checks: [{ id: "original", evidenceType: "file" }] }, context, ws);
     assert.deepEqual(result.checks, checks);
     const raw = fs.readdirSync(keep).find(file => file.endsWith(".raw"));

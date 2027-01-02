@@ -141,7 +141,7 @@ for (const isolated of [false, true]) {
     `)
     const context = {
       root, inputRoot: root, template: { directory: root }, pluginDirs: [], sources: [], options: { keep: null },
-      command: [process.execPath, harness], deadline: Date.now() + 60000, model: null, log() {},
+      command: [process.execPath, harness], deadline: Number(process.hrtime.bigint() / 1000000n) + 60000, model: null, log() {},
       isolated: isolated ? {
         pluginDirs: [], environment: () => inherited, evidence: () => "",
         confined: (cmd, dir, env) => ["/usr/bin/env", "-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...cmd],

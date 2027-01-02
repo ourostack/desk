@@ -424,7 +424,7 @@ async function isolatedTurnsKeepTheirOwnEnvironment() {
   };
   const checks = [{ id: "answered", evidence: "seen", passed: true }];
   const context = { options: options({ "--input-root": inputRoot }), isolated, template: ws, inputRoot, sources: [], suiteId: "turns", model: { port: 1 }, source: {}, log() {}, root: inputRoot,
-    deadline: Date.now() + 60_000, command: [process.execPath, "-e", "process.stdout.write(process.argv[1])", "--", JSON.stringify({ checks })] };
+    deadline: Number(process.hrtime.bigint() / 1000000n) + 60_000, command: [process.execPath, "-e", "process.stdout.write(process.argv[1])", "--", JSON.stringify({ checks })] };
   const isolation = require("./skill-evals-isolation.cjs"), confined = isolation.confined;
   isolation.confined = (command) => command;
   try {
