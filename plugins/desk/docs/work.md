@@ -39,6 +39,7 @@ A JSON file on each machine:
 | `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
 | `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. A claim holds the issue or pull request for two hours. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. On a card, only the step that has it waits. A claim by the card's own earlier worker lets it go on. `ready` says who holds it and until when. `run` checks again before starting an agent. If the claim can't be read, that step waits. Left out: only claims your own account wrote as comments count. |
+| `turn` | `{ "label": "agent-idea", "every": 20 }` gives open issues with that label [one start in twenty](#small-ideas-get-a-turn). Left out: no label gets a turn of its own. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
 | `agent` | The agent. Keep `{brief}` as one argument. It tells the agent to read a private file in its working folder in full before doing anything else. The file contains [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
@@ -93,6 +94,18 @@ Work whose last agent got no further still goes last in its group, except stoppe
 `serve` keeps the card's name and the reason for starting off the command line. In `open` and in an `agent` command with `{brief}`, `{id}` gives the `card-…` folder name too. If an agent takes only `{id}`, it gets the instruction to read the brief for a card and the usual `owner/repo#number` for an issue or pull request.
 
 The brief names the work. Each run gets its own file, readable only by your user, which goes with the [folder of finished work](#folders-of-finished-work). Keep checkouts inside that folder: `work` won't put a brief in a Git checkout. When starting `run` by hand, remember that arguments you supply, including the id and `--reason`, are visible on the command line.
+
+## Small ideas get a turn
+
+Something small that an agent thought of and nobody asked for would wait behind all other work for good. Labelling it `asked-for` would move it, but then that label no longer says that a person asked. So give such issues a label of their own and name it in `turn`. With `every` at 20, one start in twenty goes to them, the oldest first, counted from when an issue was made or last reopened. One whose last agent got no further lets the others go first.
+
+- Only agents that really started count, and the count is kept in `turn.json` in Desk's state folder, under `work`, so it goes on after a restart. Each machine counts its own starts.
+- When none of these issues can be done, the start goes to the next in line, and the turn stays due.
+- An idea that is refused uses up no turn. One other agent starts before the next idea is tried.
+- While there is work that may fix a red main, no idea takes a turn.
+- An issue with the label also keeps its usual place in the order, and an agent that starts on it from there counts as its turn.
+
+`ready` shows the next idea where its turn comes.
 
 ## Stop everything
 

@@ -11,7 +11,7 @@ import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { branchesIn } from "./issue-claims.js"
-import { drainsHome, readStates, writeStates } from "./poll-state.js"
+import { drainsHome, readStates, updateStates, writeStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
@@ -28,6 +28,15 @@ export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
 /** What this machine notes of `id`, whose folder's name doesn't say it. Without desks, also the last worker it saw end, its agent included. One that was killed isn't noted, because its agent may live on. */
 export const noteFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
 export const endedWorker = (env, id) => readStates(noteFile(env, id)).worker
+// How many agents really started on this machine since the last one on an issue with the label of the config's `turn`. Each worker writes its own start, so it counts over a restart of `serve` too.
+const turnFile = (env) => path.join(workHome(env), "turn.json")
+const startsOf = (env) => readStates(turnFile(env)).starts ?? 0
+export const noteStarts = (env, next) => updateStates(turnFile(env), (states) => {
+  states.starts = next(states.starts ?? 0)
+  return { write: true }
+}, { create: true })
+/** How many others start before the next turn of `config.turn`. */
+export const beforeTurn = (config, env) => Math.max(0, config.turn.every - 1 - startsOf(env))
 /** What a program that failed had to say. */
 export const saidBy = ({ stderr, error, status }) => [stderr, error?.message, `exit ${status}`].find(Boolean).trim()
 /** How long work waits after `fails` tries in a row that got no further. */
@@ -815,7 +824,7 @@ export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), c
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
  * `judge(prints, sure)` may still change it, before the waits are read from it; `sure` says everything could be read.
  * `github` keeps what GitHub said; its searches are only asked again with `read`, because they are what a look costs.
- * Returns `{ ready, turns, waiting, problems, prints, at }`: `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
+ * Returns `{ ready, ideas, turns, waiting, problems, prints, at }`: `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
  * `at` is the next time a date can change the answer.
  */
 export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
@@ -920,7 +929,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
-      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), ...judged }
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
@@ -941,7 +950,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const ready = []
   const waiting = []
   let at = Infinity
-  for (const { id, title, group, place = 0, changed, created = "", reason, waits, saved, begun = Infinity, asks = [], at: date = Infinity } of items) {
+  for (const { id, title, group, place = 0, changed, created = "", reason, waits, saved, begun = Infinity, idea = false, asks = [], at: date = Infinity } of items) {
     const ref = `refs/seats/${hashOf(id)}`
     const seat = seats.get(ref)
     // Work whose agent was cut off goes on at once, but when that happened before, too, something about it may be why.
@@ -962,7 +971,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     // When work that people asked for was last left: by its last commit, or by when its last agent ended, which may have pushed nothing.
     const branches = (saved ?? []).map((branch) => Date.parse(branch.at) || 0)
     const since = group !== 0 || (resume && cut) ? 0 : Math.max(Math.min(begun, ...branches), memory[id]?.ended ?? 0, cut ? left.get(ref).at : 0)
-    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, stopped: group === 0 && begun < Infinity, since })
+    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, stopped: group === 0 && begun < Infinity, since, idea })
   }
   // Work whose last worker got no further lets the others go first.
   const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
@@ -975,5 +984,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const stuck = line.filter((item) => item.stopped).sort((a, b) => a.since - b.since)
   const pair = [stuck, line.filter((item) => !item.stopped)]
   ready.splice(ready.indexOf(line[0]), line.length, ...line.flatMap((_, index) => pair.flatMap((items) => items[index] ?? [])))
-  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, at, prints }
+  // A red main stops everybody, so nothing takes a turn before what may fix it.
+  const ideas = ready[0]?.group < 0 ? [] : ready.filter(({ idea }) => idea).sort((a, b) => ended(a) - ended(b) || a.created.localeCompare(b.created)).map(({ id }) => id)
+  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), ideas, turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, at, prints }
 }
