@@ -55,9 +55,13 @@ function contents(directory) {
 
 // The owner record goes last, so a removal stopped partway leaves a folder the next run still recognises. Deleting the record and then
 // the empty folder can be stopped between the two, so by then the folder has a name that says it only needs an rmdir.
-function removeMarked(directory, options) {
+function removeMarked(directory, options, mayRemove = () => true) {
   const emptied = `${directory}${removing}`;
-  if (!fs.existsSync(directory) && fs.existsSync(emptied)) return fs.rmSync(emptied, options);
+  if (!fs.existsSync(directory) && fs.existsSync(emptied)) {
+    if (mayRemove(emptied)) fs.rmSync(emptied, options);
+    return;
+  }
+  if (!mayRemove(directory)) return;
   if (!fs.existsSync(path.join(directory, marker))) return fs.rmSync(directory, options);
   for (const entry of contents(directory)) fs.rmSync(entry, options);
   fs.renameSync(directory, emptied);
@@ -76,7 +80,10 @@ function removeEmptied(directory) {
 }
 
 function ownedScratch(directory, folder, file) {
-  if (process.platform !== "win32") return folder.uid === process.getuid() && file.uid === process.getuid();
+  if (process.platform !== "win32") {
+    const uid = BigInt(process.getuid());
+    return folder.uid === uid && file.uid === uid;
+  }
   /* istanbul ignore next -- Windows ownership is exercised by the Windows suite. */
   {
     const literal = (value) => `'${value.replaceAll("'", "''")}'`;
@@ -107,7 +114,11 @@ function windowsRecordRetry() {
 }
 
 function sameEntry(a, b) {
-  return a.dev === b.dev && a.ino === b.ino;
+  return a !== undefined && a.dev === b.dev && a.ino === b.ino;
+}
+
+function scratchEntry(target) {
+  return fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
 }
 
 function readWindowsRecord(fd) {
@@ -124,16 +135,16 @@ function readWindowsRecord(fd) {
 
 async function readOwnedRecord(directory, keep) {
   const recordPath = path.join(directory, marker);
-  const folder = fs.lstatSync(directory);
-  const file = fs.lstatSync(recordPath);
-  if (!folder.isDirectory() || !file.isFile()) return null;
+  const folder = scratchEntry(directory);
+  const file = scratchEntry(recordPath);
+  if (!folder?.isDirectory() || !file?.isFile()) return null;
   const retry = process.platform === "win32" ? windowsRecordRetry() : null;
-  const stillNamed = () => sameEntry(fs.lstatSync(recordPath), file) && sameEntry(fs.lstatSync(directory), folder);
+  const stillNamed = () => sameEntry(scratchEntry(recordPath), file) && sameEntry(scratchEntry(directory), folder);
   // Read only after checking ownership of the folder and the open record.
   const fd = retry === null ? null : await retry(() => fs.openSync(recordPath, "r"));
   try {
     if (!ownedScratch(directory, folder, file)) return null;
-    if (fd !== null && (!sameEntry(fs.fstatSync(fd), file) || !stillNamed())) return null;
+    if (fd !== null && (!sameEntry(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
     if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
     const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
     if (fd !== null && !stillNamed()) return null;
@@ -166,12 +177,18 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
         dead = error.code === "ESRCH";
       }
       if (!dead) continue;
+      const mayRemove = (target) => {
+        if (!sameEntry(scratchEntry(target), folder)) return false;
+        const current = scratchEntry(path.join(target, marker));
+        return sameEntry(current, file) || (target !== directory && current === undefined && fs.readdirSync(target).length === 0);
+      };
+      if (!mayRemove(directory)) continue;
       await stop(directory, record.isolated);
-      const current = fs.lstatSync(directory);
-      if (!sameEntry(current, folder)) continue;
-      if (process.platform === "win32" && !sameEntry(fs.lstatSync(path.join(directory, marker)), file)) continue;
-      if (record.isolated) removeIsolated(directory);
-      else suiteScratch(directory).removeSuite();
+      if (record.isolated) {
+        if (mayRemove(directory)) removeIsolated(directory);
+      } else {
+        suiteScratch(directory).removeSuite(mayRemove);
+      }
     } catch (error) {
       if (!error.syscall && !(error instanceof SyntaxError)) throw error;
     }
@@ -189,17 +206,17 @@ function suiteScratch(root) {
       deferred.add(directory);
     }
   }
-  function removeRemaining(directory, options) {
+  function removeRemaining(directory, options, mayRemove) {
     for (const child of deferred) {
       fs.rmSync(child, options);
       deferred.delete(child);
     }
-    removeMarked(directory, options);
+    removeMarked(directory, options, mayRemove);
   }
-  function removeSuite() {
+  function removeSuite(mayRemove) {
     // One retry budget for the entire suite, not a fresh budget at every level of a recursive fs.rm.
     try {
-      removeWithRetry(root, { recursive: true, force: true, remove: removeRemaining });
+      removeWithRetry(root, { recursive: true, force: true, remove: (directory, options) => removeRemaining(directory, options, mayRemove) });
     } catch (error) {
       // A final filesystem refusal leaves scratch in the temp folder, not a failed evaluation.
       if (!error.syscall) throw error;

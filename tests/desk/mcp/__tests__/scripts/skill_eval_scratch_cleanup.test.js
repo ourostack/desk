@@ -149,6 +149,17 @@ test("cleanup leaves a folder replaced while its processes stopped, and passes o
       },
     })
     assert.equal(fs.existsSync(directory), true)
+    const replaced = deadScratch(root, "marker-swap", false)
+    const record = path.join(replaced, ".skill-eval-runner.json")
+    await removeAbandoned(root, {
+      kill: gone,
+      stop: () => {
+        fs.renameSync(record, path.join(replaced, "old-record.json"))
+        markScratch(replaced, false)
+      },
+    })
+    assert.equal(fs.readFileSync(path.join(replaced, "case", "file.txt"), "utf8"), "x")
+    assert.notEqual(JSON.parse(fs.readFileSync(record, "utf8")).start, deadStart)
     await removeAbandoned(path.join(root, "missing"))
   } finally {
     removeTreeSync(root)
@@ -359,6 +370,7 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
   const busy = [deadScratch(root, "retain-one", false), deadScratch(root, "retain-two", false)]
   const live = deadScratch(root, "live", false)
   const replaced = deadScratch(root, "replaced-record", false)
+  const replacedOnRemove = deadScratch(root, "replaced-on-remove", false)
   const unrelated = path.join(root, "skill-eval-unrelated")
   fs.mkdirSync(unrelated)
   const recordPath = directory => path.join(directory, ".skill-eval-runner.json")
@@ -367,10 +379,11 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
   const retryReadInode = fs.statSync(recordPath(read)).ino
   const lockedReadInode = fs.statSync(recordPath(busy[1])).ino
   const replacedInode = fs.statSync(recordPath(replaced)).ino
+  const replacedExactInode = fs.statSync(recordPath(replaced), { bigint: true }).ino
   const livePid = process.pid + 1
   const liveRecord = JSON.stringify({ pid: livePid, start: deadStart, isolated: false })
   fs.writeFileSync(recordPath(live), liveRecord)
-  const { openSync, readSync } = fs
+  const { openSync, readSync, lstatSync, fstatSync, rmSync } = fs
   const sharingViolation = syscall => Object.assign(new Error("sharing violation"), { code: "EBUSY", syscall })
   let brieflyBusyOpen = true
   t.mock.method(fs, "openSync", (file, ...args) => {
@@ -382,13 +395,28 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
   })
   let brieflyBusyRead = true
   let recordMoved = false
+  // These distinct IDs collapse to the same Number.
+  const originalId = 2n ** 53n + 4n
+  t.mock.method(fs, "lstatSync", (file, options) => {
+    const entry = lstatSync(file, options)
+    if (entry && file === recordPath(replaced) && options?.bigint) entry.ino = recordMoved ? originalId + 1n : originalId
+    return entry
+  })
+  t.mock.method(fs, "fstatSync", (fd, options) => {
+    const entry = fstatSync(fd, options)
+    if (options?.bigint && entry.ino === replacedExactInode) entry.ino = originalId
+    return entry
+  })
+  const replace = directory => {
+    fs.renameSync(recordPath(directory), path.join(directory, "old-record.json"))
+    fs.writeFileSync(recordPath(directory), liveRecord)
+  }
   t.mock.method(fs, "readSync", (fd, buffer, offset, length, position) => {
     const { ino } = fs.fstatSync(fd)
     if (ino === lockedReadInode) throw sharingViolation("read")
     if (ino === replacedInode && !recordMoved) {
       recordMoved = true
-      fs.renameSync(recordPath(replaced), path.join(replaced, "old-record.json"))
-      fs.writeFileSync(recordPath(replaced), liveRecord)
+      replace(replaced)
       throw sharingViolation("read")
     }
     if (ino === retryReadInode && brieflyBusyRead) {
@@ -397,6 +425,18 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
       throw sharingViolation("read")
     }
     return readSync(fd, buffer, offset, length, position)
+  })
+  let removeBusy = true
+  t.mock.method(fs, "rmSync", (target, options) => {
+    if (target === path.join(replacedOnRemove, "case")) {
+      replace(replacedOnRemove)
+      throw sharingViolation("rmdir")
+    }
+    if (target === path.join(readable, "case") && removeBusy) {
+      removeBusy = false
+      throw sharingViolation("rmdir")
+    }
+    return rmSync(target, options)
   })
   const { spawnSync } = childProcesses
   let ownershipProbes = 0
@@ -413,11 +453,12 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
     startOf: () => deadStart,
     stop: directory => { stopped.push(directory) },
   })
-  assert.deepEqual(new Set(stopped), new Set([readable, opened, read]))
-  assert.equal(ownershipProbes, 6, "a busy record must not repeat ownership checks")
-  assert.deepEqual(fs.readdirSync(root).sort(), [...busy, live, replaced, unrelated].map(directory => path.basename(directory)).sort())
-  for (const directory of [...busy, live, replaced]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
-  assert.equal(fs.readFileSync(recordPath(replaced), "utf8"), liveRecord)
+  assert.deepEqual(new Set(stopped), new Set([readable, opened, read, replacedOnRemove]))
+  assert.equal(ownershipProbes, 7, "a busy record must not repeat ownership checks")
+  const retained = [...busy, live, replaced, replacedOnRemove]
+  assert.deepEqual(fs.readdirSync(root).sort(), [...retained, unrelated].map(directory => path.basename(directory)).sort())
+  for (const directory of retained) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
+  for (const directory of [replaced, replacedOnRemove]) assert.equal(fs.readFileSync(recordPath(directory), "utf8"), liveRecord)
 })
 
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })
