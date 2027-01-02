@@ -856,7 +856,8 @@ test("an ask an agent left in progress stands in both lines, and what was said o
   const at = (day) => `2026-12-${day}T00:00:00Z`
   const ask = (slug, day, ...step) => ({ [slug]: card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps: [step] }) })
   const said = (...comments) => github({ issues: [issue("o/r#7", { createdAt: at("02"), comments })] })
-  publish({ ...ask("left", "03", "build", "in progress", "—"), ...ask("done", "02", "build", "done", "—") }, at("10"))
+  publish(ask("done", "02", "build", "done", "—"), at("10"))
+  publish(ask("left", "03", "build", "in progress", "—"), at("11"))
   publish(ask("told", "04", "look", "blocked", "o/r#7. Look again by: 2026-12-08"), at("09"))
   publish({ ...ask("newest", "20", "build", "pending", "—"), ...ask("newer", "18", "build", "pending", "—") }, at("21"))
   const oak = host("oak", { issues: "org:o" })
