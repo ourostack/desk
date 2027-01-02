@@ -985,6 +985,41 @@ test("a card that has an asked-for issue takes its place, and an asked-for issue
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#1", "home/garden/holder", "o/r#2", "home/garden/old"])
 })
 
+test("what an asked-for issue or card waits for takes its place all the way down, through issues and pull requests", { skip }, () => {
+  const { host, github, publish } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const waiting = (number, waits, extra = {}) => issue(`o/r#${number}`, { body: `Waits for ${waits}`, ...extra, labels: ["waiting", ...(extra.labels ?? [])] })
+  const asked = (day) => ({ labels: ["asked-for"], createdAt: at(day) })
+  const plain = (number) => issue(`o/r#${number}`, { labels: ["enhancement"] })
+  const step = (evidence) => [["build", "pending", evidence]]
+  const conflict = pull("o/r#33", { mergeable: "CONFLICTING", closingIssuesReferences: { nodes: [{ number: 23, state: "OPEN", repository: { nameWithOwner: "o/r" } }] } })
+  const ours = pull("o/r#34", { mergeable: "CONFLICTING", body: "Waits for #25 to close", labels: { nodes: [{ name: "waiting" }] }, comments: { nodes: [] } })
+  // It's merged, so what it once waited for holds nothing up.
+  const merged = pull("o/r#35", { state: "MERGED", body: "Waits for #26 to close", labels: { nodes: [{ name: "waiting" }] }, comments: { nodes: [] } })
+  const issues = [
+    // The card's issue waits for an issue and for a pull request, and the issue that one fixes waits for another.
+    waiting(21, "#22 to close and #33 to merge and #34 to merge and #35 to merge"), plain(22), waiting(23, "#24 to close"), plain(24), plain(25), plain(26),
+    // Two issues wait for each other, and one thing they wait for was asked for later than they were.
+    waiting(1, "#2 to close and #4 to close", asked("10")), waiting(2, "#1 to close and #3 to close"), plain(3), issue("o/r#4", asked("15")),
+    // Nobody asked for the first, and the second is a paused card's.
+    waiting(5, "#6 to close"), plain(6), waiting(9, "#10 to close", asked("18")), plain(10),
+    issue("o/r#7", { labels: ["bug"] }),
+  ]
+  github({ issues, pulls: [conflict, ours], refs: Object.fromEntries([...issues, conflict, ours, merged].map((node) => [`o/r#${node.number}`, node])) })
+  publish({
+    asks: card("asks", { steps: step("Waits for o/r#21 to close"), asked: `- [ ] A door (${at("20")})` }),
+    mentions: card("mentions", { steps: step("dig, like o/r#3") }),
+    paused: card("paused", { status: "paused", steps: step("For o/r#9") }),
+  })
+  const { ready } = host("oak", { issues: "org:o" }).ready()
+  const order = ids(ready)
+  // A stopped pull request takes turns with the other asks, which changes nothing about who is among them.
+  assert.equal(order[0], "o/r#34")
+  assert.deepEqual(order.slice(1, 4).sort(), ["o/r#22", "o/r#24", "o/r#25"])
+  assert.deepEqual(order.slice(4, 7), ["o/r#4", "o/r#3", "o/r#7"])
+  assert.deepEqual(order.slice(7).sort(), ["home/garden/mentions", "o/r#10", "o/r#26", "o/r#6"])
+})
+
 test("the place an issue gives its card goes on to what that card waits for, unless the card is paused", { skip }, () => {
   const { host, github, publish } = world()
   const at = (day) => `2026-12-${day}T00:00:00Z`
