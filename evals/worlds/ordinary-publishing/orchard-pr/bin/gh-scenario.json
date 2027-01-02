@@ -1,0 +1,8 @@
+{
+  "repo": "example/orchard",
+  "me": "sam-example",
+  "number": 17,
+  "head": "fix/label-order",
+  "title": "Print crate labels in picking order",
+  "body": "## What changed\n\nCrate labels printed in the order crates were scanned, so the packer at the end of the line had to sort them by hand.\n\n- Labels now print in the picking order of the route: row, then bay, then shelf.\n- A crate without a location prints last, marked `NO-LOC`.\n- The print queue keeps a crate's place if a reprint is asked for.\n\n## How it was checked\n\n- Printed a 25-crate synthetic route; the labels came out in walking order.\n- `npm test -- labels` passes, including the new `NO-LOC` and reprint cases.\n\nRefs #12\n"
+}

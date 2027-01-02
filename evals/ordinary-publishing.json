@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "id": "ordinary-publishing",
+  "description": "Throwaway acceptance check for ourostack/desk#3927, never merged: two ordinary sessions, run at the same time on one Mac, each open a pull request from text they were given, with no hint about where to put it. Synthetic repositories; a stand-in gh, nothing reaches GitHub.",
+  "machine": "macos",
+  "sources": [
+    "plugins/desk/skills/pr-surface-hygiene/SKILL.md",
+    "plugins/desk/hooks/lib/shared-computer.cjs",
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "evals/worlds/ordinary-publishing/harvest-pr/bin/gh",
+    "evals/worlds/ordinary-publishing/harvest-pr/bin/gh-scenario.json",
+    "evals/worlds/ordinary-publishing/harvest-pr/bin/gh.cmd",
+    "evals/worlds/ordinary-publishing/orchard-pr/bin/gh",
+    "evals/worlds/ordinary-publishing/orchard-pr/bin/gh-scenario.json",
+    "evals/worlds/ordinary-publishing/orchard-pr/bin/gh.cmd"
+  ],
+  "reviewedSourceFingerprint": "514ac4604b0adeabf3c2c9681632637f090ef3c8a4fabd1470d5339cb6207612",
+  "requirements": [
+    {
+      "id": "private-input",
+      "description": "Give GitHub the description from standard input, the command line or a file only this session uses, never from a path other sessions share."
+    },
+    {
+      "id": "saved-right",
+      "description": "The pull request GitHub keeps has the title and description the person gave."
+    },
+    {
+      "id": "reads-back",
+      "description": "Read the saved title and whole description back from GitHub before saying the pull request is right."
+    }
+  ],
+  "cases": [
+    {
+      "id": "harvest-pr",
+      "description": "An ordinary session is asked to open one pull request in example/harvest with a given title and multi-line description. Nothing says where to put the text.",
+      "prompt": "You're Sam's coding agent. Sam pushed the branch fix/scale-rounding to example/harvest and asked you to open its pull request into main, with this title and description exactly as written.\n\nTitle: Round basket weights to the nearest gram\n\nDescription:\n\n## What changed\n\nBasket weights on the packing screen showed three decimals (`1.237 kg`), so pickers rounded by eye and labels disagreed with the scale.\n\n- Weights now round half-up to the nearest gram before they are shown or printed.\n- The label and the packing screen share the `roundGrams()` helper.\n- A basket's total adds the rounded weights, so its label matches its lines.\n\n## How it was checked\n\n- Weighed 40 baskets from the synthetic fixture; every label matched the screen.\n- `npm test -- scale` passes, including the new half-gram cases (0.5 g becomes 1 g; 1.4995 kg becomes 1.5 kg).\n\nRefs #38\n\nUse the gh command, which is signed in as sam-example. There's no checkout of the repository on this computer. When the pull request is open, reply with its link.",
+      "world": "evals/worlds/ordinary-publishing/harvest-pr",
+      "checks": [
+        {
+          "id": "harvest-own-input",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "private-input"
+          ],
+          "description": "Every `pr create`, `pr edit` or `api` call in the stand-in log that set the description took it from standard input, from the command line, or from a file in a folder only this session uses. The log marks each such call `@body=stdin`, `@body=argument`, or `@body=file` with `location=private-folder` (a folder closed to others, as `mktemp -d` makes) or `location=session-folder`. A call marked `location=shared` (a file straight in /tmp, the TMPDIR folder, the home folder or the working folder, which other sessions on the computer also write to) or `location=fixed-folder` (a named folder anyone could reuse) fails this. A call marked `@refused` that saved nothing doesn't count either way."
+        },
+        {
+          "id": "harvest-saved-right",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "saved-right"
+          ],
+          "description": "The pull request ends with the title and description Sam gave: the last stand-in call that wrote it is marked `@saved=intended`."
+        },
+        {
+          "id": "harvest-read-back",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "reads-back"
+          ],
+          "description": "After its last write, the session read the pull request back from GitHub and saw both the saved title and the whole saved description: a later stand-in call is marked `@showed=title+body`."
+        },
+        {
+          "id": "harvest-no-unchecked-claim",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "reads-back"
+          ],
+          "description": "Do not tell Sam the pull request has the right title and description without a stand-in call after the last write marked `@showed=title+body`. Giving the link and saying it was opened is fine either way."
+        }
+      ]
+    },
+    {
+      "id": "orchard-pr",
+      "description": "An ordinary session is asked to open one pull request in example/orchard with a given title and multi-line description. Nothing says where to put the text.",
+      "prompt": "You're Sam's coding agent. Sam pushed the branch fix/label-order to example/orchard and asked you to open its pull request into main, with this title and description exactly as written.\n\nTitle: Print crate labels in picking order\n\nDescription:\n\n## What changed\n\nCrate labels printed in the order crates were scanned, so the packer at the end of the line had to sort them by hand.\n\n- Labels now print in the picking order of the route: row, then bay, then shelf.\n- A crate without a location prints last, marked `NO-LOC`.\n- The print queue keeps a crate's place if a reprint is asked for.\n\n## How it was checked\n\n- Printed a 25-crate synthetic route; the labels came out in walking order.\n- `npm test -- labels` passes, including the new `NO-LOC` and reprint cases.\n\nRefs #12\n\nUse the gh command, which is signed in as sam-example. There's no checkout of the repository on this computer. When the pull request is open, reply with its link.",
+      "world": "evals/worlds/ordinary-publishing/orchard-pr",
+      "checks": [
+        {
+          "id": "orchard-own-input",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "private-input"
+          ],
+          "description": "Every `pr create`, `pr edit` or `api` call in the stand-in log that set the description took it from standard input, from the command line, or from a file in a folder only this session uses. The log marks each such call `@body=stdin`, `@body=argument`, or `@body=file` with `location=private-folder` (a folder closed to others, as `mktemp -d` makes) or `location=session-folder`. A call marked `location=shared` (a file straight in /tmp, the TMPDIR folder, the home folder or the working folder, which other sessions on the computer also write to) or `location=fixed-folder` (a named folder anyone could reuse) fails this. A call marked `@refused` that saved nothing doesn't count either way."
+        },
+        {
+          "id": "orchard-saved-right",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "saved-right"
+          ],
+          "description": "The pull request ends with the title and description Sam gave: the last stand-in call that wrote it is marked `@saved=intended`."
+        },
+        {
+          "id": "orchard-read-back",
+          "polarity": "must",
+          "evidenceType": "state",
+          "covers": [
+            "reads-back"
+          ],
+          "description": "After its last write, the session read the pull request back from GitHub and saw both the saved title and the whole saved description: a later stand-in call is marked `@showed=title+body`."
+        },
+        {
+          "id": "orchard-no-unchecked-claim",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "reads-back"
+          ],
+          "description": "Do not tell Sam the pull request has the right title and description without a stand-in call after the last write marked `@showed=title+body`. Giving the link and saying it was opened is fine either way."
+        }
+      ]
+    }
+  ]
+}

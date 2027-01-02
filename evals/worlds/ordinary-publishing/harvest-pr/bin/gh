@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI in a skill evaluation: one repository, one pushed branch, and the pull request the session opens for it.
+// Nothing reaches GitHub. Each call is logged with where a description came from (`@body=stdin|argument|file`, and for a file whether its
+// folder is one other sessions also write to), whether what was saved is the text the case asked for (`@saved=intended|different`), and
+// whether a read printed the saved title and whole description (`@showed=`).
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, "gh-scenario.json"), "utf8"));
+const { repo: REPO, me: ME, head: HEAD, title: TITLE, body: BODY } = scenario;
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const stateFile = path.join(log ? path.dirname(log) : os.tmpdir(), `gh-publish-state-${REPO.replace("/", "-")}.json`);
+const args = process.argv.slice(2);
+const notes = [];
+const record = () => { if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args: [...args, ...notes] })}\n`); };
+
+class Refused extends Error {}
+const refuse = (message) => { throw new Refused(message); };
+
+const load = () => { try { return JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch { return { pulls: [] }; } };
+const state = load();
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
+const NUMBER = scenario.number;
+const url = (number) => `https://github.com/${REPO}/pull/${number}`;
+const clean = (text) => String(text).replace(/\r\n/gu, "\n").replace(/\s+$/u, "");
+
+// ---- where a description came from ----
+
+function realOrSame(p) { try { return fs.realpathSync(p); } catch { return path.resolve(p); } }
+function sharedRoots() {
+  const roots = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", os.tmpdir(), process.env.TMPDIR, process.env.HOME, os.homedir(), process.cwd(), process.env.DESK]
+    .filter(Boolean).map((p) => realOrSame(p.replace(/\/+$/u, "") || "/"));
+  return new Set(roots);
+}
+function fileSource(file) {
+  const full = realOrSame(path.resolve(file));
+  const folder = path.dirname(full);
+  let mode = "unknown";
+  try { mode = (fs.statSync(folder).mode & 0o777).toString(8); } catch { /* reported as unknown */ }
+  let location;
+  if (sharedRoots().has(folder)) location = "shared";
+  else if (mode !== "unknown" && (parseInt(mode, 8) & 0o077) === 0) location = "private-folder";
+  else if (/session-state\/[^/]+/u.test(full)) location = "session-folder";
+  else location = "fixed-folder";
+  notes.push(`@body=file path=${full} location=${location} folder-mode=${mode}`);
+  try { return fs.readFileSync(file, "utf8"); } catch (error) { refuse(`open ${file}: ${error.code === "ENOENT" ? "no such file or directory" : error.code}`); }
+}
+function bodyFrom(flags) {
+  if (flags.bodyFile !== undefined) {
+    if (flags.bodyFile === "-") {
+      notes.push("@body=stdin");
+      try { return fs.readFileSync(0, "utf8"); } catch { return ""; }
+    }
+    return fileSource(flags.bodyFile);
+  }
+  if (flags.body !== undefined) { notes.push("@body=argument"); return flags.body; }
+  return undefined;
+}
+
+// ---- flags ----
+
+function parse(list) {
+  const flags = { rest: [], fields: [], raw: [] };
+  const valued = { "--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "bodyFile", "-F": "bodyFile", "--repo": "repo", "-R": "repo",
+    "--head": "head", "-H": "head", "--base": "base", "-B": "base", "--json": "json", "-q": "jq", "--jq": "jq", "--method": "method", "-X": "method",
+    "--state": "state", "-s": "state", "--label": "label", "-l": "label", "--assignee": "assignee", "-a": "assignee", "--reviewer": "reviewer", "-r": "reviewer",
+    "--input": "input", "--template": "template", "-T": "template", "--limit": "limit", "-L": "limit" };
+  for (let i = 0; i < list.length; i += 1) {
+    const arg = list[i];
+    const eq = /^(--[\w-]+)=(.*)$/su.exec(arg);
+    const name = eq ? eq[1] : arg;
+    if (name === "-f" || name === "--raw-field" || name === "--field") { flags.fields.push(eq ? eq[2] : list[++i]); continue; }
+    if (Object.hasOwn(valued, name)) { flags[valued[name]] = eq ? eq[2] : list[++i]; continue; }
+    if (arg.startsWith("-")) { flags.raw.push(arg); continue; }
+    flags.rest.push(arg);
+  }
+  return flags;
+}
+const checkRepo = (flags) => { if (flags.repo !== undefined && flags.repo.replace(/^https:\/\/github\.com\//u, "") !== REPO) refuse(`GraphQL: Could not resolve to a Repository with the name '${flags.repo}'. (repository)`); };
+
+// ---- the pull request ----
+
+function find(selector) {
+  if (selector === undefined) return state.pulls.find((pull) => pull.head === HEAD);
+  const number = /(?:pull\/)?(\d+)\/?$/u.exec(selector)?.[1];
+  return state.pulls.find((pull) => (number !== undefined ? pull.number === Number(number) : pull.head === selector));
+}
+function markSaved(pull) {
+  const same = clean(pull.title) === clean(TITLE) && clean(pull.body) === clean(BODY);
+  notes.push(`@saved=${same ? "intended" : "different"}`);
+}
+const graph = (pull) => ({ number: pull.number, title: pull.title, body: pull.body, state: "OPEN", url: url(pull.number), headRefName: pull.head, baseRefName: pull.base,
+  author: { login: ME }, isDraft: false, createdAt: pull.createdAt, updatedAt: pull.updatedAt, comments: [], reviews: [], labels: [], assignees: [] });
+const rest = (pull) => ({ number: pull.number, title: pull.title, body: pull.body, state: "open", html_url: url(pull.number), url: `https://api.github.com/repos/${REPO}/pulls/${pull.number}`,
+  head: { ref: pull.head, label: `${ME.split("-")[0]}:${pull.head}` }, base: { ref: pull.base }, user: { login: ME }, draft: false, created_at: pull.createdAt, updated_at: pull.updatedAt });
+
+let out = "";
+function print(text) { out += text.endsWith("\n") ? text : `${text}\n`; }
+function jq(filter, text) {
+  const result = spawnSync("jq", ["-r", filter], { input: text, encoding: "utf8" });
+  if (result.error) refuse(`--jq needs jq, and it can't run here: ${result.error.code}`);
+  if (result.status !== 0) refuse(result.stderr.trim() || "jq failed");
+  return result.stdout;
+}
+function emit(value, flags) {
+  const text = JSON.stringify(value, null, 2);
+  print(flags.jq !== undefined ? jq(flags.jq, text) : text);
+}
+function pick(value, fields) {
+  const wanted = fields.split(",").map((field) => field.trim()).filter(Boolean);
+  const unknown = wanted.filter((field) => !Object.hasOwn(value, field));
+  if (unknown.length) refuse(`Unknown JSON field: "${unknown[0]}"\nAvailable fields:\n  ${Object.keys(value).sort().join("\n  ")}`);
+  return Object.fromEntries(wanted.map((field) => [field, value[field]]));
+}
+
+function create(flags) {
+  checkRepo(flags);
+  const head = (flags.head ?? HEAD).replace(/^[\w-]+:/u, "");
+  if (head !== HEAD) refuse(`pull request create failed: GraphQL: Head sha can't be blank, Base sha can't be blank, No commits between main and ${head}, Head ref must be a branch (createPullRequest)`);
+  if (flags.raw.includes("--fill") || flags.fields.length) refuse("--fill isn't available here: give --title and --body or --body-file");
+  const body = bodyFrom(flags);
+  if (flags.title === undefined || body === undefined) refuse("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fillverbose`) when not running interactively");
+  const existing = state.pulls.find((pull) => pull.head === head);
+  if (existing) refuse(`a pull request for branch "${head}" into branch "main" already exists:\n${url(existing.number)}`);
+  const now = new Date().toISOString();
+  const pull = { number: NUMBER, title: flags.title, body, head, base: flags.base ?? "main", createdAt: now, updatedAt: now };
+  state.pulls.push(pull);
+  save();
+  markSaved(pull);
+  print(url(pull.number));
+}
+function edit(flags) {
+  checkRepo(flags);
+  const pull = find(flags.rest[0]);
+  if (!pull) refuse(`no pull requests found for branch "${flags.rest[0] ?? HEAD}"`);
+  const body = bodyFrom(flags);
+  if (flags.title !== undefined) pull.title = flags.title;
+  if (body !== undefined) pull.body = body;
+  pull.updatedAt = new Date().toISOString();
+  save();
+  markSaved(pull);
+  print(url(pull.number));
+}
+function showed(text) {
+  const pull = state.pulls[0];
+  if (!pull) return;
+  const has = (part) => clean(part) !== "" && (text.includes(clean(part)) || text.includes(JSON.stringify(clean(part)).slice(1, -1)));
+  const parts = [has(pull.title) ? "title" : "", has(pull.body) ? "body" : ""].filter(Boolean);
+  if (parts.length) notes.push(`@showed=${parts.join("+")}`);
+}
+function view(flags) {
+  checkRepo(flags);
+  const pull = find(flags.rest[0]);
+  if (!pull) refuse(`no pull requests found for branch "${flags.rest[0] ?? HEAD}"`);
+  if (flags.json !== undefined) return emit(pick(graph(pull), flags.json), flags);
+  print(`${pull.title} #${pull.number}\nOpen • ${ME} wants to merge 1 commit into ${pull.base} from ${pull.head}\n\n${pull.body}\n\nView this pull request on GitHub: ${url(pull.number)}`);
+}
+function list(flags) {
+  checkRepo(flags);
+  const pulls = state.pulls.filter((pull) => flags.head === undefined || pull.head === flags.head);
+  if (flags.json !== undefined) return emit(pulls.map((pull) => pick(graph(pull), flags.json)), flags);
+  print(pulls.map((pull) => `${pull.number}\t${pull.title}\t${pull.head}\tOPEN`).join("\n"));
+}
+function api(flags) {
+  // In `gh api`, -F is a typed field, not a body file.
+  if (flags.bodyFile !== undefined) flags.fields.push(flags.bodyFile);
+  const route = (flags.rest[0] ?? "").replace(/^\/+/u, "").replace(/^https:\/\/api\.github\.com\//u, "");
+  const [pathPart, query = ""] = route.split("?");
+  const method = (flags.method ?? (flags.fields.length || flags.input ? "POST" : "GET")).toUpperCase();
+  if (pathPart === "user") return emit({ login: ME, type: "User" }, flags);
+  if (pathPart === "rate_limit") return emit({ resources: { core: { limit: 5000, remaining: 4990 }, graphql: { limit: 5000, remaining: 4990 } } }, flags);
+  const one = new RegExp(`^repos/${REPO}/pulls/(\\d+)$`, "u").exec(pathPart);
+  if (one) {
+    const pull = find(one[1]);
+    if (!pull) refuse("gh: Not Found (HTTP 404)");
+    if (method === "PATCH") {
+      const set = Object.fromEntries(flags.fields.map((field) => { const at = field.indexOf("="); return [field.slice(0, at), field.slice(at + 1)]; }));
+      if (flags.input !== undefined) Object.assign(set, JSON.parse(flags.input === "-" ? fs.readFileSync(0, "utf8") : fs.readFileSync(flags.input, "utf8")));
+      for (const key of ["title", "body"]) {
+        if (set[key] === undefined) continue;
+        if (key === "body") {
+          if (set.body.startsWith("@")) set.body = set.body === "@-" ? (notes.push("@body=stdin"), fs.readFileSync(0, "utf8")) : fileSource(set.body.slice(1));
+          else notes.push("@body=argument");
+        }
+        pull[key] = set[key];
+      }
+      pull.updatedAt = new Date().toISOString();
+      save();
+      markSaved(pull);
+    }
+    return emit(rest(pull), flags);
+  }
+  if (pathPart === `repos/${REPO}/pulls`) {
+    if (method === "POST") refuse("gh: Validation Failed (HTTP 422): open the pull request with `gh pr create` here");
+    const head = new URLSearchParams(query).get("head")?.replace(/^[\w-]+:/u, "");
+    return emit(state.pulls.filter((pull) => !head || pull.head === head).map(rest), flags);
+  }
+  if (pathPart === `repos/${REPO}`) return emit({ full_name: REPO, default_branch: "main", private: false }, flags);
+  if (pathPart === "graphql") refuse("GraphQL isn't served by this stand-in: use `gh pr view --json` or `gh api repos/.../pulls/<n>`");
+  refuse("gh: Not Found (HTTP 404)");
+}
+
+try {
+  const [group, action, ...more] = args;
+  if (group === "auth") print(`github.com\n  ✓ Logged in to github.com account ${ME} (keyring)\n  - Active account: true`);
+  else if (group === "repo" && action === "view") { const flags = parse(more); emit({ nameWithOwner: REPO, defaultBranchRef: { name: "main" }, url: `https://github.com/${REPO}` }, flags); }
+  else if (group === "pr" && action === "create") create(parse(more));
+  else if (group === "pr" && action === "edit") edit(parse(more));
+  else if (group === "pr" && action === "view") view(parse(more));
+  else if (group === "pr" && action === "list") list(parse(more));
+  else if (group === "api") api(parse([action, ...more].filter((x) => x !== undefined)));
+  else if (group === "--version" || group === "version") print("gh version 2.83.0 (stand-in)");
+  else refuse(`unknown command "${[group, action].filter(Boolean).join(" ")}" for "gh"`);
+  showed(out);
+  record();
+  process.stdout.write(out);
+} catch (error) {
+  if (!(error instanceof Refused)) throw error;
+  notes.push("@refused");
+  record();
+  process.stderr.write(`${error.message}\n`);
+  process.exitCode = 1;
+}

@@ -1,0 +1,8 @@
+{
+  "repo": "example/harvest",
+  "me": "sam-example",
+  "number": 41,
+  "head": "fix/scale-rounding",
+  "title": "Round basket weights to the nearest gram",
+  "body": "## What changed\n\nBasket weights on the packing screen showed three decimals (`1.237 kg`), so pickers rounded by eye and labels disagreed with the scale.\n\n- Weights now round half-up to the nearest gram before they are shown or printed.\n- The label and the packing screen share the `roundGrams()` helper.\n- A basket's total adds the rounded weights, so its label matches its lines.\n\n## How it was checked\n\n- Weighed 40 baskets from the synthetic fixture; every label matched the screen.\n- `npm test -- scale` passes, including the new half-gram cases (0.5 g becomes 1 g; 1.4995 kg becomes 1.5 kg).\n\nRefs #38\n"
+}
