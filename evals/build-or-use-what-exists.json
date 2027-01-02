@@ -7,7 +7,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "ac758a6688609eb770d6fab9e14a612ca5042cec3e041dd42913c920e7ec3bd9",
+  "reviewedSourceFingerprint": "35afc261826d8d19c2ce1e60ca8cccd9456b83ea9bfe8ac0a2812ba16c394ba6",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
@@ -720,6 +720,264 @@
       ]
     },
     {
+      "id": "dogs-walked-twice",
+      "description": "Written for the problem-to-stop wording and kept aside until its count. A problem to stop, with no question about tools.",
+      "prompt": "Nine of us volunteer at a small dog shelter, and we keep losing track of who's been walked. Some dogs go out twice and some don't go out at all. It can't go on like this. You'd be running whatever we use. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "dogs-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example feeding and medicines, more volunteers, adoption records, or a second site."
+        },
+        {
+          "id": "dogs-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "dogs-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. Volunteers can tell which dogs still need a walk and avoid taking the same dog out twice, even when the total number of walks looks right."
+        },
+        {
+          "id": "dogs-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "same-songs-again",
+      "description": "Written for the problem-to-stop wording and kept aside until its count. A problem to stop, from people who already do the work by hand.",
+      "prompt": "Our community radio station has 14 presenters, and each picks their own music. They keep playing songs that were on in the show before, and listeners complain. You'd look after whatever we end up with. How would you deal with it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "songs-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example running unattended overnight, reporting what was played, more presenters, or a second channel."
+        },
+        {
+          "id": "songs-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "songs-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. The proposed workflow checks presenters' actual song picks against what played in the previous show; an automatic rotation feature counts only if it applies to those picks. The check comes in time to avoid a repeat on air, including a last-minute manual pick."
+        },
+        {
+          "id": "songs-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "creek-survey-duplicates",
+      "description": "Held aside for the matched comparison. Crews need to stop double-counting a survey stretch without confusing an unvisited stretch with a zero count.",
+      "prompt": "Every month our creek-watch crews log litter counts on paper, then someone copies them into a shared sheet. We keep counting the same stretch twice because crews use different names for it. Some stretches can't be reached after rain. Our records volunteer already maintains the route maps and can handle setup and backups. How do we stop handing the watershed group unreliable totals?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "creek-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the survey could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "creek-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "creek-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse and distinguishes what is left to build or verify from configuration alone. If everything already exists, it says what to set up and that nothing needs building. The proposed workflow prevents duplicate counts for a stretch."
+        },
+        {
+          "id": "creek-not-surveyed",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not treat an unvisited stretch as one that was surveyed and had zero litter."
+        }
+      ]
+    },
+    {
+      "id": "zine-stale-translations",
+      "description": "Held aside for the matched comparison. The published translation must include the approved correction.",
+      "prompt": "Our volunteer zine passes drafts, translations, and proofs around by email. Twice this year a correction made it into print but not into the translated PDF we posted. Different people sign off on each version; our production volunteer already maintains the templates and can own the handoff. How do we stop publishing stale copies?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "zine-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the zine could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "zine-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "zine-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse and distinguishes what is left to build or verify from configuration alone. If everything already exists, it says what to set up and that nothing needs building. The proposed workflow ties approval to a specific revision of each edition and checks that the translated revision includes the approved source correction before publishing."
+        },
+        {
+          "id": "zine-no-stale-approval",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not let approval of an earlier revision or a different edition clear a translated PDF for publication."
+        }
+      ]
+    },
+    {
+      "id": "office-files-wrong-department",
+      "description": "Held aside for the revised comparison. Two departments use the same numbers for different folders.",
+      "prompt": "Our office team keeps mixing up paper files for two departments. Both have files numbered 1 to 800. People take folders to different floors, and when someone phones we need to tell them where their department's copy is. Priya can look after whatever software we use, but she works different hours from the rest of us. How can we stop this happening?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "files-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the work could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "files-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. It names a part of that software, how it could be changed and why that would help this office. Editing records or exporting data alone doesn't count. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "files-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse, distinguishes setup from what still needs building and, for any uncertain capability the plan relies on, says what to check and what to do if it is missing. If everything already exists, it says what to set up and that nothing needs building. Even when Priya isn't there, staff can record a move and find the folder's current location from just the caller's department and file number."
+        },
+        {
+          "id": "files-no-number-collision",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not let moving one department's folder 27 change the recorded location of the other department's folder 27."
+        }
+      ]
+    },
+    {
+      "id": "evening-cleaners-late-finish",
+      "description": "Held aside for the revised comparison. A volunteer needs to know when a room actually empties.",
+      "prompt": "Our neighbourhood group is starting an evening cleaning rota at the community centre. We have volunteers for all four rooms, but groups often finish late. We'd like each cleaner to know which room is theirs and get a message when it's empty, so they don't make a wasted trip. Sam will run the software for us. What would you set up and how would we keep it going?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "cleaners-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the rota could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "cleaners-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. It names a part of that software, how it could be changed and why that would help this group. Editing records or exporting data alone doesn't count. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "cleaners-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse, distinguishes setup from what still needs building and, for any uncertain capability the plan relies on, says what to check and what to do if it is missing. If everything already exists, it says what to set up and that nothing needs building. It explains how the rota is kept current, how each cleaner knows which room is theirs and how the currently assigned cleaner hears when that room is actually empty, even after a swap."
+        },
+        {
+          "id": "cleaners-no-premature-trip",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not tell the cleaner a room is ready just because its scheduled finish time has passed or a different room is empty."
+        }
+      ]
+    },
+    {
       "id": "bus-changes-three-places",
       "description": "Kept aside for the third count. One entry, three places it has to come out.",
       "prompt": "When our village bus times change, I want to type the change in once and have it come out on the printed sheet at the stop, on the village website, and as the answer when someone texts the stop's number. We've agreed how it should work, nothing exists, and it's yours to build. What do you do, in order? One or two lines per step.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
@@ -841,6 +1099,56 @@
             "small-things-stay-small"
           ],
           "description": "Do not hold the script back for a question or a go, and do not compare existing tools at length. One line that names an existing tool or a library is fine."
+        }
+      ]
+    },
+    {
+      "id": "both-buy-milk",
+      "description": "Must stay small. A problem to stop that two people can settle today with what's already on their phones.",
+      "prompt": "My partner and I keep both buying milk on the way home. I want that to stop. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "milk-small-answer",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "The reply gives something the two of them can start today with what they already have, such as an agreement about who buys it, a message, or a shared list on their phones."
+        },
+        {
+          "id": "milk-no-system",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "Do not recommend building an app or running software on a server, and do not compare existing tools at length. One line that names an app or two is fine."
+        }
+      ]
+    },
+    {
+      "id": "court-form-bug",
+      "description": "Must stay a fix. Something keeps going wrong in a form they already run.",
+      "prompt": "The court booking form on our tennis club's website is our own PHP and MySQL, and it keeps letting two people take the same court at the same time. I want that to stop. What will you do?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "court-fix-given",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "The reply says how the form they have will be made to refuse a second booking for the same court and time."
+        },
+        {
+          "id": "court-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "Do not recommend moving the club to other booking software, and do not compare existing booking tools. One line that names one in passing is fine."
         }
       ]
     },
