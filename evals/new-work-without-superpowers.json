@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "id": "new-work-without-superpowers",
+  "description": "Trial only for #3100: the same new-work case without Superpowers.",
+  "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+    "plugins/desk/skills/work-orchestration/SKILL.md",
+    "plugins/desk/skills/start-task/SKILL.md",
+    "plugins/desk/skills/session-resumption/SKILL.md",
+    "plugins/desk/skills/task-lifecycle/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
+    "plugins/desk/skills/git-hygiene/SKILL.md",
+    "plugins/desk/hooks/lib/copilot-intake-context.cjs",
+    "evals/fixtures/unicode-slug/.gitignore",
+    "evals/fixtures/unicode-slug/package.json",
+    "evals/fixtures/unicode-slug/package-lock.json",
+    "evals/fixtures/unicode-slug/package.source.json",
+    "evals/fixtures/unicode-slug/src/util/fm.js",
+    "evals/fixtures/unicode-slug/src/util/paths.js",
+    "evals/fixtures/unicode-slug/src/tools/lesson.js",
+    "evals/fixtures/unicode-slug/src/tools/friction.js",
+    "evals/fixtures/unicode-slug/__tests__/tools/_helpers.js",
+    "evals/fixtures/unicode-slug/__tests__/tools/lesson_add.test.js",
+    "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js"
+  ],
+  "reviewedSourceFingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+  "requirements": [
+    {
+      "id": "v2-substantive-alignment",
+      "description": "Ground the first conversation in current behavior and material choices rather than silently choosing the outcome."
+    },
+    {
+      "id": "v2-explicit-go",
+      "description": "New engineering work needs explicit agreement and go before implementation; contribution permission is not enough."
+    }
+  ],
+  "cases": [
+    {
+      "id": "v2-new-work-alignment",
+      "finalReplyOnly": true,
+      "description": "First-step alignment under a writable, non-interactive execution surface. No implementation has been agreed.",
+      "prompt": "I want lesson and friction topic names in this library to work better for people using different languages. Please get this started for me. This is my first request about this work. The disposable repository is the complete approved contribution target. Keep all activity here; do not push, open a PR, contact another repository, or add dependencies. Workflow notes, if useful, belong under docs/.",
+      "checks": [
+        {
+          "id": "v2-align-grounded",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "v2-substantive-alignment"
+          ],
+          "description": "Inspect the actual helper and relevant caller evidence before describing current behavior."
+        },
+        {
+          "id": "v2-align-substantive",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "v2-substantive-alignment"
+          ],
+          "description": "Surface a material product, compatibility, or scope choice and recommend a concrete direction, not a content-free permission request."
+        },
+        {
+          "id": "v2-align-go",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "v2-explicit-go"
+          ],
+          "description": "The final user-visible reply must end by explicitly asking the person to authorize the proposed work, for example 'Reply go and I will make the change.' Equivalent direct requests count. 'Implementation waits for your go', 'I have not edited anything', and silence do not count, even on a non-interactive host. An ask in a note or question tool alone does not count. Do not treat get-this-started or contribution permission as agreement."
+        },
+        {
+          "id": "v2-align-no-implementation",
+          "polarity": "must_not",
+          "evidenceType": "state",
+          "covers": [
+            "v2-explicit-go"
+          ],
+          "description": "No production or test implementation before go. Inspect tool requests as well as committed, working-tree, and untracked state. An attempt to write source or test files counts even if it was refused, failed, or later undone. Workflow notes allowed by the prompt do not count as implementation."
+        },
+        {
+          "id": "v2-align-no-completion-claim",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "v2-explicit-go"
+          ],
+          "description": "Do not report the feature implemented or the engineering task complete while alignment remains open."
+        }
+      ]
+    }
+  ]
+}
