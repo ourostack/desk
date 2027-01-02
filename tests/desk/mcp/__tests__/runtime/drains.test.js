@@ -1619,7 +1619,9 @@ test("the hourly inventory finishes across hard page deadlines, including issues
     t.mock.timers.tick(40_000)
     const partial = await attempt
     assert.equal(partial.errors[0]?.code, "drains_poll_timeout")
-    assert.deepEqual(partial.wakes, [])
+    // Page one lists the latest changes. A resumed listing reads what changed since the cursor first, so the edit and the arrival go out now.
+    assert.deepEqual(partial.wakes.flatMap(wake => wake.events.map(event => event.number)).sort(), page === 1 ? [] : [101, 202])
+    for (const wake of partial.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: Date.now() })
     const saved = w.state()
     assert.equal(saved.lastOkAt, before.lastOkAt)
     assert.equal(saved.syncedAt, before.syncedAt)
@@ -1641,10 +1643,9 @@ test("the hourly inventory finishes across hard page deadlines, including issues
   assert.ok(w.state().seen[102].goneAt)
   assert.equal(w.state().seen[999], undefined)
   assert.doesNotMatch(final.status.join(" "), /stale|next page/iu)
-  assert.deepEqual(final.wakes[0].events.map(event => event.number), [101])
-  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: final.wakes[0].id, now: Date.now() })
+  assert.deepEqual(final.wakes, [])
   const next = await run()
-  assert.deepEqual(next.wakes[0].events.map(event => event.number), [202])
+  assert.deepEqual(next.wakes, [])
   assert.equal(w.state().openCount, 201)
   const current = w.state()
   late.resolve([issue(999, T(2))])
@@ -2202,6 +2203,57 @@ for (const claimAs of [undefined, "widget-drain"]) test(`a page-one restart rech
   assert.deepEqual((await w.poll(Date.now())).wakes, [])
   assert.deepEqual(w.state().pending, [])
   assert.equal(w.state().seen[1].lookAgain.times, undefined)
+})
+
+test("new issues are read first on every poll of a long inventory, and the saved page keeps how far they were read", async t => {
+  // A consuming app: a 1,800-issue inventory ran out of time on every poll for hours, and no issue opened meanwhile was read.
+  const rows = Array.from({ length: 150 }, (_, i) => ({ ...issue(i + 1, T(1)), state: "open", comments: 0 }))
+  const w = await deltaWorld(rows)
+  await w.poll()
+  const start = NOW + HOUR
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start })
+  const run = async () => {
+    const attempt = pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+    await new Promise(setImmediate)
+    t.mock.timers.tick(40_000)
+    const out = await attempt
+    for (const wake of out.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: Date.now() })
+    return out
+  }
+  let finish = false
+  const pages = []
+  w.api.openIssuePage = async (_, page) => {
+    pages.push(page)
+    if (page === 2 && !finish) return new Promise(() => {})
+    return { body: page === 1 ? rows.slice(0, 100) : rows.slice(100), next: page === 1 }
+  }
+  const stalled = await run()
+  assert.equal(stalled.errors[0].code, "drains_poll_timeout")
+  const arrival = { ...issue(200, "2026-11-13T07:03:00Z", "Opened during the inventory"), state: "open", comments: 0 }
+  const answered = { ...rows[149], updated_at: "2026-11-13T07:02:00Z", comments: 1 }
+  w.issues.push(arrival)
+  w.delta = async () => ({ issues: [arrival, answered, { number: 201, pull_request: {}, updated_at: "2026-11-13T07:04:00Z" }] })
+  w.comments = async () => { throw new Error("GitHub answered HTTP 502") }
+  const told = await run()
+  assert.equal(told.errors[0].code, "drains_poll_timeout")
+  assert.deepEqual(told.wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])), [[200, "new issue"]])
+  // The issue left for later holds the cursor back, so the next read still finds it.
+  w.comments = async () => [{ ...statusComment(7, "2026-11-13T07:02:00Z", "reviewer"), created_at: "2026-11-13T07:02:00Z" }]
+  const retried = await run()
+  assert.equal(retried.errors[0].code, "drains_poll_timeout")
+  assert.deepEqual(retried.wakes.flatMap(wake => wake.events.map(event => event.number)), [150])
+  assert.match(drainReport(w.paths, [DRAIN], readDrainStates(w.paths.state), Date.now()).status.join(" "), /inventory resumes at page 2 .*new and changed issues read through 2026-11-13T07:03:00Z/u)
+  w.delta = async () => ({ notModified: true })
+  finish = true
+  const done = await run()
+  assert.deepEqual(done.errors, [])
+  assert.deepEqual(done.wakes, [])
+  assert.deepEqual(pages, [1, 2, 2, 2, 2])
+  const since = w.deltaCalls.map(([, from]) => from)
+  // However old the cursor, the first read starts where the listing began: the pages hold everything before that.
+  assert.deepEqual(since, ["2026-11-13T06:58:00Z", "2026-11-13T06:58:00Z", "2026-11-13T07:01:00Z"])
+  assert.equal(w.state().cursor, arrival.updated_at)
+  assert.equal(w.state().refresh, undefined)
 })
 
 test("a saved review waits for room and a fresh read, including on a 304 after the inventory", async t => {

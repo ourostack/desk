@@ -1066,6 +1066,19 @@ async function listInventory(api, drain, state, now, progress, canRead) {
     await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, page: true, progress })
     for (const { number, updated_at, state } of issues) earlier.set(String(number), { number, updated_at, state })
   }
+  // Page one lists the latest changes first. A listing resumed on a later page reads new and changed issues first, so a listing
+  // that takes many polls can't keep them waiting. The pages get what's left.
+  // The pages hold every change from before the listing began, so the first read starts there however old the cursor is.
+  const from = refresh.cursor ?? isoSeconds(refresh.started)
+  if (resumed && api.changedIssues) {
+    checkReserve(api, now)
+    const changed = await api.changedIssues(drain.repo, isoSeconds(Date.parse(from) - DELTA_SLACK_MS))
+    const issues = changed.notModified ? [] : changed.issues.filter(issue => !issue.pull_request)
+    const before = deferred.length
+    await recordPage(issues)
+    // Saved with the page, so a poll that runs out of time later still moves on. An issue left for later holds it back.
+    refresh.cursor = deferred.length > before ? from : [from, ...issues.map(issue => issue.updated_at)].sort().at(-1)
+  }
   for (;;) {
     if (api.openIssuePage) checkReserve(api, now)
     const { body, next } = api.openIssuePage
@@ -2589,8 +2602,12 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   // A shared pickup finds what it left through the next delta. Any other drain keeps those issues by number.
   if (pickups && held && (!cursor || held < cursor)) cursor = held
   if (!supplement) {
-    // A change can move into a page we already read. The next delta must overlap the start of the listing.
-    if (state.refresh && cursor > isoSeconds(refresh.started)) cursor = isoSeconds(refresh.started)
+    // A change can move into a page we already read. The next delta must overlap the start of the listing, or the
+    // news this listing already read since.
+    if (state.refresh) {
+      const floor = refresh.cursor > isoSeconds(refresh.started) ? refresh.cursor : isoSeconds(refresh.started)
+      if (cursor > floor) cursor = floor
+    }
     state.cursor = cursor || isoSeconds(now)
     if (full) state.syncedAt = new Date(now).toISOString()
   }
@@ -2909,7 +2926,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
     }
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const left = Object.values(state.seen ?? {}).filter(needsWaitInventory).length
-    const progress = `${left ? `, look-again: ${left} left to check` : ""}${state.refresh ? `, inventory resumes at page ${state.refresh.page} (${Object.values(state.refresh.done).filter(Boolean).length} checked)` : ""}${state.reviewChecks ? `, reviews left to verify: ${state.reviewChecks.length}` : ""}`
+    const progress = `${left ? `, look-again: ${left} left to check` : ""}${state.refresh ? `, inventory resumes at page ${state.refresh.page} (${Object.values(state.refresh.done).filter(Boolean).length} checked)${state.refresh.cursor ? `, new and changed issues read through ${state.refresh.cursor}` : ""}` : ""}${state.reviewChecks ? `, reviews left to verify: ${state.reviewChecks.length}` : ""}`
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}${progress}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
     return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}${causes}`
