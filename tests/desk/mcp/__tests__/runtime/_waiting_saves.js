@@ -143,7 +143,7 @@ test("#4811: a queued status change keeps the track row in the same commit", asy
   await commit(root, "tasks/track.md", "## Tasks\n\n| Slug | State |\n|---|---|\n| ship | drafting |\n", "track")
   await commit(root, CARD, "---\ntitle: Ship\nstatus: drafting\n---\n\n# Ship\n", "card")
   const input = { track: "tasks", slug: "ship", status: "processing" }
-  const reply = await interrupted(t, root, "task_update", "commit", input, 2)
+  const reply = await interrupted(t, root, "task_update", "commit-tree", input)
   assert.equal(reply.status, "commit_queued", JSON.stringify(reply))
   assert.deepEqual(named(root), [CARD, "tasks/track.md"])
   await worker(root)
