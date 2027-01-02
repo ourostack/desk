@@ -67,6 +67,7 @@ const PLATFORM_INSTALL = `agency plugin install github:ourostack/desk:plugins/de
 const PLATFORM = { install: { copilot: PLATFORM_INSTALL }, about: "Install or update Desk and Crew with platform.install.copilot: it keeps both on their channels, so every later session starts on the newest release with no restart or further step. Run it once per machine, and again to bring an older install up to date." }
 
 const NOT_CREW_MESSAGE = "This repository is not a Crew workspace yet. To make it one, start a crew in it with crew:start-crew, which adds Crew's layout and keeps everything already here; then teammates join it with crew:join-crew."
+const LOCAL_PREVIEW = "This preview checks only this clone; GitHub may have newer files. Run the same command with --apply to update this clone before checking what is missing."
 
 class Failed extends Error {
   constructor(stage, reason) {
@@ -1062,6 +1063,17 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     if (!validIdentity(founder.identity)) return refuse(`Pass a valid identity: ${JSON.stringify(founder.identity)} is not one`)
   }
 
+  let checkout
+  if (apply) {
+    try {
+      checkout = await beforeWriting(() => prepareCheckout(git, connect))
+      if (checkout.refused) return refuse(checkout.refused)
+      if (workspaceForActions(top, git).crew) return alreadyCrew(action, top)
+    } catch (error) {
+      return failedResult(result, error)
+    }
+  }
+
   // Every file Crew adds, by repository-relative path.
   const files = {}
   if (!exists(top, FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
@@ -1100,7 +1112,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     const added = changes.filter((change) => change.change === "add").length
     const appended = agentsAtPlan === null ? "" : ` and appends a section to ${agentsAtPlan}`
     const loose = outside.length > 0 ? ` These top-level folders are outside Crew's shape, and nothing in them is moved: ${outside.join(", ")}. Move their content into the shape with the team afterwards.` : ""
-    return { ...result, state: "plan", message: `Plan only: nothing was written. Starting a ${parsed.setup} crew adds ${plural(added, "file")}${appended}.${loose} Run again with --apply to make the change.` }
+    return { ...result, state: "plan", message: `Plan only: nothing was written. Starting a ${parsed.setup} crew adds ${plural(added, "file")}${appended}.${loose} Run again with --apply to make the change.${origin === null ? "" : ` ${LOCAL_PREVIEW}`}` }
   }
 
   const created = new Set()
@@ -1137,8 +1149,6 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       })
   const message = "Crew: start this Crew workspace"
   try {
-    const checkout = await beforeWriting(() => prepareCheckout(git, connect))
-    if (checkout.refused) return refuse(checkout.refused)
     if (checkout.mode === "local" || checkout.mode === "first") {
       // No pull request is possible: commit here, and push to an empty repository. A failure takes the commit back.
       const before = git(["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -1278,15 +1288,32 @@ function adoptionProblem(top, git, desk, identity, expected) {
  */
 export async function joinWorkspace({ repo, identity, alias, adoptExisting, apply = false, spawnGit = spawnSync, gh = personGh(), wait = sleep, now = Date.now }) {
   const refuse = (message, adoption) => ({ action: "join", state: "refused", repo, identity, alias, ...(adoption === undefined ? {} : { adoption }), message: `${message}. Nothing was written.` })
-  const status = await crewStatus({ repo, identity, spawnGit })
-  if (status.state !== "crew") return { action: "join", ...status }
+  let status = await crewStatus({ repo, identity, spawnGit })
+  if (status.state !== "crew" && (status.state !== "not_crew" || !apply)) {
+    const origin = status.state === "not_crew" ? workspaceFacts(status.repo, spawnGit).origin : null
+    return { action: "join", ...status, message: `${status.message}${origin === null ? "" : ` ${LOCAL_PREVIEW}`}` }
+  }
   if (!validIdentity(identity)) return refuse("Pass an identity, the stable account login this member signs in with, with no | or line break: it is required")
   const memberResult = (row, extra = "") => ({ action: "join", state: "member", repo: status.repo, identity, alias: row.alias, desk: deskOf(row.alias), tooling: status.tooling, platform: status.platform, message: `${identity} is already on the roster as ${row.alias}; nothing to add.${extra} A Desk session started in this clone writes to ${deskOf(row.alias)}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done.` })
-  if (status.member !== null) return memberResult(status.member)
+  if (status.state === "crew" && status.member !== null) return memberResult(status.member)
   const problem = aliasProblem(alias)
   if (problem !== null) return refuse(problem)
   const top = status.repo
-  const git = gitIn(top, spawnGit)
+  const { git, origin } = workspaceFacts(top, spawnGit)
+  const historyResult = { action: "join", repo: top, identity, alias }
+  let checkout
+  if (apply) {
+    try {
+      checkout = await beforeWriting(() => prepareCheckout(git, () => connectTo(git, origin, { gh, result: historyResult, ...(adoptExisting === undefined ? {} : { identity }) })))
+      if (checkout.refused) return refuse(checkout.refused)
+      status = await crewStatus({ repo: top, identity, spawnGit })
+      if (status.state !== "crew") return { action: "join", ...status }
+      if (status.member !== null) return memberResult(status.member)
+      if (checkout.mode !== "remote") return refuse("Add the team's GitHub repository as origin, with a default branch, then run join again: this clone has no origin with a default branch to push the desk to")
+    } catch (error) {
+      return failedResult(historyResult, error)
+    }
+  }
   // Who holds what on the roster now: this identity's row, or another identity's row for the alias.
   const holders = () => {
     const { crew, roster: rows, problem, missingTemplate } = workspaceForActions(top, git)
@@ -1297,12 +1324,11 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const initial = holders()
   if (initial.other !== undefined) return refuse(taken(initial.other))
   const template = listFiles(path.join(top, ...TEMPLATE.split("/")))
-  if (initial.missingTemplate && (!apply || template.length === 0)) return refuse(initial.missingTemplate)
-  if (template.length === 0) return refuse(`Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
+  if (initial.missingTemplate) return refuse(initial.missingTemplate)
+  if (template.length === 0) return refuse(!apply && origin !== null ? `${TEMPLATE} is missing or empty in this clone, so this preview cannot confirm the team's current template. ${LOCAL_PREVIEW}` : `Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
   const desk = deskOf(alias)
   const files = template.map((rel) => `${desk}/${rel}`)
   const adopting = adoptExisting !== undefined
-  const historyResult = { action: "join", repo: top, identity, alias }
   let historyRecoveryAttempted = false
   const recoverHistory = async (base = status.base) => {
     if (!shallowHistory(git)) return
@@ -1342,16 +1368,13 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const result = { ...historyResult, desk, files, row: rosterRow(header, member), tooling: status.tooling, platform: status.platform, ...(adopting ? { adoption: adoption() } : {}) }
   if (!apply) {
     const deskPart = adopting ? `Adopting ${desk}/ preserves every existing file, adds ${plural(result.adoption.missing.length, "missing template file")} and then` : resumed ? `${desk}/ is already in place, so joining adds` : `Joining adds ${desk}/ (${plural(files.length, "file")}) and then`
-    return { ...result, state: "plan", message: `Plan only: nothing was written. ${deskPart} the roster row for ${identity}. Run again with --apply to make the change.` }
+    return { ...result, state: "plan", message: `Plan only: nothing was written. ${deskPart} the roster row for ${identity}. Run again with --apply to make the change.${origin === null ? "" : ` ${LOCAL_PREVIEW}`}` }
   }
   const toolingNote = status.tooling === null ? "" : ` ${status.tooling.message}`
   const created = new Set()
   let deskPushed = false
   let mergedRow
   try {
-    const checkout = await beforeWriting(() => prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) })))
-    if (checkout.refused) return refuse(checkout.refused)
-    if (checkout.mode !== "remote") return refuse("Add the team's GitHub repository as origin, with a default branch, then run join again: this clone has no origin with a default branch to push the desk to")
     // The clone is now the default branch as it is: someone may have joined, or taken the alias or the desk, meanwhile.
     const now0 = holders()
     if (now0.mine !== undefined) return memberResult(now0.mine)

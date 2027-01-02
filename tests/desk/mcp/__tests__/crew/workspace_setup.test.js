@@ -359,6 +359,22 @@ test("start on an empty GitHub repository: the first commit is pushed, since the
   assert.ok(mainFiles(repo.bare).includes("_shared/landscape/README.md"))
 })
 
+test("one start applies in an unborn clone after GitHub gains a README", async () => {
+  const repo = await teamRepo()
+  await pushFromElsewhere(repo, { "README.md": "# The team's README\n" })
+  const plan = await startWorkspace(startCit(repo))
+  assert.equal(plan.state, "plan", plan.message)
+  assert.match(plan.message, /preview checks only this clone; GitHub may have newer files/u)
+  assert.equal(await fs.stat(path.join(repo.clone, "README.md")).catch(() => null), null)
+  assert.equal(spawnSync("git", ["-C", repo.clone, "rev-parse", "--verify", "HEAD"]).status, 128)
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "published", result.message)
+  assert.equal(onMain(repo.bare, "README.md"), "# The team's README\n")
+  assert.ok(!result.changes.some((change) => change.path === "README.md"))
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
 test("start on a local repository with no origin: committed, and the push is left to the agent", async () => {
   const dir = await mkTempRoot("crew-start-local-")
   spawnSync("git", ["init", "-q", "-b", "main", dir])
