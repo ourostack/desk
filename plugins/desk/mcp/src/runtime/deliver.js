@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT, GIT_UNREACHABLE_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove, writtenBy } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, holderIsAlive, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove, writtenBy } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { shellQuotePath } from "../util/shell-quote.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
@@ -4178,7 +4178,7 @@ function currentCheckout(git, file = indexFile(git)) {
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
   // Another writer's lock is Git at work, and so is one whose Desk is still running. An archive never moves the checkout.
   const held = deskLock(file)
-  if (!held || held.kind === "archiving" || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
+  if (!held || held.kind === "archiving" || (held.pid !== process.pid && holderIsAlive(held))) return { state: "current" }
   const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
   if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
   return unverifiedIndex("index.lock is still beside the checkout's index, so an update probably stopped before the index was installed")

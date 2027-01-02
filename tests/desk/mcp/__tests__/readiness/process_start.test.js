@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn } from "node:child_process"
 import {
-  processStartReaders, readOwnProcessStart, readProcessStart, readProcessStartSync, resetOwnProcessStart, runForText, runForTextSync, windowsPowerShellPath,
+  processStartedAtSync, processStartReaders, readOwnProcessStart, readProcessStart, readProcessStartSync, resetOwnProcessStart, runForText, runForTextSync, windowsPowerShellPath,
 } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { killAndWait } from "../_kill_and_wait.js"
 
@@ -186,4 +186,24 @@ test("this process's own start time is read once, and a failed read is not cache
 
   resetOwnProcessStart()
   assert.equal(await readOwnProcessStart(), await readProcessStart(process.pid), "the defaults read this process")
+})
+
+test("when a process started is never said to be later than it was, or not said at all", () => {
+  const read = (ticks) => ({ platform: "linux", read: (file) => {
+    if (file.endsWith("boot_id")) return "0f2e-boot\n"
+    const start = ticks[file === `/proc/${process.pid}/stat` ? "own" : "other"]
+    if (start === undefined) throw Object.assign(new Error("no"), { code: "ENOENT" })
+    return `7 (a) S 1 7 7 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 ${start} 1000 10\n`
+  } })
+  // Linux: 500 hundredths of a second after this process, less the second it may be off by.
+  assert.equal(processStartedAtSync(7, read({ own: 1_000, other: 1_500 })), performance.timeOrigin + 4_000)
+  assert.equal(processStartedAtSync(7, read({ own: 1_000 })), null)
+  assert.equal(processStartedAtSync(7, read({ other: 1_500 })), null)
+  assert.equal(processStartedAtSync(7, { platform: "darwin", run: () => "Sat Jan  2 09:00:00 2027\n" }), Date.parse("2027-01-02T09:00:00Z"))
+  assert.equal(processStartedAtSync(7, { platform: "win32", run: () => "2027-01-02T09:00:00.1239999Z\r\n" }), Date.parse("2027-01-02T09:00:00.123Z"))
+})
+
+test("this machine: this process didn't start after it started", () => {
+  const started = processStartedAtSync(process.pid)
+  assert.ok(started !== null && started <= performance.timeOrigin, `${started} is after ${performance.timeOrigin}`)
 })

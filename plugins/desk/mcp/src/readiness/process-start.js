@@ -134,6 +134,25 @@ export function readProcessStartSync(pid, { platform = process.platform, ...deps
   return Object.hasOwn(processStartReadersSync, platform) ? processStartReadersSync[platform](pid, deps) : null
 }
 
+// Linux counts a process's start in hundredths of a second, and two of those counts can't be lined up with a file's time more exactly than this.
+const LINUX_TICK_MS = 10
+const LINUX_SLACK_MS = 1_000
+
+/**
+ * When process `pid` started, in milliseconds on the clock files are stamped with, and never later than it really did. Null when that can't be read.
+ * So a file whose time is before it was not written by that process.
+ */
+export function processStartedAtSync(pid, deps) {
+  const start = readProcessStartSync(pid, deps)
+  if (start === null) return null
+  if (!start.startsWith("linux:")) return Date.parse(start.slice(start.indexOf(":") + 1))
+  // Counted from this process, because a container can be told another boot time than the one the kernel counts from.
+  const own = readProcessStartSync(process.pid, deps)
+  if (own === null) return null
+  const ticks = value => Number(value.slice(value.lastIndexOf(":") + 1))
+  return performance.timeOrigin + (ticks(start) - ticks(own)) * LINUX_TICK_MS - LINUX_SLACK_MS
+}
+
 let selfStart = null
 
 /** This process's own start time, cached once a read succeeds; a failed or null read is cleared so later calls retry. */

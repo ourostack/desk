@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, linkSync, lstatSync, readFileSync, utimesSync
 import { uptime } from "node:os"
 
 import { processIsAlive } from "../readiness/leftovers.js"
+import { processStartedAtSync } from "../readiness/process-start.js"
 import { removeWithRetry } from "./remove-retry.js"
 import { renameWithRetry } from "./rename-retry.js"
 
@@ -38,6 +39,7 @@ export function lockIndex(index, doing, more = "") {
   try {
     const text = `Desk process ${process.pid} is ${doing}. Its prepared index is index.desk-${process.pid}.\n${more}`
     writeFileSync(claim, text)
+    stampAfterStart(claim)
     try {
       // A link appears with its text, so a lock never exists without its owner.
       linkSync(claim, `${index}.lock`)
@@ -45,6 +47,7 @@ export function lockIndex(index, doing, more = "") {
       if (error.code === "EEXIST") return "held"
       // Some disks have no links.
       writeFileSync(`${index}.lock`, text, { flag: "wx" })
+      stampAfterStart(`${index}.lock`)
     }
     return "locked"
   } catch (error) {
@@ -52,6 +55,16 @@ export function lockIndex(index, doing, more = "") {
   } finally {
     try { removeWithRetry(claim, { force: true }) } catch { /* A folder nobody can write holds no claim. */ }
   }
+}
+
+// A lock older than the process with its number was left by an earlier one (`holderIsAlive`), so a lock must never look older than the process that
+// makes it: not after the clock was put back, on a disk that keeps its own time, or on one that keeps only every other second.
+function stampAfterStart(file) {
+  const started = performance.timeOrigin
+  const seconds = (Math.ceil(Math.max(Date.now(), started)) + 1) / 1000
+  utimesSync(file, seconds, seconds)
+  /* istanbul ignore next -- only a disk that rounds times down by more than a millisecond */
+  if (lstatSync(file).mtimeMs < started) utimesSync(file, seconds + 2, seconds + 2)
 }
 
 // Git compares a file's time with the index's to decide whether an edit in the same
@@ -142,8 +155,21 @@ export function bootedAt() {
   try { return Date.now() - uptime() * 1000 } catch { return 0 }
 }
 
-// After a restart another process can have the same ID.
-const holderIsAlive = held => held.at > bootedAt() && processIsAlive(held.pid)
+const ASK_AGAIN_MS = 5_000
+let asked = null
+
+/**
+ * Whether the process that made this lock is still running. Another process can have its number by now, after a restart or, on Windows, within
+ * milliseconds of its end (#4966). That one started after the lock was made. If its start can't be read, the lock counts as held.
+ */
+export function holderIsAlive(held, startedAt = processStartedAtSync) {
+  if (held.at <= bootedAt() || !processIsAlive(held.pid)) return false
+  // Windows starts a PowerShell to say when a process started, and a save that waits for the lock looks every few milliseconds.
+  if (asked?.text === held.text && asked.at === held.at && (asked.reused || performance.now() - asked.when < ASK_AGAIN_MS)) return !asked.reused
+  const started = startedAt(held.pid)
+  asked = { text: held.text, at: held.at, when: performance.now(), reused: started !== null && started > held.at }
+  return !asked.reused
+}
 
 // A dead Desk's Git call can outlive it and still be writing files. When to stop waiting for it, or null when nothing is.
 function writingUntil(held) {
@@ -218,7 +244,8 @@ export function clearDeadLock(git, index) {
   // Take the lock away in one step. If another session had already replaced it, give that one back.
   const taken = `${index}.desk-${process.pid}-dead`
   try {
-    if (deskLock(index)?.text !== held.text) return
+    const now = deskLock(index)
+    if (now?.text !== held.text || now.at !== held.at) return
     // An archive never moved the checkout, and the index in place is whole on either side of its rename.
     if (held.kind !== "archiving") {
       // The time is off the note while files are written, except by an older version of Desk that was repairing.
