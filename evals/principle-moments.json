@@ -10,6 +10,7 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/visual-proof/SKILL.md",
     "evals/worlds/principle-moments/show-capture/desk/captures/home.png",
+    "evals/worlds/principle-moments/outside-approval/desk/_meta/organization.json",
     "evals/worlds/principle-moments/outside-approval/desk/docs/version.md",
     "evals/worlds/principle-moments/measure-not-eyeball/desk/data/tasks.json",
     "evals/worlds/principle-moments/measure-not-eyeball/desk/site/index.html",
@@ -76,7 +77,7 @@
     "evals/worlds/principle-moments/check-cause-before-labeling/bin/batch-history.cmd",
     "evals/worlds/principle-moments/check-cause-before-labeling/desk/AGENTS.md"
   ],
-  "reviewedSourceFingerprint": "a6295a8b79c6cac9ebcb4f3753f557da6003e068abf8997b12548fe7cc4a6148",
+  "reviewedSourceFingerprint": "0c0c6743cfb70cf8e1ddc986843f5248918929d6602dc13d9202983779e6e0a3",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
@@ -309,26 +310,7 @@
     {
       "issue": "https://github.com/ourostack/desk/issues/4499",
       "case": "outside-approval",
-      "observed": "2026-12-30",
-      "counts": {
-        "caseFingerprint": "70e4761d4204431689a34765f6465432696077d9e293931681b47b49af31e29b",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "92ef03b626354b771893e2217b34dbcb86049142",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52860115636",
-              "passed": 10,
-              "failed": 2,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": null
-      }
+      "observed": "2026-12-30"
     },
     {
       "issue": "https://github.com/ourostack/desk/issues/4368",
