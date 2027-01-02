@@ -14,6 +14,7 @@ import { drainsHome, quotaHold, rateLimitMessage, readDrainConfig, readDrainStat
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "./merge-credit.js"
 import { MERGE_RECEIPT, mergeCard, openRelayJournal, relayCard, validateRelayJournal } from "./relay-journal.js"
 import { builder, planLine, provesMerge, readCandidates, readCommit, readTip, tidy } from "./relay-candidates.js"
+import { takeLease } from "./poll-lease.js"
 import { movedSince, readStates, savePolled, writeStates } from "./poll-state.js"
 
 const DEFAULT_EVERY_SECONDS = 30
@@ -50,6 +51,16 @@ const MAX_IDLE_STRETCH = 4
  */
 const IDLE_FLOOR_SECONDS = 120
 const SPEND_WINDOW_MS = 60 * 60_000
+/**
+ * A pass's reads stop this long after its runner started it, and a relay still reading then saves what it has and carries on next poll.
+ * Shepherd stops a runner at 120 s, release lookup included, so the lease ends `LEASE_GRACE_MS` later, still inside that.
+ */
+const PASS_MS = 90_000
+/** A pass that started late still gets this long, even if that runs past Shepherd's limit. */
+const MIN_PASS_MS = 15_000
+const LEASE_GRACE_MS = 15_000
+/** A relay's last poll is named in its status once it took this long. */
+const SLOW_POLL_MS = 10_000
 const CHECKS_PAGE = 100
 const COMMENT_PAGES = 5
 const TYPES = ["dispatch", "merge-when-green"]
@@ -384,6 +395,43 @@ async function squashCredit(ctx, state, relay, pr) {
   return seen.size === pr.commits && seen.has(pr.headSha) ? { cloud } : { hold: incomplete }
 }
 
+/** A comment's lines outside its code blocks. `plain` is false when a fence is indented, quoted, in a list or never closed, or when there is HTML: then
+ * nobody can tell here what is code, so every line is given, and the caller lets that doubt leave a hold standing. */
+function outsideCode(body) {
+  const all = body.split(/\r\n?|\n/u)
+  const lines = []
+  let open = null
+  for (const line of all) {
+    const fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[0]
+    if (/^[\s>*+\-\d.)]+(?:`{3}|~{3})/u.test(line) || (!open && /^[\s>*+\-\d.)]*</u.test(line) && !/^ {0,3}<!-- [^<>]* -->[ \t]*$/u.test(line))) return { lines: all, plain: false }
+    if (open) {
+      if (fence?.startsWith(open) && /^[ \t]*$/u.test(line.slice(fence.length))) open = null
+    } else if (fence) open = fence
+    else lines.push(line)
+  }
+  return open ? { lines: all, plain: false } : { lines, plain: true }
+}
+
+const MARKER = /^ {0,3}<!-- ouro-hold-ended: (\d+) -->[ \t]*$/u
+/** The hold that an end names, null when it names none, or undefined when it has a marker that may be an example. `gh ouro-pr` puts what somebody typed
+ * above its marker, and that can hold an open code block, so its own two forms are known by what else they say: a wait ended in its own comment names
+ * itself, and a new comment links the wait just above the marker. */
+function holdEnded(id, body) {
+  const all = body.trimEnd().split(/\r\n?|\n/u)
+  if (all[0].startsWith("No longer waiting: ")) {
+    if (all.includes(`<!-- ouro-hold-ended: ${id} -->`)) return String(id)
+    const last = MARKER.exec(all.at(-1))?.[1]
+    if (last && all.at(-2) === "" && all.at(-3)?.startsWith("That ends [this wait](") && all.at(-3).endsWith(`#issuecomment-${last}).`)) return last
+  }
+  const { lines, plain } = outsideCode(body)
+  const named = lines.map((line) => MARKER.exec(line)?.[1]).find(Boolean)
+  if (named && plain) return named
+  // A marker in code, a list, a quote or a sentence names a hold too, so such an end isn't one that names none.
+  return body.includes("ouro-hold-ended:") ? undefined : null
+}
+const CLAIM = /^ {0,3}<!-- ouro-claim: [\w.-]+ -->[ \t]*$/u
+const LOOK_AGAIN = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/u
+
 // GitHub lists comments oldest first. Store only each page's trusted gh ouro-pr marks: a hold's comment id, or an end with
 // the id of the hold it names, if any.
 function waitPage(comments, next) {
@@ -392,21 +440,30 @@ function waitPage(comments, next) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
     if (typeof body !== "string") return { incomplete: true }
     const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
-    if (/^waiting on/iu.test(line)) marks.push({ hold: String(id) })
-    else if (/^no longer waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
+    // People also write "Waiting for CI", or that they no longer do, with no hold in mind. So a hold in those words needs a time to look
+    // again, past or not, and an end needs its marker. A claim that waits holds the issue, not the merge.
+    const { lines, plain } = outsideCode(body)
+    if (/^waiting on/iu.test(line) || (/^waiting for(?![a-z])/iu.test(line) && lines.some((one) => LOOK_AGAIN.test(one)) && !(plain && lines.some((one) => CLAIM.test(one))))) marks.push({ hold: String(id) })
+    else if (/^no longer waiting( (?:on|for)(?![a-z])|:|$)/iu.test(line)) {
+      // A marker in code or in a sentence is an example, and would end somebody else's hold.
+      const ends = holdEnded(id, body)
+      if (ends === undefined) marks.push({ doubt: true })
+      else if (ends || !/^no longer waiting for/iu.test(line)) marks.push({ ends })
+    }
   }
-  return { marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+  // An older version would misread these marks. It looks for `marks`, finds none and reads the comments again.
+  return { waitMarks: marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
 }
 
 /** Whether a hold still stands. An end that names none counts only while one hold stands and no end before it named one, as in gh ouro-pr. */
 function stillHeld(marks) {
   let holds = []
   let named = false
-  for (const { hold, ends } of marks) {
+  for (const { hold, ends, doubt } of marks) {
     if (hold) holds.push(hold)
     else if (ends) holds = holds.filter((id) => id !== ends)
-    else if (holds.length === 1 && !named) holds = []
-    named ||= Boolean(ends)
+    else if (!doubt && holds.length === 1 && !named) holds = []
+    named ||= Boolean(ends || doubt)
   }
   return holds.length > 0
 }
@@ -418,11 +475,11 @@ async function ouroPrHold(ctx, state, relay, number, pr) {
   let seen = 0
   for (let page = 1; ; page++) {
     const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
-    // A page saved before every hold counted kept only its newest, so read it again.
-    if (!state.cache[route]?.value?.marks) delete state.cache[route]
+    // A page saved before every hold counted, or before "Waiting for" did, can lack one, so read it again.
+    if (!state.cache[route]?.value?.waitMarks) delete state.cache[route]
     const part = await cached(ctx, state, route, waitPage)
     if (part.incomplete) return incomplete
-    marks.push(...part.marks)
+    marks.push(...part.waitMarks)
     seen += part.count
     if (!part.more) break
     if (!part.count || seen > pr.comments) return incomplete
@@ -2091,10 +2148,10 @@ function metered(api, meter) {
   }
 }
 
-/** Keeps the relay's last poll and a rolling hour of spend in its state, so what a relay costs is read from the status instead of guessed. */
-function recordSpend(state, meter, now) {
+/** Keeps the relay's last poll (with how long it took) and a rolling hour of spend in its state, so what a relay costs is read from the status instead of guessed. */
+function recordSpend(state, meter, now, ms) {
   const at = new Date(now).toISOString()
-  state.lastPoll = { at, ...meter }
+  state.lastPoll = { at, ...meter, ms: Math.max(0, Math.round(ms)) }
   const window = state.spend
   if (!window || now - Date.parse(window.at) >= SPEND_WINDOW_MS) {
     if (window) state.spendLastHour = { counted: window.counted, free: window.free }
@@ -2109,19 +2166,65 @@ function recordSpend(state, meter, now) {
  * Poll every due relay once. A relay's account is its own `account`, else the one its repository has in the drains config,
  * else the signed-in account (from `signedIn()`, active first) that can read every repository the relay uses. That choice is kept
  * in the relay's state until GitHub refuses it. With no account to pick from, the relay uses the CLI's active account.
- * The state is written before this returns, and again right after each fire or merge, so a restart never repeats either.
+ * Each relay's state is written as soon as it finishes, and again right after each fire or merge, so a restart never repeats either.
  * Embedders may supply mergeJournalOf({card}) returning a shared read()/swap(before, after) journal per repository. Every observer must opt in.
+ *
+ * One pass runs at a time: a pass takes the lease beside the state file, and leaves the relays alone while a live pass has it.
+ * Reads stop `PASS_MS` after `startedAt` (when the runner started the pass): a relay still reading then fails like a lost connection,
+ * keeping what it learnt for the next poll. `onLease(until)` hears when the lease ends, so a caller can stop a pass that outlives it.
+ * `lease` replaces how the lease is taken, for a test of what two overlapping writers do to one state file.
  */
-export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [], mergeJournalOf, env = process.env }) {
+export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [], mergeJournalOf, env = process.env, clock = Date.now, startedAt, alive, onLease = () => {}, lease: take = takeLease }) {
+  const began = clock()
+  const start = Number.isFinite(startedAt) && startedAt <= began ? startedAt : began
+  const deadline = Math.max(start + PASS_MS, began + MIN_PASS_MS)
+  const lease = take(`${paths.state}.lease`, { until: deadline + LEASE_GRACE_MS, now: began, ...(alive ? { alive } : {}) })
+  if (lease.busy) {
+    return { at: new Date(now).toISOString(), wakes: [], errors: [], calls: 0, spent: 0, busy: lease.busy,
+      status: ["another relays poll has the relays, so this one left them to it; the next poll after it ends takes them", ...relayStatusLines(readRelayConfig(paths.config), readRelayStates(paths.state), now)] }
+  }
+  onLease(Date.parse(lease.until))
+  const outOfTime = Object.assign(new Error("Wait for the next poll: this pass ran out of time, and the relay carries on from what it saved"), { code: "relays_poll_out_of_time" })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(outOfTime), Math.max(0, deadline - clock()))
+  try {
+    return await pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJournalOf, env, clock, lease, signal: controller.signal, remaining: () => Math.max(1, deadline - clock()) })
+  } finally {
+    clearTimeout(timer)
+    lease.release()
+  }
+}
+
+async function pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJournalOf, env, clock, lease, signal, remaining }) {
   const relays = readRelayConfig(paths.config)
   const stored = readRelayStates(paths.state)
   const states = Object.fromEntries(relays.map((relay) => [relay.name, stored[relay.name]?.type === relay.type ? structuredClone(stored[relay.name]) : { type: relay.type, cache: {}, history: [], ...(relay.type === "merge-when-green" ? { prs: {} } : {}) }]))
   const drains = safely(() => readDrainConfig(drainFiles.config), [])
   const drainStates = safely(() => readDrainStates(drainFiles.state), {})
+  // A pass that lost its lease (it outlived its time, say, after its runner restarted) writes nothing more: a newer pass owns the state.
+  const fence = () => {
+    if (!lease.holds()) throw Object.assign(new Error("Leave the relays to the newer poll: this pass outlived its lease, so it saved nothing more"), { code: "relays_lease_lost" })
+  }
   // A fire or a merge happened, so its relay's entry is written over whatever another poll left there.
   const save = (name) => {
+    fence()
     writeStates(paths.state, { ...readRelayStates(paths.state), [name]: states[name] })
     stored[name] = structuredClone(states[name])
+  }
+  // A relay's poll is saved when it ends, so a pass stopped later still keeps it. An entry another writer changed meanwhile keeps theirs,
+  // merged as the end of the pass always did; this pass still reports its own poll.
+  const kept = new Set()
+  const checkpoint = (name) => {
+    if (JSON.stringify(states[name]) === JSON.stringify(stored[name])) return
+    fence()
+    const { moved } = savePolled(paths.state, stored, { [name]: states[name] }, undefined, { partial: true })
+    if (!moved.has(name)) {
+      stored[name] = structuredClone(states[name])
+      return
+    }
+    if (states[name]?.deliveryCard) mergeDispatchPoll(paths.state, name, states[name], true)
+    stored[name] = readRelayStates(paths.state)[name]
+    kept.add(name)
   }
   const configured = relays.filter((entry) => entry.mergeJournal || entry.dispatchJournal)
   const pins = new Map()
@@ -2147,7 +2250,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
   }
   const connections = new Map()
   const connectOnce = (account) => {
-    if (!connections.has(account ?? "")) connections.set(account ?? "", connect(account, account ? { login: account } : {}))
+    if (!connections.has(account ?? "")) connections.set(account ?? "", connect(account, { ...(account ? { login: account } : {}), signal, remaining }))
     return connections.get(account ?? "")
   }
   const sharedProbes = new Map()
@@ -2213,7 +2316,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     else delete state.probeRetryAt
     return { login: undefined, probed, error: transient ?? Object.assign(new Error(`Set "account" on relay ${relay.name} in relays.json: none of the signed-in GitHub accounts (${accounts.join(", ")}) can reach ${repos.join(" and ")}`), { code: "relays_set_account_on_relay" }) }
   }
-  await Promise.all(relays.map(async (relay) => {
+  const pollOne = async (relay, started) => {
     if (relay.type === "dispatch" && (relay.dispatchJournal || states[relay.name].deliveryCard)) states[relay.name] = dispatchState(relay, states[relay.name])
     const state = states[relay.name]
     const intervalMs = pollIntervalMs(relay, state)
@@ -2256,14 +2359,20 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
       }
       if (relay.type === "dispatch" && (ctx.api.dispatchJournalOf || state.delivery)) {
         state.deliveryCard = relayCard(relay)
-        ctx.saveDispatch = () => saveDispatchEvidence(paths.state, stored, relay.name, state)
+        ctx.saveDispatch = () => {
+          fence()
+          saveDispatchEvidence(paths.state, stored, relay.name, state)
+        }
       }
       await RUNNERS[relay.type](relay, state, ctx)
+      // A relay that caught the stopped reads itself still did not finish.
+      signal.throwIfAborted()
       forget(state, ctx.touched)
       state.lastOkAt = new Date(now).toISOString()
       delete state.lastError
       delete state.lastErrorCode
-    } catch (error) {
+    } catch (thrown) {
+      const error = signal.aborted ? signal.reason : thrown
       state.lastError = error.message
       keepCode(state, error)
       // A refusal means the remembered account cannot reach the repository (any more): choose again next poll.
@@ -2271,13 +2380,19 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     }
     if (api?.quota()) state.quota = api.quota()
     if (readApi?.quota()) state.readQuota = readApi.quota()
-    recordSpend(state, meter, now)
+    recordSpend(state, meter, now, clock() - started)
     state.lastPollAt = new Date(now).toISOString()
-  }))
-  const { moved } = savePolled(paths.state, stored, states)
-  for (const name of moved) {
-    if (states[name]?.deliveryCard) mergeDispatchPoll(paths.state, name, states[name], true)
   }
+  // Every relay settles before a failure ends the pass, so none runs on after the lease and the time limits are let go.
+  const settled = await Promise.allSettled(relays.map(async (relay) => {
+    await pollOne(relay, clock())
+    checkpoint(relay.name)
+  }))
+  const failed = settled.find(({ status }) => status === "rejected")
+  if (failed) throw failed.reason
+  // Each relay was saved as it ended; this drops the relays no longer configured.
+  fence()
+  savePolled(paths.state, stored, { ...states, ...Object.fromEntries([...kept].map((name) => [name, stored[name]])) })
   const apis = await Promise.all([...connections.values()].map((connection) => connection.catch(() => null)))
   const calls = apis.reduce((sum, api) => sum + (api ? api.calls().total : 0), 0)
   const spent = relays.reduce((sum, relay) => sum + (states[relay.name].lastPoll?.at === new Date(now).toISOString() ? states[relay.name].lastPoll.counted : 0), 0)
@@ -2349,7 +2464,8 @@ export function relayStatusLines(relays, states, now) {
   return relays.map((relay) => {
     const state = states[relay.name] ?? {}
     const head = `relay ${relay.name} (${relay.type})`
-    const tail = `${state.spend && state.spend.counted + state.spend.free > 0 ? `, spent ${state.spend.counted} counted calls (${state.spend.free} free) since ${state.spend.at}` : ""}${state.spendLastHour ? `, last full hour ${state.spendLastHour.counted} counted calls (${state.spendLastHour.free} free)` : ""}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
+    const slow = state.lastPoll?.ms >= SLOW_POLL_MS ? `, last poll took ${span(state.lastPoll.ms)}` : ""
+    const tail = `${slow}${state.spend && state.spend.counted + state.spend.free > 0 ? `, spent ${state.spend.counted} counted calls (${state.spend.free} free) since ${state.spend.at}` : ""}${state.spendLastHour ? `, last full hour ${state.spendLastHour.counted} counted calls (${state.spendLastHour.free} free)` : ""}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
     if (!state.lastPollAt) return `${head}: not polled yet${tail}`
     const probe = state.probeRetryAt && Date.parse(state.probeRetryAt) > now ? `, no signed-in account could read it, next account check in ${span(Date.parse(state.probeRetryAt) - now)}` : ""
     const polled = `polled ${ago(state.lastPollAt, now)}${probe}`
