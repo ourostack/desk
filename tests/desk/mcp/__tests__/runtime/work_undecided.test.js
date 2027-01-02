@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { cardName, lookAt, readConfig } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName } from "../../../../../plugins/desk/mcp/src/desk/held.js"
+import { lookAt, readConfig } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"

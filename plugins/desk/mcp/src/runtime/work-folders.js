@@ -6,7 +6,8 @@ import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { LOCATION_VARIABLES } from "../desk/unpushed-work.js"
 import { readStates, writeStates } from "./poll-state.js"
-import { cardName, gh, noteFile, openDesk, readRefs, runGit, workHome } from "./work-ready.js"
+import { cardName } from "../desk/held.js"
+import { gh, noteFile, openDesk, readRefs, runGit, workHome } from "./work-ready.js"
 
 // Windows may name a folder in two ways, and a clone taken for somebody else's would go unchecked.
 const real = realpathSync.native

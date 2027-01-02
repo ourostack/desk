@@ -20,7 +20,8 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksOf, beforeTurn, cardName, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { cardName, WORKED } from "../desk/held.js"
+import { asksOf, beforeTurn, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
