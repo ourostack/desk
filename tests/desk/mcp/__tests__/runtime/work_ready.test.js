@@ -851,6 +851,25 @@ test("an issue another machine's agent has had since GitHub was read waits until
   assert.deepEqual((await look(false)).ready, all)
 })
 
+test("an ask an agent left in progress stands in both lines, and what was said on a card's issue counts as its last change", { skip }, async () => {
+  const { host, publish, github } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const ask = (slug, day, ...step) => ({ [slug]: card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps: [step] }) })
+  const said = (...comments) => github({ issues: [issue("o/r#7", { createdAt: at("02"), comments })] })
+  publish({ ...ask("left", "03", "build", "in progress", "—"), ...ask("done", "02", "build", "done", "—") }, at("10"))
+  publish(ask("told", "04", "look", "blocked", "o/r#7. Look again by: 2026-12-08"), at("09"))
+  publish({ ...ask("newest", "20", "build", "pending", "—"), ...ask("newer", "18", "build", "pending", "—") }, at("21"))
+  const oak = host("oak", { issues: "org:o" })
+  const look = async () => {
+    const { turns } = await lookAt({ config: readConfig(oak.config), env: oak.env, memory: {}, github: notRead() })
+    return Object.values(turns).map((line) => line.map((id) => id.replace("home/garden/", "")).join(" "))
+  }
+  said()
+  assert.deepEqual(await look(), ["told done left", "newest newer left done"])
+  said({ body: "Looked.", updatedAt: at("12") })
+  assert.deepEqual(await look(), ["done left told", "newest newer left done"])
+})
+
 test("one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it", { skip }, () => {
   const { host, publish, github } = world()
   const fixedBy = (ref, number, extra) => issue(ref, { pulls: [{ number, repository: { nameWithOwner: "o/r" } }], ...extra })

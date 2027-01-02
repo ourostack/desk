@@ -114,8 +114,11 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
     const commit = git(["rev-parse", tracked]).stdout.trim()
     const kept = cardChanges.get(dir) ?? { commit, at: new Map() }
     if (kept.commit !== commit) {
+      const log = git(["-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=%x00%ct", `${kept.commit}..${commit}`], { allowFailure: true })
+      // Without that history, such as after it was rewritten, each card is read again.
+      if (log.status !== 0) kept.at.clear()
       let at
-      for (const line of git(["-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=%x00%ct", `${kept.commit}..${commit}`], { allowFailure: true }).stdout.split("\n")) {
+      for (const line of log.stdout.split("\n")) {
         if (line.startsWith("\0")) at = Number(line.slice(1)) * 1000
         else for (const [one, before] of kept.at) if (line.startsWith(`${one}/`)) kept.at.set(one, Math.max(before, at))
       }
@@ -494,7 +497,7 @@ async function judgeCard(card, known) {
 
 async function judgeSteps(card, known) {
   const open = rowsOf(card)
-  if (open.length === 0) return { reason: "every step is settled, so it only has to be finished" }
+  if (open.length === 0) return { reason: "every step is settled, so it only has to be finished", waited: true, untouched: true }
   const rows = open.filter(({ id }) => id !== TELL)
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
@@ -575,12 +578,14 @@ async function judgeSteps(card, known) {
       if (stopped) reason += `: ${stopped.ref} ${stoppedBy(stopped.pull)}`
     }
     const begun = leftSince(blockers.map(({ pull }) => pull))
-    ready.push({ names, reason: reason + runs, begun, waited: begun < Infinity || named !== null || Boolean(ended) || ["in review", "merged"].includes(state) })
+    const waited = begun < Infinity || named !== null || Boolean(ended) || ["in review", "merged"].includes(state)
+    // `in progress` may be a new card's first step as well as one an agent left, so it stands in both lines.
+    ready.push({ names, reason: reason + runs, begun, waited: waited || state === "in progress", untouched: !waited })
   }
   if (ready.length > 0) {
     // The card may have its place because of the step that was left longest, or whose wait is over, so the agent is told about that one too.
     const left = ready.reduce((one, other) => (other.begun < one.begun || (other.waited && !one.waited) ? other : one))
-    return { reason: [...new Set([ready[0].reason, left.reason]), ...claimed].join("; "), names: ready.flatMap(({ names }) => names), begun: left.begun, waited: left.waited, untouched: ready.some(({ waited }) => !waited) }
+    return { reason: [...new Set([ready[0].reason, left.reason]), ...claimed].join("; "), names: ready.flatMap(({ names }) => names), begun: left.begun, waited: left.waited, untouched: ready.some(({ untouched }) => untouched) }
   }
   dates.push(...rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean))
   return { waits: [...waits, ...claimed].join("; "), at: Math.min(...dates) }
@@ -942,8 +947,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
     return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
+  const listed = new Map(issues.map((issue) => [refOf(issue), issue]))
   const items = [
-    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: () => Math.max(card.changed(), ...held(card).map((ref) => refs.get(ref)).filter(Boolean).map(touched)), asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
+    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: () => Math.max(card.changed(), ...held(card).map((ref) => listed.get(ref) ?? refs.get(ref)).filter(Boolean).map(touched)), asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
       const own = ownOf(issue)
@@ -999,7 +1005,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     // When saved work that people asked for was last left.
     const branches = (saved ?? []).map((branch) => Date.parse(branch.at) || 0)
     const since = group !== 0 || (resume && cut) ? 0 : Math.max(Math.min(begun, ...branches), ended)
-    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, waited, untouched, ended, since })
+    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, waited: waited || Boolean(saved), untouched, ended, since })
   }
   // Work whose last worker got no further lets the others go first.
   const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
@@ -1008,7 +1014,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const turn = (item) => turns.get(item) ?? 0
   ready.sort((a, b) => a.group - b.group || b.resume - a.resume || ended(a) - ended(b) || (a.resume && a.since - b.since) || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
   // Among the asks, what somebody has begun and what nobody has take turns, so neither can keep the other waiting, however much of it comes.
-  // A card with a step of each kind stands in both lines, so something new asked on an old card needn't wait for the card's turn.
+  // A card with a step of each kind, or one that can't be told, stands in both lines, so something new asked on an old card needn't wait for the card's turn.
   const line = ready.filter(({ group, resume }) => group === 0 && !resume)
   const begun = line.filter(({ waited }) => waited).map((item) => ({ item, last: Math.max(item.changed(), item.ended) })).sort((a, b) => a.last - b.last).map(({ item }) => item)
   const fresh = line.filter(({ untouched }) => untouched)
