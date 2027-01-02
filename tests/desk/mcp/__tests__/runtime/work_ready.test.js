@@ -1027,11 +1027,11 @@ test("even paused, a card keeps its branch and reviews, not a mention, a prerequ
   })
   publish({
     paused: card("paused", { status: "paused", steps: [
-      ["review", "in review", "O/r#11 is up. Waits for o/r#11 to merge"],
+      ["review", "in review", "#11 is up. Waits for o/r#11 to merge", "—", "—"],
       ["compare", "blocked", "Check against o/r#12 and o/r#17"],
       ["stack", "in review", "[Review](https://www.github.com/o/r/pull/18): on top of o/r#14. Waits for O/r#14 to merge"],
       ["done", "delivered", "o/r#15"],
-    ] }),
+    ] }).replace("track: garden", "track: garden\nrepos:\n  - name: O/r"),
     later: card("later", { status: "paused", next: "Compare with https://github.com/o/r/pull/16." }),
   })
   const { ready, waiting, problems } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
@@ -1051,6 +1051,7 @@ test("an issue stands for a stopped prerequisite but never gives a card's own pu
   const issues = [1, 2, 3, 4].map((number) => issue(`o/r#${number}`, { pulls: [{ number: number + 10, repository }] }))
   const pulls = issues.map((fixed) => pull(`o/r#${fixed.number + 10}`, {
     mergeable: "CONFLICTING", closingIssuesReferences: { nodes: [fixed] },
+    ...(fixed.number === 1 && { headRefName: cardName("o/r#1") }),
     ...(fixed.number === 3 && { headRefName: cardName("home/garden/branch") }),
   }))
   const refs = Object.fromEntries([...issues, ...pulls].map((node) => [`o/r#${node.number}`, node]))
@@ -1071,7 +1072,6 @@ test("an issue stands for a stopped prerequisite but never gives a card's own pu
   for (const n of [2, 3, 4]) assert.match(why(waiting, `o/r#${n}`), /a card has o\/r#1/u)
   // GitHub knows the first fix only by its branch. A second fix for the paused review is free unless either is claimed.
   pulls[0].closingIssuesReferences.nodes = []
-  pulls[0].headRefName = cardName("o/r#1")
   issues[0].closedByPullRequestsReferences.nodes = []
   publish({ waits: card("waits", { status: "paused", steps: [["try", "pending", "Check o/r#1 after o/r#11. Waits for O/r#11 to merge"]] }) })
   issues[1].closedByPullRequestsReferences.nodes.push({ number: 15, repository })

@@ -18,6 +18,7 @@ test("a pull request GitHub hasn't checked for a conflict is asked about again, 
     review: card("review", { steps: [["land", "in review", "https://github.com/o/r/pull/11"]] }),
     undecided: card("undecided", { steps: [["land", "in review", "https://github.com/o/r/pull/12"]] }),
     own: card("own", { next: "Land it. Waits for o/r#13 to merge" }),
+    release: card("release", { next: "Waits for o/r#26 to be released in v2-*" }),
   })
   github({
     issues: [issue("o/r#1", fixedBy(21)), issue("o/r#2", fixedBy(22)), issue("o/r#3", fixedBy(26))],
@@ -42,6 +43,7 @@ test("a pull request GitHub hasn't checked for a conflict is asked about again, 
   assert.equal(why(ready, "o/r#25"), "our pull request is open and nothing will merge it, and GitHub can't tell yet whether it has a conflict")
   assert.ok(![...ids(ready), ...ids(waiting)].includes("o/r#26"), "one that merged meanwhile is nobody's work")
   assert.equal(why(waiting, "o/r#3"), "o/r#26 for it has just merged", "its issue was read while it was still open")
+  assert.match(why(waiting, "home/garden/release"), /the release of o\/r#26 .*couldn't be read/u)
   const again = asked().split("\n").filter((line) => line.startsWith("asked again: ")).map((line) => line.split(" ").slice(2).sort())
   assert.deepEqual(again[0], [11, 12, 13, 21, 22, 23, 24, 25, 26].map((number) => `o/r#${number}`))
   for (const later of again.slice(1)) assert.deepEqual(later, [12, 13, 22, 24, 25].map((number) => `o/r#${number}`))
