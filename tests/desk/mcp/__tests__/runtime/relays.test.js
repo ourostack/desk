@@ -163,6 +163,8 @@ test("dispatch: the handled runs survive a restart, so nothing fires again, and 
 })
 
 test("dispatch: two polls that overlap fire a head once", async () => {
+  // A lease keeps one host's polls apart (relay_lease.test.js); this keeps what still holds if two ever meet, so its lease never refuses.
+  const overlapping = (file, { until }) => ({ until: new Date(until).toISOString(), holds: () => true, release: () => {} })
   const w = await setup([IMMEDIATE])
   let runs = []
   let during = null
@@ -175,8 +177,8 @@ test("dispatch: two polls that overlap fire a head once", async () => {
     const api = await w.world.connect(...args)
     return { ...api, get: async (...call) => { const answer = await api.get(...call); await during?.(); return answer } }
   }
-  during = async () => { during = null; await w.poll(NOW + 60_000) }
-  await pollRelays({ paths, drainFiles, connect, now: NOW + 60_000 })
+  during = async () => { during = null; await pollRelays({ paths, drainFiles, connect: w.world.connect, now: NOW + 60_000, lease: overlapping }) }
+  await pollRelays({ paths, drainFiles, connect, now: NOW + 60_000, lease: overlapping })
   assert.equal(w.world.writes.length, 1)
   await w.poll(NOW + 120_000)
   assert.equal(w.world.writes.length, 1)
@@ -474,6 +476,100 @@ test("merge-when-green: a comment that can't be read holds the merge", async () 
   assert.match(comments(world)[0].body.body, /every comment/u)
 })
 
+test("merge-when-green: a wait holds the merge in either word, and a remark about waiting neither holds nor ends one", async () => {
+  const time = "\n\nLook again by: 2027-01-03T10:00Z\nMore."
+  const toolEnd = (came, id) => `No longer waiting: ${came}\n\nThat ends [this wait](https://github.com/acme/tools/pull/7#issuecomment-${id}).\n\n<!-- ouro-hold-ended: ${id} -->`
+  const ended = (words, id) => `${words}\n\n<!-- ouro-hold-ended: ${id} -->`
+  for (const [thread, merges] of [
+    [["Waiting on #12 to merge"], false],
+    [[`Waiting for #12 to merge, because this needs its change${time}`], false],
+    [[`**Waiting for** a person: a reader${time}`.replaceAll("\n", "\r\n")], false],
+    [[`Waiting for #12${time}`, ended("No longer waiting for #12", 1)], true],
+    [[`Waiting for #12${time}`, ended("No longer waiting: it merged", 1)], true],
+    [[`Waiting for #12${time}`, "No longer waiting on #12"], true],
+    [["Waiting on #12", ended("No longer waiting for #12", 1)], true],
+    [["Waiting on #12's security review", "No longer waiting for CI"], false],
+    [["Waiting on #12", `Waiting for #13${time}`, ended("No longer waiting for #12", 1)], false],
+    [["Waiting on #12", `Waiting for #13${time}`, ended("No longer waiting for #12", 1), ended("No longer waiting for #13", 2)], true],
+    [[`Waiting for #12${time}`, { ...waitComment(ended("No longer waiting for #12", 1)), author_association: "NONE" }], false],
+    [[waitComment(`Waiting for #12${time}`, "NONE")], true],
+    [[`Waiting for #12${time}\n\n<!-- ouro-claim: worker -->`], true],
+    [["Waiting for CI"], true],
+    // The shape of three real ones: the time is on line 5, on line 4 and already past, and on line 3.
+    [["Waiting for [the replacement](https://github.com/acme/tools/issues/3#issuecomment-1), not a merge of this one.\n\nThe runtime change passed.\n\nLook again by: 2027-01-02T00:00Z\nThe drain checks it."], false],
+    [["Waiting for `worker-3` to integrate the correction.\n\n#12 landed.\nLook again by: 2020-01-01T19:00Z\nWho looks: the drain"], false],
+    [["Waiting for [group 18](https://github.com/acme/tools/pull/12) to land.\n\nLook again by: 2027-01-02T00:00Z\n\n<!-- ouro-drain-status: a-drain -->"], false],
+    [["Waiting for CI\n\n```\nLook again by: 2027-01-03T10:00Z\n```"], true],
+    [["Waiting for CI\n\nLook again by: tomorrow"], true],
+    [[`_Waiting for_ #12${time}`], false],
+    [[`Waiting for #12\n\n\`\`\`npm test\`\`\` fails${time}`], false],
+    [[`Waiting for #12\n\n- \`\`\`\n  x\n  \`\`\`${time}`], false],
+    [[`Waiting for #12\n\n1. \`\`\`\n   npm test\n   \`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [["Waiting on #12", "Waiting on #13", ended("No longer waiting for #13, unlike:\n\n```\n<!-- ouro-hold-ended: 1 -->\n```", 2)], false],
+    [["Waiting on #12", "Waiting on #13", ended("No longer waiting for #13, unlike:\n\n```\n<!-- ouro-hold-ended: 1 -->\n```", 2), ended("No longer waiting for #12", 1)], true],
+    ...["No longer waiting on #13: it merged", "No longer waiting: #13 merged", "No longer waiting for #13"].flatMap(words => [
+      [["Waiting on #12", "Waiting on #13", ended(`${words}\n\n\`\`\`\n<!-- ouro-hold-ended: 1 -->\n\`\`\``, 2)], false],
+      [["Waiting on #12", "Waiting on #13", ended(`${words}\n\n\`\`\`\n<!-- ouro-hold-ended: 1 -->\n\`\`\``, 2), ended("No longer waiting: done", 1)], true],
+      [["Waiting on #12", "Waiting on #13", ended(`${words}\n\nNot \`<!-- ouro-hold-ended: 1 -->\` but this:`, 2), ended("No longer waiting: done", 1)], true],
+      [["Waiting on #12", "Waiting on #13", ended(words, 2)], false],
+      [["Waiting on #12", "Waiting on #13", ended(words, 2), ended("No longer waiting: done", 1)], true],
+    ]),
+    // What `gh ouro-pr merge --done-waiting` writes, with a code block in what came of it: in a new comment, and in the waiting one.
+    ...["```\n12 passed\n```", "passed:\n- ```\n  ok"].flatMap(came => [
+      [["Waiting on #12", "Waiting on #13", toolEnd(came, 2), ended("No longer waiting: done", 1)], true],
+      [["Waiting on #12", "Waiting on #13", toolEnd(came, 2)], false],
+      [["Waiting on #12", `No longer waiting: ${came}\n\n<!-- ouro-hold-ended: 2 -->\n\nThis wait ended at 22:00. It was:\n\n> Waiting on #13`], false],
+    ]),
+    // Nobody can tell what is code in these, so the hold stands.
+    [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n- ```\n  ok\n\n<!-- ouro-hold-ended: 1 -->"], false],
+    [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
+    [["Waiting on #12", "No longer waiting on #12", "No longer waiting: #12 merged. <!-- ouro-hold-ended: 1 -->", "Waiting on #13", "No longer waiting on #12, confirmed"], false],
+    [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n```\n<testsuite/>\n```\n\n<!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
+    [["Waiting on #12", "No longer waiting on #13, unlike:\r```\n<!-- ouro-hold-ended: 1 -->\n```\nx\n```"], false],
+    [["Waiting on #12", "No longer waiting only on CI"], false],
+    ...["- ", "> ", "    ", "See "].map(lead => [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", `No longer waiting: #12 merged\n\n${lead}<!-- ouro-hold-ended: 1 -->`], false]),
+    [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n   <!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
+    [[`Waiting for #12${time}\n\n  <!-- ouro-claim: x -->`], true],
+    [["Waiting on #12", "Waiting on #13", "No longer waiting for CI, unlike:\n\n```\nx\n```\u00a0\n<!-- ouro-hold-ended: 1 -->\n```", ended("No longer waiting: done", 2)], false],
+    [[`Waiting for #12\n\n \`\`\`\nx\n\`\`\`${time}\n\n\`\`\`\ny\n\`\`\``], false],
+    [["Waiting on #12", "No longer waiting for CI\n\n<div>\n```\n</div>\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
+    [[`Waiting for #12\n\n<div>\n\`\`\`\n</div>${time}\n\n\`\`\`\ny\n\`\`\``], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike:\n\n```\nThat ends [this wait](https://github.com/acme/tools/pull/7#issuecomment-1).\n\n<!-- ouro-hold-ended: 1 -->"], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike\u2028<!-- ouro-hold-ended: 1 -->"], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike:\n\n> ```\n> log\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
+    [[`Waiting for #12${time}\n\n> \`\`\`\n> log\n\n\`\`\`\n<!-- ouro-claim: x -->\n\`\`\``], false],
+    [[`Waiting for #12\n\n\`\`\`\n> \`\`\`\n\`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12\n\n\`\`\`\n    \`\`\`\n\`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12\n\n<!--\n\`\`\`\n-->${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike:\n\n    <!-- ouro-hold-ended: 1 -->"], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike:\n\n```\n<!-- ouro-hold-ended: 1 -->"], false],
+    [[`Waiting for #12${time}\n\n    <!-- ouro-claim: x -->`], false],
+    [[`Waiting for #12${time}\n\n\`\`\`\n<!-- ouro-claim: x -->`], false],
+    [[`Waiting for #12\n\n> \`\`\`\n> log${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12\n\n- \`\`\`\n  log${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12\n\n- See:\n\n  \`\`\`\n  log${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12, after \`<!-- ouro-claim: x -->\`${time}`], false],
+    [["Waiting on #12", "No longer waiting for CI, unlike `<!-- ouro-hold-ended: 1 -->`"], false],
+  ]) {
+    const { world, poll } = await setup([MERGE])
+    mergeWorld(world, { pr: { comments: thread.length } })
+    world.thread = thread.map((comment, i) => ({ id: i + 1, ...(typeof comment === "string" ? waitComment(comment) : comment) }))
+    assert.deepEqual((await poll()).errors, [])
+    assert.equal(prWrites(world).length > 0, merges, JSON.stringify(thread))
+  }
+})
+
+test("merge-when-green: a long comment of list marks and fences is read promptly", async () => {
+  for (const line of ["- ".repeat(32_000), "> ".repeat(32_000), "~~~~x\n".repeat(10_000), "<!--\n".repeat(12_000), `\`\`\`\n\`\`\`${" ".repeat(64_000)}x`]) {
+    const { world, poll } = await setup([MERGE])
+    mergeWorld(world, { pr: { comments: 2 } })
+    world.thread = [`Waiting for CI\n\n${line}`, `No longer waiting for CI\n\n${line}`].map((body, i) => ({ id: i + 1, ...waitComment(body) }))
+    const from = performance.now()
+    assert.deepEqual((await poll()).errors, [])
+    assert.ok(performance.now() - from < 5000, line.slice(0, 8))
+  }
+})
+
 test("merge-when-green: a stale extra resolution on the final page cannot end a wait", async () => {
   const { world, poll } = await setup([MERGE])
   mergeWorld(world, { pr: { comments: 101 } })
@@ -594,6 +690,26 @@ test("merge-when-green: a comments page saved before every hold counted is read 
   assert.equal(old, 1)
   assert.deepEqual((await w.poll(NOW + 40 * MIN)).errors, [])
   assert.deepEqual(prWrites(w.world), [])
+})
+
+test("merge-when-green: a comments page saved before \"Waiting for\" counted is read again, though GitHub says it hasn't changed", async () => {
+  const w = await setup([MERGE])
+  mergeWorld(w.world)
+  w.world.thread = [{ ...waitComment("Waiting for #12\n\nLook again by: 2027-01-03T10:00Z"), id: 101 }]
+  await w.poll()
+  await w.poll(NOW + 12 * MIN)
+  let old = 0
+  writeFileSync(w.paths.state, JSON.stringify(JSON.parse(readFileSync(w.paths.state, "utf8")), (route, entry) => {
+    if (!route.includes("/issues/7/comments") || !entry?.value) return entry
+    old++
+    return { ...entry, value: { marks: [], count: entry.value.count, more: false } }
+  }))
+  assert.equal(old, 1)
+  assert.deepEqual((await w.poll(NOW + 40 * MIN)).errors, [])
+  assert.deepEqual(prWrites(w.world), [])
+  const saved = () => Object.entries(Object.values(JSON.parse(readFileSync(w.paths.state, "utf8"))).find(state => state?.cache)?.cache ?? {}).find(([route]) => route.includes("/issues/7/comments"))?.[1]
+  assert.equal(saved()?.value.waitMarks.length, 1, "once is enough")
+  assert.equal(saved().value.marks, undefined, "an older version reads the page again instead of misreading it")
 })
 
 test("merge-when-green: a later page can open and resolve a wait beyond the status lookup limit, even with an unchanged first page", async () => {
