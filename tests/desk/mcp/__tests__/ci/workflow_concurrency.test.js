@@ -531,11 +531,12 @@ test("main's tests, releases and the jobs that add up results don't wait in line
     for (const [id, job] of Object.entries(read(file).jobs)) {
       if (job.uses || id === "macos-checks") continue
       // These only add up what the others found, in under a minute. Behind the tests, a pull request that had failed waited half an hour more to say so.
-      if (file === "desk-mcp-tests.yml" && ["desk-mcp-tests", "ci-gate", "windows-suite-result"].includes(id)) assert.equal(job["runs-on"], own("'ubuntu-24.04'"), id)
+      // The first two are what every test waits for, in under two minutes.
+      if (file === "desk-mcp-tests.yml" && ["checkout-copy", "quick-checks", "desk-mcp-tests", "ci-gate", "windows-suite-result"].includes(id)) assert.equal(job["runs-on"], own("'ubuntu-24.04'"), id)
       else assert.ok(shared.includes(job["runs-on"]), `${file} ${id}: ${job["runs-on"]}`)
     }
   }
-  for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml", "rerun-lost-machine.yml"]) {
+  for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml", "rerun-lost-machine.yml", "ax-xray.yml", "validate-skills.yml"]) {
     for (const [id, job] of Object.entries(read(file).jobs)) if (!job.uses) assert.equal(job["runs-on"], "ubuntu-24.04", `${file} ${id}`)
   }
 })

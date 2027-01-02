@@ -18,7 +18,7 @@ concurrency:
 jobs:
   validate:
     name: Validate skills
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -136,7 +136,7 @@ jobs:
 
   claude-code-load:
     name: Claude Code plugin load
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

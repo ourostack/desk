@@ -49,7 +49,7 @@ jobs:
   # Each step has a limit and may fail, because a copy no job needed must not turn the run red.
   checkout-copy:
     name: Keep a copy of the code
-    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 7
     permissions:
       contents: read
@@ -123,7 +123,7 @@ jobs:
   # to main or a dispatch has no base here, so both are true and everything runs.
   quick-checks:
     name: Quick checks
-    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 50
     permissions:
       actions: read

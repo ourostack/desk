@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   ax-xray:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -132,7 +132,7 @@ jobs:
 
   # Its own job, so a census failure doesn't skip the X-ray's steps, and the X-ray doesn't wait for it.
   ax-census:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
