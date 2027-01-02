@@ -902,28 +902,6 @@ function activity(claims, now, ended) {
   return { ours, touched, busy, cloudBusy }
 }
 
-/** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
-
-/**
- * Who has a seat now (`seats`), and whose worker was cut off halfway (`left`): one that ends by itself takes its seat away.
- * `github.had` keeps until when another machine's agent had each seat, Infinity while it has it.
- */
-export function seatsNow({ desks, config, env, github }) {
-  const seats = new Map()
-  const left = new Map()
-  for (const { git } of desks) for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) (seat.live ? seats : left).set(ref, seat)
-  for (const [ref, until] of github.had) if (until === Infinity && !seats.has(ref)) github.had.set(ref, Date.now())
-  for (const [ref, { at, live, record }] of [...left, ...seats]) if (record && record.host !== config.host) github.had.set(ref, live ? Infinity : at)
-  return { seats, left }
-}
-
-/** Whether another machine's agent has `id`, or had that issue or pull request after GitHub was read, so what it did there isn't known yet. */
-export const hadElsewhere = (id, { had, at }) => {
-  const until = had.get(`refs/seats/${hashOf(id)}`)
-  return until === Infinity || (id.includes("#") && until > at)
-}
-
 const withIssues = (pull) => (pull ? [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)] : [])
 
 // Each rule below has a function or a list entry of its own, with an empty line around it, so that two changes to `work` merge in either order. Keep it that way: add a rule beside the others instead of inside one.
@@ -1147,6 +1125,28 @@ function ideasOf(ready, memory) {
   // One that was refused or whose last worker got no further had its turn, so it goes behind those that were there by then, but not behind newer ones.
   const inLine = ({ id, created }) => Math.max(memory[id]?.until ?? 0, Date.parse(created))
   return ready.filter(({ idea }) => idea).sort((a, b) => inLine(a) - inLine(b)).map(({ id }) => id)
+}
+
+/** What GitHub said last, for `lookAt` to keep between looks. */
+export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
+
+/**
+ * Who has a seat now (`seats`), and whose worker was cut off halfway (`left`): one that ends by itself takes its seat away.
+ * `github.had` keeps until when another machine's agent had each seat, Infinity while it has it.
+ */
+export function seatsNow({ desks, config, env, github }) {
+  const seats = new Map()
+  const left = new Map()
+  for (const { git } of desks) for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) (seat.live ? seats : left).set(ref, seat)
+  for (const [ref, until] of github.had) if (until === Infinity && !seats.has(ref)) github.had.set(ref, Date.now())
+  for (const [ref, { at, live, record }] of [...left, ...seats]) if (record && record.host !== config.host) github.had.set(ref, live ? Infinity : at)
+  return { seats, left }
+}
+
+/** Whether another machine's agent has `id`, or had that issue or pull request after GitHub was read, so what it did there isn't known yet. */
+export const hadElsewhere = (id, { had, at }) => {
+  const until = had.get(`refs/seats/${hashOf(id)}`)
+  return until === Infinity || (id.includes("#") && until > at)
 }
 
 /**
