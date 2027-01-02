@@ -49,6 +49,7 @@ test("each serve look lists just the configured desks and branches, even when ol
   const next = await serve([{ ...home, branch: "Team/Next" }], [{ repo: desk, branch: "Team/Next" }])
   assert.ok(first.every((clone) => next.includes(clone)))
   assert.deepEqual(await serve([], []), next)
+  assert.deepEqual(await serve(undefined, []), next)
 })
 
 test("a look during restart reports new desks without opening workers under the old settings", async (t) => {
