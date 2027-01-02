@@ -20,10 +20,14 @@ test("a wait is the last sentence, in the words cards use", () => {
     "Waits for https://github.com/acme/shop/actions/runs/34/job/5 to end and #8.": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop#8" }],
     "The text is in https://github.com/acme/shop/issues/4#issuecomment-56. Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
     "Read https://github.com/acme/shop/pull/4/files! Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
-    "Draft https://github.com/acme/shop/pull/9 (not merged). Waits for https://github.com/acme/shop/actions/runs/34 (does it ever change? And why?) and https://github.com/acme/shop/actions/runs/35 (the fix on macOS 26)": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop/actions/runs/35" }],
+    "Draft https://github.com/acme/shop/pull/9 (not merged). Waits for https://github.com/acme/shop/actions/runs/34 (does it ever change? Why?) and https://github.com/acme/shop/actions/runs/35 (the fix on macOS 26)": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop/actions/runs/35" }],
     "Waits for #7 to merge (the API) and 2027-01-05 (the bakery opens). Look again by: 2027-01-09": [{ ref: "acme/shop#7", by: Date.parse("2027-01-09") }, at("2027-01-05")],
     "Waits for #7 (or #8)": null,
     "Waits for #7 (and Robin's answer)": null,
+    "Waits for #7 to merge (only when Robin agrees)": null,
+    "Waits for #7 (to be released in v2-*)": null,
+    "Waits for #7 to merge (the API. Then paint it)": null,
+    "Waits for 2027-01-05 (14:00 UTC)": null,
     "Waits for #7 to merge. (Then paint it.)": null,
     "Look again by: 2027-01-05. Then paint it.": null,
     "Waits for acme/shop#12 to merge. Then paint it.": null,
@@ -82,6 +86,13 @@ for (const deadlineFirst of [false, true]) {
     assert.deepEqual(readIssueWait(text("Waits for 2027-01-09"), "acme/shop"), [at("2027-01-05T10:00Z")])
   })
 }
+
+test("a note after an issue's wait leaves it paired with its time", () => {
+  const run = "Waits for https://github.com/acme/shop/actions/runs/34 (does it change? Why?)"
+  const wait = [{ ref: "acme/shop/actions/runs/34", by: Date.parse("2027-01-05") }]
+  assert.deepEqual(readIssueWait(`${run}. Look again by: 2027-01-05`), wait)
+  assert.deepEqual(readIssueWait(`Look again by: 2027-01-05. ${run}`), wait)
+})
 
 test("an issue's deadline never borrows a wait from another comment", () => {
   const run = "Waits for https://github.com/acme/shop/actions/runs/34"

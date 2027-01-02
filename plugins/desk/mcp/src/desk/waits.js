@@ -17,8 +17,10 @@ const RUN = /^<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/actions\/runs\/\d+)(?:
 const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
 const plain = (text) => linkTargets(text.replace(/\s*\(was: .*\)$/su, ""))
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
-// A note that names an issue, link or date, or adds a condition, stays: dropping it could end the wait too early.
-const NOTE = /(?<![.!?;])\s+\((?!\s*(?:and|or|but|unless|until|if|then)\b)(?![^()]*(?:#\d|https?:|\d{4}-\d\d-\d\d))[^()]*\)/giu
+// A note stays, and makes the wait unreadable, when dropping it could end the wait too early: it names an issue, link, date or time, or may add a condition or a next action.
+const NOTE = /(?<![.!?;])\s+\(([^()]*)\)/gu
+const NOTE_COUNTS = /#\d|https?:|\d{4}-\d\d-\d\d|\d:\d\d|(?:^|[.!?;])\s*(?:and|but|to)\b|\b(?:or|if|when|once|after|before|unless|until|only|plus|as well|whichever|then|closed?|released?)\b/iu
+const withoutNotes = (text) => text.replace(NOTE, (note, said) => (NOTE_COUNTS.test(said) ? note : ""))
 const refsOf = (text, repo) => {
   const refs = githubRefs(withoutPullRequestCitations(text))
   return [...refs.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
@@ -39,7 +41,7 @@ function lookAgain(text) {
  */
 export function readWait(text, repo) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
-  const words = plain(text ?? "").replace(NOTE, "")
+  const words = withoutNotes(plain(text ?? ""))
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
   const waitsFor = (said) => {
     const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((part) => {
@@ -80,7 +82,7 @@ function ownLine(bodies, repo) {
  */
 export function readIssueWait(text, repo, written = []) {
   const said = [text].flat()
-  const bodies = said.map((body) => plain((body ?? "").replace(/\s*\n\s*/gu, ". ")))
+  const bodies = said.map((body) => withoutNotes(plain((body ?? "").replace(/\s*\n\s*/gu, ". "))))
   const last = bodies.findLastIndex((body) => lookAgain(body))
   if (last === -1) return ownLine(said, repo)
   const words = bodies[last]
