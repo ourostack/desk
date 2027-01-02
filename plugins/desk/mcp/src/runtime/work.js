@@ -473,7 +473,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
   let github = notRead()
-  // While GitHub is being read, and when that last began. `rough` says something was missing then, though the lists were there.
+  // While GitHub is being read, and when that last began. `rough` says something was missing then.
   let reading = false
   let readAt = 0
   let rough = false
@@ -552,7 +552,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       // What is missing twice in a row may never come, and the rest has to go on.
       if (first || (listed && (!missing || rough))) github = fresh
       else github.problems = fresh.problems
-      rough = listed && missing
+      rough = missing
       nextLook = 0
     }).finally(() => { reading = false })
     if (first) {

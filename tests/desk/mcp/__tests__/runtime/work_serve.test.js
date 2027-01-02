@@ -338,6 +338,20 @@ test("a read of GitHub that fails leaves serve the list it had", { skip }, async
   }
 })
 
+test("the first lists GitHub gives after it was down are used, also when one repository can't be read", { skip }, async (t) => {
+  const { host, publish, github, asked } = world({ down: true })
+  publish({ a: card("a", { next: "Do o/r#5." }) })
+  const serve = host("oak", { issues: "org:o", githubSeconds: 3 }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const say = () => serve.text
+  await until(() => /couldn't read everything/u.test(serve.text), { say })
+  const before = count(asked(), "is:issue")
+  const one = issue("o/r#1")
+  github({ issues: [one], refs: { "o/r#1": one }, unsure: ["o/r#5"] })
+  await until(() => /opened o\/r#1/u.test(serve.text), { say })
+  assert.ok(count(asked(), "is:issue") <= before + 1, asked())
+})
+
 test("room is only asked when somebody could be opened, and settleSeconds after the last agent started", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   publish({ a: open("a"), b: open("b") })
