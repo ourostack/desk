@@ -1,1 +1,0 @@
-A passing mention on a card no longer keeps a stopped pull request from getting its own agent. [Work](docs/work.md) still leaves a card’s branch and the pull requests it has in review with that card, even while it’s paused.

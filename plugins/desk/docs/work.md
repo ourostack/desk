@@ -9,7 +9,7 @@ node <desk>/plugins/desk/mcp/src/runtime/run.mjs work run <id> --config <file> [
 ```
 
 - **`ready`** prints what an agent could start on now, in order, and what everything else waits for. It starts nothing. When GitHub couldn't be read, it says so beside the count and exits with 1, because there may be more.
-- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts.
+- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts. Agents keep working meanwhile (under systemd only with `KillMode=process`), and one that ends while `serve` is away tells the next one how it went, if that one is there within a minute. One whose worker got a stop signal doesn't wait for it.
 - **`run`** is one agent on one card, issue or pull request. With `--` and your own command it keeps other machines off that work while the command runs.
 
 An `<id>` is `<desk>/<track>/<slug>`, or `<owner>/<repo>#<number>`.
@@ -56,13 +56,15 @@ These times can be set too, in seconds: `debounceSeconds` (5, from an event to t
 
 GitHub's hourly allowance is shared by everything that uses the same account, so `serve` and `ready` read only what they have to. Each time they list all open issues of the search, but read in full only those that changed since this machine last did, or that it last read a day ago. The rest come from `issues.json` in Desk's state folder, under `work`. It can be deleted at any time: the next look then reads every issue in full once.
 
+A read can take minutes. `serve` goes on opening agents from the list it has meanwhile, and takes the new one once all of it is there. Only when it starts, without a list, does it wait for the first read. When GitHub's lists can't be read, or something else is missing for the first time, it keeps the list it had, says so, and reads again after `githubSeconds`.
+
 Each time a pull request's base branch moves, GitHub checks again whether it has a conflict, and for some seconds it can't tell. `ready`, `serve` and `run` ask again about those pull requests only, every five seconds for up to `undecidedSeconds`. When GitHub still can't tell, `ready` says so, and a pull request that would otherwise merge by itself, or be merged by its maintainers, waits. After half an hour of looks at most ten minutes apart it counts as stopped, so that somebody looks. Since when is kept in `undecided.json`, in the same folder.
 
 ## What is ready
 
 Each rule has its own file in [`work/`](work/README.md). Start with [what makes a card wait](work/waits.md) and [the order work gets an agent in](work/order.md).
 
-An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, as does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
+An issue named in an unfinished step of a `processing` or `validating` card belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue that any step of the card waits for stays ready, even if another of its steps names it, unless the waiting step depends on that other step. So does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
 
 ## Small ideas get a turn
 
@@ -77,9 +79,11 @@ Something small that an agent thought of and nobody asked for would wait behind 
 
 ## Stop everything
 
-Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, and their words. Every machine that has the desk in its config then opens nothing, `ready` shows everything as waiting with those words, and running agents are told to stop, with a minute to push their branch. Take the file away and the work is ready again. Make one only when a person said stop. To stop one card, set that card's status.
+Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, and their words. Every machine that has the desk in its config then opens nothing, `ready` shows everything as waiting with those words, and running agents are told to stop, with a minute to push their branch. Take the file away and the work is ready again. Make one only when a person said stop. To stop one card, set that card's status. An issue it names may then get an agent of its own, so label that issue `blocked` if it must stop too.
 
 ## When an agent is ended
+
+An agent is told to stay with its own pull request until it has merged, and to fix what stops it on the way. Until then it keeps its work, and the memory it uses counts in `room`.
 
 `run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
 

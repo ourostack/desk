@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT, GIT_UNREACHABLE_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove, writtenBy } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, holderRuns, lockIndex, moveText, readMove, recordUnfinished, releaseHolder, unfinishedFile, unlockIndex, writeMove, writtenBy } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { shellQuotePath } from "../util/shell-quote.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
@@ -4200,7 +4200,7 @@ function currentCheckout(git, file = indexFile(git)) {
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
   // Another writer's lock is Git at work, and so is one whose Desk is still running. An archive never moves the checkout.
   const held = deskLock(file)
-  if (!held || held.kind === "archiving" || (held.pid !== process.pid && processIsAlive(held.pid))) return { state: "current" }
+  if (!held || held.kind === "archiving" || (held.pid !== process.pid && holderRuns(file, held))) return { state: "current" }
   const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
   if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
   return unverifiedIndex("index.lock is still beside the checkout's index, so an update probably stopped before the index was installed")
@@ -4358,7 +4358,7 @@ function recordWritten(git, index, move, targets, head) {
     writeMove(move.file, text)
     Object.assign(move, { text, written, kept })
   } catch { /* The next sync tries again. */ } finally {
-    removeWithRetry(`${index}.lock`, { force: true })
+    unlockIndex(index)
   }
 }
 
@@ -4405,7 +4405,7 @@ function finishLandedMove(git, index, move, repair) {
     return "failed"
   } finally {
     try { removeScratchIndex(prepared) }
-    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+    finally { unlockIndex(index) }
   }
 }
 
@@ -4705,7 +4705,7 @@ function finishLostIndex({ git, index, branch, head, target }) {
     return stopped(`of an error (${error.code ?? error.message})`, files)
   } finally {
     try { removeScratchIndex(prepared) }
-    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+    finally { unlockIndex(index) }
   }
 }
 
@@ -4781,7 +4781,6 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   // Another Desk is moving this checkout or staging an archive in it, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
-  const lock = `${index}.lock`
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input, raw) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input, raw)
   let published = false
@@ -4789,7 +4788,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   const publish = () => {
     renameWithRetry(prepared, index)
     published = true
-    removeWithRetry(lock, { force: true })
+    unlockIndex(index)
   }
   try {
     if (existsSync(index)) copyIndex(index, prepared)
@@ -4823,8 +4822,8 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   } finally {
     if (!published && !keep) {
       try { removeScratchIndex(prepared) }
-      finally { removeWithRetry(lock, { force: true }) }
-    }
+      finally { unlockIndex(index) }
+    } else if (!published) releaseHolder(index)
   }
 }
 

@@ -12,6 +12,8 @@ const CHUNK_BYTES = 1024 * 1024
 const OPEN_WORK_SCAN_BYTES = 48 * 1024 * 1024
 /** How far back a focus search reads, in total across polls (a cached answer stops it at the bytes already read). */
 const FOCUS_SCAN_BYTES = 1024 * 1024 * 1024
+/** How far back a receipt check reads before it says it can't tell. */
+const RECEIPT_SCAN_BYTES = 32 * 1024 * 1024
 
 const TYPE = /^\{"type":"([^"]+)"/u
 const TIMESTAMP = /"timestamp":"([^"]+)"/u
@@ -82,6 +84,30 @@ export async function lastActivity(file) {
     return { type, at, ms: Date.parse(at), ended: ENDED.has(type), stoppedByPerson: type === "abort" && line.includes('"reason":"user_initiated"'), closed: type === "session.shutdown" }
   }
   return null
+}
+
+/**
+ * Whether one exact message reached the main agent at or after `since`, as `{ state, at }`: `received` with the time it arrived,
+ * `not_observed` when the read went back past `since` without finding it and the last turn had ended (so nothing sent with
+ * immediate delivery can still be waiting in the app's queue), or `unavailable` for anything less certain.
+ */
+export async function messageReceipt(file, { since, message, maxBytes = RECEIPT_SCAN_BYTES }) {
+  const from = Date.parse(since)
+  let idle = null
+  try {
+    for await (const line of reverseLines(file, { stopAt: 0, maxBytes })) {
+      const type = TYPE.exec(line)?.[1]
+      const at = TIMESTAMP.exec(line.slice(-400))?.[1]
+      if (!MEANINGFUL.has(type) || at === undefined) continue
+      const owned = !type.startsWith("subagent.") && isSubagentOwned(line)
+      if (idle === null && !owned) idle = ENDED.has(type) || type === "session.shutdown" || type === "abort"
+      if (Date.parse(at) < from) return { state: idle ? "not_observed" : "unavailable" }
+      if (type === "user.message" && !owned && String(JSON.parse(line).data.content).trim() === message.trim()) return { state: "received", at }
+    }
+  } catch {
+    // An unreadable history proves nothing either way.
+  }
+  return { state: "unavailable" }
 }
 
 /** Whether the main agent's last message with text is a final report (Asked / Delivered / Accept or send back?), which is how a session that is truly done ends. */

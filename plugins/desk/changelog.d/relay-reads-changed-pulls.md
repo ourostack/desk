@@ -1,1 +1,0 @@
-- A relay that tests a line together no longer reads every waiting pull request in full after each push to another branch, so it uses fewer of an account's GitHub calls. It still reads a pull request again just before it lands.
