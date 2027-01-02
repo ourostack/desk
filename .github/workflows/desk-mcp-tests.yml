@@ -1363,7 +1363,8 @@ jobs:
     uses: ./.github/workflows/desk-windows-suite.yml
     with:
       base: ${{ inputs.base }}
-      share-machines: ${{ inputs.share-machines }}
+      # Each group has its own machine, always: sharing one, main failed on its first try four times out of four (docs/ci.md).
+      share-machines: false
 
   # On main every test runs. The ordinary CI gate still waits for macOS and reports red main.
   release-checks:
