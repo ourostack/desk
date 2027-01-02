@@ -64,13 +64,12 @@ function cardSentences(words) {
  * A workflow run's `ref` is `owner/repo/actions/runs/34`.
  * All of them have to be over, or the time `by` has to come: `Waits for #12. Look again by: 2027-01-05` ends with whichever is first.
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
- * With `includeText`, `text` is just the wait Desk read, without the rest of the evidence.
  */
-export function readWait(text, repo, { includeText = false } = {}) {
-  return readWaitText(cardText(text ?? ""), repo, true, includeText)
+export function readWait(text, repo) {
+  return readWaitText(cardText(text ?? ""), repo, true)
 }
 
-function readWaitText(text, repo, card = false, includeText = false) {
+function readWaitText(text, repo, card = false) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
   const words = withoutNotes(plain(text), card)
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
@@ -93,24 +92,16 @@ function readWaitText(text, repo, card = false, includeText = false) {
   const sentences = card ? cardSentences(before) : [before.slice(lastSentence(before))]
   const waits = []
   const rest = []
-  const waitText = []
   for (const sentence of sentences) {
     // After a full stop, only a completed aside can be dropped. A condition or time may qualify the wait.
     const said = card ? sentence.replace(/;$/u, "").replace(/(?<=[.!?]) \(([^()]*[.!?])\)$/u, (note, body) => cardNoteCounts(body) ? note : "") : sentence
     const list = waitsFor(said)
-    if (list) {
-      waits.push(...list)
-      if (includeText) waitText.push(said)
-    } else rest.push(sentence)
+    if (list) waits.push(...list)
+    else rest.push(sentence)
   }
   if (by && !waits.length) waits.push({ at: by })
-  if (by && includeText) waitText.push(words.slice(again.start, again.end))
   const bounded = by ? waits.map(wait => wait.ref ? { ...wait, by } : { at: Math.min(wait.at, by) }) : waits
-  return {
-    waits: bounded.length ? bounded : null,
-    names: refsOf(rest.join(" "), own),
-    ...(waitText.length && { text: waitText.map((said, index) => index < waitText.length - 1 && !/[.!?]$/u.test(said) ? `${said}.` : said).join(" ") }),
-  }
+  return { waits: bounded.length ? bounded : null, names: refsOf(rest.join(" "), own) }
 }
 
 /** What the newest body waits for that has a readable `Waits for` line, read as in a card's step. In a body the last such line counts. */
