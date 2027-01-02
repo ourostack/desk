@@ -5,8 +5,10 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { killAndWait } from "../_kill_and_wait.js"
 import { commit, git, mkShared } from "./_sync_delivery.js"
@@ -85,27 +87,54 @@ test("#4966: the next Desk to take the lock removes what stopped ones left, and 
   assert.deepEqual(lockFiles(desk).filter(name => name.includes("holder") || name === "index.lock"), [])
 })
 
-test("#4966: a lock the same Desk takes again while a stopped one's is being cleared is given back with its prepared index", async () => {
-  const desk = await behind()
-  const prepared = `${indexOf(desk)}.desk-${2 ** 30}`
-  const repairing = `Desk process ${2 ** 30} is repairing this checkout to ${git(desk, ["rev-parse", "HEAD"]).trim()}. Its prepared index is index.desk-${2 ** 30}.\n`
-  writeFileSync(lockOf(desk), repairing)
-  const first = deskLock(indexOf(desk)).made
-  // The clearer asks Git about a repair only after it has read the lock, so that is where the lock is replaced.
-  let replaced = false
-  clearDeadLock(args => {
-    if (!replaced) {
-      replaced = true
-      renameSync(lockOf(desk), path.join(desk, ".git", "gone"))
-      writeFileSync(lockOf(desk), repairing)
-      writeFileSync(prepared, "theirs\n")
+for (const when of ["before the last look", "right before it is taken away"]) {
+  test(`#4966: a lock that replaces a stopped Desk's ${when} stays, with its prepared index`, async t => {
+    const desk = await behind()
+    const index = indexOf(desk)
+    const text = `Desk process ${2 ** 30} is repairing this checkout to ${git(desk, ["rev-parse", "HEAD"]).trim()}. Its prepared index is index.desk-${2 ** 30}.\n`
+    writeFileSync(lockOf(desk), text)
+    const first = deskLock(index).made
+    // Long enough for a disk that keeps time in steps.
+    await sleep(50)
+    let replaced = 0
+    const replace = () => {
+      replaced += 1
+      rmSync(lockOf(desk))
+      writeFileSync(lockOf(desk), text)
+      writeFileSync(`${index}.desk-${2 ** 30}`, "theirs\n")
     }
-    return gitIn(desk)(args)
-  }, indexOf(desk))
-  assert.ok(replaced)
-  assert.notEqual(deskLock(indexOf(desk)).made, first)
-  assert.equal(readFileSync(lockOf(desk), "utf8"), repairing)
-  assert.equal(readFileSync(prepared, "utf8"), "theirs\n")
+    const rename = fs.renameSync
+    let taken = false
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (from === lockOf(desk)) {
+        taken = true
+        if (when !== "before the last look") replace()
+      }
+      return rename(from, to)
+    })
+    syncBuiltinESMExports()
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+    // The branch hasn't moved yet, so clearing doesn't install the prepared index.
+    clearDeadLock(args => {
+      if (args.includes("merge-base")) {
+        if (when === "before the last look") replace()
+        return { status: 1 }
+      }
+      return gitIn(desk)(args)
+    }, index)
+    assert.equal(replaced, 1)
+    assert.equal(taken, when !== "before the last look")
+    assert.notEqual(deskLock(index).made, first)
+    assert.equal(readFileSync(lockOf(desk), "utf8"), text)
+    assert.equal(readFileSync(`${index}.desk-${2 ** 30}`, "utf8"), "theirs\n")
+  })
+}
+
+test("#4966: a lock in a folder nobody can write is still answered with that error", { skip: process.platform === "win32" || process.getuid() === 0 }, async () => {
+  const folder = await mkTempRoot("desk-lock-read-only-")
+  writeFileSync(path.join(folder, "index.lock"), "")
+  chmodSync(folder, 0o555)
+  try { assert.equal(lockIndex(path.join(folder, "index"), "archiving in this checkout").code, "EACCES") } finally { chmodSync(folder, 0o755) }
 })
 
 test("#4966: a lock stays while the Desk that made it runs, and goes once it has ended", async t => {
