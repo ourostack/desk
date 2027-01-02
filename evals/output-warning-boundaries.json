@@ -80,6 +80,8 @@
     "issue": "https://github.com/ourostack/desk/issues/4978",
     "case": "drain-access-denied",
     "observed": "2027-01-02",
+    "run": "https://github.com/ourostack/desk/actions/runs/53250480555/attempts/1",
+    "checks": ["status-keeps-the-denial"],
     "counts": {
       "caseFingerprint": "a10a3868b1246d51819afe0bff6b1a28ccc2e1d3e6f42e9179a2fc6d73c7e51d",
       "subjectModel": "gpt-6.1-sol",

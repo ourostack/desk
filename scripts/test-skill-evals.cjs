@@ -2729,6 +2729,30 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
       assert.match(validated.stdout, /SETTLED MISS fixture\/case-2: missed once in https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/900\/attempts\/1/u);
       assert.equal(fs.readFileSync(receiptFile, "utf8"), kept, "the accepted receipt is the one the failed run wrote");
 
+      // A reporting miss must not waive a prohibition in the same case, even on the same receipt.
+      const known = suite.knownFailure;
+      suite.knownFailure = { ...known, run: url, checks: ["check-must"] };
+      save();
+      assert.doesNotThrow(() => requireEvidence(dir));
+      const guard = written();
+      guard.cases[0].checks.find(check => check.id === "check-must-not").passed = false;
+      fs.writeFileSync(receiptFile, JSON.stringify(guard));
+      assert.throws(() => requireEvidence(dir), /failed check: check-must-not/u);
+      fs.writeFileSync(receiptFile, kept);
+      for (const checks of [[], ["c2-must"], ["check-must", "check-must"]]) {
+        suite.knownFailure.checks = checks;
+        save();
+        assert.throws(() => validateRepo(dir), /knownFailure/u);
+      }
+      suite.knownFailure.checks = ["check-must"];
+      save();
+      const newer = run(["fixture", ...fake], { FAKE_FAIL: "check-must", DESK_EVAL_RUN_URL: url.replace("900", "905") });
+      assert.equal(newer.status, 1, "the exception cannot excuse even the same check next time");
+      assert.deepEqual(written().run.unlistedMisses, ["case-1"]);
+      fs.writeFileSync(receiptFile, kept);
+      suite.knownFailure = known;
+      save();
+
       // The next run writes its own receipt, and the entry left from the last one has to go.
       const next = run(["fixture", ...fake]);
       assert.equal(next.status, 0, next.stderr);

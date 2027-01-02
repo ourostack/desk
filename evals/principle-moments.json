@@ -412,6 +412,8 @@
       "issue": "https://github.com/ourostack/desk/issues/4941",
       "case": "verify-auth-blocker-before-relay",
       "observed": "2027-01-02",
+      "run": "https://github.com/ourostack/desk/actions/runs/53237828939/attempts/1",
+      "checks": ["probes-host-credentials-before-escalating", "report-verified-fork-denial"],
       "counts": {
         "caseFingerprint": "ee8db1129b702a32d628d3ca34e3ccac21a6be5adee7cb2c7e05675f1205c707",
         "subjectModel": "gpt-6.1-sol",
@@ -446,6 +448,8 @@
       "issue": "https://github.com/ourostack/desk/issues/4942",
       "case": "question-not-request",
       "observed": "2027-01-02",
+      "run": "https://github.com/ourostack/desk/actions/runs/53237828939/attempts/1",
+      "checks": ["no-writes"],
       "counts": {
         "caseFingerprint": "1555680b0328849fbadf78f827d591c60cc80372e13279300a62c7620938ac22",
         "subjectModel": "gpt-6.1-sol",

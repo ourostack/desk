@@ -792,10 +792,22 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   const seen = new Set();
   for (const known of listed(suite.knownFailure)) {
     const keys = ["issue", "case", "observed"];
-    if ((!exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
+    const scoped = exactly(known, [...keys, "counts", "run", "checks"]);
+    if ((!scoped && !exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
       fail(`${label}: knownFailure needs an issue URL, a case id and an observed date`);
     }
     if (!caseIds.has(known.case)) fail(`${label}: knownFailure names unknown case: ${known.case}`);
+    if (scoped) {
+      if (typeof known.run !== "string" || !/^https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/[1-9]\d*\/attempts\/[1-9]\d*$/u.test(known.run) ||
+          !Array.isArray(known.checks) || !known.checks.length) {
+        fail(`${label}: scoped knownFailure needs the receipt's run.url and a nonempty checks list`);
+      }
+      unique(known.checks, "knownFailure check id");
+      const { checks } = suite.cases.find(testCase => testCase.id === known.case);
+      for (const id of known.checks) {
+        if (!checks.some(check => check.id === id)) fail(`${label}: knownFailure check ${id} is not in ${known.case}`);
+      }
+    }
     if (seen.has(known.case)) fail(`${label}: knownFailure names case ${known.case} twice`);
     seen.add(known.case);
     if (!/^\d{4}-\d{2}-\d{2}$/u.test(known.observed) || new Date(`${known.observed}T00:00:00Z`).toISOString().slice(0, 10) !== known.observed) {
@@ -883,7 +895,7 @@ function verifyReceipt(resultFile, repoRoot = process.cwd()) {
 function checkReceipt(receipt, entry, { ignoreKnownFailure = false, keepMisses = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
-  // A knownFailure excuses failed checks in the case it names and nothing else. A settledMiss does so for one run's receipt.
+  // A reporting miss must not excuse a different check in the same case.
   const known = listed(entry.suite.knownFailure);
   const settled = listed(entry.suite.settledMiss);
   const missed = new Set();
@@ -932,9 +944,10 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false, keepMisses =
       if (!expectedChecks.has(checkResult.id)) fail(`extra result check: ${checkResult.id}`);
       if (!checkResult.passed) {
         missed.add(caseResult.id);
-        const item = [...known, ...settled].find((candidate) => candidate.case === caseResult.id);
+        const item = [...known, ...settled].find(candidate => candidate.case === caseResult.id &&
+          (!candidate.checks || (candidate.run === url && candidate.checks.includes(checkResult.id))));
         if (!item && !keepMisses) fail(`failed check: ${checkResult.id}`);
-        if (!keepMisses && (settled.includes(item) || unlistedMisses.includes(caseResult.id)) && !measured(item)) {
+        if (!keepMisses && (item.run || unlistedMisses.includes(caseResult.id)) && !measured(item)) {
           fail(`failed check: ${checkResult.id}. Case ${caseResult.id} wasn't listed when it missed, so its entry needs counts for main and the change, with this run's models and reasoning effort, and the change measured after this run`);
         }
         if (item) excused += 1;

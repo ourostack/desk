@@ -26,7 +26,9 @@ Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs finge
 
 Existing entries without counts keep their rule. For example, `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` still prevents `verify` from accepting a fully passing receipt. In a mixed list review only the entries without counts.
 
-**Changed a listed case, its checks, its world or its fixture?** Its counts belong to the old case, so the suite won't start, even to measure the new one. Delete `counts`, keep the rest of the entry, and measure the case before you merge. If `main` still misses, add the new counts. If all 12 rounds pass on the wording that ships, remove the entry.
+**When a case also checks a safeguard, limit the exception to the checks that missed on that receipt.** Alongside `counts`, set `run` to the receipt's `run.url` and `checks` to the list of missed check IDs. For example, a missing word in a status note must not excuse retrying a denied read. Every other check must pass. A new run treats that case as unlisted, so measure any new miss before replacing the entry.
+
+**Changed a listed case, its checks, its world or its fixture?** Its counts belong to the old case, so the suite won't start, even to measure the new one. Remove an entry tied to one receipt; for a standing entry delete only `counts`. Measure the case before you merge. If `main` still misses, add the new counts. If all 12 rounds pass on the wording that ships, remove the entry.
 
 Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only to declare a main-only measurement. A comparison needs two different full commit SHAs and distinct run IDs. Here is a fictional entry:
 

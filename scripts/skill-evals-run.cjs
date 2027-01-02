@@ -2829,7 +2829,8 @@ async function runSuite(entry, context, api) {
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
-  const known = [suite.knownFailure ?? []].flat();
+  // An exception tied to an earlier receipt never applies to a fresh judgment.
+  const known = [suite.knownFailure ?? []].flat().filter(item => !item.run);
   const passedCases = cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length;
   retainObservation(entry, suiteContext, settled, known, { passed: passedCases, failed: cases.length - passedCases, unjudged: rejected.length });
   const unexpected = failures.filter((failure) => !known.some((entry) => entry.case === failure.case));
