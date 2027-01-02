@@ -34,7 +34,6 @@ const SECONDS = {
 }
 export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
-const FIRST = ["priority", "fixes-main"]
 // How long somebody's issue or pull request counts as being worked on after its last push or comment. A claim on GitHub lapses then too.
 const BUSY_MS = 2 * 3_600_000
 // GitHub decides nearly all within half a minute, but has left some undecided for hours. Those need somebody to look.
@@ -932,10 +931,17 @@ function placeCards({ cards, issues, judged, held }) {
   return placeOfCard
 }
 
+const namesRed = (issues) => {
+  const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
+  return (names) => names.some((name) => red.has(name.toLowerCase()))
+}
+
+/** What keeps a main red stops everybody, so an issue about it goes first. One a card has goes where that card's wait puts it, so that the card's own agent isn't overtaken. */
+const redFirst = (issue, place, { who }) => (labelsOf(issue).includes("fixes-main") && !who.taken(issue) ? nearestOf([place, { group: -1, place: -Date.parse(sinceOf(issue)) }]) : place)
+
 /** What keeps a main red stops everybody, so a card about it goes first. */
 function putRedFirst({ issues, judged, placeOfCard, giveTo }) {
-  const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
-  const aboutRed = (names) => names.some((name) => red.has(name.toLowerCase()))
+  const aboutRed = namesRed(issues)
   const placeOf = (card) => ({ group: -1, place: -(card.asked_at ?? 0) })
   for (const [card, { names = [] }] of judged) {
     // A step about a red main puts first what holds that step up, which isn't all the card needs.
@@ -985,7 +991,7 @@ const ISSUE_GROUPS = [
   // A look is quick.
   { group: 1, when: ({ judged }) => judged.look },
 
-  { group: 2, when: ({ labels }) => FIRST.some((label) => labels.includes(label)) },
+  { group: 2, when: ({ labels }) => labels.includes("priority") },
 
   { group: 3, when: ({ own }) => onlyConflicts(stoppedOf(own)) },
 
@@ -1019,11 +1025,12 @@ async function issueItem(issue, { asked, placeOf, who, refs, pulls, saved: branc
 
   const { group } = ISSUE_GROUPS.find(({ when }) => when({ issue, labels, own, judged }))
   const saved = branches.get(issue)
-  const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
+  // A bot that says "still failing" every hour hasn't changed the work, and must not wipe out the wait after a try that got no further.
+  const said = saidByPeople(issue).map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
   return {
     id,
     title: issue.title,
-    ...orAsked(placeOf(id, group), [id], asked),
+    ...redFirst(issue, orAsked(placeOf(id, group), [id], asked), { who }),
     changed: changed(issue, own.filter(Boolean)),
     created: sinceOf(issue),
     print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])]),

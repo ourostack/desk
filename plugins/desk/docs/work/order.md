@@ -1,12 +1,12 @@
 # The order work gets an agent in
 
-First goes a card, asked for or not, with a step to do now that names an open issue labelled `fixes-main`, because a red main stops everybody.
+First goes an open issue labelled `fixes-main`, or the card that has it once its step for it can be done now, because a red main or a release nobody can install stops everybody.
 
 Then comes what [somebody asked for](asked-for.md), then, in this order:
 
 - issues whose `Look again by:` has passed, because a look is quick
 
-- issues labelled `priority` or `fixes-main`
+- issues labelled `priority`
 
 - finished pull requests that only have a conflict, by themselves or for their issue
 
