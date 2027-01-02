@@ -13,7 +13,7 @@ import { reviewPulls, reviewsOf, soleReview } from "../desk/review-pulls.js"
 import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
-import { branchesIn } from "./issue-claims.js"
+import { branchesIn, STRICT_FROM, waitEnds } from "./issue-claims.js"
 import { drainsHome, readStates, updateStates, writeStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
@@ -881,15 +881,28 @@ function withSaid(claims, nodes) {
   }
   return all
 }
-/** When a claim that waits is looked at again, or nothing when it doesn't wait. */
-const claimWaits = (message) => (/^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message) ? [...message.matchAll(/^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\dZ)\s*$/gmu)].map(([, time]) => time) : [])
-/** When a claim lapses. One that says it waits until a time is kept for two hours after that, as `gh ouro-pr claim` counts it. */
-const lapses = ({ committedDate, message }) => Math.max(...[committedDate, ...claimWaits(message)].map((time) => Date.parse(time) || 0)) + BUSY_MS
+// A wait from before the rule keeps its time when its claim is written again after that. Only what came just before is read here, so a wait may be an old one
+// unless a release or another holder is known to have come since the rule started: a renewal can leave it out and its holder put it back, and it can have been in a comment.
+const oldEnds = (claim) => {
+  const said = waitEnds(claim.message, new Date(0).toISOString())
+  if (!said || Date.parse(claim.committedDate) < STRICT_FROM || !claim.parents) return said
+  const before = claim.parents.nodes[0]
+  const other = claimHolder(before)
+  if (before?.message.includes("<!-- ouro-claim-release:") || (other && other !== claimHolder(claim))) {
+    // One from before the rule doesn't tell: an old wait can have come after it in a comment.
+    return Date.parse(before.committedDate) < STRICT_FROM ? said : 0
+  }
+  // The newest text says until when, as it always did. Nothing here tells whether a later time was in a comment before.
+  return before && waitEnds(before.message, new Date(0).toISOString()) && !oldEnds(before) ? 0 : said
+}
+const waitUntil = (claim) => Math.max(waitEnds(claim.message, claim.committedDate), oldEnds(claim))
+/** When a claim lapses: two hours after it was made or changed, or when its wait ends, if that is later. What a wait names isn't looked up here. */
+const lapses = (claim) => Math.max((Date.parse(claim.committedDate) || 0) + BUSY_MS, waitUntil(claim))
 /** Why the claim on `ref` stays as it is though the agent of `worker` ended, in words, or null. */
 export async function claimKept(ref, { prefix, worker, env }) {
   const claim = (await readCardClaims([ref], prefix, env, (ask) => ask())).get(ref)
   if (claimHolder(claim) !== worker) return "GitHub doesn't show it as this worker's claim"
-  return claimWaits(claim.message).length > 0 ? "it says what it waits for" : null
+  return waitUntil(claim) > 0 ? "it says what it waits for" : null
 }
 
 function activity(claims, now, ended) {

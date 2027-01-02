@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
-import { hasReview, remainingReview } from "./issue-waits.js"
+import { hasReview, issueWaits, remainingReview, reviewTime } from "./issue-waits.js"
 
 export const CARRY = "carry on"
 export const RELEASED = "released"
@@ -61,6 +61,91 @@ const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
 const LAPSE_MS = 2 * 3_600_000
 const handingOut = /^(?:Claimed by [\w.-]+: b|B)eing handed to a worker, which has yet to say it has started\./mu
 const HANDOUT_MS = 30 * 60_000
+const LOOK_MS = 3_600_000
+
+// From when a wait keeps a claim only by the rules of keptWaits, as waits_strict_from in tools/ouro-pr/ouro-pr.sh in ourostack/.github. One written before keeps the issue out as it did.
+export const STRICT_FROM = Date.parse("2027-01-03T18:00:00Z")
+// The ways to say what the work waits for: `Waiting for #12`, `Blocked by PR #12`, `- Waiting for <link>`. One of the words people use instead counts the same.
+const WAITS = String.raw`^(?:[-*+] +)?(?:blocked(?: by| on)?|blocker|waiting (?:for|on)):? +`
+const WAITS_FOR = new RegExp(WAITS + String.raw`(?:(?:the )?(?:issue|pr|pull request|run) )?(?:\[[^\]]*\]\(|<)?(?:https://github\.com/([\w.-]+/[\w.-]+)/(issues|pull|actions/runs)/|([\w.-]+/[\w.-]+)?#)(\d+)(?=$|[\s).,;:>'’])`, "iu")
+// A link to a part of a run or a pull request, such as a job or the changed files, names the whole. One to a comment on an issue names no issue to wait for.
+const PART_OF = /(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:actions\/runs\/\d+(?=[/?#])|pull\/\d+(?=\/(?:files|changes|checks|commits)\b)))[/?#][^\s).,;>]*/iu
+const WAITS_UNTIL = new RegExp(WAITS + String.raw`(a (?:release|person|date)|something outside github): *\S`, "iu")
+
+/** What one text of a claim says it waits for, until when, and what was checked. */
+// A commitment to implement is work, not a commitment to review or a quoted example.
+const WORKS = /^I(?:(?: have|['’]ve)? started| am|['’]m) (?:implementing|building|working on) (?:this\b|it\b|the fix\b)/imu
+function claimWait(text, at) {
+  const lines = withoutFences(text).split(/\r?\n/u)
+  const asked = lines.filter(line => /^ {0,3}Look again by:/u.test(line))
+  const times = asked.map(line => /:[ \t]*(.*)$/u.exec(line)[1]).map(reviewTime).filter(Boolean).map(time => Date.parse(time))
+  // Before the rule, a time nobody can read held the issue too, as a wait without one did.
+  const why = lines.find(line => WAITS_FOR.test(line.replace(PART_OF, "$1")) || WAITS_UNTIL.test(line)) ?? lines.find(line => paused.test(line)) ?? (times.length ? "" : asked[0] ?? "")
+  const [, linked, kind, named, number] = WAITS_FOR.exec(why.replace(PART_OF, "$1")) ?? []
+  const thing = number && { kind: kind?.toLowerCase() === "actions/runs" ? "run" : "issue", repo: (linked ?? named ?? "").toLowerCase(), number: Number(number) }
+  const branch = lines.filter(line => /^(?:Saved )?Branch:|\/tree\//iu.test(line)).join("\n")
+  const pull = lines.filter(line => /^(?:pull request|PR):? /iu.test(line)).join("\n")
+  return { at: Date.parse(at), ...(why ? { why } : {}), ...(pull ? { pull } : {}), ...((why && !times.length) || asked.length > times.length ? { timeless: true } : {}), ...(branch ? { branch } : {}), ...(!why && times.length && !/(?:^|\s)This issue is free for pickup\.\s*$/mu.test(lines.slice(lines.findLastIndex(line => /^ {0,3}Look again by:/u.test(line))).join("\n")) ? { time: Math.max(...times) } : {}), ...(WORKS.test(withoutFences(text)) ? { works: true } : {}), until: why && times.length ? Math.max(...times) : 0, counts: Boolean(thing) || WAITS_UNTIL.test(why),
+    checks: lines.filter(line => /^ {0,3}Checked: *\S/u.test(line)), ...(thing ? { thing } : {}) }
+}
+
+/** When the wait in a claim's text ends, or 0 when it keeps nothing. One from before the rule has the two hours after its time that it had. */
+export function waitEnds(text, at) {
+  const wait = claimWait(text, at)
+  return wait.at < STRICT_FROM ? wait.until && wait.until + LAPSE_MS : wait.counts ? wait.until : 0
+}
+
+/** The waits that may keep a holder's claims, by the rules `gh ouro-pr` and the PR clock follow: the first line names one thing, and a later
+ * time counts only with a "Checked:" line these claims never had. A thing is still to be looked at: it counts only while it's open. */
+const FOR_GOOD = 8.64e15 // the last time a date can be
+// A wait from before the rule keeps the terms it had for as long as its own lines stay as they were, whatever else the text says since.
+// Adding to a claim can move its notes to a newer claim, so any earlier text with the same lines will do.
+// One that is changed after the start keeps its old time, or the new one if that is sooner, until it's taken out.
+function keptWaits(claims) {
+  let most = 0 // the time earned so far: a later one needs a new "Checked:" line, also when it waits for something else
+  const checked = new Set()
+  const waits = []
+  const texts = claims.flatMap(claim => claim.texts.map((text, i, all) => ({ ...text, lost: claim.lost, next: all[i + 1]?.at, after: all.slice(i + 1) })))
+  const lostOld = claims.some(claim => claim.lost && claim.made < STRICT_FROM)
+  const olds = new Set()
+  const linesOf = ({ why, until, time = 0, timeless }) => JSON.stringify([why, until, time, timeless])
+  const isOld = text => text.at < STRICT_FROM || olds.has(linesOf(text))
+  for (const text of texts.sort((a, b) => a.at - b.at)) {
+    const { at, why, until: written, time = 0, timeless, counts, checks, thing, lost, after } = text
+    const old = isOld(text)
+    if (old && (why || time)) olds.add(linesOf(text))
+    // Before the rule, a time alone kept the issue too.
+    let until = written || (old ? time : 0)
+    if (old) most = Math.max(most, until)
+    else if (until && counts && (!most || until <= most || checks.some(line => !checked.has(line)))) most = until
+    for (const line of checks) checked.add(line)
+    let next = text.next
+    let sooner = Infinity
+    if (old && after.length && !isOld(after[0])) {
+      const gone = after.find(later => isOld(later) || !(later.why || later.time))
+      for (const later of after.slice(0, gone ? after.indexOf(gone) : undefined)) sooner = Math.min(sooner, later.until || later.time || Infinity)
+      next = gone?.at
+      until = Math.min(until, sooner)
+    }
+    // Before the rule, a wait that gave no time, or one nobody can read, held until somebody took it away or gave it one.
+    if (old && timeless) {
+      const end = Math.min(sooner, next ?? FOR_GOOD)
+      waits.push({ at, until: end, most: end, ...(sooner < FOR_GOOD ? { grace: LAPSE_MS } : {}), ...(next ? { next } : { lasting: true }), ...(lost ? { lost } : {}) })
+    }
+    // One that may have stood since before the rule, when nobody can read what one of its holder's comments said then.
+    if (!old && lostOld && !text.next && (written || time || timeless)) {
+      const end = written || time || FOR_GOOD
+      waits.push({ at, until: end, most: end, grace: LAPSE_MS, lasting: true, lost: true })
+    }
+    // What an earlier text waited for shows only whether the claim still stood when the next one was written.
+    if (until && (counts || old)) {
+      waits.push({ at, until, most, ...(next ? { next } : {}), ...(old ? { grace: LAPSE_MS } : thing ? { thing } : {}), ...(lost ? { lost } : {}) })
+    }
+  }
+  // A newer, shorter wait doesn't cut short one from before the rule that still stands.
+  // Each time is judged by what counted when it was written: a later "Checked:" line doesn't make it count after all.
+  return waits.map(({ most: then, until, ...wait }) => ({ ...wait, until: Math.min(until, then, wait.next || wait.lasting || wait.grace ? then : most) }))
+}
 
 // `gh ouro-pr` can keep a claim as a commit in refs/ouro-claims/<issue> of the issue's repository, because GitHub can refuse new comments.
 // commit_claims in tools/ouro-pr/ouro-pr.sh in ourostack/.github is the reader these rules follow.
@@ -118,6 +203,9 @@ export const claimsUnlisted = (repo, state) => state?.claimRefs?.unlisted
   ? `the claims kept in git in ${repo} can't be read (${state.claimRefs.unlisted}), so an issue can have an owner Desk doesn't see`
   : ""
 
+// Only what an earlier text of a claim waited for and had checked is kept of it.
+const earlierWaits = ({ was = [], body, updated_at }) => [...was, claimWait(body, updated_at)]
+
 /** Claim commits, newest first as GitHub lists them, in the form of comments. Only someone who can write to the repository can push one. `order` is a claim's place among them, and `changed` that of the commit its text comes from. */
 function keptClaims(repo, commits) {
   let kept = []
@@ -129,7 +217,7 @@ function keptClaims(repo, commits) {
       if (claim.id !== on) return claim
       // A correction and the next ready line can both arrive between polls.
       const saved = claim.body.includes("Saved copy:") && checkpointOf(repo, { comment: claim, text: withoutFences(claim.body).trimEnd() }).savedAt
-      return { ...claim, body: text, updated_at: at, changed: order, textId: id, ...(saved ? { lastSaved: saved } : {}) }
+      return { ...claim, body: text, updated_at: at, changed: order, textId: id, was: earlierWaits(claim), ...(saved ? { lastSaved: saved } : {}) }
     })
     else kept.push({ id, order, changed: order, user: { login }, author_association: "MEMBER", body: message, created_at: at, updated_at: at })
   }
@@ -169,7 +257,7 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
   return out
 }
 
-function issueStops(issue, comments, progress, bodySource, peer = false) {
+function issueStops(issue, comments, progress, bodySource, peer = false, judged = new Set()) {
   const stops = new Map()
   let drainWait = false
   let releaseBodyCheck = false
@@ -193,9 +281,10 @@ function issueStops(issue, comments, progress, bodySource, peer = false) {
         const own = author ? [...stops].filter(([, login]) => login === author) : []
         if (own.length === 1) stops.delete(own[0][0])
       } else if (/^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim()) ||
-          (peer && /^(?:Please )?pause(?:d)?(?:[.!:]|$| (?:all work|work|this issue|until)\b)/iu.test(line.trim()))) {
+          (peer && /^(?:Please )?pause(?:d)?(?:[.!:]|$| (?:all work|work|this issue|until|by)\b)/iu.test(line.trim()))) {
         stops.set(`${source.id}:${index}`, author)
       } else if (paused.test(line)) {
+        if (judged.has(source)) continue
         if (progress.has(source)) drainWait = true
         else stops.set(`${source.id}:${index}`, author)
       }
@@ -299,14 +388,15 @@ export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
 
 const MERGE_KEEPER = "ouro-merge-keeper[bot]"
 export const ACTIVITY_PAGE = 100
-/** When somebody last pushed to a branch, from a page of GitHub's record of its pushes: 0 when nobody did, undefined when the page
- * can't say. The merge keeper updates branches by itself, so its pushes show nothing about the worker. `gh ouro-pr` counts the same way. */
-export function lastWorkPush(activity) {
+/** The pushes to a branch that show work, from a page of GitHub's record of them: their times, and with `more` the time before which there may be others.
+ * Undefined when the page can't say. The merge keeper updates branches by itself, so its pushes show nothing about the worker. `gh ouro-pr` counts the same way. */
+export function workPushes(activity) {
   if (!Array.isArray(activity)) return undefined
-  const push = activity.find(item => item?.activity_type !== "branch_deletion" && item?.actor?.login !== MERGE_KEEPER)
-  if (!push) return activity.length < ACTIVITY_PAGE ? 0 : undefined
-  return Number.isNaN(Date.parse(push.timestamp)) ? undefined : Date.parse(push.timestamp)
+  const times = activity.filter(item => item?.activity_type !== "branch_deletion" && item?.actor?.login !== MERGE_KEEPER).map(item => Date.parse(item?.timestamp))
+  const more = activity.length < ACTIVITY_PAGE ? 0 : Date.parse(activity.at(-1)?.timestamp)
+  return times.some(Number.isNaN) || Number.isNaN(more) ? undefined : { times, more }
 }
+
 // GitHub commits the keeper's merges for it. A worker who amends one is its committer, and that's work.
 export const byMergeKeeper = ({ author, commit }) => (author?.login === MERGE_KEEPER || commit?.author?.name === MERGE_KEEPER) &&
   ["GitHub", MERGE_KEEPER].includes(commit?.committer?.name)
@@ -368,16 +458,29 @@ export const branchesIn = (repo, texts) => texts.flatMap(text => [
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
-function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySource) {
+// What a claim itself waits for is judged by its own rules, and counts only for whoever has the issue, so it's left out of what keeps
+// the issue from everybody. A hold in it still does, wherever it stands, and so does a time in anybody else's note.
+const hasTime = ({ until, time }) => until || time
+function waitsElsewhere(drain, issue, claims, replies, waits) {
+  // One from before the rule that gives no time still holds as it did, because nothing says when it ends.
+  const timed = claims.filter(item => Date.parse(item.comment.updated_at) >= STRICT_FROM || hasTime(claimWait(item.text, item.comment.updated_at)))
+  const judged = new Set(timed.map(item => item.comment))
+  return { judged, hold: timed.some(({ text }) => /^ {0,3}Hold:/mu.test(text)),
+    others: judged.size ? issueWaits(issue, replies.filter(reply => !judged.has(reply)), drain.account, undefined, trustedIssueNotes(drain, replies)) : waits }
+}
+
+function peerClaim(drain, issue, history, claims, replies, progress, waits, bodySource) {
   const { comment } = history.at(-1)
   const login = comment.user?.login?.toLowerCase()
+  const { judged, hold, others } = waitsElsewhere(drain, issue, claims, replies, waits)
+  if (hold) return null
   if (!login || issue.state !== "open" || !Array.isArray(issue.assignees) || !Array.isArray(issue.labels) ||
       issue.assignees.some(who => who?.login?.toLowerCase() !== login) ||
       issue.labels.some(label => held.test(label?.name ?? label) || /^(?:drain:\s*)?(?:paused|hold)\b/iu.test(label?.name ?? label)) ||
-      waits.labels?.length || waits.problem || (waits.times && !waits.pickupOpen) || restricted(waits) ||
+      waits.labels?.length || others.problem || (others.times && !others.pickupOpen) || restricted(waits) ||
       history.some(({ text, comment }) => !comment.user || !provable(comment, issue) ||
-        !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at)) || paused.test(text) || released.test(text))) return null
-  const pause = issueStops(issue, replies, notes, bodySource, true)
+        !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at)) || (!judged.has(comment) && paused.test(text)) || released.test(text))) return null
+  const pause = issueStops(issue, replies, progress, bodySource, true, judged)
   if (pause.held || pause.drainWait) return null
   let first = 0
   for (let i = 1; i < history.length; i++) {
@@ -387,29 +490,168 @@ function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySou
   const current = history.slice(first)
   const texts = current.map(item => item.text)
   let unstarted = texts.every(text => handingOut.test(text))
-  let renewed = Date.parse(comment.created_at)
-  // A commitment to implement is work, not a commitment to review or a quoted example.
+  const renewed = Date.parse(comment.created_at)
+  const own = ({ thing }) => thing?.kind === "issue" && thing.number === issue.number && (!thing.repo || thing.repo === drain.repo.toLowerCase())
+  const named = text => ({ ...text, counts: text.counts && !own(text), ...(text.thing ? { thing: { ...text.thing, repo: text.thing.repo || drain.repo.toLowerCase() } } : {}) })
+  // GitHub lists only a comment's newest text. One edited since it was made needs the earlier ones, to tell whether the claim still stood then.
+  const edited = ({ id, node_id: node, created_at: made, updated_at: last }) => !commitId.test(id) && Date.parse(last) > Date.parse(made) ? { late: node ?? "", made: Date.parse(made) } : {}
+  const said = history.map(({ comment, text }) => ({ texts: [...(comment.was ?? []), claimWait(text, comment.updated_at)].map(text => named(text)), ...edited(comment) }))
+  const notes = []
+  const reworded = []
+  const links = new Set()
+  const trusted = trustedIssueNotes(drain, replies)
   for (const reply of replies) {
-    if (Date.parse(reply.updated_at) >= since &&
-        /^I(?:(?: have|['’]ve)? started| am|['’]m) (?:implementing|building|working on) (?:this\b|it\b|the fix\b)/imu.test(withoutFences(reply.body))) {
-      unstarted = false
-      renewed = Math.max(renewed, Date.parse(reply.updated_at))
+    if (Date.parse(reply.updated_at) < since) continue
+    const claims = history.some(({ comment }) => comment === reply || comment.id === reply.id)
+    // A worker can link its branch in any comment since the claim, as for `gh ouro-pr`.
+    const linking = !claims && trusted.has(reply) && Date.parse(reply.created_at) >= since
+    if (linking) {
+      const linked = withoutFences(reply.body).split("\n").filter(line => line.includes("/tree/"))
+      for (const ref of branchesIn(drain.repo, linked)) if (ref.toLowerCase().startsWith(`${drain.repo.toLowerCase()}#`)) links.add(ref)
     }
+    if (!WORKS.test(withoutFences(reply.body))) {
+      // It may have said so before it was edited.
+      const { late, made } = claims ? {} : edited(reply)
+      if (late) reworded.push({ late, made, at: Date.parse(reply.updated_at), ...(linking ? { linking } : {}) })
+      continue
+    }
+    unstarted = false
+    if (!claims) notes.push({ ...(linking ? { linking } : {}), texts: [claimWait(reply.body, reply.updated_at)], ...edited(reply) })
   }
-  const due = renewed + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
-  const branches = branchesIn(drain.repo, texts)
+  const replied = [...said, ...notes].flatMap(({ texts }) => texts.filter(({ works }) => works).map(({ at }) => at))
+  const last = replied.sort((a, b) => a - b).reduce((at, next) => next > at && next <= at + LAPSE_MS ? next : at, renewed)
+  const due = last + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
+  const branches = [...new Set(branchesIn(drain.repo, [...texts, ...said.flatMap(({ texts }) => texts.map(({ branch = "" }) => branch))]))]
+  const shown = branchesIn(drain.repo, texts)
+  const replaced = branches.filter(ref => !shown.includes(ref))
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
   const assignment = issue.assignees.length ? { login, claims: current.map(item => Date.parse(item.comment.created_at)),
     earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined
+  const kept = keptWaits(said)
   const report = current.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER))
   const savedAt = report && checkpointOf(drain.repo, report).savedAt
-  return { id: comment.id, since, renewed, due, assignment, branches, pulls, ...(savedAt ? { savedAt } : {}) }
+  // Pull requests that an earlier text of a claim kept in git named. A comment's earlier texts are read only when they matter.
+  const former = pullsNamed(drain.repo, ...said.flatMap(({ texts }) => texts.map(({ pull = "" }) => pull))).filter(name => !pulls.includes(name))
+  return { id: comment.id, since, renewed, due, assignment, branches, pulls, ...(unstarted ? { unstarted } : {}), ...(replied.length ? { replied } : {}), ...(kept.length ? { waits: kept } : {}),
+    ...(replaced.length ? { replaced } : {}), ...(former.length ? { former } : {}), ...(notes.length ? { notes } : {}), ...(links.size ? { links: [...links] } : {}), ...(reworded.length ? { reworded: reworded.slice(-50) } : {}), ...(reworded.length > 50 ? { dropped: Math.max(...reworded.slice(0, -50).map(({ at }) => at)) } : {}),
+    ...([...said, ...notes].some(({ late }) => late !== undefined) ? { said } : {}), ...(savedAt ? { savedAt } : {}), repo: drain.repo.toLowerCase(), number: issue.number }
 }
 
-// The half-hour exception ends on any push since the hand-out. The ordinary clock
-// runs through the last second of the two hours following a renewal or push.
-export function afterPush(peer, pushed) {
-  if (pushed >= peer.since) peer.due = Math.max(pushed, peer.renewed) + LAPSE_MS + 1
+/** Until when another worker's claim stands, by its pushes, its worker's words and its waits. Each counts only while the claim stands: one that comes after it
+ * has run out is often somebody else's, and only a claim brings it back. So this walks over them in order with two ends: the claim surely stands until
+ * `sure`, and until `may` if what couldn't be read kept it. With `all`, it reads everything that could have kept it. */
+async function standsUntil(peer, pushes, now, { endedAt, textsOf, morePushes }, all) {
+  const signs = []
+  const claims = [...(peer.said ?? []), ...(peer.notes ?? [])]
+  // A link that was edited away counted while it was there. In an ordinary comment only one to this repository does.
+  const linked = []
+  const link = ({ linking }, texts) => { if (linking) linked.push(...branchesIn(peer.repo, texts.map(({ branch = "" }) => branch.split("\n").filter(line => line.includes("/tree/")).join("\n"))).filter(ref => ref.toLowerCase().startsWith(`${peer.repo}#`))) }
+  let waits = peer.waits ?? []
+  let pages = pushes
+  const recent = ({ times, more }) => [more, ...times].some(at => at + LAPSE_MS >= now)
+  if (all || (peer.said && (waits.some(({ until, grace = 0 }) => until + grace >= now) || pushes.some(recent) || (peer.replied ?? []).some(at => at + LAPSE_MS >= now)))) {
+    const own = ({ thing }) => thing?.kind === "issue" && thing.number === peer.number && (!thing.repo || thing.repo === peer.repo)
+    const reworded = all ? peer.reworded ?? [] : []
+    const earlier = await textsOf([...claims, ...reworded].flatMap(({ late }) => late === undefined ? [] : [late]))
+    const whole = claims.map(claim => {
+      if (claim.late === undefined) return claim
+      const newest = claim.texts.at(-1)
+      const texts = earlier.get(claim.late)
+      if (!texts) {
+        // It may have said anything until it was edited.
+        signs.push({ at: claim.made, to: newest.at + LAPSE_MS, maybe: true })
+        return { ...claim, lost: true }
+      }
+      return { texts: [...texts.map(({ body, at }) => claimWait(body, at)).map(text => ({ ...text, counts: text.counts && !own(text), ...(text.thing ? { thing: { ...text.thing, repo: text.thing.repo || peer.repo } } : {}) })), newest] }
+    })
+    if (peer.said) waits = keptWaits(whole.slice(0, peer.said.length))
+    for (const { at, works } of whole.flatMap(({ texts }) => texts)) if (works && at > peer.renewed) signs.push({ at, to: at + LAPSE_MS, works })
+    for (const [i, note] of claims.entries()) link(note, whole[i].texts)
+    for (const note of reworded) {
+      const { late, made, at } = note
+      const texts = earlier.get(late)
+      if (!texts) signs.push({ at: made, to: at + LAPSE_MS, maybe: true })
+      const words = (texts ?? []).map(({ body, at }) => claimWait(body, at))
+      link(note, words)
+      for (const text of words) if (text.works && text.at > peer.renewed) signs.push({ at: text.at, to: text.at + LAPSE_MS, works: true })
+    }
+    if (all) {
+      // More notes were edited than are kept, and one of the first may have said so.
+      if (peer.dropped) signs.push({ at: peer.since, to: peer.dropped + LAPSE_MS, maybe: true })
+      const branches = branchesIn(peer.repo ?? "", whole.slice(0, peer.said?.length ?? 0).flatMap(({ texts }) => texts.map(({ branch = "" }) => branch)))
+      pages = [...pushes, ...await morePushes([...new Set([...branches, ...linked, ...(peer.links ?? [])])].filter(ref => !peer.branches.includes(ref)),
+        [...new Set([...(peer.former ?? []), ...pullsNamed(peer.repo ?? "", ...whole.slice(0, peer.said?.length ?? 0).flatMap(({ texts }) => texts.map(({ pull = "" }) => pull)))])].filter(name => !peer.pulls.includes(name)))]
+    }
+  }
+  const worked = pages.some(({ times }) => times.some(at => at >= peer.since)) || signs.some(({ works }) => works)
+  const counted = pages.filter(({ times, more }) => worked || more >= peer.since || times.some(at => at >= peer.since))
+  for (const at of [...(peer.replied ?? []), ...counted.flatMap(({ times }) => times)]) if (at > peer.renewed) signs.push({ at, to: at + LAPSE_MS })
+  // A full page says nothing of the pushes before its oldest entry.
+  for (const { more } of counted) if (more) signs.push({ at: 0, to: more + LAPSE_MS, maybe: true })
+  for (const { at, until, next, grace = 0, thing, lost } of waits) signs.push({ at, to: Math.min(until + (thing ? LAPSE_MS : grace), next ?? Infinity), until, grace, next, thing, maybe: lost })
+  // A hand-out nobody has started on is anybody's after half an hour, but what is written on it meanwhile counts all the same.
+  const base = peer.unstarted && !worked ? peer.renewed + HANDOUT_MS - 1 : peer.renewed + LAPSE_MS
+  let [sure, may, sureEnd, mayEnd, open] = [peer.renewed + LAPSE_MS, peer.renewed + LAPSE_MS, base, base, false]
+  for (const { at, to, until, grace, next, thing, maybe } of signs.sort((a, b) => a.at - b.at)) {
+    // A wait written before the rule keeps what it had, even when the claim had run out by then.
+    const early = until !== undefined && at < STRICT_FROM
+    if ((at > may && !early) || to <= sureEnd) continue
+    let end = to
+    let unsure = maybe
+    let running = false
+    if (thing) {
+      const { ended, error } = await endedAt(thing)
+      // What it waited for can end early. Its worker then has two hours to go on.
+      if (error) unsure = true
+      else if (ended < until) end = Math.min(ended + LAPSE_MS, next ?? Infinity)
+      else {
+        end = Math.min(until + grace, next ?? Infinity)
+        running = ended === undefined && !next
+      }
+    }
+    may = Math.max(may, end)
+    mayEnd = Math.max(mayEnd, end)
+    if (unsure || (at > sure && !early)) continue
+    sure = Math.max(sure, end)
+    if (end > sureEnd) [sureEnd, open] = [end, running]
+  }
+  return { sure: sureEnd, may: mayEnd, open }
+}
+
+/** Sets when another worker's claim is due. Before it's said to have run out, everything that could have kept it is read once, such as the pushes to pull
+ * requests that have closed since. When that leaves it open, this throws, and the claim is looked at again within the hour, as is one that waits for a thing
+ * that's still open. `endedAt` says when a thing ended, or undefined while it's open, `textsOf` gives comments' earlier texts, and `morePushes` the pushes
+ * to those pull requests and to other branches. */
+export async function settleDue(peer, pushes, now, { endedAt, textsOf, morePushes }) {
+  const things = new Map()
+  const texts = new Map()
+  const once = {
+    endedAt: async thing => {
+      const key = `${thing.kind} ${thing.repo}#${thing.number}`
+      if (!things.has(key)) things.set(key, await endedAt(thing).then(ended => ({ ended }), error => {
+        if (!error.looked || error.status === 401 || error.code === "drains_gh_token_refused") throw error
+        return { error }
+      }))
+      return things.get(key)
+    },
+    textsOf: async ids => {
+      const unread = ids.filter(id => !texts.has(id))
+      if (unread.length) {
+        const found = await textsOf(unread)
+        for (const id of unread) texts.set(id, found?.get(id))
+      }
+      return texts
+    },
+    morePushes,
+  }
+  let end = await standsUntil(peer, pushes, now, once)
+  if (now > end.may) end = await standsUntil(peer, pushes, now, once, true)
+  const { sure, may, open } = end
+  if (now <= sure) peer.due = open ? Math.min(sure + 1, now + LOOK_MS) : sure + 1
+  else if (now <= may) {
+    peer.due = Math.min(may + 1, now + LOOK_MS)
+    throw Object.assign(new Error("Look again within the hour: GitHub didn't give everything that says whether this claim still stands."), { code: "drains_claim_unverified" })
+  } else peer.due = sure + 1
 }
 
 // Notes go above the claim marker on a comment, and below it with `gh ouro-pr claim --says`.
@@ -607,8 +849,10 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
             nodes.some(pull => !PULL_STATES.has(pull?.state) || !Number.isSafeInteger(pull.number) || !pull.repository?.nameWithOwner)) {
           deferred.push({ number, code: "drains_claim_unverified", message: "Check all linked pull requests before offering this claim." })
         } else {
-          const open = linkedPulls(issue.closedByPullRequestsReferences).filter(pull => pull.state === "OPEN").map(pull => pull.name)
-          result.set(number, [...open, ...pulls.filter(name => states.get(name).state === "OPEN")])
+          // One that has closed since the claim counts for the pushes it had.
+          const linked = linkedPulls(issue.closedByPullRequestsReferences).filter(pull => pull.state === "OPEN" || Date.parse(pull.mergedAt) >= claim.since).map(pull => pull.name)
+          // A number the claim names can be an issue's, which has no branch.
+          result.set(number, [...linked, ...pulls.filter(name => states.get(name).state !== undefined)])
         }
       } else {
         result.set(number, answer)

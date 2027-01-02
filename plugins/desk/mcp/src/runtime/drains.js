@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
+import { ACTIVITY_PAGE, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, workPushes, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, settleDue, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -350,7 +350,7 @@ const CARRY_ACTION = [
   "If a test needs the merge or release, or only decides when to close the issue, record it on the open issue. Use `Relates to #n` instead of `Fixes #n` and merge when everything else is clear.",
   "For an evaluation required before merging, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
   "If you cannot run it, say why. Open the pull request with auto-merge off from the start, report the pending evaluation there and do not merge until it passes.",
-  "If the work waits for something you follow up yourself, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back with other news, at most once a day.",
+  "If the work waits for something you follow up yourself, write `Waiting for <one thing>` on its own line in the claim: `#12` or a link, `a release:`, `a person:`, `a date:` or `something outside GitHub:`, then what it is, who can clear it and where you asked them. Give the worker's own reason. Put `Look again by: YYYY-MM-DDTHH:MMZ` on the next line. For a run or check you started, that one thing is its link: `Waiting for <the run's link>`. A time without such a line above it, or an estimate of when something finishes, keeps no claim. Any other wait keeps nothing. Without that time the claim comes back with other news, at most once a day.",
   "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
   "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal. Give its exact words and ask whoever can change it.",
   "If you give the work up, hand it on the same way.",
@@ -420,7 +420,7 @@ export function wakeMessage(repo, events, claimAs) {
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${PARTLY_HELD} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
-    ? `Claim each issue and start its worker in one command: ${startWorker(claimAs)}. It lets go at once if no worker starts, so never claim first and start one in a later step. Make a new name for each start, and use that name for everything you write on that claim. The worker claims under it before anything else: see https://github.com/ourostack/desk/blob/main/plugins/desk/docs/issue-drains.md#start-a-worker. If you do an issue yourself, claim it as ${claimAs}. If a claim says someone else has the issue, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as <that claim's name> --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help.${first ? "" : ` ${COPY_REPORT}`} If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim.`
+    ? `Claim each issue and start its worker in one command: ${startWorker(claimAs)}. It lets go at once if no worker starts, so never claim first and start one in a later step. Make a new name for each start, and use that name for everything you write on that claim. The worker claims under it before anything else, and renews it if it builds for two hours without a push, because a later push doesn't bring back a claim that has run out: see https://github.com/ourostack/desk/blob/main/plugins/desk/docs/issue-drains.md#start-a-worker. If you do an issue yourself, claim it as ${claimAs}. If a claim says someone else has the issue, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as <that claim's name> --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help.${first ? "" : ` ${COPY_REPORT}`} If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit. Ask for any answer there, because comments on a pull request don't wake you. If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first. For anybody else, add nothing on the pull request. End each with <!-- ouro-drain-status: ${claimAs} --> on its own last line. Leave the plain marker out, because it hides them from whoever waits for comments. Workers answer in separate comments without your named marker.` : ""
   const release = ordinary.some(event => event.released)
@@ -1371,33 +1371,143 @@ const peerRevision = (issue, comments) => createHash("sha256").update(JSON.strin
   comments.map(reply => [reply.id, reply.updated_at, reply.body]).sort(([a], [b]) => a - b),
 ])).digest("hex")
 
-async function lastClaimPush(api, peer, pulls, linked, check) {
-  const refs = new Set(peer.branches)
+// `until` is when a pull request closed: what came to its branch after that isn't its own.
+async function branchPushes(api, ref, check, until = Infinity) {
+  check()
+  const cut = ref.indexOf("#")
+  const { body } = await api.get(`/repos/${ref.slice(0, cut)}/activity?ref=${encodeURIComponent(`refs/heads/${ref.slice(cut + 1)}`)}&per_page=${ACTIVITY_PAGE}`)
+  const page = workPushes(body)
+  if (!page) throw Object.assign(new Error("Check the last push before offering this issue."), { code: "drains_claim_unverified" })
+  return { times: page.times.filter(at => at <= until), more: Math.min(page.more, until) }
+}
+
+// A pull request's pushes came before it closed. Where its branch can't be read any more, such as in a deleted fork, they may have come until then.
+async function closedPushes(api, pull, check) {
+  const closed = Date.parse(pull.closed_at)
+  if (!isText(pull.head?.repo?.full_name) || !isText(pull.head?.ref)) return { times: [], more: closed }
+  return branchPushes(api, `${pull.head.repo.full_name}#${pull.head.ref}`, check, closed).catch(error => {
+    if (!closedToUs(error) && !(error.status >= 500)) throw error
+    return { times: [], more: closed }
+  })
+}
+
+// The pushes to a branch named in a note. The name can have punctuation after it, or a folder on the branch, so each shorter name is tried until one has
+// pushes, as `gh ouro-pr` does. Everybody's merges move the default branch, so it shows nothing. GitHub also
+// answers 404 for a repository the drain may not see, so one the claim still names (`shown`) leaves the claim unknown. One it named before keeps nothing.
+// What nobody here may read stays so, unlike a limit that passes.
+const closedToUs = error => [404, 451].includes(error.status) || (error.status === 403 && !["drains_rate_limited", READ_PAUSE.code].includes(error.code) && !/rate limit|abuse/iu.test(error.message))
+
+async function linkedPushes(api, repo, ref, peer, check, shown = false) {
+  const [where, written] = [ref.slice(0, ref.indexOf("#")), ref.slice(ref.indexOf("#") + 1)]
+  for (let end = written.length; end > 0; end--) {
+    if (!/^[._]*(?:$|[/,;!('*‘’“”…–—]|%2f)/iu.test(written.slice(end))) continue
+    let name
+    try { name = decodeURIComponent(written.slice(0, end)) } catch { name = written.slice(0, end) } // a name can have a bare % in it
+    if (/[/.]$/u.test(name)) continue
+    const page = await branchPushes(api, `${where}#${name}`, check).catch(error => { if (shown || error.status !== 404) throw error })
+    if (!page) return []
+    if (!page.times.length && !page.more) continue
+    if (page.times.some(at => at >= peer.since)) {
+      check()
+      const main = (await api.get(`/repos/${where}`)).body?.default_branch
+      if (!isText(main)) throw Object.assign(new Error(`Wait for the next poll: GitHub didn't say which branch of ${where} is its default.`), { code: "drains_claim_unverified" })
+      if (main === name) return []
+    }
+    return [page]
+  }
+  return []
+}
+
+async function closedOnes(api, repo, check) {
+  check()
+  const { body } = await api.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=${PAGE}`)
+  // An answer without a field these readings rest on is a failed read, not one that says there is nothing.
+  if (!Array.isArray(body) || !body.every(pull => pull && validTime(pull.updated_at) && validTime(pull.closed_at) && "body" in pull && "head" in pull)) throw Object.assign(new Error("Check the closed pull requests before offering this issue."), { code: "drains_claim_unverified" })
+  return body
+}
+
+/** The pushes to pull requests for the issue that have closed since its claim, and to `branches`. What a full page of closed ones leaves out is no newer than its last entry. */
+async function morePushes(api, repo, number, peer, closed, branches, named, check, affordable) {
+  const pages = closed.length < PAGE ? [] : [{ times: [], more: Date.parse(closed.at(-1).updated_at) }]
+  for (const pull of closed) {
+    if (!(Date.parse(pull.closed_at) >= peer.since) || !issuesNamed(repo, pull.number, pull.body?.replace(/\s+/gu, " ")).includes(number)) continue
+    pages.push(await closedPushes(api, pull, check))
+  }
+  for (const ref of branches) pages.push(...await linkedPushes(api, repo, ref, peer, check))
+  // A pull request the claim named before, which its text has replaced since. A number can be an issue's, which has none.
+  for (const name of named) {
+    const [where, id] = name.split("#")
+    check()
+    const pull = await api.pull(where, Number(id)).catch(error => { if (!closedToUs(error)) throw error; return "none" })
+    if (pull === "none") continue
+    if (!["open", "closed"].includes(pull?.state) || !("head" in pull) || (pull.state === "closed" && !validTime(pull.closed_at))) throw Object.assign(new Error(`Wait for the next poll: GitHub gave no state for ${name}.`), { code: "drains_claim_unverified" })
+    if (pull?.state === "closed" && Date.parse(pull.closed_at) >= peer.since) pages.push(await closedPushes(api, pull, check))
+    if (pull?.state !== "open") continue
+    // A deleted fork's pushes can't be read.
+    if (!isText(pull.head?.repo?.full_name) || !isText(pull.head?.ref)) {
+      if (!validTime(pull.updated_at)) throw Object.assign(new Error(`Wait for the next poll: GitHub didn't say when ${name} last changed.`), { code: "drains_claim_unverified" })
+      pages.push({ times: [], more: Date.parse(pull.updated_at) })
+    } else pages.push(await branchPushes(api, `${pull.head.repo.full_name}#${pull.head.ref}`, check))
+  }
+  pages.push(...await rewrittenPushes(api, repo, number, peer, check, affordable))
+  return pages
+}
+
+// The pushes to pull requests whose description named the issue and no longer does, until it stopped. Only the issue's timeline still has those.
+async function rewrittenPushes(api, repo, number, peer, check, affordable) {
+  check()
+  const events = await api.timeline(repo, number)
+  const fits = ({ event, source: { issue } = {} }) => isText(event) && (event !== "cross-referenced" || (issue && (!issue.pull_request || (isText(issue.node_id) && validTime(issue.updated_at) && isText(issue.repository?.full_name)))))
+  if (!Array.isArray(events) || !events.every(item => item && fits(item))) throw Object.assign(new Error("Wait for the next poll: GitHub gave only part of the issue's timeline."), { code: "drains_claim_unverified" })
+  const seen = events.filter(({ event, source }) => event === "cross-referenced" && source?.issue?.pull_request && isText(source.issue.node_id) &&
+    source.issue.repository?.full_name?.toLowerCase() === repo.toLowerCase() && Date.parse(source.issue.updated_at) >= peer.since)
+  const ids = [...new Set(seen.map(({ source }) => source.issue.node_id))].slice(-PAGE)
+  if (!ids.length) return []
+  if (!affordable()) throw Object.assign(new Error("Wait for GitHub's quota to reset before checking the claims."), { code: "drains_rate_limited" })
+  const names = ({ number: pull }, text) => issuesNamed(repo, pull, (text ?? "").replace(/\s+/gu, " ")).includes(number)
+  const pages = []
+  const changed = id => Math.max(...seen.filter(({ source }) => source.issue.node_id === id).map(({ source }) => Date.parse(source.issue.updated_at)))
+  const texts = await api.pullTexts(ids)
+  // One GitHub doesn't give may have named the issue until it last changed.
+  for (const { source: { issue } } of seen) if (!texts.some(({ id }) => id === issue.node_id)) pages.push({ times: [], more: Date.parse(issue.updated_at) })
+  for (const pull of texts) {
+    if (names(pull, pull.body)) continue
+    const said = (pull.textEdits?.nodes ?? []).toSorted((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt))
+    const last = said.findLastIndex(({ diff }) => names(pull, diff))
+    const until = Math.min(...[said[last + 1]?.editedAt, pull.closedAt].filter(Boolean).map(time => Date.parse(time)))
+    // Without every edit GitHub counts, and the words of each, it may have named the issue until it last changed.
+    const whole = typeof pull.body === "string" && "closedAt" in pull && "headRepository" in pull && "headRefName" in pull && Array.isArray(pull.textEdits?.nodes) && said.length < PAGE && pull.textEdits.totalCount === said.length && said.every(({ diff, editedAt }) => typeof diff === "string" && validTime(editedAt))
+    if (!whole) pages.push({ times: [], more: changed(pull.id) })
+    if (last < 0 || !(until >= peer.since)) continue
+    // A deleted fork's pushes can't be read, and may have come until then.
+    if (!isText(pull.headRepository?.nameWithOwner) || !isText(pull.headRefName)) pages.push({ times: [], more: Math.min(until, changed(pull.id)) })
+    else pages.push(await branchPushes(api, `${pull.headRepository.nameWithOwner}#${pull.headRefName}`, check, until))
+  }
+  return pages
+}
+
+async function claimPushes(api, repo, peer, pulls, linked, check) {
+  const refs = new Set()
+  const pushes = []
   for (const name of new Set(linked)) {
     const [where, id] = name.split("#")
     let pull = pulls.get(name)
     if (!pull) {
       check()
       pull = await api.pull(where, Number(id))
-      if (pull?.state === "closed") continue
+      if (pull?.state === "closed" && validTime(pull.closed_at)) {
+        if (Date.parse(pull.closed_at) >= peer.since) pushes.push(await closedPushes(api, pull, check))
+        continue
+      }
     }
     if (pull?.state !== "open" || !isText(pull.head?.repo?.full_name) || !isText(pull.head?.ref)) {
-      throw Object.assign(new Error("Check the pull request's branch before offering this issue."), { code: "drains_claim_unverified" })
+      throw Object.assign(new Error("Check the pull request's branch before offering this issue."), { code: "drains_claim_unverified", lasting: true })
     }
     refs.add(`${pull.head.repo.full_name}#${pull.head.ref}`)
   }
-  let pushed = 0
-  for (const ref of refs) {
-    check()
-    const cut = ref.indexOf("#")
-    const { body } = await api.get(`/repos/${ref.slice(0, cut)}/activity?ref=${encodeURIComponent(`refs/heads/${ref.slice(cut + 1)}`)}&per_page=${ACTIVITY_PAGE}`)
-    const at = lastWorkPush(body)
-    if (at === undefined) {
-      throw Object.assign(new Error("Check the last push before offering this issue."), { code: "drains_claim_unverified" })
-    }
-    pushed = Math.max(pushed, at)
-  }
-  return pushed
+  for (const ref of refs) pushes.push(await branchPushes(api, ref, check))
+  for (const ref of peer.branches) if (!refs.has(ref)) pushes.push(...await linkedPushes(api, repo, ref, peer, check, !peer.replaced?.includes(ref)))
+  return pushes
 }
 
 // Only a fresh issue and claim can qualify. Check the repository's open PRs once:
@@ -1429,6 +1539,7 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
   const pulls = new Map()
   const named = new Map()
   let links
+  let closedPulls
   try {
     check()
     for (const pull of await api.openPulls(drain.repo)) {
@@ -1470,7 +1581,43 @@ async function checkPeerClaims(api, drain, state, before, unread, deferred, now,
         }
       }
       const linked = [...(links.get(number) || []), ...(named.get(number) ?? [])]
-      afterPush(peer, await lastClaimPush(api, peer, pulls, linked, check))
+      const endedAt = async ({ kind, repo, number: id }) => {
+        check()
+        const { body } = await api.get(`/repos/${repo}/${kind === "run" ? "actions/runs" : "issues"}/${id}`, { observe: true })
+          .catch(error => { throw Object.assign(error, { looked: true }) })
+        const [over, at] = kind === "run" ? [body?.status === "completed", body?.updated_at] : [body?.state === "closed", body?.closed_at]
+        if (!isText(kind === "run" ? body?.status : body?.state) || (over && !validTime(at))) {
+          throw Object.assign(new Error("Wait for the next poll: GitHub didn't say whether what the claim waits for has ended."), { code: "drains_claim_unverified", looked: true })
+        }
+        return over ? Date.parse(at) : undefined
+      }
+      const refused = error => error.status === 401 || ["drains_gh_token_refused", "drains_rate_limited", READ_PAUSE.code].includes(error.code)
+      const pushes = await claimPushes(api, drain.repo, peer, pulls, linked, check).catch(error => {
+        // What nobody here may read stays so, and is asked for again within the hour, not on every poll.
+        if (error.lasting || closedToUs(error)) peer.due = now + 3_600_000
+        throw error
+      })
+      await settleDue(peer, pushes, now, {
+        endedAt,
+        // What GitHub doesn't give is asked for again within the hour, not on every poll.
+        textsOf: async ids => {
+          check()
+          if (!canSpend(api, state, now)) throw Object.assign(new Error("Wait for GitHub's quota to reset before checking the claims."), { code: "drains_rate_limited" })
+          return api.earlierTexts(ids).catch(error => {
+            if (refused(error)) throw error
+          })
+        },
+        morePushes: async (branches, named) => {
+          try {
+            closedPulls ??= closedOnes(api, drain.repo, check)
+            return await morePushes(api, drain.repo, number, peer, await closedPulls, branches, named, check, () => canSpend(api, state, now))
+          } catch (error) {
+            closedPulls = undefined
+            if (refused(error)) throw error
+            return [{ times: [], more: now }]
+          }
+        },
+      })
       if (peer.due > now) return
       check()
       // The worker can start in a comment while we're checking its branches.
@@ -1535,18 +1682,19 @@ async function verifyLapses(api, drain, state, open, now, lapse, canRead, deferr
     }
     if (marker.pushUnread || pulls.some(({ name, pull }) => pull.isDraft && draftReserved(drain, state, name))) continue
     try {
-      let latest = 0
+      const pushes = []
       for (const route of branches) {
         check()
         const { body } = await api.get(route, { observe: true })
-        const at = lastWorkPush(body)
-        if (at === undefined || !body.length) {
+        const page = workPushes(body)
+        // As before, a full page of the merge keeper's pushes says nothing of this drain's own work.
+        if (!page || !body.length || (page.more && !page.times.length)) {
           marker.pushUnread = true
           break
         }
-        latest = Math.max(latest, at)
+        pushes.push(page)
       }
-      if (marker.pushUnread || now - latest <= lapse) continue
+      if (marker.pushUnread || pushes.some(({ times, more }) => [more, ...times].some(at => now - at <= lapse))) continue
       check()
       const issue = await currentIssue(api, drain, state, number, now)
       if (issue.state !== "open" || issue.updated_at !== marker.updatedAt || !Array.isArray(issue.assignees) ||
@@ -2508,7 +2656,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
             seen[key].peer ??= null
             if (claim.peer) claim.peer.revision = peerRevision(issue, comments)
             if (claim.peer && (stale || unlisted)) claim.peer.unverified = true
-            if (claim.peer && before?.peer?.id === claim.peer.id && before.peer.renewed === claim.peer.renewed) {
+            if (claim.peer && before?.peer?.id === claim.peer.id && before.peer.renewed === claim.peer.renewed &&
+                JSON.stringify([before.peer.waits, before.peer.said]) === JSON.stringify([claim.peer.waits, claim.peer.said])) {
               claim.peer.due = Math.max(before.peer.due, claim.peer.due)
             }
           }
@@ -3923,6 +4072,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       const hold = keepReserve && quotaHold(meter.quota, null, clock())
       if (hold) throw Object.assign(new Error(`Wait for GitHub's quota to reset: ${hold}`), { code: "drains_rate_limited" })
       const { body, next } = await get(`${route}${join}per_page=${PAGE}&page=${page}`).catch(error => { throw Object.assign(error, { page }) })
+      if (!Array.isArray(body)) throw Object.assign(new Error(`Wait for the next poll: GitHub gave no list for ${route}.`), { code: "drains_list_incomplete", page })
       items.push(...body)
       more = next
     }
@@ -4073,6 +4223,26 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     send,
     graphqlQuota: () => meter.graphqlQuota,
     editPage,
+    // What each pull request's description says and has said.
+    pullTexts: async ids => {
+      const { data } = await graphql(`query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequest { id number body closedAt headRefName headRepository { nameWithOwner } textEdits: userContentEdits(first: 100) { totalCount nodes { diff editedAt } } } } }`, { ids }, { allowPartial: true })
+      if (!Array.isArray(data?.nodes)) throw Object.assign(new Error("Wait for the next poll: GitHub didn't give the texts of the pull requests that referenced it."), { code: "drains_claim_unverified" })
+      return data.nodes.filter(Boolean)
+    },
+    // The texts each comment had before its newest, oldest first. One is left out when GitHub didn't give them all. At 100 it may have dropped some.
+    earlierTexts: async ids => {
+      const known = ids.filter(id => isText(id))
+      const texts = new Map()
+      for (let at = 0; at < known.length; at += NEWS_BATCH) {
+        const { data } = await graphql(`query($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id userContentEdits(first: 100) { totalCount nodes { diff editedAt } } } } }`, { ids: known.slice(at, at + NEWS_BATCH) }, { allowPartial: true })
+        for (const node of data?.nodes ?? []) {
+          const edits = node?.userContentEdits
+          if (!edits?.nodes?.length || edits.nodes.length >= PAGE || edits.totalCount !== edits.nodes.length || edits.nodes.some(edit => typeof edit?.diff !== "string" || !validTime(edit.editedAt))) continue
+          texts.set(node.id, edits.nodes.toSorted((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt)).slice(0, -1).map(edit => ({ body: edit.diff, at: edit.editedAt })))
+        }
+      }
+      return texts
+    },
     // True or false once every note's history was read, and undefined when GitHub didn't answer for all of them.
     commentsRemovedWait: async (notes, affordable) => {
       const candidates = notes.filter(note => isText(note.node_id) && isText(note.user?.login))
