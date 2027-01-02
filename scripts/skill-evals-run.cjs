@@ -161,8 +161,10 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       });
     } catch (error) {
       // OS failures such as E2BIG can be synchronous, before there is a child to emit an error.
-      if (typeof error.errno !== "number") throw error;
-      resolve({ code: null, stdout, stderr: error.message, timedOut, busy, started, durationMs: null });
+      if (typeof error.errno !== "number" && error.code !== "ERR_INVALID_ARG_VALUE") throw error;
+      // Node's argument diagnostic can quote the prompt.
+      const reason = error.code === "ERR_INVALID_ARG_VALUE" ? "invalid process argument (check for null bytes)" : error.message;
+      resolve({ code: null, stdout, stderr: reason, timedOut, busy, started, durationMs: null });
       return;
     }
     if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
@@ -2044,7 +2046,10 @@ function describeSessionError({ errorType, statusCode, message }) {
 // On a busy computer a timeout carries the numbers read as it happened. `lost` says what that cost.
 function describeFailure(run, lost = "") {
   const error = sessionError(run);
-  if (run.timedOut && !run.started) return `timed out before the subject started${run.busy ? ` while this computer was busy (${run.busy})` : ""}`;
+  if (run.timedOut && !run.started) {
+    const detail = bothEnds(run.stderr.trim());
+    return `timed out before the subject started${run.busy ? ` while this computer was busy (${run.busy})` : ""}${detail ? `: ${detail}` : ""}`;
+  }
   return `${run.started === false ? "could not start" : run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
 
@@ -2944,7 +2949,6 @@ async function runSuite(entry, context, api) {
     const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged, onlyUnread: rejected.every((error) => error.unread === true) };
     if (suiteContext.completedAt >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
-      return { suite: suite.id, outcome: "failed", ...lost };
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
   }

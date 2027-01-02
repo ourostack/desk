@@ -44,6 +44,7 @@ before(() => {
   mock.method(childProcess, "spawn", (program, args, options) => {
     if (program === process.execPath && args[1] === "subject") {
       if (hangs === "launcher") return spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options)
+      if (hangs === "setup") return spawn(process.execPath, ["-e", 'console.error("waiting for the launcher"); setTimeout(() => {}, 60000)'], options)
       if (hangs === "subject") return spawn(process.execPath, [...args.slice(0, 3), process.execPath, "-e", "setTimeout(() => {}, 60000)"], options)
       return answering(answers.subject, JSON.parse(args[2]))
     }
@@ -92,6 +93,14 @@ for (const busy of [false, true]) {
     computer(t, busy ? loaded : { load: [1, 1, 1] })
     const { error, output } = await run(t, "launcher")
     assert.match(error, /not a behavior failure; this case was not judged.*timed out before the subject started/u)
+    assert.equal(error.includes(numbers), busy)
+    assert.doesNotMatch(error, /Fix the behavior/u)
+    assert.doesNotMatch(output, /SUBJECT TIME |checks passed/u)
+  })
+  test(`suite deadline before launch keeps the ${busy ? "busy" : "quiet"} launcher diagnostic`, { skip }, async t => {
+    computer(t, busy ? loaded : { load: [1, 1, 1] })
+    const { error, output } = await run(t, "setup", { args: ["--suite-timeout-seconds", "3", "--timeout-seconds", "10"] })
+    assert.match(error, /not a behavior failure; this case was not judged.*timed out before the subject started.*waiting for the launcher/u)
     assert.equal(error.includes(numbers), busy)
     assert.doesNotMatch(error, /Fix the behavior/u)
     assert.doesNotMatch(output, /SUBJECT TIME |checks passed/u)
