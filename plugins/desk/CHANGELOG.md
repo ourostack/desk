@@ -1,5 +1,67 @@
 # desk plugin — changelog
 
+## 3.2.1684 — 2027-01-02
+
+Desk now locks the branch before updating files at startup. A busy branch or a squash preference no longer leaves incoming changes staged, and Desk does not automatically stash your edits. When staged changes appear during a boot check, the warning can now tell you which entries matched, changed, cleared or were unmerged on recheck.
+
+A card now waits for a `Waits for` sentence at the start or in the middle of a step, not just at the end. You can repeat `Waits for` after `and` or a comma. Desk keeps the work you mention on either side separate from what you wait for, and `task_update` no longer calls a step ready while it has an outstanding wait.
+
+The coverage run now spreads a long test file over several shards by itself, so a file that grows no longer pushes its shard past the seven-minute limit and turns `Main tests` red with no failed test. The measured test times behind the plan refresh every six hours. See [the CI guide](../../docs/ci.md).
+
+**Issue drains distinguish saved work from work ready for review.** A drain records unfinished work as `Saved copy:` instead of calling it ready; older `Ready for review:` transfer lines are still read. A test that can only run after the release stays on the open issue and no longer holds the merge. See [issue drains](docs/issue-drains.md).
+
+**An issue or pull request is free again as soon as its `work` agent ends.** [`work run`](docs/work.md#when-an-agent-is-ended) kept the claim for up to two hours after its agent had ended, so nobody else, a script included, settled a pull request that conflicted again. Now it gives the claim back and says in which folder on which machine the next worker goes on. It keeps the claim when that says what it waits for, or when something is only in the agent's folder or may still be at work there. A custom `release` command can take the reason as `{why}`.
+
+`desk_search` now puts a card whose folder matches your query ahead of ordinary word matches, even when the card never mentions its slug. If a registered desk takes too long to search, Desk can still return that card and tells you which full-text results are missing.
+
+Desk now explains how to start a new desk when `DESK` points to a missing folder. The [setup guide](../../SETUP.md) uses HTTPS for Claude Code and its dependencies, without requiring an SSH key. Claude Code is retiring plugin-selected agents. If you relied on the plugin default, set `"agent": "desk:worker"` in your Claude user settings or start with `claude --agent desk:worker`.
+
+When other priorities match, `desk_ready` puts a card with a next step ahead of one edited more recently without one. The [Obsidian template](templates/mdbase/README.md) includes a CSS snippet that labels task history and delivery decisions instead of showing raw JSON. The records stay in the card.
+
+On a busy Mac, a session could start without its details or a turn could go unrecorded if Desk was still waiting for `cat` to start when the input deadline passed. Bash now saves small events itself. Large events still need `cat` to start in time to copy the rest ([#3989](https://github.com/ourostack/desk/issues/3989)).
+
+An issue labelled `fixes-main` that no card has now gets an agent from `work` before anything else, as it already did when a card had it. Until now it came after everything a person had asked for, so an alert that nobody could install the newest release stood 298th of 1,533 and got nobody in two hours. See [the order in the work guide](docs/work.md).
+
+**A relay journal that Git can't reach in time stops only its own relay.** The other relays in the same `relays poll` still poll and save, so one slow journal on a busy machine no longer holds every relay back.
+
+- A relay that tests a line together no longer reads every waiting pull request in full after each push to another branch, so it uses fewer of an account's GitHub calls. It still reads a pull request again just before it lands.
+
+**`work` no longer opens an agent for a pull request that waits for another one.** A pull request without an issue, labelled `waiting`, now waits for what its description or comments name, as an issue does. Until now a conflict on it got an agent each time, even after an earlier one had written that a newer pull request replaces it. A conflict on a pull request set to merge itself still gets an agent when its wait is only a time.
+
+`work serve` also no longer looks every second while something waits for a pull request or issue without naming a time.
+
+**`work` no longer leaves a finished pull request in a conflict because GitHub hadn't checked it yet.** After each change to `main`, GitHub takes some seconds to tell which pull requests conflict. `work` took that for "no conflict" and said `it merges by itself`. Now it [asks again](docs/work.md#what-it-asks-github) about those pull requests only, and says so when GitHub still can't tell. One that stays undecided for half an hour gets an agent.
+
+- Desk's `work`: an issue's wait also ends early when the merge queue has dropped its own pull request and that has a conflict or failed a required check, in the queue or on its own commit. Before, the issue could wait until its `Look again by:`, because GitHub turns auto-merge off when a pull request leaves the queue.
+
+`work` now starts somebody on what is hurting a person before what was asked for. Whoever files the issue says so on a line of its own, `Hurt: <day>, <who got what>`, and adds `can't be undone:` after the day when content is lost or something reaches a person it shouldn't; those go first, then the newest day. Only a line by an owner, member or collaborator counts. Until now such an issue had no way ahead of the newest asks unless a person asked for it. A card that has an issue labelled `priority` now also takes that issue's place; it used to stay behind everything nobody had asked for. See [the order in the work guide](docs/work.md#whats-hurting-somebody-goes-first).
+
+**An agent opened by `work` goes on with the pull request its work already has.** It was told to use a branch name of its own, so some closed an open pull request that had a conflict and opened a new one in its place, which lost its number, its reviews and its comments. Agents are now told to finish it on the pull request's own branch, and to bring newer work saved on another branch over to it. They open a new one only when they have no right to push there. When a push to it is refused because somebody else has pushed, they look whether that somebody is still working on it. If so, they save their own work on another branch, say on the pull request where that is, and leave it to them. If not, they settle with what was pushed. After a second refusal they stop, so that two agents never keep settling over each other.
+
+A passing mention on a card no longer keeps a stopped pull request from getting its own agent. [Work](docs/work.md) still leaves a card’s branch and the pull requests it has in review with that card, even while it’s paused.
+
+[`work`](docs/work.md#small-ideas-get-a-turn) can give issues with a label you choose one start in so many, such as one in twenty, the oldest first. So a small idea of an agent's own gets made without being passed off as something a person asked for. Set `turn` in the config; without it nothing changes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1683 — 2027-01-02
+
+With [`work`](docs/work.md) on two machines, fewer workers are opened only to be refused at once. Just before it opens one, `serve` looks again at what the other machines' agents have. An issue or pull request one of them has had since GitHub was last read waits until GitHub has been read again, because what that agent did there isn't known yet.
+
+**`relays poll` runs one pass at a time and keeps each relay's place inside the pass's time.** A pass takes a lease beside the relay state, so a pass left running after its runner restarted no longer runs beside the next one, and a dead or lapsed holder keeps nobody out. Reads stop 90 seconds after the runner started the pass, each relay is saved as soon as it ends, and the next pass carries on from there, so repeated timeouts make progress. `relays status` names a relay whose last poll took 10 seconds or more.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1682 — 2027-01-02
+
+A `merge-when-green` [relay](docs/relays.md) now also holds a pull request for a comment that starts `Waiting for …`, if the comment has a `Look again by:` time and isn't a claim. `No longer waiting for …` ends a hold only with the marker `gh ouro-pr` writes. Before, only `Waiting on …` counted, so the relay could merge a pull request that somebody had asked to hold. `gh ouro-pr wait` can switch to the new words once every reader takes both.
+
+A comment that ends a hold no longer ends a different one because it quotes that one's `ouro-hold-ended` marker in a sentence or a closed code block. In a comment written by hand, a marker counts only on a line of its own, and where it may be an example the hold stands. `No longer waiting only on …` no longer ends a hold either.
+
+Desk's MCP server now vendors Ouro UI core v1.18.42 and Ouro UI v1.3.1510, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1681 — 2027-01-02
 
 **An issue stays free while a slow tool starts its worker.** The [drain guide](docs/issue-drains.md#start-a-worker) told a drain that starts workers with a tool, not a command, to claim the issue first. On a busy machine such a tool took over half an hour to answer, and the issue looked taken with nobody on it. Now only the worker claims, as its first step.

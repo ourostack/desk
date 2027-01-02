@@ -11,15 +11,15 @@ esac
 [ -z "${CODESPACES:-}${REMOTE_CONTAINERS:-}" ] || { echo '{}'; exit 0; }
 
 went="gh-cache could not be installed"
-# The signs GitHub documents for its own sandbox. The API token alone isn't one: people set it themselves, in containers of their own.
-if [ -z "${COPILOT_AGENT_PROMPT:-}" ] && { [ -z "${GITHUB_COPILOT_API_TOKEN:-}" ] || [ -z "${GITHUB_COPILOT_GIT_TOKEN:-}" ]; }; then
-  # Nobody has seen yet what a sandbox sets, so the agent passes on the names, never the values. Only letters, digits and _ get into the JSON.
-  names=$(compgen -e | grep -E '^(AGENT|CLOUD|COPILOT|GH|GITHUB|RUNNER|SANDBOX)[A-Za-z0-9_]*$' | LC_ALL=C tr '\n' ' ' | LC_ALL=C tr -cd 'A-Za-z0-9_ ')
-  went="gh-cache was left out, because nothing here says this is a sandbox. Variables here whose names start with AGENT, CLOUD, COPILOT, GH, GITHUB, RUNNER or SANDBOX: ${names:-none}"
+# What a sandbox was seen to set on 2 January 2027; GitHub documents neither. Both, and set even if empty.
+if [ -z "${COPILOT_AGENT_JOB_ID+set}" ] || [ -z "${GITHUB_ENVIRONMENT_ID+set}" ]; then
+  went="gh-cache was left out, because nothing here says this is a sandbox"
 elif file=$(mktemp); then
   # To a file first: bash would run the part of a download that broke off.
-  if curl -fsSL --max-time 15 https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/install.sh -o "$file" 2>/dev/null &&
-    timeout -k 5 30 bash "$file" </dev/null >/dev/null 2>&1; then went="gh-cache is installed"; fi
+  if ! curl -fsSL --max-time 15 https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/install.sh -o "$file" 2>/dev/null; then
+    went="$went, because its installer could not be downloaded"
+  elif timeout -k 5 30 bash "$file" </dev/null >/dev/null 2>&1; then went="gh-cache is installed"
+  else went="$went: its installer ended with $?"; fi
   rm -f "$file"
 fi
 

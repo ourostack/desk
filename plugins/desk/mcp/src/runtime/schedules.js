@@ -16,6 +16,7 @@ import { drainsHome } from "./drains.js"
 import { alertDestination, goneReason, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { foldPath, samePath } from "./native-path.js"
 import { readStates, updateStates } from "./poll-state.js"
+import { messageReceipt, sessionStateDir } from "./session-activity.js"
 
 const MINUTE_MS = 60_000
 const GATE_OUTPUT_CAP = 2048
@@ -26,6 +27,8 @@ const GATE_SKIPPED = "skipped (when: nothing to do)"
 const GATE_CANT_LOOK = 75
 const GATE_BLIND = "couldn't look, so nothing was sent"
 const LOOK_AGAIN_MS = 5 * MINUTE_MS
+// Twice the longest Shepherd waits for the app to take a send: past this, no send of an offer can still be under way.
+const SETTLE_MS = 20 * MINUTE_MS
 const gateQuiet = gate => gate?.result === GATE_SKIPPED || gate?.result === GATE_BLIND
 const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
 const lookAgain = schedule => Math.min(checkInterval(schedule), LOOK_AGAIN_MS)
@@ -1034,6 +1037,14 @@ function reconcileClaim(paths, schedule, state, claim, now) {
   return { state, standDown: true }
 }
 
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+
+/** What the destination session's own history says about one offered message. Reads only; never sends or acknowledges. */
+function historyReceipt({ session, message, since }) {
+  if (!SESSION_ID.test(session)) return { state: "unavailable" }
+  return messageReceipt(path.join(sessionStateDir(process.env), session, "events.jsonl"), { since, message })
+}
+
 function claimedLine(name, { since, blocked }) {
   if (!blocked) return `claimed by another runner since ${since}`
   return `Schedule ${JSON.stringify(name)} is blocked on another runner. Session ${blocked.session}: ${blocked.reason}. No owner was told. ${blocked.fix} Set alertSession on the schedule to a reachable owner.`
@@ -1045,7 +1056,7 @@ function claimedLine(name, { since, blocked }) {
  * queued) leaves exactly one prompt waiting, never a pile. Each wake names its own text as `replaces`, so a runner takes an
  * older copy still queued in the session back before it sends the new one.
  */
-export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate, clock = Date.now }) {
+export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate, receipt = historyReceipt, clock = Date.now }) {
   // Keep the due-slot clock fixed. Gates run in sequence, so their results can be minutes apart.
   const started = clock()
   let latest = started
@@ -1115,12 +1126,30 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     const before = sharing ? structuredClone(state) : null
     const follow = readHold(stored, schedule.name, true)
-    // Shared runners never replay a check's report older than one check: a second sender may act on it.
-    const stale = sharing && schedule.when && state.offer && !(now - Date.parse(state.owedAt) < checkInterval(schedule))
+    // A gated offer is retried as it was for a bounded time, then its gate is checked again instead of replaying an old report.
+    // Shared runners stop after one check, since a second sender may act on it; one runner waits long enough for a send to end.
+    const age = now - Date.parse(state.owedAt)
+    const resendFor = sharing ? checkInterval(schedule) : Math.max(checkInterval(schedule), SETTLE_MS)
+    const stale = schedule.when && state.offer && !(age < resendFor)
     const retry = state.offer && !state.offer.withdrawn && !stale
     // Retries share a wake id. A refusal can only settle the latest attempt.
-    const unanswered = state.offered && (state.receipt || !state.lastError || deliveryUnconfirmed(state))
+    let unanswered = state.offered && (state.receipt || !state.lastError || deliveryUnconfirmed(state))
     if (unanswered && state.lastError?.startsWith(NOT_DELIVERED)) state.lastError = MISSING_RECEIPT
+    if (stale && unanswered && !state.offer.withdrawn) {
+      // The destination's own history settles an offer nobody confirmed: it arrived, or, once no send of it can still be
+      // under way, it never did and is released. Anything less certain stays unconfirmed, and the old offer is never sent again.
+      const seen = await receipt({ session: state.offeredSession, message: state.offeredMessage, since: state.owedAt })
+      if (seen?.state === "received" && exactTime(seen.at)) {
+        const wake = state.owedKey
+        state = polled[schedule.name] = recordLanding(state, Date.parse(seen.at))
+        if (sharing) settleClaim(paths, schedule.name, wake, state.lastSentAt)
+        continue
+      }
+      if (seen?.state === "not_observed" && !(age < resendFor + SETTLE_MS)) {
+        clearOffer(state)
+        unanswered = false
+      }
+    }
     let message = schedule.prompt
     if (retry && schedule.when) {
       message = state.offeredMessage

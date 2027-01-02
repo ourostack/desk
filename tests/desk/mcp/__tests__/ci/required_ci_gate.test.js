@@ -182,6 +182,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows.uses, "./.github/workflows/desk-windows-suite.yml")
   assert.deepEqual(windows.with, {
     "judged-by-caller": true,
+    "share-machines": true,
     shards: "${{ needs.quick-checks.outputs.windows-shards }}",
     "shard-list": "${{ needs.quick-checks.outputs.windows-shard-list }}",
     "checkout-copy": jobs["checkout-copy"].steps.at(-1).with.name,
@@ -189,7 +190,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
   // A copy of the code that couldn't be kept mustn't stop the suite, because each job then checks out for itself.
-  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy", "release-checks", "start-release"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
+  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy", "release-checks", "start-release"].includes(id) && (String(jobs[id]["runs-on"]).match(/\|\| 'ubuntu-(?:latest|24\.04)' \}\}$/u) || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
   for (const part of ["!cancelled()", "github.event_name == 'pull_request'", "!github.event.pull_request.draft", "needs.quick-checks.outputs.code == 'true'", "needs.desk-mcp-tests.result == 'success'", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"]) assert.ok(condition.includes(part), part)

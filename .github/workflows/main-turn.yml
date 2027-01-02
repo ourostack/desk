@@ -25,9 +25,9 @@ permissions: {}
 jobs:
   turn:
     name: Wait for a turn
-    runs-on: ubuntu-latest
-    # The wait is at most 30 minutes.
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    # The wait is at most 30 minutes. Finding the run can take 10 more, and watching a failed start and its one retry another 20.
+    timeout-minutes: 65
     permissions:
       actions: write
       contents: read

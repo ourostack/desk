@@ -2445,6 +2445,73 @@ test("a busy, closed or uncertain destination keeps the original gated wake and 
   }
 })
 
+test("an offer nobody confirms stops replaying after a bound, and the destination's history settles it before a fresh check", async () => {
+  // The Mini's hand-lander: a failed gate's prompt whose every send went unanswered kept the gate from running for hours.
+  const LANDER = { name: "lander", session: SESSION, prompt: "Land green PRs.", everyMinutes: 10, whenEveryMinutes: 1 }
+  const run = async (history, report) => {
+    const w = await world([{ ...LANDER, when: ["node", "lander.mjs"] }])
+    const reads = []
+    let gates = 0
+    const poll = (at) => pollSchedules({
+      paths: w.paths, now: at, clock: () => at, ackCommand: [],
+      gate: async () => (gates += 1, report()),
+      receipt: async (asked) => (reads.push(asked), history(asked, at)),
+    })
+    await poll(NOW)
+    const due = NOW + 10 * MIN
+    const [wake] = (await poll(due)).wakes
+    assert.match(wake.message, /gate failed/u)
+    for (let minute = 1; minute < 20; minute += 1) {
+      w.ack(wake.name, wake.id, due + minute * MIN - 1, "the app did not answer in time")
+      assert.deepEqual((await poll(due + minute * MIN)).wakes, [wake])
+    }
+    assert.equal(gates, 1)
+    assert.deepEqual(reads, [])
+    w.ack(wake.name, wake.id, due + 20 * MIN - 1, "the app did not answer in time")
+    return { w, wake, due, poll, reads, gates: () => gates }
+  }
+  const failed = () => ({ exit: 2, stdout: "", stderr: "Could not verify the lander's history." })
+
+  // Not in the history: the old offer is never sent again, the gate runs afresh, and only after sends had time to end is it released.
+  let report = failed
+  const missing = await run(() => ({ state: "not_observed" }), () => report())
+  report = () => ({ exit: 1, stdout: "", stderr: "" })
+  const bound = await missing.poll(missing.due + 20 * MIN)
+  assert.deepEqual(bound.wakes, [])
+  assert.equal(missing.gates(), 2)
+  assert.deepEqual(missing.reads[0], { session: SESSION, message: missing.wake.message, since: new Date(missing.due).toISOString() })
+  assert.match(bound.status[0], /last gate: skipped.*delivery unconfirmed/u)
+  const released = await missing.poll(missing.due + 40 * MIN)
+  assert.deepEqual(released.wakes, [])
+  assert.equal(missing.gates(), 3)
+  assert.doesNotMatch(released.status[0], /unconfirmed/u)
+  assert.equal(readScheduleStates(missing.w.paths.state).lander.owedKey, undefined)
+  report = () => ({ exit: 0, stdout: "lander.yml is failing again", stderr: "" })
+  const [fresh] = (await missing.poll(missing.due + 41 * MIN)).wakes
+  assert.notEqual(fresh.id, missing.wake.id)
+  assert.match(fresh.message, /failing again/u)
+  assert.equal(missing.w.ack(missing.wake.name, missing.wake.id, missing.due + 42 * MIN).changed, false)
+
+  // It arrived: the landing is recorded from the history and nothing is sent or checked until the next run.
+  const arrived = await run(() => ({ state: "received", at: new Date(NOW + 13 * MIN).toISOString() }), failed)
+  const landed = await arrived.poll(arrived.due + 20 * MIN)
+  assert.deepEqual(landed.wakes, [])
+  assert.equal(arrived.gates(), 1)
+  assert.equal(readScheduleStates(arrived.w.paths.state).lander.lastSentAt, new Date(NOW + 13 * MIN).toISOString())
+  assert.doesNotMatch(landed.status[0], /unconfirmed/u)
+
+  // The history can't tell: the gate still runs, the old offer stays unconfirmed and is never replayed.
+  report = failed
+  const unknown = await run(() => ({ state: "unavailable" }), () => report())
+  report = () => ({ exit: 1, stdout: "", stderr: "" })
+  for (const minute of [20, 40, 90]) {
+    const out = await unknown.poll(unknown.due + minute * MIN)
+    assert.deepEqual(out.wakes, [])
+    assert.match(out.status[0], /last gate: skipped.*delivery unconfirmed/u)
+  }
+  assert.equal(unknown.gates(), 4)
+})
+
 test("an alert acknowledged during another schedule's gate is not sent again", async () => {
   const w = await world([{ ...WATCHDOG, alertSession: "operator" }, { ...WATCHDOG, name: "other", session: "live", when: gateOf(1) }])
   await w.poll(NOW)
@@ -2870,26 +2937,26 @@ test("pending alert-only evidence ages from the check, even when a retry crosses
   assert.doesNotMatch(lost.status[0], /delivered/u)
   const refused = w.ack("watchdog", wake.id, checked + 6 * MIN, "held: busy")
   assert.match(refused.reason, /delivery unconfirmed/u)
-  const held = await retry(checked + 65 * MIN)
+  const held = await retry(checked + 15 * MIN)
   assert.deepEqual(held.wakes, [wake])
-  assert.match(held.status[0], /pending alert.*stale.*65m.*busy/u)
+  assert.match(held.status[0], /pending alert.*stale.*15m.*busy/u)
   for (const line of [held.status[0], held.errors[0].error]) {
     assert.match(line, /unconfirmed.*earlier attempt.*held: busy/u)
     assert.doesNotMatch(line, /not delivered|failed delivery/u)
   }
-  assert.equal(w.ack("watchdog", wake.id, checked + 66 * MIN).changed, true)
-  assert.doesNotMatch((await retry(checked + 67 * MIN)).status[0], /pending alert/u)
+  assert.equal(w.ack("watchdog", wake.id, checked + 16 * MIN).changed, true)
+  assert.doesNotMatch((await retry(checked + 17 * MIN)).status[0], /pending alert/u)
 })
 
 test("a pending alert-only wake with missing evidence remains intact and reports the unknown check time", async () => {
-  const { w, wake } = await alertWake({ ...ALERT, when: ["gate"] }, { exit: 2, stdout: "unavailable source", stderr: "private detail" })
-  const pending = await w.poll(NOW + 120 * MIN)
+  const { w, wake } = await alertWake({ ...ALERT, when: ["gate"], whenEveryMinutes: 5 }, { exit: 2, stdout: "unavailable source", stderr: "private detail" })
+  const pending = await w.poll(NOW + 70 * MIN)
   assert.match(pending.status[0], /pending alert.*stale.*gate failed.*exited 2/u)
   assert.doesNotMatch(pending.status[0], /prompt delivered/u)
   const state = readScheduleStates(w.paths.state)
   delete state.watchdog.lastGate
   writeFileSync(w.paths.state, JSON.stringify(state))
-  const retry = await pollSchedules({ paths: w.paths, now: NOW + 180 * MIN, ackCommand: [], gate: async () => assert.fail("retried the missing source") })
+  const retry = await pollSchedules({ paths: w.paths, now: NOW + 75 * MIN, ackCommand: [], gate: async () => assert.fail("retried the missing source") })
   assert.deepEqual(retry.wakes, [wake])
   assert.match(retry.status[0], /pending alert.*check time unknown/u)
   assert.doesNotMatch(wake.message, /unavailable source|private detail/u)
@@ -2897,7 +2964,7 @@ test("a pending alert-only wake with missing evidence remains intact and reports
 
 test("an incomplete gate record cannot turn an unconfirmed alert into a fresh check or a delivery", async () => {
   const { w, wake } = await alertWake({ ...ALERT, when: ["gate"] }, { exit: 2, stdout: "", stderr: "" })
-  const now = NOW + 120 * MIN
+  const now = NOW + 110 * MIN
   w.ack(wake.name, wake.id, now - MIN, "delivery may have started")
   for (const at of ["not a timestamp", new Date(now + MIN).toISOString()]) {
     const state = readScheduleStates(w.paths.state)
@@ -2991,9 +3058,9 @@ test("a failed alert retry keeps its attempt time or the original clock warning"
     assert.ok(wake.message.includes(`${expected}. The gate could not be evaluated (exit 2)`))
     assert.doesNotMatch(wake.message, /private|Gate checked at|Condition:/u)
     w.ack(wake.name, wake.id, now + MIN, "held: busy")
-    const retry = await pollSchedules({ paths: w.paths, now: now + 90 * MIN, ackCommand: [], gate: () => assert.fail("reran a failed gate") })
+    const retry = await pollSchedules({ paths: w.paths, now: now + 50 * MIN, ackCommand: [], gate: () => assert.fail("reran a failed gate") })
     assert.deepEqual(retry.wakes, first.wakes)
-    assert.equal(w.ack(wake.name, wake.id, now + 91 * MIN).changed, true)
+    assert.equal(w.ack(wake.name, wake.id, now + 51 * MIN).changed, true)
   }
 })
 
@@ -3064,6 +3131,39 @@ async function sharedWorld(schedules, gate) {
 }
 
 const iso = (at) => new Date(at).toISOString()
+
+test("a landing found in the destination's own history is recorded in the shared claim, and an unknown destination still gets a fresh check", async () => {
+  const home = await mkTempRoot("desk-copilot-home-")
+  const previous = process.env.COPILOT_HOME
+  process.env.COPILOT_HOME = home
+  try {
+    const LANDER = { name: "lander", session: SESSION, prompt: "Land.", everyMinutes: 60, whenEveryMinutes: 5, when: ["node", "check.mjs"] }
+    let report = "first report"
+    const { a, b } = await sharedWorld([LANDER, { ...LANDER, name: "elsewhere", session: "not-a-session" }], async () => ({ exit: 0, stdout: report, stderr: "" }))
+    await a.poll(NOW)
+    await b.poll(NOW)
+    const due = NOW + 5 * MIN
+    const offered = (await a.poll(due)).wakes
+    assert.deepEqual(offered.map(wake => wake.name), ["lander", "elsewhere"])
+    for (const wake of offered) a.ack(wake.name, wake.id, due, "the app did not answer in time")
+    const folder = path.join(home, "session-state", SESSION)
+    mkdirSync(folder, { recursive: true })
+    const line = (type, data, at) => JSON.stringify({ type, data, id: randomUUID(), timestamp: iso(at), parentId: null })
+    writeFileSync(path.join(folder, "events.jsonl"), [line("user.message", { content: offered[0].message }, due + MIN), line("assistant.turn_end", {}, due + 2 * MIN)].join("\n") + "\n")
+    report = "second report"
+    const later = await a.poll(due + 5 * MIN)
+    assert.equal(readScheduleStates(a.paths.state).lander.lastSentAt, iso(due + MIN))
+    assert.equal(JSON.parse(readFileSync(path.join(a.paths.claims, "schedule-claims.json"), "utf8")).lander.sent, iso(due + MIN))
+    assert.deepEqual(later.wakes.map(wake => wake.name), ["elsewhere"])
+    assert.notEqual(later.wakes[0].id, offered[1].id)
+    assert.match(later.wakes[0].message, /second report/u)
+    await b.poll(due + 6 * MIN)
+    assert.equal(readScheduleStates(b.paths.state).lander.lastSentAt, iso(due + MIN))
+  } finally {
+    if (previous === undefined) delete process.env.COPILOT_HOME
+    else process.env.COPILOT_HOME = previous
+  }
+})
 
 test("two runners sharing a claims folder offer a due run once, and the other counts its next run from that delivery", async () => {
   const { a, b } = await sharedWorld([WATCHDOG])

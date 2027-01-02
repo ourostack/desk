@@ -73,8 +73,8 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
     return { isError: response.result.isError === true, payload: JSON.parse(response.result.content[0].text) }
   }
 
-  /** Call desk_status until `predicate(payload)` holds, or fail with the last payload after `deadlineMs`. */
-  async function statusUntil(predicate, { deadlineMs = 20000, intervalMs = 150 } = {}) {
+  /** Call desk_status until `predicate(payload)` holds, or fail with the last payload after `deadlineMs`. A cold start on a busy hosted runner can take tens of seconds. */
+  async function statusUntil(predicate, { deadlineMs = 60000, intervalMs = 150 } = {}) {
     const deadline = Date.now() + deadlineMs
     let last
     for (;;) {

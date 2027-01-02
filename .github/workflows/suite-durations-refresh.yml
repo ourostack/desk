@@ -2,7 +2,7 @@ name: Refresh shard durations
 
 # Keeps the weights that balance the Windows shards (.github/scripts/suite-durations.json) and the Linux coverage shards
 # (tools/desk-build/config/coverage-shards.json) current without a person remembering.
-# Every six hours (and on demand) it takes the median per-file time of each suite's last four full main runs
+# Every six hours (and on demand) it takes the median per-file time of each suite's last two main runs that timed each file on its own
 # (.github/scripts/refresh-suite-durations.mjs). A material change, including crossing a file limit, pushes the suite-durations-refresh
 # branch, opens or updates its one pull request and turns on auto-merge (squash). Over-budget files also get a separate issue.
 # The pull request's own runs start held for approval (it is opened with the workflow token), so the workflow approves them; auto-merge then merges the
@@ -71,10 +71,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch --create "$BRANCH"
           git add .github/scripts/suite-durations.json tools/desk-build/config/coverage-shards.json
-          git commit --quiet --message "Refresh the shard duration tables" --message "Median per-file time of the last four full main runs, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+          git commit --quiet --message "Refresh the shard duration tables" --message "Median per-file time of the last two main timing runs, by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
           # The branch belongs to this workflow and is rebuilt from main every run.
           git push --force origin "HEAD:refs/heads/$BRANCH"
-          body="The [refresh]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) updated the shard weights from the last four full main runs. Files over budget are listed separately in the run summary and tracked for splitting. Auto-merge (squash) merges this when the required checks pass."
+          body="The [refresh]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) updated the shard weights from the last two main timing runs. Files over budget are listed separately in the run summary and tracked for splitting. Auto-merge (squash) merges this when the required checks pass."
           number="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
             url="$(gh pr create --head "$BRANCH" --base main --title "Refresh the shard duration tables" --body "$body")"

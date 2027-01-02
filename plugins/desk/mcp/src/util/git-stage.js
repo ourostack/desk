@@ -17,7 +17,7 @@ import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, fitsCommandLine, inScope, operationAnswer, treeLines } from "./cas-commit.js"
-import { clearDeadLock, deadLockClearsAt, deskLock, lockIndex, unownedLockAdvice } from "./index-lock.js"
+import { clearDeadLock, deadLockClearsAt, deskLock, lockIndex, unlockIndex, unownedLockAdvice } from "./index-lock.js"
 import { removeWithRetry } from "./remove-retry.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
@@ -785,7 +785,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     if (taken === "held") return { state: "held", blocked: indexRefusal(root, lock) }
     if (taken !== "locked") return { state: "held", blocked: { reason: `Taking '${lock}' for the branch update returned: ${taken}. Nothing was committed. Leave the lock in place and check the staged files.` } }
     try { return update() } finally {
-      try { removeWithRetry(lock, { force: true }) } catch (error) {
+      try { unlockIndex(indexOf(lock)) } catch (error) {
         lockNote = `Removing '${lock}' returned ${error.code}. Leave the lock in place and restart Desk before the next save.`
       }
     }
