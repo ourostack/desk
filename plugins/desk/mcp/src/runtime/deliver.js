@@ -47,6 +47,7 @@ import { archiveReaders, readersTold, UNREADABLE_CARD } from "../tools/task-arch
 import { processIsAlive } from "../readiness/leftovers.js"
 import { ensureBootDependencies } from "./boot-dependencies.js"
 import { preserveCrewDrafts, sameCrewBytes } from "./crew-drafts.js"
+import { interruptedCrewCards } from "../util/card-save.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { replayDiagnostic, scrubGitFailureDetail } from "./argv-safe-reason.js"
@@ -1789,8 +1790,15 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     const current = () => stillAt(head) && matches(["rev-parse", "--verify", tracking], target) &&
       !crewHistoryHeld(root, git) && !operationAnswer(spawnGit, root) && recovery.current()
     if (!current()) return moved
-    if (status.stdout) return { ...dirty, ...preserveCrewDrafts({ top: checkout.top, git, local, head, status: status.stdout,
-      current: () => current() && matches(statusArgs, status.stdout) }) }
+    let drafts, snapshot, interrupted
+    if (status.stdout) {
+      const kept = preserveCrewDrafts({ top: checkout.top, git, local, head, status: status.stdout,
+        current: () => current() && matches(statusArgs, status.stdout), onVerified: copy => { snapshot = copy } })
+      drafts = kept.drafts
+      if (drafts) interrupted = interruptedCrewCards({ root, top: checkout.top, env, spawnGit, files: drafts.files })
+      if (!interrupted) return { ...dirty, ...kept }
+      dirty.drafts = moved.drafts = drafts
+    }
     // A retry may use the exact direct ref left by an interrupted checkout.
     // Never replace someone else's ref or follow a symbolic one.
     const saved = () => matches(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", backup], `${backup} ${head}`)
@@ -1807,16 +1815,19 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
         const committed = await recoverUnderHeadLock({ root, local, backup, tracking, head, target, install() {
           const branch = git(["symbolic-ref", "--quiet", ref], undefined, local)
           if (branch.status !== 1 || branch.error || branch.signal || branch.stderr || !matches(["symbolic-ref", "--no-recurse", "HEAD"], ref) ||
-              !current() || !saved() || !clean(head)) return false
-          installed = checkout.move(head, target)
+              !current() || !saved() || (!interrupted && !clean(head))) return false
+          installed = checkout.move(snapshot?.tip ?? head, target, null, interrupted && {
+            current: () => snapshot.current() && interrupted.current(), entries: interrupted.entries,
+          })
           return Boolean(installed) && current() && clean(target) && recovery.current()
         } })
         if (!installed) return installed === false ? { ...dirty, paths: checkout.inWay } : moved
         if (committed && stillAt(target) && clean(target) && matches(["rev-parse", "--verify", tracking], target)) {
           if (proof.retire) retireCrewReplays(git, proof.retire)
-          return { state: "caught_up", followed: head, backup, ...published.recovery }
+          interrupted?.finish()
+          return { state: "caught_up", followed: head, backup, ...(drafts && { drafts }), ...published.recovery }
         }
-        if (stillAt(head)) checkout.move(target, head, installed)
+        if (stillAt(head)) checkout.move(target, snapshot?.tip ?? head, installed)
         return moved
       } finally {
         if (installed) {
@@ -1960,7 +1971,7 @@ function crewCheckout(git, local, ref, recovering) {
     const stat = lstatSync(path.join(top, file), { bigint: true })
     return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`
   }
-  function move(from, to, rollback = null) {
+  function move(from, to, rollback = null, interrupted = null) {
     let scratch
     let proposal
     const run = (args, input, view = proposal) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: view }, input)
@@ -1978,6 +1989,9 @@ function crewCheckout(git, local, ref, recovering) {
       // starting no Git until this is gone, means no running Git of Desk's can own that file.
       removeWithRetry(`${lock}.lock`, { force: true })
       copyIndex(index, lock)
+      // Compare the copy under Git's lock with the verified draft. An interrupted
+      // save can have reached the file but not the index. Only update our copy.
+      if (interrupted && (!interrupted.current() || !ok(run(["update-index", "-z", "--index-info"], `${interrupted.entries.join("\0")}\0`, lock)))) return false
       // A read-only status leaves stale stat entries alone, and read-tree refuses to move such a file.
       // Refresh our locked copy before the proposal is copied from it, so neither holds one.
       if (!ok(run(["update-index", "--refresh"], undefined, lock))) return false
@@ -2035,6 +2049,7 @@ function crewCheckout(git, local, ref, recovering) {
           if (!ok(without) || !OBJECT_ID.test(without.stdout.trim())) return false
           before = without.stdout.trim()
         }
+        if (interrupted && !interrupted.current()) return false
         if (restore && !ok(run(["read-tree", "-m", "-u", before, retained.stdout.trim()], undefined, lock))) return false
         const stamps = new Map()
         for (const file of [...names.filter(name => !blocked.has(name) && !kept.has(name)), ...blocked]) {

@@ -116,11 +116,16 @@ export async function writeMarkdown(filePath, data, content, { atomic = false } 
  * backoff; the card is never written in place, because two in-place writers interleave and leave the tail of the longer text behind. If every retry is
  * refused the write fails and the card keeps its old text.
  */
-export async function writeFileAtomic(filePath, text) {
-  const target = await fs.realpath(filePath)
+export async function writeFileAtomic(filePath, text, { create = false } = {}) {
+  const target = create ? filePath : await fs.realpath(filePath)
   const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
   try {
     await fs.writeFile(temporary, text, "utf8")
+    if (create) {
+      // A second creator may have taken this name since the last look.
+      await fs.link(temporary, target)
+      return fs.unlink(temporary)
+    }
     await fs.chmod(temporary, (await fs.stat(target)).mode & 0o7777)
     for (let attempt = 1; ; attempt += 1) {
       try {

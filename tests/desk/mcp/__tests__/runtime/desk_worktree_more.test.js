@@ -233,12 +233,12 @@ for (const commit of [false, true]) test(`preserve a card edit while preparing a
 for (const after of [false, true]) test(`a racing card edit ${after ? "after" : "before"} the task write cannot enter the PR`, async t => {
   const { lane, call, provider } = fixture(t)
   const file = join(lane, card)
-  const method = after ? "writeFile" : "readFile"
+  const method = after ? "rename" : "readFile"
   const original = fs[method]
   let fired = false
   t.mock.method(fs, method, async (name, ...args) => {
     const result = await original(name, ...args)
-    if (!fired && name === file) {
+    if (!fired && (after ? args[0] === file : name === file)) {
       fired = true
       writeFileSync(file, `${readFileSync(file, "utf8")}\nAnother edit\n`)
       if (!after) git(lane, "add", card)

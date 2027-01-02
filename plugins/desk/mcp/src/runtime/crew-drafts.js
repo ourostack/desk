@@ -58,7 +58,7 @@ function firstSaves(read) {
 
 // Use the index exactly as staged, then replace only its edited paths with
 // raw blobs. Even an apparently staged-only path can differ after a clean filter.
-export function preserveCrewDrafts({ top, git, local, head, status, current }) {
+export function preserveCrewDrafts({ top, git, local, head, status, current, onVerified }) {
   const files = []
   let reading = "the Git index or status report"
   let scratch
@@ -144,6 +144,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       return `${file.label}; ${at ? `Desk first saved this exact edit at ${at}` : "Desk cannot tell when it first saved this edit"})`
     }).join(", ")
     if (!stable() || !verified()) throw unverifiable()
+    onVerified?.({ tip, current: () => stable() && verified() })
     const deleted = files.filter(file => file.removed).map(file => file.name)
     return {
       drafts: { ref, files: files.map(file => file.name) },

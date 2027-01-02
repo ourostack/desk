@@ -5,10 +5,32 @@ import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { test } from "node:test"
 import { mine, shared, other, pushCli, git, write, save, crew, mixedSquash } from "./_crew_sync_fixtures.js"
+import { interruptCard } from "../tools/_interrupt_card.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, readSyncStatus, runPushWorker, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+
+test("Crew recovery keeps the interrupted card in the named backup and moves only past that exact edit", { skip: process.platform === "win32" }, async t => {
+  const { root, env, recover, head, target } = await mixedSquash()
+  git(root, "config", "user.name", "Test")
+  git(root, "config", "user.email", "test@example.invalid")
+  await interruptCard(t, root, env, { track: "work", slug: "plan", note: "Interrupted note" }, "red")
+  const written = readFileSync(join(root, mine))
+  write(root, mine, "Later edit")
+  const held = await pushCli(root, env, { recover })
+  assert.equal(held.code, 1, held.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Later edit")
+  write(root, mine, written)
+  const result = await pushCli(root, env, { recover })
+  assert.equal(result.code, 0, result.output)
+  const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
+  assert.ok(ref, result.output)
+  assert.match(git(root, "show", `${ref}:${mine}`), /Interrupted note/u)
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
 
 for (const overlap of [false, true]) test(`a late squash follows the published cards${overlap ? " and a later edit" : ""} without another push (#3229, #3274)`, async () => {
   const { root, env, merge, peer } = await crew()

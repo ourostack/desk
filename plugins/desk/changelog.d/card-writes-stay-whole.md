@@ -1,0 +1,1 @@
+Task card updates replace the card atomically and record the exact intended bytes before writing. A later save can finish a proven interrupted card commit; if the card or its index has changed, Desk leaves it untouched.

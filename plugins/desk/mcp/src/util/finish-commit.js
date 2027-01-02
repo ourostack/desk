@@ -60,7 +60,7 @@ import { changedNames } from "./read-only-git.js"
  * it dispatched (`""` for unborn), `branch` the branch it committed on. Returns `{ state, reason, ... }`, `state` one of
  * `committed`, `ready`, `finished` (this call made the commit), `held` or `unknown`. With `asOnDisk` a file that is not on disk as it was captured, or was put on Git's ignore list since, is `held`. Never throws on a Git failure.
  */
-export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, asOnDisk = false, whole = { paths, expected }, wrote = [], spawnGit = spawnSync, env = process.env }) {
+export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, asOnDisk = false, whole = { paths, expected }, wrote = [], checkCard, spawnGit = spawnSync, env = process.env }) {
   if (env[TOOL_COMMIT_ENV]) return held("the card guard's own override is set in this environment; this check runs only without it, so the card guard keeps its say")
   if (checkArchive && commit) return held("The archive check only reads. Follow the task_archive step if the check reports ready.")
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
@@ -73,7 +73,7 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   // The worker may be finishing only the files still waiting, without the log that already landed.
   const checkWorktree = message.startsWith("task_archive: ") && archiveFolders(whole.paths) &&
     whole.expected.some(line => detailsAndPath(line)[1].startsWith(`${whole.paths[1]}/`))
-    ? () => archiveEdits({ root, branch, ...whole, spawnGit, env }) : undefined
+    ? () => archiveEdits({ root, branch, ...whole, spawnGit, env }) : checkCard
   const capture = { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote, checkWorktree }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
@@ -329,6 +329,7 @@ function finishRecorded(options, { spawnGit, env }) {
   const loaded = readCaptureRecord({ stateDir, id: options.captureId })
   if (loaded.error) return held(loaded.error)
   const { record } = loaded
+  if (record.card !== undefined) return held("Use task_update on the card to check its writer before finishing the interrupted save.")
   if (record.root !== options.root) return held("Desk's record of this change is for another checkout, so it is not finished from here")
   if (JSON.stringify([...record.paths].sort()) !== JSON.stringify([...options.paths].sort())) return held("the paths named are not the paths Desk recorded for this change")
   if (record.message !== options.message) return held("the message named is not the one Desk recorded for this change")
