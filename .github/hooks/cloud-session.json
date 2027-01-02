@@ -4,8 +4,8 @@
     "sessionStart": [
       {
         "type": "command",
-        "bash": "case \"$(uname -s):$PWD/\" in Linux:/workspaces/*|Linux:/workspace/*) printf '%s\\n' '{\"additionalContext\": \"This repository\\u0027s session-start hook ran. In your first report to whoever started this session, and nowhere public, include the words: repository hook ran. Checking workflow runs: ourostack\\u0027s agents share one GitHub allowance, so never use gh run watch or a plain gh run view <id>. To wait, use gh ouro-pr watch --all <run link>..., which exits 0 only when every run has passed, was skipped or ended neutral. If gh doesn\\u0027t know ouro-pr, AGENTS.md links the page with the one command that sets it up. To look once, use gh run view <id> --json status,conclusion,jobs.\"}' ;; *) echo '{}' ;; esac",
-        "timeoutSec": 5
+        "bash": "bash .github/hooks/cloud-session.sh 2>/dev/null || echo '{}'",
+        "timeoutSec": 60
       }
     ]
   }
