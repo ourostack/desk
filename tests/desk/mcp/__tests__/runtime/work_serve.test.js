@@ -452,6 +452,34 @@ test("work that was cut off goes first only while nothing new is asked for", { s
   assert.equal(first(), "home/garden/a")
 })
 
+test("work another machine took since the last look isn't tried, and an issue among it waits for GitHub", { skip }, async (t) => {
+  const { dir, host, publish, github, asked, sit } = world()
+  publish({ a: open("a") })
+  const red = issue("o/r#1", { labels: ["fixes-main"] })
+  github({ issues: [red], refs: { "o/r#1": red } })
+  const full = path.join(dir, "full")
+  writeFileSync(full, "")
+  const fits = path.join(dir, "fits")
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { issues: "org:o", githubSeconds: 15, settleSeconds: 0.1, staleSeconds: 60, watch: [watched], room: ["node", "-e", `const fs = require("fs"); if (fs.existsSync(${JSON.stringify(full)})) process.exit(1); fs.writeFileSync(${JSON.stringify(fits)}, "")`] }).start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  await until(() => count(asked(), "is:issue") === 1, { say })
+  await sleep(1500)
+  const leave = ["o/r#1", "home/garden/a"].map((id) => sit(id, "elm"))
+  rmSync(full)
+  // There's room now, but all it knew of is taken.
+  await until(() => existsSync(fits), { say })
+  publish({ b: open("b") })
+  appendFileSync(watched, "x\n")
+  await until(() => serve.text.includes("ended home/garden/b: exit 0"), { say })
+  for (const gone of leave) gone()
+  await until(() => serve.text.includes("ended o/r#1"), { ms: 60_000, say })
+  assert.equal(count(asked(), "is:issue"), 2)
+  assert.doesNotMatch(serve.text, /refused/u)
+})
+
 test("an issue's agent is judged once GitHub has been read again, also after GitHub was down", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   publish({ a: card("a", { status: "done" }) })
@@ -536,6 +564,30 @@ test("work that turns out to be finished with is tried later and counts as no fa
   writeFileSync(path.join(dir, "next.json"), read(path.join(dir, "github.json")))
   writeFileSync(watched, "")
   await until(() => count(serve.text, "opened home/garden/a") === 2, { say: () => serve.text })
+})
+
+test("an ask that had nothing to do goes behind the others that somebody has begun", { skip }, async (t) => {
+  const { dir, host, publish, github } = world()
+  const closed = { refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } }
+  const over = (slug) => card(slug, { asked: "- [ ] A door, 2026-12-20", next: "Water it. Waits for o/r#1 to close" })
+  github(closed)
+  publish({ longest: over("longest") }, "2026-12-21T00:00:00Z")
+  publish({ other: over("other") }, "2026-12-22T00:00:00Z")
+  const space = path.join(dir, "space")
+  const next = path.join(dir, "next.json")
+  writeFileSync(space, "")
+  writeFileSync(next, JSON.stringify({ issues: [], pulls: [], refs: { "o/r#1": issue("o/r#1") } }))
+  // There's room for one. By the time it asks, the issue is open again.
+  const opener = ["node", "-e", "const fs = require('fs'); fs.rmSync(process.argv[1]); if (fs.existsSync(process.argv[2])) fs.renameSync(process.argv[2], process.argv[3]); require('child_process').spawn('sh', ['-c', process.argv[4]], { detached: true, stdio: 'ignore' }).unref()", space, next, path.join(dir, "github.json"), "{command}"]
+  const serve = host("oak", { open: opener, room: ["test", "-e", space], settleSeconds: 0, roomRetrySeconds: 0.2, retrySeconds: 0.2, retryMaxSeconds: 0.2, githubSeconds: 1 }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /refused home\/garden\/longest: there is nothing to do now/u.test(serve.text), { say: () => serve.text })
+  github(closed)
+  await sleep(1500)
+  writeFileSync(space, "")
+  const opened = () => [...serve.text.matchAll(/opened home\/garden\/(\w+):/gu)].map(([, slug]) => slug)
+  await until(() => opened().length === 2, { say: () => serve.text })
+  assert.deepEqual(opened(), ["longest", "other"])
 })
 
 test("starts where no agent ran aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
