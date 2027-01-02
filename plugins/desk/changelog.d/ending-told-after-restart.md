@@ -1,1 +1,0 @@
-[`work serve`](docs/work.md) keeps how a worker ended when it restarts for a Desk update. A worker now tries for up to a minute until a `serve` has heard it, also the next one. Before, such a worker had no ending in the log, and `serve` could open the same work again without the wait it gets after a try that changed nothing.
