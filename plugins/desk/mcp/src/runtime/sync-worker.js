@@ -72,7 +72,7 @@ import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater,
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, confirmedMergedReceipts, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf, withoutPublished } from "./deliver.js"
 import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
@@ -767,6 +767,15 @@ function changedCheckout(current, observed) {
   return !verifiedRefusal(current) || !verifiedRefusal(observed)
 }
 
+const withoutCount = (status) => ({ ...status, ...blockedCount(undefined) })
+
+// Whether another worker has recorded a checkpoint, or cleared one, since this worker last saw `seen`. A record that couldn't be read has
+// neither, and nobody can go on from a checkpoint without its base commit.
+const checkpointMoved = ({ quarantine }, seen) => (quarantine === null || typeof quarantine?.base_head === "string") && !isDeepStrictEqual(quarantine, seen)
+
+const checkpointOf = ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count }) =>
+  ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count })
+
 const blockedCount = (unpushed, queue) => ({ unpushed, blocked_count_source: queue?.counted, blocked_count_target: queue?.countedTarget })
 
 export function caughtUpStatus(current, checkout, observed) {
@@ -881,10 +890,13 @@ function deliveredSoFar(root, env) {
   return Array.isArray(recorded) ? recorded : []
 }
 
-const localPending = (root, env, spawnGit) => undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })
+const localPending = (root, env, spawnGit, attempted) => undeliveredCommits({
+  root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true,
+  ...(attempted ? { head: `refs/heads/${attempted.branch}`, upstream: attempted.tracking } : {}),
+})
 
-function localPendingCount(root, env, spawnGit) {
-  return localPending(root, env, spawnGit)?.length ?? null
+function localPendingCount(root, env, spawnGit, attempted) {
+  return localPending(root, env, spawnGit, attempted)?.length ?? null
 }
 
 // Whether the commits a recorded block counted have since reached the remote, so the block is out of date: something other
@@ -900,9 +912,9 @@ export function blockDelivered({ root, spawnGit, recorded, pending }) {
 }
 
 // Whether this clone's last push to the upstream came after the block, from the reflog file, without starting Git.
-function pushedSince(root, recorded) {
+function pushedSince(root, recorded, tracking) {
   try {
-    const log = readFileSync(path.join(gitDirs(root).commonDir, "logs", readUpstreamRefs(root).tracking), "utf8")
+    const log = readFileSync(path.join(gitDirs(root).commonDir, "logs", tracking ?? readUpstreamRefs(root).tracking), "utf8")
     const pushed = log.split("\n").findLast((line) => line.endsWith("\tupdate by push"))
     return Number(/ (\d+) [+-]\d{4}\t/u.exec(pushed)?.[1]) * 1000 > Date.parse(recorded.at)
   } catch {
@@ -911,8 +923,7 @@ function pushedSince(root, recorded) {
 }
 
 // The branch and upstream a block is about: a new branch from origin/main follows the same upstream as main.
-export function blockedRef(root) {
-  const refs = readUpstreamRefs(root)
+export function blockedRef(root, refs = readUpstreamRefs(root)) {
   return { blocked_ref: refs ? `${refs.branch} ${refs.tracking}` : undefined }
 }
 
@@ -925,10 +936,20 @@ const allAfter = ({ status, stdout }, recorded) => status === 0 && stdout.trim()
 
 /** `blockDelivered` for desk_status, off the main thread. It counts a commit the remote has under another id as still here. */
 export async function blockDeliveredAsync({ root, recorded, signal }) {
-  if (!countedHere(root, recorded)) return false
-  const dates = await runAsync(root, ["log", "--format=%at", "@{u}..HEAD"], signal, NO_NETWORK)
+  let range = "@{u}..HEAD"
+  let upstream
+  if (recorded.reason === "deadline" && recorded.blocked_ref && !recorded.crew_delivery && !recorded.publication) {
+    // The count can be unknown after a branch switch. Check the attempted refs, even with a custom fetch mapping.
+    const refs = await runAsync(root, ["rev-parse", "--symbolic-full-name", "HEAD", "@{u}"], signal, NO_NETWORK)
+    if (refs.status !== 0) return false
+    const [branch, tracking] = refs.stdout.trim().split(/\r?\n/u)
+    if (!tracking || `${branch} ${tracking}` !== `refs/heads/${recorded.blocked_ref}`) return false
+    range = `${tracking}..${branch}`
+    upstream = tracking
+  } else if (!countedHere(root, recorded)) return false
+  const dates = await runAsync(root, ["log", "--format=%at", range], signal, NO_NETWORK)
   if (dates.status === 0 && dates.stdout.trim() === "") return true
-  return allAfter(dates, recorded) && pushedSince(root, recorded)
+  return allAfter(dates, recorded) && pushedSince(root, recorded, upstream)
 }
 
 // Git's patch IDs can count a squash's old drafts or hide a whitespace change.
@@ -989,6 +1010,7 @@ const AGE_EVERY_MS = 60_000
 // Keep the refs, not their tips: new commits can arrive while a rebase temporarily detaches HEAD.
 // Neither another delivery nor a checkout update may follow a different branch.
 function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
+  const startedAt = new Date().toISOString()
   let target
   if (env.DESK_SYNC_HANDOFF_TARGET !== undefined) {
     target = upstreamOf(runner(spawnGit, root))
@@ -1061,7 +1083,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), failure: read.failure }),
     })
   }
-  return { acceptsUpstream, onOriginalBranch, pending, ageAfterBlock, patchIds, held, get target() { return target } }
+  return { startedAt, acceptsUpstream, onOriginalBranch, pending, ageAfterBlock, patchIds, held, get target() { return target } }
 }
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, retryRefused = false, delivery }) {
@@ -1073,7 +1095,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   let lastPartialPaths = []
   let lastPartialBlocking = []
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock })
+  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock, patient: true })
   const diagnostic = settlementDiagnostic(settled)
   if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null
@@ -1096,7 +1118,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (crew && current.blocked && !pushedAt && (checkout.state === "current" || !current.publication?.merge) &&
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
-        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
+        blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null, withheld_at: undefined,
         ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined, hook_refusal: undefined,
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
@@ -1118,6 +1140,18 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
   let fewestPending = Infinity
+  let superseded = false
+  // Goes by the record from here, not by what this worker withheld earlier. A new checkpoint is progress.
+  const trustRecord = () => {
+    fewestPending = Infinity
+    partialDelivery = false
+    lastPartialPaths = []
+    lastPartialBlocking = []
+  }
+  const goAgain = () => {
+    superseded = true
+    trustRecord()
+  }
   for (let round = 0; ; round += 1) {
     const pending = delivery.pending(pushedAt)
     if (!pending.ok) return pending
@@ -1128,17 +1162,34 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     const { statusBefore, delivered } = pending
     const quarantine = statusBefore?.quarantine ?? null
+    // With no newer save, all that is left is the withheld file. The guard's answer counts only if it was asked after this worker
+    // started: somebody may have repaired the guard and started this worker to have it asked again.
+    if (superseded && settledPublication === null && statusBefore?.blocked && statusBefore.withheld_at > delivery.startedAt &&
+        quarantine?.base_head === run(spawnGit, root, ["rev-parse", pending.head]).stdout.trim()) {
+      // The other worker's checkpoint may cover a save this one never saw.
+      onHeadObserved?.(quarantine.base_head)
+      const { reason, unpushed } = statusBefore
+      if (typeof unpushed === "number") return { result: "blocked", reason, unpushed }
+      // The other worker hasn't counted what is left, and may have been killed before it could.
+      return {
+        ...recordBlocked({
+          root, env, spawnGit, fileProblem, pushedAt: null, observedDelivery: statusBefore,
+          reason, paths: statusBefore.paths, blocking: statusBefore.blocking, error: statusBefore.error, errorDetail: statusBefore.error_detail,
+          partialDelivery: statusBefore.partial_delivery, deliveredCount: statusBefore.last_delivered_count, deliveredPathsCount: statusBefore.last_delivered_paths_count,
+          quarantine, withheldAt: statusBefore.withheld_at, at: statusBefore.at,
+        }),
+        // Whoever recorded it, this worker still has its own waiting log entries and saves to look after.
+        preserved: false,
+      }
+    }
+    const resumeSince = superseded ? delivery.startedAt : undefined
+    superseded = false
     if (pending.commits.length === 0) {
       // Both proofs must use the same branch pair as the pending read, even during a checkout switch.
-      const confirmedMerged = new Set(
-        (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
-          .filter((item) =>
-            item !== null && typeof item === "object" &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.candidate, pending.upstream ?? "@{u}"]).status === 0 &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.base_head, pending.head]).status === 0,
-          )
-          .map((item) => item.candidate),
-      )
+      const confirmedMerged = new Set(confirmedMergedReceipts({
+        topGit: runner(spawnGit, root), root, env, head: pending.head, target: pending.upstream ?? "@{u}",
+        pending: statusBefore?.pending_isolations ?? [],
+      }))
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
       const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream, patient: true })
@@ -1185,10 +1236,30 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
     const oldCopies = new Map()
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
+    // A worker that publishes around a withheld file sends the other saves as one commit, so Git goes on listing them. Its new checkpoint
+    // says they are published. A delivery from the old one would replay them all again. A record that can't be read says nothing.
+    const overtaken = (onto) => {
+      const now = readSyncStatus({ root, env })
+      if (now !== null && checkpointMoved({ quarantine: now.quarantine ?? null }, quarantine)) return true
+      // A peer can die after its push updates the tracking ref, before writing its status.
+      if (!onto || !Array.isArray(now?.pending_isolations) || !now.pending_isolations.length) return false
+      const target = readUpstreamRefs(root)?.target
+      return target && target !== onto && now.pending_isolations.some(entry => entry?.asked_at &&
+        run(spawnGit, root, ["merge-base", "--is-ancestor", entry.candidate, target]).status === 0)
+    }
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, resumeSince, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null, retryNetwork: delivery.retryNetwork })
+    delivery.retryNetwork = outcome.reason === "deadline"
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
-    if (outcome.state === "superseded") continue
+    const askedAt = outcome.asked_at ?? outcome.hook_refusal?.asked_at
+    // Recording an overtaken worker's own failure would put the old checkpoint back over the new one. An unreadable list is recorded
+    // without touching a newer checkpoint, and nothing may be sent until it can be read. A pull request must still be recorded.
+    const ownReceipt = outcome.state === "failed" && Boolean(outcome.publication || outcome.promoted)
+    // These early exits bypass the atomic checkpoint comparison below.
+    if (outcome.state === "superseded" || (["publication_unverified", "no_upstream"].includes(outcome.reason) && overtaken())) {
+      goAgain()
+      continue
+    }
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) {
       // A worker that publishes these saves moves the checkout past them, then clears the evidence for them. Their old tip can no longer be
       // proved, so start again from the new one. Somebody switching branches moves HEAD but not that tip.
@@ -1238,16 +1309,19 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     const hasExplicitQuarantine = Object.hasOwn(outcome, "quarantine")
     const clearedQuarantine = outcome.state === "delivered" || (hasExplicitQuarantine && outcome.quarantine === null)
-    const quarantinePatch = outcome.state === "partial"
+    const quarantinePatch = outcome.state === "partial" || outcome.checkpointOnly
       ? {
         quarantine: outcome.quarantine,
         partial_delivery: true,
-        paths: partialPaths,
+        paths: outcome.checkpointOnly ? outcome.paths : partialPaths,
         blocking: outcome.blocking,
         last_delivered_count: deliveredCount,
         last_delivered_paths_count: deliveredPathsCount,
         error: outcome.error,
         error_detail: outcome.error_detail,
+        // The count comes after this write. A worker killed in between leaves a record that is right and says the count isn't known.
+        blocked: true, reason: outcome.reason, at: new Date().toISOString(), ...blockedCount(null), ...blockedRef(root),
+        replay_safe_error: undefined, pending_read_retry: undefined, last_push_at: pushedAt, last_pull: null,
       }
       : clearedQuarantine
         ? { quarantine: null, partial_delivery: false, paths: [], blocking: [] }
@@ -1257,42 +1331,92 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const retireSet = new Set(Array.isArray(outcome.retire_pending) ? outcome.retire_pending : [])
     const recordedPublication = outcome.publication ? { ...outcome.publication, source_head: outcome.crew?.head ?? headBeforeDeliver } : null
     const breachReceipt = recordedPublication?.slo_exceeded === true ? recordedPublication : settledPublication
-    settledPublication = null
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
-    const deliveryPatch = (current) => ({
-      delivered: followed ? [] : deliveredWith(current, deliveredNow),
-      // An early push failure says nothing about whether the checkout caught up.
-      checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
-      publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
-      ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
-      ...sloBreachPatch(current, breachReceipt),
-      ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
-      ...quarantinePatch,
-      ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
-        ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
-        : {}),
-    })
+    const deliveryPatch = (current, preserveCheckpoint = false) => {
+      const accounted = followed || (!preserveCheckpoint &&
+        (outcome.promoted?.cleared === true || outcome.checkpointOnly || ["partial", "delivered"].includes(outcome.state)) &&
+        readUpstreamRefs(root)?.head === headBeforeDeliver)
+      return {
+        delivered: followed ? [] : deliveredWith(current, deliveredNow),
+        // An early push failure says nothing about whether the checkout caught up.
+        checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
+        publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
+        ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
+        ...sloBreachPatch(current, breachReceipt),
+        ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
+        // An older send can complete after the newer worker recorded what is still withheld.
+        ...(preserveCheckpoint ? {} : { ...quarantinePatch, withheld_at: askedAt }),
+        ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
+          ? { pending_isolations: current.pending_isolations.filter((item) =>
+            !retireSet.has(item?.candidate) || (!accounted && item?.released_paths?.length > 0)) }
+          : {}),
+      }
+    }
     const unreadable = outcome.reason === "pending_unreadable"
     let observedDelivery
+    // The checkpoint this worker last saw or wrote.
+    let checkpointSeen = quarantine
     if (!unreadable) {
       let changed
+      let behind
+      let crossed
+      const sentBefore = (ours, theirs) => theirs.base_head !== ours.base_head &&
+        run(spawnGit, root, ["merge-base", "--is-ancestor", ours.base_head, theirs.base_head]).status === 0
       const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
       const after = updateSyncStatus(root, env, current => {
-        changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
-        return changed ? {} : deliveryPatch(current)
+        const moved = checkpointMoved(current, quarantine)
+        // A peer can publish the whole first batch and clear it before our first
+        // checkpoint. In that case both snapshots say null, but the tip advanced.
+        const refs = outcome.state === "partial" && readUpstreamRefs(root)
+        const tracking = refs?.target
+        crossed = outcome.state === "partial" && (moved ||
+          (current.quarantine === null && current.blocked === false && tracking !== outcome.quarantine.remote_tip))
+        // A checkpoint from a newer save also says that save was sent, so it stays.
+        behind = moved && (outcome.state === "failed" || (current.quarantine !== null &&
+          (crossed ? sentBefore(outcome.quarantine, current.quarantine) : hasExplicitQuarantine && !followed)))
+        if (behind && outcome.state === "failed" && !ownReceipt) return {}
+        // Recording this attempt may have appended a receipt to a previously blocked Crew record.
+        const beforeAttempt = status => outcome.state === "partial" && Array.isArray(status?.pending_isolations)
+          ? { ...status, pending_isolations: status.pending_isolations.filter(item => item?.candidate !== outcome.quarantine.remote_tip) }
+          : status
+        changed = outcome.crew && (changedBlock(beforeAttempt(current), beforeAttempt(observed)) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
+        if (changed) return {}
+        const patch = deliveryPatch(current, behind)
+        // A worker killed before the next round leaves this record behind, so it may not name a file either of them has published.
+        if (!crossed) return patch
+        const { deliveredCommits, ...reconciled } = withoutPublished({
+          root, git: runner(spawnGit, root), kept: checkpointOf(behind ? current : patch),
+          other: behind ? outcome.quarantine : current.quarantine, tracking, delivered: patch.delivered,
+          caughtUp: current.quarantine === null && current.blocked === false && refs && refs.head === tracking,
+        })
+        return { ...patch, ...reconciled, delivered: deliveredWith(patch, deliveredCommits), ...blockedCount(null), withheld_at: undefined }
       })
+      if (behind && outcome.state === "failed" && !ownReceipt) {
+        goAgain()
+        continue
+      }
+      settledPublication = null
+      // Two workers can publish one after the other and record it the other way round, so only the remote can say what is still withheld.
+      if (crossed) {
+        trustRecord()
+        continue
+      }
       if (changed) {
         if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
         continue
       }
-      if (outcome.crew && after && (outcome.state !== "delivered" || outcome.skipped.length)) observedDelivery = JSON.parse(JSON.stringify(after))
+      if (behind && !ownReceipt) continue
+      if (!behind) checkpointSeen = JSON.parse(JSON.stringify(after?.quarantine ?? null))
+      if ((outcome.crew || hasExplicitQuarantine) && after && (outcome.state !== "delivered" || outcome.skipped.length)) {
+        observedDelivery = JSON.parse(JSON.stringify(after))
+      }
     }
     if (outcome.state === "partial") {
       // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.
       const headNow = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
       if (headNow !== "" && headNow !== outcome.quarantine.base_head && round + 1 < MAX_ROUNDS) continue
-      return recordBlocked({
-        root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
+      const blocked = recordBlocked({
+        root, env, spawnGit, fileProblem, pushedAt, observedDelivery, checkpointSeen,
         reason: outcome.reason,
         paths: partialPaths,
         blocking: outcome.blocking,
@@ -1302,7 +1426,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         deliveredCount,
         deliveredPathsCount,
         quarantine: outcome.quarantine,
+        withheldAt: askedAt,
       })
+      if (!blocked.superseded) return blocked
+      goAgain()
+      continue
     }
     if (outcome.state !== "failed" && outcome.skipped.length === 0) continue
 
@@ -1330,13 +1458,16 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
     const archiveFailure = outcome.state === "delivered" ? outcome.skipped.find(skip => skip.error) : null
-    return recordBlocked({
-      root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
+    const blocked = recordBlocked({
+      root, env, spawnGit, fileProblem, pushedAt, observedDelivery, ownReceipt, withheldAt: askedAt,
+      checkpointSeen: unreadable ? undefined : checkpointSeen,
       reason: outcome.state === "failed" ? outcome.reason : archiveFailure?.reason ?? "conflict",
       paths,
       blocking,
       error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
+      replayTimedOut: outcome.replayTimedOut,
+      ...(outcome.reason === "deadline" ? { attempted: delivery.target, unpushed: delivery.onOriginalBranch() ? undefined : null } : {}),
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
@@ -1353,27 +1484,40 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           ? postDeliverPendingUnreadableFixAttempt(outcome)
           : "attempted delivery against upstream",
     })
+    if (!blocked.superseded) return blocked
+    goAgain()
   }
 }
 
 function recordBlocked({
+  attempted,
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
-  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt, retryPendingRead, checkpoint, at = new Date().toISOString(),
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, checkpointSeen, ownReceipt = false, withheldAt, unpushed, fixAttempt, retryPendingRead, checkpoint, replayTimedOut = false, at = new Date().toISOString(),
 }) {
+  const replayFailed = reason === "replay_failed" || replayTimedOut
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
   const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null
-    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit)
+    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit, attempted)
   let changed
+  let behind
   const after = updateSyncStatus(root, env, (current) => {
-    changed = (observedDelivery && !isDeepStrictEqual(current, observedDelivery)) ||
+    // Counting can take seconds, and another worker may have recorded a newer checkpoint meanwhile.
+    behind = checkpointSeen !== undefined && checkpointMoved(current, checkpointSeen)
+    if (behind && !ownReceipt) return {}
+    // A count on its own is another worker filling in what this one was still counting.
+    changed = (observedDelivery && (behind && ownReceipt
+      ? !isDeepStrictEqual(current.publication, observedDelivery.publication)
+      : !isDeepStrictEqual(withoutCount(current), withoutCount(observedDelivery)))) ||
       (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
-      replay_safe_error: reason === "replay_failed" ? error : undefined,
+      replay_safe_error: replayFailed ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
-      ...blockedRef(root),
+      // When the guard was asked, on a record of what it withheld. Any other failure needs a new delivery.
+      withheld_at: withheldAt,
+      ...blockedRef(root, attempted),
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
     if (checkpoint && !isDeepStrictEqual(current, checkpoint.before)) return failure
@@ -1385,11 +1529,13 @@ function recordBlocked({
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(quarantine !== undefined ? { quarantine } : {}),
       }),
+      ...(behind ? checkpointOf(current) : {}),
     }
   })
+  if (behind && !ownReceipt) return { superseded: true }
   if (changed) return { result: "blocked", reason: after.reason ?? reason, unpushed: after.unpushed ?? null, preserved: true }
   // This worker may go round again before it ends.
-  if (reason === "replay_failed") noteReplayRetry({ root, env }, after.at)
+  if (replayFailed) noteReplayRetry({ root, env }, after.at)
   // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.
   if (retryPendingRead) return { result: "blocked", reason: "deadline", unpushed: null }
   if (!NOT_A_DESK_DEFECT.has(reason)) {
@@ -1442,6 +1588,10 @@ function handOffToNewerRelease({ root, env, delivery, findNewerScript, spawnImpl
   }
 }
 
+/** Whether a recorded block came from the replay. Other Git timeouts are recorded as `deadline` too, but without the replay's own words. */
+export const replayBlocked = (recorded) => recorded?.reason === "replay_failed" ||
+  (recorded?.reason === "deadline" && text(recorded.replay_safe_error) !== null && recorded.replay_safe_error === recorded.error)
+
 const replayRetriesPath = ({ root, env }) => path.join(path.dirname(syncStatusPath({ root, env })), `${lastStartRootKey(root)}.replays.json`)
 
 // Kept apart from the sync record, which workers compare whole to notice each other's deliveries. `failed_at` is the failure
@@ -1490,7 +1640,7 @@ export function replayRetryState({ root, env, failedAt, now = Date.now() }) {
 export async function runPushWorker(options) {
   const desk = { root: options.root, env: options.env ?? process.env }
   const recorded = readSyncStatus(desk)
-  if (recorded?.reason === "replay_failed" && recorded.at) noteReplayRetry(desk, recorded.at)
+  if (replayBlocked(recorded) && recorded.at) noteReplayRetry(desk, recorded.at)
   try {
     return await runPushWorkerLoop(options)
   } finally {
@@ -1511,7 +1661,8 @@ async function runPushWorkerLoop(options) {
     if (result?.result === "blocked" && !["pending_unreadable", "deadline"].includes(result.reason)) delivery.ageAfterBlock()
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     // What a busy machine cut off is saved again here, so it does not wait for the next write. A log that cannot be staged usually waits for somebody else's text, so it gets one more look.
-    const saveAgain = attempt < delays.length && !result?.preserved && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
+    // Another worker's record says nothing about them.
+    const saveAgain = attempt < delays.length && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
     if (!saveAgain && (result?.result !== "blocked" || result.preserved)) return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
     if (!saveAgain && !pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result

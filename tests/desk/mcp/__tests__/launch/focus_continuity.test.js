@@ -41,7 +41,7 @@ async function waitFor(check, what, deadlineMs = 15000, intervalMs = 25) {
   }
 }
 
-async function open(extraEnv = {}) {
+async function open(t, extraEnv = {}) {
   const fixture = await makeGitDesk("desk-focus-continuity-")
   const log = path.join(fixture.root, "processes.jsonl")
   writeFileSync(log, "")
@@ -50,6 +50,8 @@ async function open(extraEnv = {}) {
     args: ["--root", fixture.desk],
     env: { DESK_MCP_IDLE_MS: String(IDLE_MS), NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_PROCESS_LOG: log, ...extraEnv },
   })
+  // Registered before the first status call: a session left open by a failure here would keep this file from ending.
+  t.after(() => session.close())
   const processes = () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
   const servers = () => processes().filter((entry) => String(entry.argv1).endsWith("index.js"))
   await session.statusUntil(settled)
@@ -74,8 +76,7 @@ const harbor = { track: "ops", slug: "harbor-lights" }
 const update = (session, task = harbor) => session.call("task_update", { ...task, status: "paused", pause_reason: { operator_words: "Pause for now." } })
 
 test("task_update wakes the idle child and appends each log entry once without a status call", async (t) => {
-  const h = await open()
-  t.after(() => h.session.close())
+  const h = await open(t)
   git(h.fixture.desk, "config", "user.name", "Desk Test")
   git(h.fixture.desk, "config", "user.email", "desk-test@example.invalid")
   const relative = "ops/harbor-lights/log.md"
@@ -117,8 +118,7 @@ function snapshotDesk(fixture) {
 }
 
 test("a task_focus survives an idle restart: the resume writes nothing and task_update carries no no-focus note", async (t) => {
-  const h = await open()
-  t.after(() => h.session.close())
+  const h = await open(t)
   const focused = await h.session.call("task_focus", { action: "focus", ...harbor })
   assert.equal(focused.isError, false, JSON.stringify(focused.payload))
   const first = h.servers()[0]
@@ -141,11 +141,14 @@ test("a server too busy to answer until after its input was closed still hands i
   const inputLog = path.join(mkdtempSync(path.join(tmpdir(), "desk-input-closed-")), "pids")
   t.after(() => removeTree(path.dirname(inputLog)))
   writeFileSync(inputLog, "")
-  const h = await open({ DESK_TEST_INPUT_CLOSED_LOG: inputLog })
-  t.after(() => h.session.close())
+  const h = await open(t, { DESK_TEST_INPUT_CLOSED_LOG: inputLog })
   assert.equal((await h.session.call("task_focus", { action: "focus", ...harbor })).isError, false)
   const { pid } = h.servers().at(-1)
+  // A server still working out the full status it was asked for is kept, and a paused one never finishes it.
+  await h.session.statusUntil((status) => status.detail_pending !== true)
   const inputClosed = () => readFileSync(inputLog, "utf8").split("\n").includes(String(pid))
+  // Left paused after a failure, it would hold this file open until CI stops the whole shard.
+  t.after(() => { if (alive(pid)) process.kill(pid, "SIGKILL") })
   process.kill(pid, "SIGSTOP")
   assert.equal(inputClosed(), false, "the server was paused before the proxy closed its input")
   await waitFor(inputClosed, "the proxy to close the paused server's input")
@@ -159,8 +162,7 @@ test("a server too busy to answer until after its input was closed still hands i
 })
 
 test("an explicit clear stays a declaration across a restart: no no-focus note and no stale focused-on hint", async (t) => {
-  const h = await open()
-  t.after(() => h.session.close())
+  const h = await open(t)
   const focused = await h.session.call("task_focus", harbor)
   assert.equal(focused.isError, false, JSON.stringify(focused.payload))
   const cleared = await h.session.call("task_focus", { clear: true })
@@ -176,8 +178,7 @@ test("an explicit clear stays a declaration across a restart: no no-focus note a
 })
 
 test("task_create({ focus: true }) survives an idle restart without losing focus (#1811)", async (t) => {
-  const h = await open()
-  t.after(() => h.session.close())
+  const h = await open(t)
   const created = await h.session.call("task_create", { track: "ops", slug: "fresh-lane", title: "Fresh lane", status: "processing", focus: true })
   assert.equal(created.isError, false, JSON.stringify(created.payload))
   assert.equal(created.payload.focused, true)
@@ -191,8 +192,7 @@ test("task_create({ focus: true }) survives an idle restart without losing focus
 })
 
 test("a card that moved while the server was idle is reported, not silently dropped", async (t) => {
-  const h = await open()
-  t.after(() => h.session.close())
+  const h = await open(t)
   await h.session.call("task_focus", { action: "focus", ...harbor })
   const pid = h.servers()[0].pid
   await waitFor(() => !alive(pid), "the idle child to end")
@@ -204,8 +204,7 @@ test("a card that moved while the server was idle is reported, not silently drop
 })
 
 test("with the idle proxy off there is no handoff channel", async (t) => {
-  const h = await open({ DESK_MCP_IDLE_MS: "0" })
-  t.after(() => h.session.close())
+  const h = await open(t, { DESK_MCP_IDLE_MS: "0" })
   const log = h.processes().filter((entry) => String(entry.argv1).endsWith("index.js"))
   assert.ok(log.every((entry) => entry.ipc === false))
 })

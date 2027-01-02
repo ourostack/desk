@@ -5,7 +5,7 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
@@ -64,6 +64,8 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
   writeFileSync(path.join(git, "refs/remotes/origin/main"), "")
   assert.equal(readUpstreamRefs(root), null)
   writeFileSync(path.join(git, "packed-refs"), `# pack-refs\n${B} refs/remotes/origin/main\n`)
+  assert.equal(readUpstreamRefs(root), null, "a damaged file still counts before a packed ref")
+  rmSync(path.join(git, "refs/remotes/origin/main"))
   assert.equal(readUpstreamRefs(root).target, B)
   writeFileSync(path.join(git, "HEAD"), `${A}\n`)
   assert.equal(readUpstreamRefs(root), null)
@@ -72,6 +74,40 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
     const other = checkout({ config })
     assert.equal(readUpstreamRefs(other.root), null)
   }
+})
+
+test("an upstream whose folder became a branch, or can't be opened, is left to Git", (t) => {
+  const { root, git } = checkout({ config: '[remote "origin"]\n\turl = u\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/topic/one\n' })
+  const folder = path.join(git, "refs/remotes/origin/topic")
+  const one = ["rev-parse", "--verify", "-q", "refs/remotes/origin/topic/one"]
+  put(path.join(git, "packed-refs"), `${A} refs/remotes/origin/topic/one\n`)
+  assert.equal(readUpstreamRefs(root).target, A)
+  assert.equal(fastGitAnswer(root, one).stdout, `${A}\n`)
+  put(folder, `${B}\n`)
+  assert.equal(readUpstreamRefs(root), null)
+  assert.equal(fastGitAnswer(root, one), null)
+  rmSync(folder)
+  put(path.join(folder, "one"), `${B}\n`)
+  assert.equal(readUpstreamRefs(root).target, B)
+  chmodSync(folder, 0o000)
+  t.after(() => chmodSync(folder, 0o755))
+  let closed = false
+  try { readFileSync(path.join(folder, "one")) } catch { closed = true }
+  // Windows and an administrator can still read it.
+  assert.equal(readUpstreamRefs(root)?.target, closed ? undefined : B)
+})
+
+test("a linked worktree whose repository's drive is gone is left to Git, without waiting for it", () => {
+  // Windows gives a drive that isn't there as its own parent.
+  const drive = process.platform === "win32" ? [..."ZYXWVUTSRQP"].map((l) => `${l}:/`).find((d) => !existsSync(d)) : "/no-such-drive/"
+  const linked = mkTempRoot("fast-refs-gone-")
+  put(path.join(linked, ".git"), `gitdir: ${drive}repo/.git/worktrees/w\n`)
+  const answer = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { fastGitAnswer, readUpstreamRefs } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/runtime/fast-refs.js", import.meta.url).href)}
+    const root = ${JSON.stringify(linked)}
+    console.log(JSON.stringify([fastGitAnswer(root, ["rev-parse", "--verify", "-q", "refs/remotes/origin/main"]), readUpstreamRefs(root)]))
+  `], { encoding: "utf8", timeout: 60_000 })
+  assert.equal(answer.stdout, "[null,null]\n", answer.stderr)
 })
 
 test("a linked worktree's HEAD and shared folder are found through its .git file", () => {
@@ -121,12 +157,102 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(out(["config", "--get", "branch.main.remote"]), "origin\n")
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.pushurl"]), null)
     assert.equal(fastGitAnswer(root, ["log"]), null)
+    const replacements = ["replace", "--list"]
+    assert.equal(out(replacements), "", "a slow Git is not asked when there are none")
+    assert.equal(fastGitAnswer(root, replacements, undefined, { ...process.env, GIT_REPLACE_REF_BASE: "refs/other/" }), null)
+    const packedRefs = path.join(git, "packed-refs")
+    const packed = existsSync(packedRefs) ? readFileSync(packedRefs, "utf8") : ""
+    writeFileSync(packedRefs, `${packed}${A} refs/replace/${A}\n`)
+    assert.equal(fastGitAnswer(root, replacements), null)
+    writeFileSync(packedRefs, packed)
+    put(path.join(git, "refs/replace", A), `${A}\n`)
+    assert.equal(fastGitAnswer(root, replacements), null)
+    rmSync(path.join(git, "refs/replace", A))
+    assert.equal(out(replacements), "", "Git leaves the folder behind when the last replacement goes")
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\turl = a"b\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\turl =\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
     writeFileSync(path.join(git, "config"), '[include]\n\tpath = x\n[remote "origin"]\n\turl = u\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
+  })
+})
+
+test("a checkout's own refs and the remote's are answered as Git answers them, from the main checkout and a linked one", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-own-")
+    put(path.join(root, "a.md"), "a\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "seed"])
+    const linked = path.join(mkTempRoot("fast-refs-own-linked-"), "w")
+    run(root, ["worktree", "add", "-q", "--detach", linked])
+    run(root, ["update-ref", "refs/worktree/desk-x/one", "HEAD"])
+    run(linked, ["update-ref", "refs/worktree/desk-x/two", "HEAD"])
+    run(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+    run(root, ["pack-refs", "--all"])
+    for (const top of [root, linked]) for (const how of ["-q", "--quiet"]) for (const name of ["refs/worktree/desk-x/one", "refs/worktree/desk-x/two", "refs/worktree/none", "refs/remotes/origin/main"]) {
+      const args = ["rev-parse", "--verify", how, name]
+      const git = spawnSync("git", ["-C", top, ...args], { encoding: "utf8" }), fast = fastGitAnswer(top, args)
+      assert.deepEqual([fast?.status, fast?.stdout], [git.status, git.stdout], `${name} in ${top === root ? "the main checkout" : "a linked one"}`)
+    }
+    assert.equal(fastGitAnswer(root, ["update-ref", "-d", "refs/worktree/none"])?.status, 0)
+    assert.equal(fastGitAnswer(root, ["update-ref", "-d", "refs/worktree/desk-x/one"]), null, "one that is there is Git's to delete")
+    // A folder, a name for another ref and the remote's HEAD are Git's to read.
+    run(root, ["symbolic-ref", "refs/worktree/desk-x/link", "refs/heads/main"])
+    for (const name of ["refs/worktree/desk-x", "refs/worktree/desk-x/link", "refs/worktree/../heads/main", "refs/remotes/origin/HEAD"])
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--verify", "-q", name]), null, name)
+  })
+})
+
+test("a branch in any form is read as Git reads it, or left to Git, with an older packed value beside it or not", async () => {
+  await quiet(() => {
+    for (const packed of [false, true]) {
+      const root = initRepo("fast-refs-form-"), linked = path.join(mkTempRoot("fast-refs-form-linked-"), "w"), refs = ["refs/remotes/origin/main", "refs/heads/other"]
+      run(root, ["commit", "-q", "--allow-empty", "-m", "old"])
+      for (const ref of refs) run(root, ["update-ref", ref, "HEAD"])
+      if (packed) run(root, ["pack-refs", "--all"])
+      run(root, ["commit", "-q", "--allow-empty", "-m", "new"])
+      run(root, ["update-ref", "refs/remotes/origin/trunk", "HEAD"])
+      run(root, ["worktree", "add", "-q", "--detach", linked])
+      const now = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+      for (const [form, text] of [["no file"], ["plain", now], ["symbolic", "ref: refs/remotes/origin/trunk\n"], ["empty", ""], ["damaged", "not a commit\n"], ["a folder"]]) for (const ref of refs) {
+        const file = path.join(root, ".git", ref)
+        rmSync(file, { force: true })
+        if (text !== undefined) put(file, text)
+        if (form === "a folder") mkdirSync(file, { recursive: true })
+        for (const top of [root, linked]) {
+          const args = ["rev-parse", "--verify", "-q", ref], fast = fastGitAnswer(top, args)
+          if (form === "plain" || (form === "no file" && packed)) assert.notEqual(fast, null, "an ordinary ref needs no Git")
+          if (fast === null) continue
+          const real = spawnSync("git", ["-C", top, ...args], { encoding: "utf8" })
+          assert.deepEqual([fast.status, fast.stdout], [real.status, real.stdout], `${ref}, ${form}, ${packed}`)
+        }
+      }
+    }
+  })
+})
+
+test("bytes Git already keeps aren't written again, and get the date a second write gives them", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-kept-"), bytes = "kept\r\ntwice\n"
+    put(path.join(root, "a.md"), "a\n")
+    run(root, ["add", "."])
+    const plain = ["hash-object", "-w", "--stdin"], named = ["hash-object", "-w", "--path", "t/log.md", "--stdin"]
+    for (const args of [plain, named]) assert.equal(fastGitAnswer(root, args, bytes), null, "the first write is Git's")
+    const sha = spawnSync("git", ["-C", root, ...plain], { encoding: "utf8", input: bytes }).stdout
+    const kept = path.join(root, ".git/objects", sha.slice(0, 2), sha.trim().slice(2)), old = new Date("2020-01-01T00:00:00Z")
+    for (const args of [plain, named]) {
+      utimesSync(kept, old, old)
+      assert.equal(fastGitAnswer(root, args, bytes)?.stdout, sha)
+      assert.ok(statSync(kept).mtimeMs > Date.now() - 60000)
+    }
+    // Rules for the file's name can change what Git stores.
+    put(path.join(root, ".gitattributes"), "*.md text\n")
+    assert.equal(fastGitAnswer(root, named, bytes), null)
+    assert.equal(fastGitAnswer(root, plain, bytes, { GIT_OBJECT_DIRECTORY: path.join(root, "elsewhere") }), null)
+    chmodSync(kept, 0o644)
+    writeFileSync(kept, "damaged")
+    assert.equal(fastGitAnswer(root, plain, bytes), null)
   })
 })
 
@@ -165,6 +291,9 @@ test("a checkout Git must be asked about is left to Git", async () => {
     assert.equal(fastGitAnswer(other.root, ["rev-parse", "HEAD"]), null)
     delete process.env.GIT_DIR
     assert.equal(fastGitAnswer(other.root, ["rev-parse", "HEAD"]).stdout, `${A}\n`)
+    const away = checkout({ config: "[extensions]\n\trefstorage = files:///elsewhere\n" })
+    for (const args of [["rev-parse", "HEAD"], ["rev-parse", "--verify", "-q", "refs/worktree/desk-x/one"], ["update-ref", "-d", "refs/worktree/desk-x/one"]])
+      assert.equal(fastGitAnswer(away.root, args), null, "refs kept in another folder are Git's to read")
   })
 })
 

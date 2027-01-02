@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import childProcess from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
+import nativeFs, { copyFileSync, existsSync, mkdirSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -193,16 +193,19 @@ for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends th
     assert.match(git(lane, "show", `:${card}`), /One change/u)
   }
   if (race !== "none") {
-    const write = fs.writeFile
-    t.mock.method(fs, "writeFile", async (file, ...args) => {
-      await write(file, ...args)
+    const link = nativeFs.linkSync
+    t.mock.method(nativeFs, "linkSync", (source, file) => {
+      link(source, file)
       if (file === join(lane, merged)) writeFileSync(file, "Another writer.\n")
     })
+    syncBuiltinESMExports()
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
   }
   const result = await call("task_update", race === "retry" ? merge : { ...merge, note: "One change.", log: "A log entry.", status: "cancelled" })
   if (race !== "none") {
     assert.match(readFileSync(join(lane, merged), "utf8"), /Another writer/u)
-    assert.equal(provider.pushes.length, 0)
+    // A retry's first call had already pushed the older card's entry; the edit and the move stay here.
+    assert.equal(provider.pushes.length, race === "retry" ? 1 : 0)
     assert.equal(result.desk_pr, undefined)
     assert.match(git(lane, "show", `:${merged}`), /One change/u)
     assert.doesNotMatch(JSON.stringify(result), /Send only the merge again/u)
@@ -217,6 +220,80 @@ for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends th
   assert.match(git(origin, "ls-tree", "--name-only", `${branch}:track/keeper/_iterations/2026-01-01-existing`), /^\.desk-place-log-/mu)
   assert.equal(git(origin, "ls-tree", branch, "--", card), "")
   assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
+test("one call from a pull request's worktree brings an archived task back and folds the new one into it", async t => {
+  const { lane, origin, provider, call } = fixture(t)
+  git(lane, "sparse-checkout", "add", "/track/keeper/", "/track/_archive/keeper/")
+  mkdirSync(join(lane, "track/_archive/keeper"), { recursive: true })
+  writeFileSync(join(lane, "track/_archive/keeper/task.md"), readFileSync(join(lane, card), "utf8").replace("processing", "done"))
+  git(lane, "add", "track/_archive/keeper/task.md")
+  git(lane, "commit", "-qm", "Keeper")
+  const result = await call("task_update", { ...task, into_task: "keeper", return_reason: "It broke again" })
+  assert.equal(result.desk_push, "pull_request", JSON.stringify(result))
+  assert.equal(result.commit, undefined, JSON.stringify(result))
+  assert.equal(provider.creates, 1)
+  assert.doesNotMatch(JSON.stringify(result.kept_task), /default branch|desk_push/u, "the pull request is said once, for the whole call")
+  assert.equal(git(origin, "rev-parse", branch), git(lane, "rev-parse", "HEAD"))
+  assert.match(git(origin, "show", `${branch}:track/keeper/task.md`), /^status: processing$/mu)
+  assert.match(git(origin, "show", `${branch}:track/keeper/log.md`), /was folded into this task/u)
+  assert.match(git(origin, "show", `${branch}:track/keeper/_iterations/2026-01-01-existing/merged-task.md`), /merged_into: keeper/u)
+  assert.equal(git(origin, "ls-tree", branch, "--", card, "track/_archive/keeper/task.md"), "")
+  assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
+for (const stop of ["push", "last push", "error"]) test(`a fold that stops after its first push says what is in the pull request and what isn't (${stop})`, async t => {
+  const { lane, origin, call } = fixture(t)
+  git(lane, "sparse-checkout", "add", "/track/keeper/", "/track/_archive/keeper/")
+  mkdirSync(join(lane, "track/_archive/keeper"), { recursive: true })
+  writeFileSync(join(lane, "track/_archive/keeper/task.md"), readFileSync(join(lane, card), "utf8").replace("processing", "done"))
+  git(lane, "add", "track/_archive/keeper/task.md")
+  git(lane, "commit", "-qm", "Keeper")
+  let pushes = 0
+  const spawn = childProcess.spawnSync
+  const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
+    stop !== "error" && args?.includes("push") && ++pushes > (stop === "push" ? 1 : 2) ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const result = await call("task_update", { ...task, into_task: "keeper", return_reason: "It broke again", ...(stop === "error" && { step: { id: "valve", state: "someday" } }) })
+  assert.match(git(origin, "ls-tree", "-r", "--name-only", branch), /track\/keeper\/task\.md/u)
+  assert.notEqual(result.desk_pushed, true)
+  assert.match(stop === "error" ? result.message : result.desk_note, /earlier part of this call is in pull request https:/u)
+  if (stop !== "error") assert.ok(result.commit?.status)
+  assert.doesNotMatch(JSON.stringify(result.kept_task ?? {}), /default branch|desk_push/u)
+})
+
+test("a create sent again after a refused push says it isn't saved, and the call it gives puts it in the pull request", async t => {
+  const { lane, origin, call } = fixture(t)
+  let refuse = true
+  const spawn = childProcess.spawnSync
+  const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
+    refuse && args?.includes("push") ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const ask = { track: "track", slug: "quiet-boiler", title: "The boiler is quiet" }
+  assert.ok((await call("task_create", ask)).commit.status)
+  refuse = false
+  const twice = await call("task_create", ask)
+  assert.equal(twice.status, "already_there", JSON.stringify(twice))
+  const saved = await call("desk_save", JSON.parse(/desk_save (\{.*\})\.$/u.exec(twice.not_saved)[1]))
+  assert.equal(saved.desk_push, "pull_request", JSON.stringify(saved))
+  assert.match(git(origin, "show", `${branch}:track/quiet-boiler/task.md`), /The boiler is quiet/u)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
+test("a rename whose update isn't pushed doesn't say the whole call was", async t => {
+  const { call } = fixture(t)
+  let pushes = 0
+  const spawn = childProcess.spawnSync
+  const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
+    args?.includes("push") && ++pushes > 1 ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const result = await call("task_update", { ...task, to_slug: "renamed", note: "hello" })
+  assert.ok(result.update.commit.status, JSON.stringify(result))
+  assert.notEqual(result.desk_pushed, true)
+  assert.match(result.desk_note, /`update\.commit` says/u)
 })
 
 test("unsafe worktrees refuse before editing and a named desk cannot redirect to the primary clone", async t => {

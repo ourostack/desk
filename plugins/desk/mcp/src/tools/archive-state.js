@@ -11,7 +11,7 @@ import { clearDeadLock, copyIndex, lockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
-import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, LOCK_RETRY_MS, LOCK_WAIT_MS, indexEntries, commitIndexPaths, changedBetween, withLocksNamed, yieldsGitLock } from "../util/git-stage.js"
 import { archiveRef, checkoutOf } from "../runtime/log-entries.js"
 import { clearOldFolder } from "../runtime/append-lane.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
@@ -30,6 +30,19 @@ function runGit(root, args, spawnGit, options = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
   const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options, ...(env ? { env } : {}) })
   return fast ?? (readsWorktreeNames(args) ? changedNames(args, call) : call(args))
+}
+
+// What Git says about full commits and objects can't change, so one archive asks each such question once. A failure is asked again.
+// Long answers are too: a task can hold many versions of a large recording, and memory mustn't grow with them.
+const KEPT_ANSWER = 64 * 1024, KEPT_ANSWERS = 256
+const FULL = /^[0-9a-f]{40,64}$/u
+function fixedAnswer(git, args, names, ask = () => runGit(git.root, args, git.spawnGit)) {
+  if (!names.every((name) => FULL.test(name))) return ask()
+  const key = args.join("\0"), known = git.fixed.get(key)
+  if (known) return known
+  const given = ask()
+  if (!given.error && (given.status === 0 || (given.status === 1 && args[0] === "merge-base")) && !(given.stdout?.length > KEPT_ANSWER) && git.fixed.size < KEPT_ANSWERS) git.fixed.set(key, given)
+  return given
 }
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
@@ -77,7 +90,7 @@ async function gitContext(root, spawnGit, deskRoot = root) {
   const head = runGit(top, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
   if (head.status !== 0 && head.status !== 1) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: HEAD could not be qualified; nothing was moved"), { code: "task_archive_head_could_not_be_qualified" })
   return { root: top, deskRoot, logicalRoot: path.resolve(root), physicalRoot, head: head.status === 0 ? head.stdout.trim() : null, branch: branchName(top, spawnGit), scope: [],
-    fileMode: gitBoolean(top, "core.filemode", spawnGit), symlinks: gitBoolean(top, "core.symlinks", spawnGit), spawnGit }
+    fileMode: gitBoolean(top, "core.filemode", spawnGit), symlinks: gitBoolean(top, "core.symlinks", spawnGit), spawnGit, fixed: new Map() }
 }
 function headEntries(git, folder) {
   if (!git.head) return []
@@ -249,13 +262,13 @@ function differsRoute(git, paths, message) {
 // A failure before the commit dispatch carries the admitted entries themselves (R3): their modes and blobs, on the HEAD
 // preflight read and the branch it is on. The route's finish-commit check requalifies them, and commits exactly them only when
 // the shared index already holds exactly them; it never commits what disk holds, so a link kept as a placeholder stays a link.
-function admittedRoute(git, paths, expected, message, move) {
+function admittedRoute(git, paths, expected, message, move, retryStaged = false) {
   const branch = git.spawnGit("git", ["-C", git.root, "symbolic-ref", "--short", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
   const capture = name && name === git.branch && git.head ? { before: git.unsavedHead ?? git.head, branch: name, expected: entryLines(expected) } : null
   // A lost staging reply can leave the whole move staged. Keep the hand finish then, but not when the index holds the source, or a card an earlier run staged.
   const staged = move && expected.has(`${paths[1]}/task.md`) ? indexEntries(git.root, paths.slice(0, 2), git.spawnGit) : null
-  const unstagedArchive = staged?.length && !indexMatches(staged, new Map([...expected].filter(([file]) => file.startsWith(`${paths[1]}/`))))
+  const unstagedArchive = retryStaged || (staged?.length && !indexMatches(staged, new Map([...expected].filter(([file]) => file.startsWith(`${paths[1]}/`)))))
     ? { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } : null
   // The check needs Desk's record to accept moved files whose content the archive changed.
   const captureId = unstagedArchive && capture && move.versions().some(line => line.includes(`\t${paths[1]}/`)) ? move.recordId : null
@@ -265,7 +278,9 @@ function admittedRoute(git, paths, expected, message, move) {
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
 // The lock names this process, so the next writer clears it if Desk is stopped here.
 // `waits` lets a first move wait for a writer that holds the lock briefly. Any other write is told about a held lock at once.
-async function stageLocked(git, before, expected, update, waits) {
+// A move rechecks its branch under the lock even when it didn't have to wait.
+// Answers null when a path in `git.scope` holds neither its `before` entry nor its `expected` one: another writer staged it.
+export async function stageLocked(git, before, expected, update, waits, recheck) {
   const index = readGit(git.root, ["rev-parse", "--path-format=absolute", "--git-path", "index"], git.spawnGit).replace(/\r?\n$/u, "")
   if (!path.isAbsolute(index)) return null
   const lock = `${index}.lock`, prepared = `${index}.desk-${process.pid}`
@@ -285,11 +300,12 @@ async function stageLocked(git, before, expected, update, waits) {
   }
   if (taken !== "locked") throw taken
   try {
-    if (waited) {
-      if (operationAnswer(git.spawnGit, git.root)) return refusal
-      assertGitState(git)
-    }
-    if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
+    if (waited && operationAnswer(git.spawnGit, git.root)) return refusal
+    if (recheck) recheck()
+    else if (waited) assertGitState(git)
+    const current = indexEntries(git.root, git.scope, git.spawnGit)
+    if (recheck && current === null) return { status: 1, stderr: "git ls-files failed while checking the linked cards under the index lock" }
+    if (!indexCovered(current, before, expected)) return null
     if (existsSync(index)) copyIndex(index, prepared)
     const result = update({ ...process.env, GIT_INDEX_FILE: prepared })
     if (result.status === 0 && !result.error && !result.signal) await renameWithRetryAsync(prepared, index)
@@ -336,7 +352,7 @@ async function publishExpected(git, files, expected, message, move, before) {
     // or when this archive publishes exactly that version.
     const carried = (file, commit) => {
       if (move === null) return false
-      const shaAt = (at, name = file) => `${runGit(git.root, ["rev-parse", "--verify", "-q", `${at}:${name}`], git.spawnGit).stdout}`.trim()
+      const shaAt = (at, name = file) => `${fixedAnswer(git, ["rev-parse", "--verify", "-q", `${at}:${name}`], [at]).stdout}`.trim()
       const there = shaAt(commit), known = [lastShared(git, commit), ...tookCommits(git, source)].map(at => shaAt(at))
       // What the log lacks of the version it was made from, `askAboutLog` has asked about.
       if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })) === there) return true
@@ -357,15 +373,35 @@ async function publishExpected(git, files, expected, message, move, before) {
     }
     return undefined
   }
-  const committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  let committed = commitIndexPaths(git.root, paths, entries, message, git.spawnGit, undefined, { head: git.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   if (committed.overtaken && firstMove && !committed.landed) {
     const retry = await matchingLogRetry(git, move)
-    if (retry) committed.archiveRetry = retry
+    if (retry) {
+      const changed = changedBetween(git.root, paths, git.head, retry.head, null, git.spawnGit)
+      const staged = indexEntries(git.root, paths, git.spawnGit)
+      const log = expected.get(retry.log)
+      const rewroteCard = move.wrote.some(line => line.endsWith(`\t${paths[1]}/task.md`))
+      if (rewroteCard && changed?.length === 1 && changed[0] === retry.log && log &&
+          entriesAgree([retry.saved], new Map([[retry.log, log]])) && indexMatches(staged, expected)) {
+        committed = commitIndexPaths(git.root, paths, staged, message, git.spawnGit, undefined, { head: retry.head, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+        if (!committed.ok) {
+          committed.archiveRetry = retry
+          const failure = commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
+          const route = admittedRoute(git, paths, expected, message, move, true)
+          if (route.steps.some(step => step.tool === "task_archive")) route.summary = `The archive's commit returned: ${failure.reason}. Read back the captured move, then only on exit 3 let task_archive finish it.`
+          return withNext({ ...failure, route_around: route })
+        }
+      } else if (!rewroteCard) committed.archiveRetry = retry
+    }
+    // The recheck couldn't answer (a busy Mac's Git can time out): HEAD has moved, so the plain finish could only answer unknown. The archive check reads Desk's record, which excuses the card this call wrote.
+    else if (retry === undefined) committed.archiveCheck = { captureId: move.recordId, task: { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } }
   }
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
 
 // A log-only winner can leave the exact move staged. Use the retry's own checks before recommending it; never relax the hand finish.
+// Null when the checks found something else changed; undefined when Git couldn't answer them.
+const GIT_UNANSWERED = "task_archive: Check that Git works in this desk"
 async function matchingLogRetry(git, move) {
   try {
     const { root, spawnGit } = git
@@ -376,22 +412,28 @@ async function matchingLogRetry(git, move) {
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
     if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null
-    return { head: current, branch: git.branch, log, paths: retry.git.scope.filter(file => !retry.linkedFiles.has(file)), track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
-  } catch {
-    return null
+    return { head: current, branch: git.branch, log, saved: saved[0], paths: retry.git.scope.filter(file => !retry.linkedFiles.has(file)), track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
+  } catch (error) {
+    // Only Git failing to answer leaves the question open. Any other refusal found something the archive must not take in.
+    return String(error.message).startsWith(GIT_UNANSWERED) ? undefined : null
   }
 }
 const unchangedSince = (git, before, file) =>
   runGit(git.root, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", before, git.head, "--", file], git.spawnGit).status === 0
 // A Git that can't answer never counts as an empty file: that would be written over somebody's text.
 function blobBytes(git, sha, how = ["blob"]) {
-  const { status, stdout } = git.spawnGit("git", ["-C", git.root, "cat-file", ...how, sha], { windowsHide: true, timeout: 10000, maxBuffer: GIT_MAX_OUTPUT })
+  const args = ["cat-file", ...how, sha], ask = () => git.spawnGit("git", ["-C", git.root, ...args], { windowsHide: true, timeout: 10000, maxBuffer: GIT_MAX_OUTPUT })
+  // With filters the bytes also follow settings, which can change.
+  const { status, stdout } = how[0] === "blob" ? fixedAnswer(git, args, [sha], ask) : ask()
   if (status !== 0) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: Git gave no text for a saved version of one of the task's files, so that file was left as it is"), { code: "task_archive_git_could_not_read_a_file" })
   return stdout
 }
 // Where this branch last had the default branch's version of everything.
-const lastShared = (git, onto) => `${runGit(git.root, ["merge-base", git.head, onto], git.spawnGit).stdout}`.trim() || git.head
-const isAncestor = (git, old, commit) => runGit(git.root, ["merge-base", "--is-ancestor", old, commit], git.spawnGit).status === 0
+const lastShared = (git, name) => {
+  const onto = FULL.test(name) ? name : commitAt(git, name)
+  return `${fixedAnswer(git, ["merge-base", git.head, onto], [git.head, onto]).stdout}`.trim() || git.head
+}
+const isAncestor = (git, old, commit) => fixedAnswer(git, ["merge-base", "--is-ancestor", old, commit], [old, commit]).status === 0
 // Private refs per stopped archive and side ("head", or "main" for the default branch), for this checkout only: the commit up to which everything done in
 // the old folder is in the archived one, or was named to the person who then archived again, and as "-next" the one a retry was taking in when it stopped.
 // "-done" lists the files that retry had finished: they can have been edited since, so they aren't joined again.
@@ -486,7 +528,7 @@ async function archivedTask(git, srcDir, archiveDir) {
   const began = [...stoppedRecords(git, source, gitPath(git, archiveDir)).map(record => record.before), commitAt(git, tookRef(source, "base"))]
   const goneAt = commit => headEntries({ ...git, head: commit }, srcDir).length === 0
   const stood = commit => commit !== "" && isAncestor(git, commit, git.head) && !goneAt(commit) &&
-    !new Set(readGit(git.root, ["log", "--format=%H", "--full-history", "--diff-filter=D", `${commit}..${git.head}`, "--", source], git.spawnGit).split("\n").filter(Boolean)).values().some(goneAt)
+    !new Set(gitOutput(["log"], fixedAnswer(git, ["log", "--format=%H", "--full-history", "--diff-filter=D", `${commit}..${git.head}`, "--", source], [commit, git.head])).split("\n").filter(Boolean)).values().some(goneAt)
   const textAt = (commit, name) => {
     const [entry] = headEntries({ ...git, head: commit }, path.join(srcDir, name))
     return entry && `${blobBytes(git, entry.sha)}`
@@ -837,7 +879,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
   const wrote = new Set(records.flatMap(record => record.wrote)), waiting = []
   const fileOf = key => path.join(effectiveRoot, path.relative(git.physicalRoot, path.join(git.root, key)))
   const textAt = (commit, file) => {
-    const shown = runGit(git.root, ["show", `${commit}:${gitPath(git, file)}`], spawnGit)
+    const shown = fixedAnswer(git, ["show", `${commit}:${gitPath(git, file)}`], [commit])
     return shown.status === 0 ? shown.stdout : null
   }
   for (const key of new Set([...wrote].map(line => line.slice(line.indexOf("\t") + 1)))) {
@@ -902,7 +944,7 @@ export async function askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir,
   const target = git?.head ? defaultBranchForPublication(git.root, spawnGit) : null
   if (target === null) return
   const places = [srcDir, archiveDir].map(dir => gitPath(git, path.join(dir, "log.md"))), onto = `refs/remotes/origin/${target}`
-  const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], spawnGit).stdout}`
+  const show = (at, name) => `${fixedAnswer(git, ["show", `${at}:${name}`], [at]).stdout}`
   // A line as it is, and with its links as the archive writes them.
   const moved = text => archivedText({ text, rel: relative(effectiveRoot, path.join(archiveDir, "log.md")), effectiveRoot, srcDir, archiveDir })
   const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
@@ -1003,8 +1045,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   // A moved file keeps every version, because the index or an interrupted write can still hold an earlier one.
   function record({ paths = git?.scope, message = `task_archive: ${path.basename(path.dirname(srcDir))}/${slug}`, expected = [...wrote], wrote: lines = [] } = {}) {
     if (!git?.head) return null
+    // A source-only ignore rule can make the same evidence look newly untracked at the destination.
+    const ignored = Object.fromEntries([...ignoredNames].map(name => [name, snapshot.get(name)?.hash]))
     recordId = recordCapture({ root: git.root, deskRoot: git.deskRoot, paths, message, id: recordId,
-      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines], found: [...found] } })
+      capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines], found: [...found], ignored } })
     return recordId
   }
   // Returns how to take the entry back, for a write that then isn't made: the last one recorded has to be the last one written.

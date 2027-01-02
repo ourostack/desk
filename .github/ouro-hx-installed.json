@@ -1,8 +1,8 @@
 {
-  "tag": "v1.3.1477",
-  "tagCommit": "92e66ae399c6f593b09543dd79dcf584122d167d",
+  "tag": "v1.3.1510",
+  "tagCommit": "95c88e5c89d0e3751dd576329040ab5d3beef3b7",
   "files": {
-    "hosted/public/assets/ouro/ouro-base.css": "5103db4821a011ad2297cf66a083f9aec536fff670aa5b49da72457acf971bc2",
+    "hosted/public/assets/ouro/ouro-base.css": "1111be6f110ae934599f04303521419dfc9eca785037ce233fbb00c0e157fbef",
     "hosted/public/assets/ouro/ouro-plain.css": "77d6cf9e984986f026e8ae4920666a9e41dfd9a9f1579a50de9fb6a38770f5a6",
     "hosted/public/assets/ouro/ouro-theme.css": "62a779f09eec7ec51b05b3f6d940ba64280494af4961e30a6e1a2afeb13e32ac"
   }
