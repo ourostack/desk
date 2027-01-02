@@ -51,6 +51,40 @@ test("a step's state follows its PR: open is in review, merged but unlabeled is 
   assert.match(await fs.readFile(file, "utf8"), /- \d{4}-\d\d-\d\d: checked/u, "the note and the refreshed cells are one write")
 })
 
+test("a delivered comment edit stays delivered on write and close, even on an open PR", async () => {
+  const { root, file } = await newCard("| edit | — | widgets | in review | — |")
+  const fake = github({ 12: {} })
+  const evidence = `${url(12)}#issuecomment-345`
+  const result = await update(root, { step: { id: "edit", state: "delivered", evidence } }, fake)
+  assert.equal(result.step.state, "delivered")
+  assert.equal(result.step.evidence, evidence)
+  assert.deepEqual(await rows(file), { edit: "delivered" })
+  clean(await update(root, { status: "done", evidence: { kind: "steps" } }, fake))
+  assert.deepEqual(fake.calls, [])
+})
+
+test("a review or discussion does not advance a step, and only the PR being delivered counts", async () => {
+  const { root, file } = await newCard([
+    `| discuss | — | widgets | in progress | [thread](${url(12)}/files?diff=split&amp;w=1#discussion_r345) |`,
+    `| review | — | widgets | pending | ${url(12)}?w=1#pullrequestreview-456 |`,
+    `| ship | — | widgets | pending | ${url(23)}/commits and ${url(34)}#issuecomment-567 |`,
+  ].join("\n"))
+  const fake = github({ 12: { merged: true, labels: ["released"] }, 23: { merged: true }, 34: {} })
+  await update(root, note, fake)
+  assert.deepEqual(await rows(file), { discuss: "in progress", review: "pending", ship: "merged" })
+})
+
+test("a step put back in the call that sends a finished card back stays back, though its merged PR reads as delivered", async () => {
+  const delivered = github({ 1: { merged: true, labels: ["released"] }, 2: { merged: true, labels: ["released"] } })
+  const { root, file } = await newCard(`| a | — | widgets | delivered | ${url(1)} |\n| b | — | widgets | delivered | ${url(2)} |`)
+  await update(root, { status: "done", evidence: url(1) }, delivered)
+  const result = await update(root, { status: "processing", return_reason: "agent_error", step: { id: "a", state: "in progress" } }, delivered)
+  assert.deepEqual(await rows(file), { a: "in progress", b: "delivered" })
+  assert.match(result.steps_notes.join(), new RegExp(url(1), "u"), "the answer keeps the link")
+  await update(root, note, delivered)
+  assert.deepEqual(await rows(file), { a: "in progress", b: "delivered" })
+})
+
 test("a delivered step makes its dependent ready, and the answer says so", async () => {
   const { root } = await newCard(`| a | — | widgets | in review | ${url(1)} |\n| b | a | widgets | pending | — |`)
   const result = await update(root, note, github({ 1: { merged: true, labels: ["released"] } }))

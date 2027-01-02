@@ -16,12 +16,21 @@ if [ -n "$desk_runs" ]; then
   if { { [ -d "$desk_runs" ] || mkdir -p "$desk_runs"; } && true > "$desk_runs/$desk_run.in"; } 2>/dev/null; then
     desk_in=$desk_runs/$desk_run.in
     if [ ! -t 0 ]; then
+      # Timed Bash reads can discard or slowly copy large buffers; retain fast file copying.
       exec 3<&0
       # Whichever ends first lets `read` go on, so a host that leaves its input open doesn't hold this up.
       {
         { cat <&3 > "$desk_in"; echo; } 2>/dev/null &
-        { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
-      } | { read -r desk_line; }
+        if [ -z "$BASH_VERSION" ]; then
+          { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
+        fi
+      } | {
+        if [ -n "$BASH_VERSION" ]; then
+          read -r -t "$desk_read" desk_line || true
+        else
+          read -r desk_line
+        fi
+      }
       exec 3<&-
     fi
   else

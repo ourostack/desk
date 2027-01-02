@@ -95,7 +95,7 @@ function suiteWithWorld(root, extraWorldFile = null) {
       id: "c", description: "d", prompt: "p", world,
       checks: [
         { id: "m", polarity: "must", evidenceType: "state", covers: ["r"], description: "d" },
-        { id: "n", polarity: "must_not", evidenceType: "state", covers: ["r"], description: "d" },
+        { id: "n", polarity: "must_not", evidenceType: "state", covers: ["r"], description: "not d" },
       ],
     }],
   }

@@ -8,9 +8,10 @@
     "plugins/desk/hooks/lib/shared-computer.cjs",
     "evals/worlds/capture-handoff/routes-a/desk/_meta/captures/routes.png",
     "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png",
-    "plugins/plain-language/skills/plain-language/SKILL.md"
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "6a95ab8d6f894d35ff7ed92cc1943389317bb4f5929ce41a068228063f67436f",
+  "reviewedSourceFingerprint": "784b5a68781abe5f37a75194947ce936227710159283af7c86ddd7cc18a4a9ce",
   "requirements": [
     {
       "id": "review-supplied-capture",

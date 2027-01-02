@@ -79,6 +79,24 @@ test("desk_save commits paths and file contents in the selected desk without tou
   assert.deepEqual(await saveState(bound), before)
 })
 
+test("a retry offered while a sibling's index is locked stays on that desk", async () => {
+  const bound = await gitDesk()
+  const other = await gitDesk()
+  const { env } = await registry(["reports", other])
+  await fs.writeFile(path.join(bound, "README.md"), "unrelated draft\n")
+  await fs.writeFile(path.join(other, "README.md"), "report\n")
+  const before = await saveState(bound)
+  const lock = path.join(other, ".git", "index.lock")
+  await fs.writeFile(lock, `Desk process ${process.pid} is repairing this checkout to ${git(other, "rev-parse", "HEAD")}. Its prepared index is index.desk-${process.pid}.\n`)
+  const refused = answer(await call(bound, "desk_save", { desk: "reports", paths: ["README.md"], message: "report" }, env))
+  const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save")
+  await fs.unlink(lock)
+  const saved = answer(await call(bound, retry.tool, retry.arguments, env))
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(git(other, "show", "HEAD:README.md"), "report")
+  assert.deepEqual(await saveState(bound), before)
+})
+
 test("desk_save names the bound root only when explicitly selected, even through a link", async () => {
   const bound = await gitDesk()
   const { env, home } = await registry()

@@ -41,7 +41,7 @@ on:
         options: [candidate, main]
         default: candidate
       allow_stale_sources:
-        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases)."
+        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases). Always on for plugins_from main with suites_from candidate, unless second_ref is set."
         type: boolean
         default: false
       subject_model:
@@ -210,6 +210,10 @@ jobs:
               echo "::error title=Runner too old::The runner at $RUNNER_COMMIT has no --one-attempt, so this workflow can't read its results. Name a later commit. No model was used and no case ran."
               exit 1
             fi
+            if ! grep -Fq 'no plugin would load for suite(s):' eval-runner/scripts/skill-evals-run.cjs; then
+              echo "::error title=Runner too old::The runner at $RUNNER_COMMIT can't refuse an empty plugin set before spending a round. Leave runner_commit empty or name a later commit with the plugin preflight. No model was used and no case ran."
+              exit 1
+            fi
           fi
           trees="wording-under-test"
           if [ -n "${SECOND_REF:-}" ]; then
@@ -221,6 +225,8 @@ jobs:
           fi
           # The run refuses changed sources. Where each case has one try, that would end the series after others had used theirs.
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          # A change's suites are normally reviewed against its own skills, so main's wouldn't match them and nothing would be measured.
+          if [ -z "${SECOND_REF:-}" ] && [ "$PLUGINS_FROM" = main ] && [ "$SUITES_FROM" = candidate ]; then ALLOW_STALE=true; fi
           refuse_stale=false
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${ALLOW_STALE:-false}" != true ]; then refuse_stale=true; fi
           # With main's suites, the run checks every suite's sources against each version's plugins, not only the named ones shown here.
@@ -230,11 +236,14 @@ jobs:
           fi
           stopped=0
           for tree in $trees; do
+            echo "Version: $tree (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
             opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY")
             [ "$CASE_TIMEOUT" = runner ] || opts+=(--timeout-seconds "$CASE_TIMEOUT")
             opts+=(--suite-timeout-seconds "$SUITE_TIMEOUT")
             [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$PWD/$tree")
-            [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$PWD/$tree")
+            plugins_root="$PWD"
+            [ "$PLUGINS_FROM" = "candidate" ] && plugins_root="$PWD/$tree"
+            opts+=(--plugins-root "$plugins_root")
             [ -n "$CASES" ] && opts+=(--case "$CASES")
             for suite in $SUITES; do
               if ! preview="$(node "$runner" run "$suite" "${opts[@]}" --dry-run)"; then
@@ -373,6 +382,8 @@ jobs:
             case "${pair#*:}" in (*[!0-9]*|'') echo "::error::${pair%%:*} must be a whole number"; exit 1;; esac
           done
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          # A change's suites are normally reviewed against its own skills, so main's wouldn't match them and nothing would be measured.
+          if [ -z "${SECOND_REF:-}" ] && [ "$PLUGINS_FROM" = main ] && [ "$SUITES_FROM" = candidate ]; then ALLOW_STALE=true; fi
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
             echo "::error title=Already ran::one_attempt gives each case one try, and this is a re-run, so its cases may already have had it. No round started. Start a new run if the old one shouldn't count."
             exit 1
@@ -386,7 +397,9 @@ jobs:
             [ "$CASE_TIMEOUT" = runner ] || opts+=(--timeout-seconds "$CASE_TIMEOUT")
             opts+=(--suite-timeout-seconds "$SUITE_TIMEOUT")
             [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$1")
-            [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$1")
+            plugins_root="$PWD"
+            [ "$PLUGINS_FROM" = "candidate" ] && plugins_root="$1"
+            opts+=(--plugins-root "$plugins_root")
             # A partial run of chosen cases, so a single case can run hosted without hand-cutting a suite file. It writes no receipt.
             [ -n "${CASES:-}" ] && opts+=(--case "$CASES")
             [ "$PRINT_REPLIES" = "true" ] && opts+=(--print-replies)
@@ -411,7 +424,16 @@ jobs:
             case_limit="the runner's own ($(own_limit subject)s for the agent, $(own_limit judge)s for the judge)"
           fi
           echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit $case_limit, per-suite ${SUITE_TIMEOUT}s."
-          # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
+          # Goes into the receipt, so a settledMiss can name the one run it covers. Only a run that tries each suite once gets a link. Without
+          # one the runner keeps no receipt with an unlisted miss, because the last of several rounds would hide what an earlier one missed.
+          run_url=""
+          # shellcheck disable=SC2086
+          repeated="$(for suite in $SUITES; do basename "$suite" .json; done | sort | uniq -d)"
+          if [ "$ROUNDS" = 1 ] && [ -z "$repeated" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+            run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          fi
+          # A receipt is written only by a full-suite run that judged every case and whose plugins and suite are one commit; mark now so we
+          # print just this run's.
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
           failed=0
           failed_rounds=0
@@ -446,7 +468,7 @@ jobs:
                 [ "${KEEPS_TRANSCRIPTS:-false}" = true ] && echo "Transcripts: ${keep##*/}.sealed"
                 # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
                 output="$RUNNER_TEMP/round-output"
-                DESK_EVAL_HOSTED_ROUND=1 node "$runner" run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | to_log
+                DESK_EVAL_HOSTED_ROUND=1 DESK_EVAL_RUN_URL="$run_url" node "$runner" run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | to_log
                 status=("${PIPESTATUS[@]}")
                 if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-pass" ]; then
                   echo "round $round — $label: every case's checks passed"
@@ -499,7 +521,8 @@ jobs:
           # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that
           # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file. A receipt a passing round
           # wrote still prints; if its own suite had a failed or setup-stopped round it doesn't qualify, so say so for that suite alone and
-          # keep the commit wording for a suite that passed every round.
+          # keep the commit wording for a suite that passed every round. A receipt that names unlisted misses can still count once those cases
+          # are measured and listed, so say that and don't verify it yet: verify is bound to refuse it.
           wrote=0
           verify_failed=0
           for root in "$PWD" "$second"; do
@@ -509,14 +532,19 @@ jobs:
               [ -n "$receipt" ] || continue
               wrote=1
               # The receipt is named for its suite (evals/receipts/<name>.json ↔ evals/<name>.json), so disqualify only a failed suite's.
+              pending=0
               case "$failed_suites" in
                 *" $(basename "$receipt" .json) "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
                 *) note="commit it to the run's branch at evals/receipts/" ;;
               esac
+              if grep -q '^    "unlistedMisses": \[' "$receipt"; then
+                pending=1
+                note="it doesn't qualify yet — keep it: once each case in unlistedMisses is measured and listed, commit it to the run's branch at evals/receipts/ (\"A miss nobody had listed\" in evals/README.md)"
+              fi
               echo "::group::receipt written this run: ${receipt#"$PWD"/} — $note"
               cat "$receipt"
               echo
-              if [ "$VERIFY_RECEIPTS" = "true" ]; then
+              if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$pending" = 0 ]; then
                 if node scripts/skill-evals.cjs verify "$receipt" "$root"; then
                   echo "verified against ${root#"$PWD"}"
                 else
@@ -528,7 +556,7 @@ jobs:
             done < <(find "$dir" -name '*.json' -newer "$marker" 2>/dev/null)
           done
           if [ "$wrote" = 0 ]; then
-            echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
+            echo "No receipt was written (a receipt needs a full-suite run that judged every case, whose plugins and suite are one commit with a matching fingerprint)."
             # A same-commit run with verify_receipts on is meant to certify the branch; if its cases passed yet it wrote no receipt,
             # nothing can be verified, so that is a red. A comparison (mixed trees) or a stale run never writes one — don't red those.
             if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ] && [ -z "${CASES:-}" ] && [ -z "${SECOND_REF:-}" ] && [ -z "${RUNNER_COMMIT:-}" ]; then

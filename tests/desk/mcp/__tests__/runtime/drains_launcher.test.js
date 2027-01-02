@@ -52,6 +52,26 @@ test("the issue poll shares its two minutes with release lookup and can still ru
   assert.equal(result.calls[0][2].env.DESK_DRAINS_POLL_STARTED_AT, String(start))
 })
 
+test("a relays poll shares its two minutes with release lookup too, and knows when its runner started it", async t => {
+  const root = await mkTempRoot("desk-launcher-")
+  const cache = cacheOf(root, [["latest", SPEC("release"), 1, true]])
+  const start = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now: start })
+  let cloneBudget
+  const result = run(root, cache, { argv: ["relays", "poll"], output: '{"status":[]}', git: ([command], timeout) => {
+    if (command === "ls-remote") {
+      t.mock.timers.tick(18_000)
+      return { status: 0, stdout: "a".repeat(40) }
+    }
+    cloneBudget = timeout
+    return offline()
+  } })
+  assert.equal(result.status, 0)
+  assert.ok(cloneBudget > 0 && cloneBudget + 18_000 < 120_000)
+  assert.equal(result.calls[0][2].env.DESK_DRAINS_POLL_STARTED_AT, String(start))
+  assert.equal(result.calls[0][2].env.DESK_DRAINS_RUNNER, undefined)
+})
+
 function run(root, cache, extra = {}) {
   const calls = []
   const err = []
