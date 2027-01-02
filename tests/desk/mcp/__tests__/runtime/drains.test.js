@@ -6039,7 +6039,12 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
       "if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it.",
       "First read the issue and every comment on it, and open nothing if you can't.",
       "claim it first, and leave it if somebody else has it. If its claim says it belongs in another pull request, take it there.",
-      `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file <file>\``,
+      `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file "<your private body file>"\``,
+      "`pr-surface-hygiene` (PSH-015)",
+      "use finished text on stdin or write it to a fresh private folder",
+      "If preparation fails, don't publish.",
+      "For a PR creation Desk needs to verify, pass the private file to the publishing command on its own.",
+      "Read the full saved text back from GitHub and compare it with what you meant to send, including the title for a pull request.",
       'has refused nothing, even if its error says "permission denied"',
       "the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands.",
       '"An authorized publisher" with no name is nobody',
@@ -6047,6 +6052,8 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
       "Put these rules in the brief of each worker you start",
       "This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review.",
     ]) assert.equal(message.split(said).length, 2, `${name}: ${said}`)
+    assert.deepEqual(message.match(/--body-file [^`]+/gu), ['--body-file "<your private body file>"'], name)
+    assert.ok(message.indexOf("PSH-015") < message.indexOf("--body-file"), name)
     if (events.includes(local)) assert.match(message, /Local waits: #8[^]*For these issues, do not publish\./u, name)
     if (offer.pickupHeld) assert.match(message, /Do not start these issues from this wake[^.]*\. Opening a reviewed change's pull request, as said above, isn't starting its issue\./u, name)
     // The literal error from a tool that couldn't sign in must not also read as a refusal that stands.
@@ -6059,6 +6066,10 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
     localReview: { ...event, seenAt: T(2), why: "carry on", carryOn: { id: 71, at: T(0), localReview: true } },
   }
   for (const [name, offer] of Object.entries(quiet)) assert.doesNotMatch(wakeMessage(DRAIN.repo, [offer], owner.claimAs), /opening its pull request is your step|Opening a reviewed change's pull request/u, name)
+  const replyWhileHeld = wakeMessage(DRAIN.repo, [{ ...local, why: "comment 41 by reader", unanswered: true }], owner.claimAs)
+  assert.match(replyWhileHeld, /For any pull request description or GitHub comment you may publish or edit[^]*If preparation fails, don't publish[^]*Read the full saved text back from GitHub/u)
+  assert.match(replyWhileHeld, /For these issues, do not publish\.[^]*Check the current owner and restrictions before answering new comments/u)
+  assert.doesNotMatch(replyWhileHeld, /gh pr create/u)
 })
 
 test("a wake with new issues says how to claim them and what to do with finished work", async () => {

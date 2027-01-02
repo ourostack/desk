@@ -51,6 +51,8 @@ When tools or rules block you, work around them, never past a safeguard or permi
 
 Ship by worktree branch and PR; never pin a commit (`git-hygiene`).
 
+Before drafting a GitHub post or edit, use `pr-surface-hygiene` (PSH-015): prepare finished stdin text or a body file in a fresh private folder before publishing. For a PR creation Desk needs to verify, pass the private file to the publishing command on its own. Compare the full saved text and any PR title on GitHub.
+
 ## Durable context
 
 Durable state lives on `main` in the desk or product repo, never in host memory or folders (`interaction-style`). Mac caches: `~/Library/Caches`. Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets, the human's passwords too, go in the vault unasked; scripts fetch granted ones. One outcome is one task, set with task_focus (`task-lifecycle`).
