@@ -1,4 +1,3 @@
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -12,6 +11,7 @@ const AHEAD = "2099-01-05"
 const ids = (list) => list.map(({ id }) => id)
 const why = (list, id) => list.find((item) => item.id === id)?.reason
 
+export function tests(test) {
 test("the real issue reader resumes either wait order early or at its deadline, without borrowing an older comment's run", async () => {
   const deadline = "Look again by: 2027-01-05T10:00Z"
   const run = "Waits for https://github.com/o/r/actions/runs/34 and #12 to merge"
@@ -1676,3 +1676,4 @@ test("an issue waits while its cloud agent may still be at work, and no longer o
   assert.deepEqual(readyAfter("2026-12-01T00:00:00Z"), ["o/r#2"], "an old claim of ours says nothing about a push of today")
   assert.deepEqual(readyAfter(pushed, "ouro-claim-release"), ["o/r#2"], "our worker let it go, so the push is somebody else's")
 })
+}
