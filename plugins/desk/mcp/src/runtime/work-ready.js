@@ -121,6 +121,7 @@ const REVIEW = "state submittedAt commit{oid}"
 const PULL = `fragment pull on PullRequest{id number title body state url createdAt headRefName headRefOid isDraft mergeable repository{nameWithOwner viewerPermission} labels(first:30){nodes{name}}
  latestOpinionatedReviews(first:20){pageInfo{hasNextPage} nodes{${REVIEW}}} viewerLatestReview{submittedAt}
  queued:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
+ unqueued:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:30){pageInfo{hasPreviousPage} nodes{body createdAt updatedAt viewerDidAuthor author{__typename}}} reviewThreads(first:50){pageInfo{hasNextPage} nodes{isResolved}}
  commits(last:1){nodes{commit{committedDate statusCheckRollup{id state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const checksOf = (number, after = "") => `... on StatusCheckRollup{
@@ -300,7 +301,8 @@ async function readInto(refs, names, env, attempt) {
     pull.reviewsRead = false
     await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
   }
-  const failed = open.filter((pull) => pull.autoMergeRequest && pull.requiredFailure === undefined && failedRollup(pull))
+  for (const pull of open) if (pull.requiredFailure === undefined) pull.requiredFailure = queueFailure(pull)
+  const failed = open.filter((pull) => (pull.autoMergeRequest || setToMerge(pull)) && pull.requiredFailure === undefined && failedRollup(pull))
   for (let at = 0; at < failed.length; at += 20) {
     const some = failed.slice(at, at + 20)
     // Together they cost as much as one. Those it can't tell, or that have more checks, are asked one by one.
@@ -344,6 +346,13 @@ async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
 
 /** Whether only the maintainers of somebody else's repository can merge `pull`. */
 const isTheirs = (pull) => ["READ", "TRIAGE"].includes(pull.repository.viewerPermission)
+/** Whether `pull` is set to merge, or was when it left the merge queue: GitHub clears auto-merge then. A commit since the queue has to be set again. */
+const setToMerge = (pull) => !pull.isDraft && Boolean(pull.autoMergeRequest || pull.queued?.nodes[0]?.createdAt > pull.commits.nodes[0]?.commit.committedDate)
+/** When the merge queue dropped `pull` over a failed check, or undefined. The queue checks a commit of its own, so the pull request's own checks can all be green. */
+function queueFailure(pull) {
+  const left = pull.unqueued?.nodes[0]
+  return !pull.autoMergeRequest && setToMerge(pull) && left?.reason === "failed_checks" && left.createdAt > pull.queued.nodes[0].createdAt ? Date.parse(left.createdAt) : undefined
+}
 const automatic = (pull) => pull.autoMergeRequest || pull.mergeQueueEntry
 const going = (pull) => (automatic(pull) ? "merges by itself" : "waits for its maintainers")
 /** Whether a reviewer still asks for changes, with no commit or comment of ours since. */
@@ -359,6 +368,7 @@ function stoppedBy(pull) {
   if (pull.mergeQueueEntry) return null
   if (pull.mergeable === "CONFLICTING") return "has a conflict"
   if (pull.autoMergeRequest ? pull.requiredFailure : failedRollup(pull)) return "failed a check"
+  if (pull.requiredFailure) return "failed a check in the merge queue"
   if (pull.reviewThreads.nodes.some((thread) => !thread.isResolved)) return "has an open review comment"
   if (isTheirs(pull)) {
     if (pull.isDraft) return "is still a draft"
@@ -574,8 +584,7 @@ const saidByPeople = (node) => (node.comments?.nodes ?? []).filter(({ author }) 
 /** A pull request whose work is done and that only has to be fitted to main again. */
 const onlyConflicts = (pull) => {
   const committed = pull?.commits.nodes[0]?.commit.committedDate
-  // GitHub drops auto-merge when a pull request leaves the queue.
-  return pull?.mergeable === "CONFLICTING" && !pull.isDraft && (pull.autoMergeRequest !== null || pull.queued.nodes[0]?.createdAt > committed) &&
+  return pull?.mergeable === "CONFLICTING" && setToMerge(pull) &&
     pull.reviewThreads.nodes.every(({ isResolved }) => isResolved) && ![...HOLDS, "on-hold"].some((label) => labelsOf(pull).includes(label)) &&
     !saidByPeople(pull).some(({ body, updatedAt }) => updatedAt > committed && /\blook again by\b/iu.test(body))
 }
@@ -611,7 +620,7 @@ async function judgeIssue(issue, pulls, known) {
   // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
   const said = issue.comments.nodes.findLast((comment) => JSON.stringify(issueWaits({ ...issue, body: null, comments: { nodes: [comment] } })) === JSON.stringify(waits))?.updatedAt
   // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
-  const over = pulls.find((pull) => pull?.autoMergeRequest && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
+  const over = pulls.find((pull) => pull && setToMerge(pull) && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
   if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) ?? Infinity }
   const look = dateCame(waits, known.now)
@@ -824,7 +833,26 @@ function activity(claims, now, ended) {
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [] })
+export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
+
+/**
+ * Who has a seat now (`seats`), and whose worker was cut off halfway (`left`): one that ends by itself takes its seat away.
+ * `github.had` keeps until when another machine's agent had each seat, Infinity while it has it.
+ */
+export function seatsNow({ desks, config, env, github }) {
+  const seats = new Map()
+  const left = new Map()
+  for (const { git } of desks) for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) (seat.live ? seats : left).set(ref, seat)
+  for (const [ref, until] of github.had) if (until === Infinity && !seats.has(ref)) github.had.set(ref, Date.now())
+  for (const [ref, { at, live, record }] of [...left, ...seats]) if (record && record.host !== config.host) github.had.set(ref, live ? Infinity : at)
+  return { seats, left }
+}
+
+/** Whether another machine's agent has `id`, or had that issue or pull request after GitHub was read, so what it did there isn't known yet. */
+export const hadElsewhere = (id, { had, at }) => {
+  const until = had.get(`refs/seats/${hashOf(id)}`)
+  return until === Infinity || (id.includes("#") && until > at)
+}
 
 /**
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
@@ -835,18 +863,16 @@ export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), c
  */
 export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
   const cards = []
-  const seats = new Map()
-  // Seats whose worker was cut off halfway. One that ends by itself takes its seat away.
-  const left = new Map()
   const desks = config.desks.map((desk) => openDesk(desk, env))
   const stopped = stopOf(desks)
   for (const [index, desk] of config.desks.entries()) {
-    const { git, withCards, changedAt } = desks[index]
+    const { withCards, changedAt } = desks[index]
     const found = await withCards((root) => rankedCards(root, { env, now }))
     cards.push(...found.cards.map((card) => ({ ...card, id: `${desk.name}/${card.path}`, changed: () => changedAt(card.path) })))
-    for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) (seat.live ? seats : left).set(ref, seat)
   }
-  if (read) Object.assign(github, { ...notRead(), at: now })
+  const { seats, left } = seatsNow({ desks, config, env, github })
+  // The time after the seats were read, so that what they showed is from before it.
+  if (read) Object.assign(github, { ...notRead(), had: github.had, at: Date.now() })
   const attempt = async (ask) => { try { return await ask() } catch (error) { if (!github.problems.includes(error.message)) github.problems.push(error.message); return [] } }
   if (read && config.issues) {
     // Both or neither: with one of them missing, an issue and its pull request could each get an agent.
@@ -968,7 +994,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     // There was nothing to do, but it reads differently now.
     if (memory[id]?.idle && memory[id].idle !== prints.get(id)) memory[id] = { ...memory[id], idle: undefined, until: 0 }
     const { fails = 0, same = 0, look, until = 0 } = memory[id] ?? {}
-    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
+    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : hadElsewhere(id, github) ? "another machine's agent has had it since GitHub was last read" : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) {
       waiting.push({ id, title, reason: why })

@@ -14,6 +14,7 @@ import { drainsHome, quotaHold, rateLimitMessage, readDrainConfig, readDrainStat
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "./merge-credit.js"
 import { MERGE_RECEIPT, mergeCard, openRelayJournal, relayCard, validateRelayJournal } from "./relay-journal.js"
 import { builder, planLine, provesMerge, readCandidates, readCommit, readTip, tidy } from "./relay-candidates.js"
+import { takeLease } from "./poll-lease.js"
 import { movedSince, readStates, savePolled, writeStates } from "./poll-state.js"
 
 const DEFAULT_EVERY_SECONDS = 30
@@ -50,6 +51,16 @@ const MAX_IDLE_STRETCH = 4
  */
 const IDLE_FLOOR_SECONDS = 120
 const SPEND_WINDOW_MS = 60 * 60_000
+/**
+ * A pass's reads stop this long after its runner started it, and a relay still reading then saves what it has and carries on next poll.
+ * Shepherd stops a runner at 120 s, release lookup included, so the lease ends `LEASE_GRACE_MS` later, still inside that.
+ */
+const PASS_MS = 90_000
+/** A pass that started late still gets this long, even if that runs past Shepherd's limit. */
+const MIN_PASS_MS = 15_000
+const LEASE_GRACE_MS = 15_000
+/** A relay's last poll is named in its status once it took this long. */
+const SLOW_POLL_MS = 10_000
 const CHECKS_PAGE = 100
 const COMMENT_PAGES = 5
 const TYPES = ["dispatch", "merge-when-green"]
@@ -342,7 +353,10 @@ async function runDispatch(relay, state, ctx) {
 
 // ── merge-when-green ──
 
+/** Changes with anything about a pull request but whether it merges. `updated_at` moves for a comment added, edited or deleted too. */
+const seenOf = (pull) => (isText(pull.updated_at) && isText(pull.head?.sha) ? digest(JSON.stringify([pull.updated_at, pull.head.sha, pull.base?.ref, Boolean(pull.draft), pull.title, pull.labels.map((label) => label.name).sort()])) : undefined)
 const pullSummary = (body) => ({
+  seen: seenOf(body),
   state: body.state,
   draft: Boolean(body.draft),
   commits: body.commits,
@@ -457,8 +471,9 @@ function stillHeld(marks) {
   return holds.length > 0
 }
 
+const COMMENTS_MOVED = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
 async function ouroPrHold(ctx, state, relay, number, pr) {
-  const incomplete = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
+  const incomplete = COMMENTS_MOVED
   if (!Number.isSafeInteger(pr.comments) || pr.comments < 0) return incomplete
   const marks = []
   let seen = 0
@@ -1546,9 +1561,9 @@ async function processPull(relay, state, ctx, number, pr) {
   await writeStatus(ctx, relay, number, prs[number], mergedText(relay, pr, response.body.sha, deleted, judged, warnings, front?.on), { final: true })
 }
 
-/** What the open pull request list says of each labelled one: enough to tell a fix for a red base before any of them is read. */
+/** What the open pull request list says of each labelled one: enough to tell a fix for a red base, or one that changed, before any of them is read. */
 const labelledSummary = (relay) => (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label))
-  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null }))
+  .map((pull) => ({ number: pull.number, title: pull.title ?? "", labels: pull.labels.map((label) => label.name), base: pull.base?.ref ?? null, seen: seenOf(pull) }))
 
 /** Returns the labelled numbers, oldest first, and keeps the open list's summary of each in `ctx.labelled` for `redBaseFixes`. */
 async function labelledPulls(relay, state, ctx) {
@@ -1711,6 +1726,8 @@ async function runMerge(relay, state, ctx) {
 const CANDIDATE_READ_MS = 60_000
 /** One that is ready is looked at in full this often while the base stays put. Landing always looks again first. */
 const READY_READ_MS = 3 * 60_000
+/** How long planning may go on using the last answer about one that the open list says hasn't changed. */
+const SAME_READ_MS = 15 * 60_000
 /** When GitHub won't answer for one, its last good look keeps its place this long. */
 const READY_KEPT_MS = 15 * 60_000
 const CANDIDATE_JOBS_MS = 5 * 60_000
@@ -1940,9 +1957,31 @@ async function runTogether(relay, state, ctx, labelled) {
 
   const heads = new Map()
   const pulls = new Map()
-  /** The full look at one pull request: everything that can hold it, whatever the line does. */
-  const look = async (number, record, route) => {
+  /**
+   * One pull request, for planning only. GitHub's answer about it carries its repository's last push, so a push to any branch makes
+   * every conditional read of it a full one. The open list, read already, says whether it changed since the last answer. It can't
+   * say whether it merges, so a moved base, `blocked` and `unknown` are read again. Landing always reads again.
+   */
+  const readPull = async (number, record, route, again) => {
+    const { seen, base } = ctx.labelled.find((pull) => pull.number === number) ?? {}
+    // Read before the pull request, so that a base that moves in between is seen as moved next time.
+    const tip = seen && (await tipOf(base).catch(() => undefined))?.sha
+    const kept = usableEntry(state.cache[route], epochOf(readerOf(ctx)))?.value
+    const settled = kept && ((kept.mergeable === true && MERGEABLE.has(kept.mergeableState)) || (kept.mergeable === false && kept.mergeableState === "dirty"))
+    const last = record.pullRead
+    if (!again && settled && tip && kept.seen === seen && last?.tip === tip && ctx.now - last.at < SAME_READ_MS) {
+      ctx.touched.add(route)
+      return kept
+    }
+    delete record.pullRead
     const pr = await cached(ctx, state, route, pullSummary)
+    if (tip) record.pullRead = { at: ctx.now, tip }
+    return pr
+  }
+
+  /** The full look at one pull request: everything that can hold it, whatever the line does. */
+  const look = async (number, record, route, again = false) => {
+    const pr = await readPull(number, record, route, again)
     if (pr.state !== "open") return delete state.prs[number]
     if (pr.headSha !== record.headSha) delete record.ready
     heads.set(number, pr.headSha)
@@ -1950,6 +1989,8 @@ async function runTogether(relay, state, ctx, labelled) {
     if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
     record.headSha = pr.headSha
     const { waiting, comparison, failures, rollsBack, unpassed, paused } = await qualifyPull(relay, state, ctx, number, pr, record)
+    // A comment that came after this answer must not cost it its place and everyone behind it their tests.
+    if (!again && record.ready && waiting.includes(COMMENTS_MOVED)) return look(number, record, route, true)
     delete record.ready
     const late = comparison !== undefined && behind(comparison)
     // A refused merge is tried again in place for a while: leaving the line would restart the tests of everyone behind it.
@@ -2137,10 +2178,10 @@ function metered(api, meter) {
   }
 }
 
-/** Keeps the relay's last poll and a rolling hour of spend in its state, so what a relay costs is read from the status instead of guessed. */
-function recordSpend(state, meter, now) {
+/** Keeps the relay's last poll (with how long it took) and a rolling hour of spend in its state, so what a relay costs is read from the status instead of guessed. */
+function recordSpend(state, meter, now, ms) {
   const at = new Date(now).toISOString()
-  state.lastPoll = { at, ...meter }
+  state.lastPoll = { at, ...meter, ms: Math.max(0, Math.round(ms)) }
   const window = state.spend
   if (!window || now - Date.parse(window.at) >= SPEND_WINDOW_MS) {
     if (window) state.spendLastHour = { counted: window.counted, free: window.free }
@@ -2155,19 +2196,65 @@ function recordSpend(state, meter, now) {
  * Poll every due relay once. A relay's account is its own `account`, else the one its repository has in the drains config,
  * else the signed-in account (from `signedIn()`, active first) that can read every repository the relay uses. That choice is kept
  * in the relay's state until GitHub refuses it. With no account to pick from, the relay uses the CLI's active account.
- * The state is written before this returns, and again right after each fire or merge, so a restart never repeats either.
+ * Each relay's state is written as soon as it finishes, and again right after each fire or merge, so a restart never repeats either.
  * Embedders may supply mergeJournalOf({card}) returning a shared read()/swap(before, after) journal per repository. Every observer must opt in.
+ *
+ * One pass runs at a time: a pass takes the lease beside the state file, and leaves the relays alone while a live pass has it.
+ * Reads stop `PASS_MS` after `startedAt` (when the runner started the pass): a relay still reading then fails like a lost connection,
+ * keeping what it learnt for the next poll. `onLease(until)` hears when the lease ends, so a caller can stop a pass that outlives it.
+ * `lease` replaces how the lease is taken, for a test of what two overlapping writers do to one state file.
  */
-export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [], mergeJournalOf, env = process.env }) {
+export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [], mergeJournalOf, env = process.env, clock = Date.now, startedAt, alive, onLease = () => {}, lease: take = takeLease }) {
+  const began = clock()
+  const start = Number.isFinite(startedAt) && startedAt <= began ? startedAt : began
+  const deadline = Math.max(start + PASS_MS, began + MIN_PASS_MS)
+  const lease = take(`${paths.state}.lease`, { until: deadline + LEASE_GRACE_MS, now: began, ...(alive ? { alive } : {}) })
+  if (lease.busy) {
+    return { at: new Date(now).toISOString(), wakes: [], errors: [], calls: 0, spent: 0, busy: lease.busy,
+      status: ["another relays poll has the relays, so this one left them to it; the next poll after it ends takes them", ...relayStatusLines(readRelayConfig(paths.config), readRelayStates(paths.state), now)] }
+  }
+  onLease(Date.parse(lease.until))
+  const outOfTime = Object.assign(new Error("Wait for the next poll: this pass ran out of time, and the relay carries on from what it saved"), { code: "relays_poll_out_of_time" })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(outOfTime), Math.max(0, deadline - clock()))
+  try {
+    return await pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJournalOf, env, clock, lease, signal: controller.signal, remaining: () => Math.max(1, deadline - clock()) })
+  } finally {
+    clearTimeout(timer)
+    lease.release()
+  }
+}
+
+async function pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJournalOf, env, clock, lease, signal, remaining }) {
   const relays = readRelayConfig(paths.config)
   const stored = readRelayStates(paths.state)
   const states = Object.fromEntries(relays.map((relay) => [relay.name, stored[relay.name]?.type === relay.type ? structuredClone(stored[relay.name]) : { type: relay.type, cache: {}, history: [], ...(relay.type === "merge-when-green" ? { prs: {} } : {}) }]))
   const drains = safely(() => readDrainConfig(drainFiles.config), [])
   const drainStates = safely(() => readDrainStates(drainFiles.state), {})
+  // A pass that lost its lease (it outlived its time, say, after its runner restarted) writes nothing more: a newer pass owns the state.
+  const fence = () => {
+    if (!lease.holds()) throw Object.assign(new Error("Leave the relays to the newer poll: this pass outlived its lease, so it saved nothing more"), { code: "relays_lease_lost" })
+  }
   // A fire or a merge happened, so its relay's entry is written over whatever another poll left there.
   const save = (name) => {
+    fence()
     writeStates(paths.state, { ...readRelayStates(paths.state), [name]: states[name] })
     stored[name] = structuredClone(states[name])
+  }
+  // A relay's poll is saved when it ends, so a pass stopped later still keeps it. An entry another writer changed meanwhile keeps theirs,
+  // merged as the end of the pass always did; this pass still reports its own poll.
+  const kept = new Set()
+  const checkpoint = (name) => {
+    if (JSON.stringify(states[name]) === JSON.stringify(stored[name])) return
+    fence()
+    const { moved } = savePolled(paths.state, stored, { [name]: states[name] }, undefined, { partial: true })
+    if (!moved.has(name)) {
+      stored[name] = structuredClone(states[name])
+      return
+    }
+    if (states[name]?.deliveryCard) mergeDispatchPoll(paths.state, name, states[name], true)
+    stored[name] = readRelayStates(paths.state)[name]
+    kept.add(name)
   }
   const configured = relays.filter((entry) => entry.mergeJournal || entry.dispatchJournal)
   const pins = new Map()
@@ -2193,7 +2280,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
   }
   const connections = new Map()
   const connectOnce = (account) => {
-    if (!connections.has(account ?? "")) connections.set(account ?? "", connect(account, account ? { login: account } : {}))
+    if (!connections.has(account ?? "")) connections.set(account ?? "", connect(account, { ...(account ? { login: account } : {}), signal, remaining }))
     return connections.get(account ?? "")
   }
   const sharedProbes = new Map()
@@ -2259,7 +2346,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     else delete state.probeRetryAt
     return { login: undefined, probed, error: transient ?? Object.assign(new Error(`Set "account" on relay ${relay.name} in relays.json: none of the signed-in GitHub accounts (${accounts.join(", ")}) can reach ${repos.join(" and ")}`), { code: "relays_set_account_on_relay" }) }
   }
-  await Promise.all(relays.map(async (relay) => {
+  const pollOne = async (relay, started) => {
     if (relay.type === "dispatch" && (relay.dispatchJournal || states[relay.name].deliveryCard)) states[relay.name] = dispatchState(relay, states[relay.name])
     const state = states[relay.name]
     const intervalMs = pollIntervalMs(relay, state)
@@ -2302,14 +2389,20 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
       }
       if (relay.type === "dispatch" && (ctx.api.dispatchJournalOf || state.delivery)) {
         state.deliveryCard = relayCard(relay)
-        ctx.saveDispatch = () => saveDispatchEvidence(paths.state, stored, relay.name, state)
+        ctx.saveDispatch = () => {
+          fence()
+          saveDispatchEvidence(paths.state, stored, relay.name, state)
+        }
       }
       await RUNNERS[relay.type](relay, state, ctx)
+      // A relay that caught the stopped reads itself still did not finish.
+      signal.throwIfAborted()
       forget(state, ctx.touched)
       state.lastOkAt = new Date(now).toISOString()
       delete state.lastError
       delete state.lastErrorCode
-    } catch (error) {
+    } catch (thrown) {
+      const error = signal.aborted ? signal.reason : thrown
       state.lastError = error.message
       keepCode(state, error)
       // A refusal means the remembered account cannot reach the repository (any more): choose again next poll.
@@ -2317,13 +2410,19 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     }
     if (api?.quota()) state.quota = api.quota()
     if (readApi?.quota()) state.readQuota = readApi.quota()
-    recordSpend(state, meter, now)
+    recordSpend(state, meter, now, clock() - started)
     state.lastPollAt = new Date(now).toISOString()
-  }))
-  const { moved } = savePolled(paths.state, stored, states)
-  for (const name of moved) {
-    if (states[name]?.deliveryCard) mergeDispatchPoll(paths.state, name, states[name], true)
   }
+  // Every relay settles before a failure ends the pass, so none runs on after the lease and the time limits are let go.
+  const settled = await Promise.allSettled(relays.map(async (relay) => {
+    await pollOne(relay, clock())
+    checkpoint(relay.name)
+  }))
+  const failed = settled.find(({ status }) => status === "rejected")
+  if (failed) throw failed.reason
+  // Each relay was saved as it ended; this drops the relays no longer configured.
+  fence()
+  savePolled(paths.state, stored, { ...states, ...Object.fromEntries([...kept].map((name) => [name, stored[name]])) })
   const apis = await Promise.all([...connections.values()].map((connection) => connection.catch(() => null)))
   const calls = apis.reduce((sum, api) => sum + (api ? api.calls().total : 0), 0)
   const spent = relays.reduce((sum, relay) => sum + (states[relay.name].lastPoll?.at === new Date(now).toISOString() ? states[relay.name].lastPoll.counted : 0), 0)
@@ -2395,7 +2494,8 @@ export function relayStatusLines(relays, states, now) {
   return relays.map((relay) => {
     const state = states[relay.name] ?? {}
     const head = `relay ${relay.name} (${relay.type})`
-    const tail = `${state.spend && state.spend.counted + state.spend.free > 0 ? `, spent ${state.spend.counted} counted calls (${state.spend.free} free) since ${state.spend.at}` : ""}${state.spendLastHour ? `, last full hour ${state.spendLastHour.counted} counted calls (${state.spendLastHour.free} free)` : ""}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
+    const slow = state.lastPoll?.ms >= SLOW_POLL_MS ? `, last poll took ${span(state.lastPoll.ms)}` : ""
+    const tail = `${slow}${state.spend && state.spend.counted + state.spend.free > 0 ? `, spent ${state.spend.counted} counted calls (${state.spend.free} free) since ${state.spend.at}` : ""}${state.spendLastHour ? `, last full hour ${state.spendLastHour.counted} counted calls (${state.spendLastHour.free} free)` : ""}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
     if (!state.lastPollAt) return `${head}: not polled yet${tail}`
     const probe = state.probeRetryAt && Date.parse(state.probeRetryAt) > now ? `, no signed-in account could read it, next account check in ${span(Date.parse(state.probeRetryAt) - now)}` : ""
     const polled = `polled ${ago(state.lastPollAt, now)}${probe}`

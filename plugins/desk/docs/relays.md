@@ -102,6 +102,7 @@ Without it, a strict relay tests one pull request on the newest base, merges it 
 - **When the base is red:** only a fix for it starts a test, as above. A base whose files passed as a test branch before they landed isn't held up by its own later run.
 - **Several machines** need no journal. The branches are the record: a name says what is being tested, GitHub makes each name once, and a line already being tested comes before a new one. Give all of them the same setting. One without it still merges only heads that are green on the newest base, and one with a lower number deletes test branches the others made; both only cost extra tests. Relays with different labels keep separate lines. If you turn the setting off, delete the `desk-relay/` branches yourself.
 - **When GitHub refuses a merge:** it keeps its place and is tried again every five minutes. After three refusals it leaves the line. It comes back after an hour, then two and so on up to a day, and never before the others have had three looks without it. A new head comes back at once.
+- **What it reads again:** GitHub's answer about a pull request changes with every push to the repository, so its `ETag` seldom saves a read there. While planning, the relay uses its last answer for up to 15 minutes if the open pull request list shows no change and the base hasn't moved. `blocked` and `unknown` are always read again, and so is every pull request just before it lands.
 - **The gap that stays:** GitHub's merge names the pull request's head, not the base. If somebody pushes to the base in the moment between the relay's last look and its merge, what lands wasn't tested as a whole. The relay compares the files afterwards, and `why` shows `landed-untested`.
 
 It needs `method` `squash` or `merge`, and no `requireMainWorkflowGreen`, `mergeJournal`, `requireCurrentBase: false` or `serial: false`. Test branches are deleted once they've been unused for ten minutes, and at once when their pull request gets a new push.
@@ -173,3 +174,11 @@ Give the always-on runtime a [wake runner](https://github.com/ourostack/ouroboro
 ```
 
 `ouro status` then lists each relay under the runner.
+
+### One pass at a time, inside its time
+
+Shepherd stops a runner after two minutes, release lookup included. `relays poll` keeps inside that, and never runs two passes at once:
+
+- **A lease.** A pass first takes `relays-state.json.lease`, which names its process and when its time ends. A pass that finds a live holder inside its time leaves the relays to it and says so as the first status line. A holder whose process is gone, or whose time has ended, holds nothing, so a pass killed at the limit or left running under launchd by Shepherd's restart never keeps the next one out. A pass that finds its lease taken writes nothing more (`relays_lease_lost`), and one still running when its lease ends stops itself.
+- **A time limit.** Reads stop 90 seconds after the runner started the pass (`DESK_DRAINS_POLL_STARTED_AT`, set by `run.mjs`, which also gives release lookup at most a minute), and the lease ends 15 seconds later. A relay still reading then fails as if the connection dropped, with `relays_poll_out_of_time`; a write already sent is allowed to finish.
+- **Saved as each relay ends.** Each relay's state is written as soon as its poll ends, so what it learnt (its `ETag`s and answers, the conflicts it found, when it last read each pull request) is kept even when a later relay runs out of time, and the next poll carries on from there. `relays status` adds `last poll took <time>` to a relay that took ten seconds or more.
