@@ -89,10 +89,10 @@ export function timingRuns({ repo, api }) {
   return [...new Map(artifacts.filter((item) => item.workflow_run?.head_branch === "main").map((item) => [item.workflow_run.id, { id: item.workflow_run.id, at: Date.parse(item.created_at) }])).values()].sort((a, b) => b.at - a.at)
 }
 
-/** Whether this run times main's files on their own. A rerun keeps the plan its run began with, because the Windows verdict reads every attempt's results. */
+/** Whether this run times main's files on their own. A full rerun gives every group its own machine: a lost base job may have left no mark, and replacing all old shards is safe. */
 export function timingDue({ repo, runId, attempt, api, now = Date.now }) {
   const runs = timingRuns({ repo, api })
-  if (attempt > 2) return runs.some((run) => run.id === runId)
+  if (attempt > 2) return true
   return !runs.some((run) => run.at + TIMING_MS > now())
 }
 

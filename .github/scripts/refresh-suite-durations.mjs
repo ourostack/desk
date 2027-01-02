@@ -1,5 +1,5 @@
 // Refreshes both shard duration tables (the Windows suite's and the coverage shards') from the last few main runs that timed each file on its own, using suite-durations.mjs's own `refresh`.
-// Usage: node refresh-suite-durations.mjs [--runs 4] [--dry-run]   (GH_TOKEN and GITHUB_REPOSITORY set; writes `changed=true|false` to $GITHUB_OUTPUT)
+// Usage: node refresh-suite-durations.mjs [--runs 2] [--dry-run]   (GH_TOKEN and GITHUB_REPOSITORY set; writes `changed=true|false` to $GITHUB_OUTPUT)
 // It leaves a table alone when nothing moved enough to matter, so a quiet day opens no pull request and spends no CI on one.
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
@@ -101,7 +101,7 @@ function splitReport(results, previous = "") {
 
 // `gh`, `env` and `tables` are injectable so a test can drive the whole run without the network.
 export function main(argv, { gh = realGh, env = process.env, tables = TABLES } = {}) {
-  const count = Number(argv.includes("--runs") ? argv[argv.indexOf("--runs") + 1] : 4)
+  const count = Number(argv.includes("--runs") ? argv[argv.indexOf("--runs") + 1] : 2)
   const timed = new Set(timingRuns({ repo: env.GITHUB_REPOSITORY, api: (route) => JSON.parse(gh("api", route)) }).map((run) => run.id))
   const results = tables.map((table) => refresh(table, { gh, repo: env.GITHUB_REPOSITORY, count, timed, dryRun: argv.includes("--dry-run") }))
   const previous = env.PREVIOUS_SPLIT_REPORT ? fs.readFileSync(env.PREVIOUS_SPLIT_REPORT, "utf8") : ""

@@ -125,7 +125,7 @@ test("a cancelled or skipped run is no start, and a list that never shows the ne
   assert.ok(w.time - before <= 3 * MIN)
 })
 
-test("one main run in six hours times each file on its own, a rerun keeps its run's plan, and an unreadable list is no answer", () => {
+test("one main run in six hours times each file on its own, a full rerun replaces every old shard, and an unreadable list is no answer", () => {
   const now = Date.parse("2027-01-02T12:00:00Z")
   const mark = (id, ago, branch = "main") => ({ created_at: new Date(now - ago).toISOString(), workflow_run: { id, head_branch: branch } })
   const api = (artifacts) => (route) => {
@@ -138,7 +138,7 @@ test("one main run in six hours times each file on its own, a rerun keeps its ru
   assert.equal(due([mark(1, TIMING_MS)]), true)
   assert.equal(due([mark(1, MIN, "someone/branch")]), true, "only main's runs count")
   assert.equal(due([mark(9, 2 * TIMING_MS)], 3), true)
-  assert.equal(due([mark(1, 2 * TIMING_MS)], 3), false)
+  assert.equal(due([mark(1, 2 * TIMING_MS)], 3), true, "an unshared attempt with a lost mark must never become a smaller shared attempt")
   assert.throws(() => due(undefined), /Missing artifacts/u)
   assert.deepEqual(timingRuns({ repo: "o/r", api: api([mark(1, 5 * MIN), mark(2, MIN), mark(1, 9 * MIN)]) }).map((run) => run.id), [2, 1])
 })
