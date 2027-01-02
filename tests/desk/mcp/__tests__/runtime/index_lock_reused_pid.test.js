@@ -191,3 +191,22 @@ test("#4966: a lock somebody took away and this Desk takes again leaves nothing 
   assert.deepEqual(files(), ["index.lock"])
   rmSync(`${index}.lock`)
 })
+
+test("#4966: a lock that can't be given back stays this Desk's, and is given back once it can be", async t => {
+  const index = path.join(await mkTempRoot("desk-lock-stuck-"), "index")
+  assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  const remove = fs.rmSync
+  t.mock.method(fs, "rmSync", (file, ...rest) => {
+    if (file === `${index}.lock`) throw Object.assign(new Error("busy"), { code: "EIO" })
+    return remove(file, ...rest)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.throws(() => unlockIndex(index), { code: "EIO" })
+  assert.equal(existsSync(`${index}.lock`), true)
+  assert.equal(lockIndex(index, "archiving in this checkout"), "held")
+  t.mock.restoreAll()
+  syncBuiltinESMExports()
+  unlockIndex(index)
+  assert.deepEqual(readdirSync(path.dirname(index)), [])
+})

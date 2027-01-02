@@ -36,7 +36,7 @@ export function deskLock(index) {
 // Windows gives a process's number to another one within milliseconds of its end, so there a running process with the number in a lock doesn't have to
 // be the Desk that made it (#4966). So on Windows that Desk also keeps a file beside the lock open, in a way that lets nobody else open it, and Windows
 // closes it the moment the Desk ends. Once somebody can read that file, the Desk has ended, whoever has its number. The file's name has the lock's own
-// ID on the disk and its time, and it holds the lock's text until the Desk gives the lock back.
+// ID on the disk and its time, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
 // Only the number decides where there is no such file: for an older Desk's lock, for one its Desk leaves in place (`releaseHolder`), on a network disk, which can close a running Desk's file, and on a
 // disk without hard links or file IDs, where the file couldn't be named before the lock is there, and when the file couldn't be made or written.
 const WINDOWS = process.platform === "win32"
@@ -70,9 +70,9 @@ function openHolder(index, claim, text) {
 /* istanbul ignore next -- coverage is measured on Linux */
 function closeHolder(holder) {
   if (!holder) return
-  // Without its text it says nothing, should it stay.
-  try { ftruncateSync(holder.descriptor) } catch { /* It goes below. */ }
+  // Without its text it says nothing, should it stay. If that can't be done, the file stays open, and Windows closes it when this Desk ends.
   try {
+    ftruncateSync(holder.descriptor)
     closeSync(holder.descriptor)
     rmSync(holder.file, { force: true })
   } catch { /* It stays while something has it open, and the next Desk to take the lock removes it. */ }
@@ -104,6 +104,8 @@ function holderEnded(index, { text }) {
 export function lockIndex(index, doing, more = "") {
   const claim = `${index}.desk-${process.pid}-claim`
   let holder = null
+  // A lock somebody took away while this Desk kept it has left its file open.
+  if (holders.has(index) && !existsSync(`${index}.lock`)) releaseHolder(index)
   // Said at once, so that whoever waits for the lock can look often, and nothing is written into a lock that is there: a claim that a stopped Desk with this number left is a second name of it.
   /* istanbul ignore next -- coverage is measured on Linux */
   if (WINDOWS && existsSync(`${index}.lock`)) return "held"
@@ -122,8 +124,6 @@ export function lockIndex(index, doing, more = "") {
       writeFileSync(`${index}.lock`, text, { flag: "wx" })
     }
     removeOldHolders(index, holder)
-    // A lock somebody took away while this Desk kept it, and took again, has left its file open.
-    closeHolder(holders.get(index))
     holders.set(index, holder)
     holder = null
     return "locked"
@@ -141,9 +141,10 @@ export function releaseHolder(index) {
   holders.delete(index)
 }
 
-/** Gives back the lock this process took with `lockIndex`. When the lock can't be removed that is thrown. */
+/** Gives back the lock this process took with `lockIndex`. When the lock can't be removed that is thrown, and the file beside it stays open, so that the lock can still be told from a running Desk's once this one has ended. */
 export function unlockIndex(index) {
-  try { removeWithRetry(`${index}.lock`, { force: true }) } finally { releaseHolder(index) }
+  removeWithRetry(`${index}.lock`, { force: true })
+  releaseHolder(index)
 }
 
 // Git compares a file's time with the index's to decide whether an edit in the same
