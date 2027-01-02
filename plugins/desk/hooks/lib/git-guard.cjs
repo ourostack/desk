@@ -2943,7 +2943,7 @@ function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
     const remote = remoteName || "origin";
     return `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
       `Its merge queue rebases and every commit is from your account, so a force push is a normal way to update ${branch}. Next time, name the commit you last pushed: ${leasedPush(remote, branch, "LAST_SHA_YOU_PUSHED")}\n` +
-      `That's the newest "update by push" in git reflog show ${shellWord(`refs/remotes/${remote}/${branch}`)}, if git reflog show ${shellWord(branch)} lists it too. If not, another agent on your account pushed it, and the lease would overwrite their work.`;
+      `That's the newest "update by push" in git reflog show ${shellWord(`refs/remotes/${remote}/${branch}`)}, if git reflog show ${shellWord(branch)} lists it too. If not, another agent on your account pushed it, and the lease would overwrite their work, unless you hold the PR's claim: then start from the commit the branch was at right after you claimed, and name that one.`;
   }));
   return [
     `${FORCE_PUSH_FIRST_SENTENCE} ${lines.join(" ")}`,
@@ -3152,7 +3152,7 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
     if (!pushed) {
       const byUrl = /[:/]/u.test(pushRemote);
       return [
-        `Settle conflicts with ${pr.baseRefName} on a fresh branch, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. If this merge conflicts:`,
+        `Settle conflicts with ${pr.baseRefName} on a fresh branch, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. If you hold the claim on #${pr.number}, keep it instead, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). Otherwise, if this merge conflicts:`,
         `git merge --abort   # discards anything settled so far\n` +
           `git fetch ${shellWord(remote)}\n` +
           (byUrl ? `git fetch ${shellWord(pushRemote)} ${shellWord(head)}\n` : pushRemote === remote ? "" : `git fetch ${shellWord(pushRemote)}\n`) +
