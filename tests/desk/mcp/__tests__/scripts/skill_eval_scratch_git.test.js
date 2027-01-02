@@ -798,7 +798,7 @@ test("only an observed subject launch counts or supplies a duration, including a
     const { context, workspace, keep } = await hookFixture(t)
     const started = kind === "started-subject"
     context.command = kind === "missing-subject" ? ["/no-such-eval-subject"] : ["/bin/sh", "-c", "exit 125"]
-    if (kind === "missing-subject") {
+    if (kind === "missing-subject" || kind === "failed-launcher") {
       context.options.timeoutSeconds = 1
       setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500))
     }
@@ -816,6 +816,7 @@ test("only an observed subject launch counts or supplies a duration, including a
     assert.equal(metadata.subjectExitCode, started ? 125 : null, kind)
     assert.equal(metadata.subjectLauncher.started, kind !== "missing-launcher", kind)
     assert.equal(metadata.subjectLauncher.exitCode, kind === "missing-launcher" ? null : 125, kind)
+    assert.equal(metadata.subjectLauncher.timedOut, false, kind)
     assert.match(lines.find((line) => line.startsWith("  TURNS ")), new RegExp(`: ${started ? 1 : 0} of 1 ran,`, "u"))
     if (started) {
       assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)

@@ -256,12 +256,13 @@ function measuredSubjectRun(launcher, { tag, deadline }, wrapped) {
   });
   const started = start !== undefined;
   // A busy parent can observe exit after the deadline, even when the answer was already complete inside the walls.
-  const timedOut = end === undefined ? launcher.timedOut || expired : end >= deadline;
+  // A launcher that returned an exit code without reaching the supervisor failed to launch, even if noticed late.
+  const timedOut = end !== undefined ? end >= deadline : expired || (launcher.timedOut && (started || launcher.code === null));
   return {
     ...launcher,
     stdout: started ? launcher.stdout : "",
     stderr,
-    launcher: wrapped ? { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut || expired, durationMs: launcher.durationMs } : null,
+    launcher: wrapped ? { started: launcher.started, exitCode: launcher.code, timedOut, durationMs: launcher.durationMs } : null,
     code: started ? code : null,
     timedOut,
     busy: timedOut ? launcher.busy : null,
