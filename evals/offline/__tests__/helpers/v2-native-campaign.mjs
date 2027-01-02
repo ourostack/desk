@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { alphaDatasets } from "../../dataset-registry.mjs";
 import { canonicalJson, jsonBytes, listRegularFiles, readRegular, sha256 } from "../../core.mjs";
 import { materializeFixture } from "../../materialize.mjs";
@@ -312,7 +313,7 @@ export function caseInput({ caseId, root, model, judgeStatus = "pass" }) {
   let judges = 0;
   const execute = (command, argv, settings) => {
     if (argv[0] === "start") {
-      const result = spawnSync(process.execPath, [new URL("./controller-judge.mjs", import.meta.url).pathname, path.join(root, `judge-fixture-${++judges}`), judgeStatus], { input: settings.input, encoding: null, timeout: 20000 });
+      const result = spawnSync(process.execPath, [fileURLToPath(new URL("./controller-judge.mjs", import.meta.url)), path.join(root, `judge-fixture-${++judges}`), judgeStatus], { input: settings.input, encoding: null, timeout: 20000 });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     }
     return fakeEngine.execute(command, argv, settings);

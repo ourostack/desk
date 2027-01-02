@@ -72,7 +72,7 @@ async function fetchBytes(url) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const path = process.argv[2] ?? new URL("../package-lock.json", import.meta.url).pathname;
+  const path = process.argv[2] ?? fileURLToPath(new URL("../package-lock.json", import.meta.url));
   const lock = JSON.parse(readFileSync(path, "utf8"));
   const { entries, viaShasum } = await normalizeLockfile(lock, { view: npmView, download: fetchBytes }).catch((error) => {
     console.error(`${error.code ?? "view-failed"}: ${error.message}`);

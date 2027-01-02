@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { PassThrough } from "node:stream"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import { main, parseArgs, resolveStartupStateBranch } from "../../../../../plugins/desk/mcp/index.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
@@ -530,7 +531,7 @@ test("desk_status reports search from the session's engine when the runtime stat
 test("the entrypoint gives main an onClosed that exits when the host closes stdin", async () => {
   const { runIfEntrypoint } = await import("../../../../../plugins/desk/mcp/index.js")
   const { pathToFileURL } = await import("node:url")
-  const indexPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../../../plugins/desk/mcp/index.js")
+  const indexPath = fileURLToPath(new URL("../../../../../plugins/desk/mcp/index.js", import.meta.url))
   const exits = []
   let options
   await runIfEntrypoint({
