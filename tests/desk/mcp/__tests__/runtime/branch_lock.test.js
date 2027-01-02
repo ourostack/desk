@@ -262,6 +262,32 @@ test("#4088: a published branch's record is kept while its owner is still runnin
   assert.equal(head(desk), to)
 })
 
+test("#4088: a peer that acquires the lock just before dying leaves a recoverable record", async (t) => {
+  const desk = await fresh()
+  await (await holdLock(desk))()
+  const common = path.join(desk, ".git")
+  const [record] = records(desk)
+  const lock = lockOf(desk)
+  unlinkSync(lock)
+  const kill = process.kill
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid === Number(record.split("-")[0]) && signal === 0 && !existsSync(lock)) {
+      fsModule.linkSync(path.join(common, "desk-branch-locks", record), lock)
+    }
+    return kill(pid, signal)
+  })
+  try {
+    clearBranchLock(common, branch(desk))
+  } finally {
+    t.mock.restoreAll()
+  }
+  assert.deepEqual(records(desk), [record])
+  assert.equal(existsSync(lock), true)
+  clearBranchLock(common, branch(desk))
+  assert.equal(existsSync(lock), false)
+  assert.deepEqual(records(desk), [])
+})
+
 test("#4088: a move that fails gives the lock back", async () => {
   const desk = await fresh()
   const failing = () => withBranchLock({ commonDir: path.join(desk, ".git"), file: branch(desk), commit: head(desk) }, () => { throw new Error("stopped") })

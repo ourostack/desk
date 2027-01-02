@@ -118,14 +118,16 @@ export function clearBranchLock(commonDir, file) {
     for (const name of names) {
       try {
         const record = path.join(recordsIn(commonDir), name)
+        const owner = ownerOf(record)
+        if (!owner?.ended) continue
+        // Check links after death is established: the owner could have acquired a lock just before dying.
         const found = fileAt(record)
         if (!found?.isFile()) continue
         // A move renames the lock to the branch, so that branch can still be the record's second name.
         // Any other link could be a different branch's lock, including one being recovered.
         const moved = found.nlink === 2n && isSameFile(found, installed)
         if (found.nlink !== 1n && !moved) continue
-        const owner = ownerOf(record)
-        if (owner?.ended && (!moved || readFileSync(record, "utf8") === `${owner.commit}\n`)) removeWithRetry(record, { force: true })
+        if (!moved || readFileSync(record, "utf8") === `${owner.commit}\n`) removeWithRetry(record, { force: true })
       } catch { /* Its own process, or another one tidying, removed it first. */ }
     }
   } catch { /* The records or the branch cannot be read. Leave them alone. */ }
