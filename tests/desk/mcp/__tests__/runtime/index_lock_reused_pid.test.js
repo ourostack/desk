@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, linkSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { killAndWait } from "../_kill_and_wait.js"
@@ -70,6 +70,44 @@ test("#4966: a save goes through when another program has the stopped sync's num
   assert.equal(existsSync(lockOf(desk)), false)
 })
 
+test("#4966: the next Desk to take the lock removes what stopped ones left, and keeps what a running one has open", windowsOnly, async () => {
+  const desk = await behind()
+  stopSync(desk, "before", process.ppid)
+  const [left] = lockFiles(desk).filter(name => name.includes("holder"))
+  assert.ok(left)
+  // As an older Desk clears it: the lock goes, and it doesn't know of the file.
+  renameSync(lockOf(desk), path.join(desk, ".git", "gone"))
+  assert.equal(lockIndex(indexOf(desk), "archiving in this checkout"), "locked")
+  const now = lockFiles(desk).filter(name => name.includes("holder"))
+  assert.equal(now.length, 1)
+  assert.notEqual(now[0], left)
+  unlockIndex(indexOf(desk))
+  assert.deepEqual(lockFiles(desk).filter(name => name.includes("holder") || name === "index.lock"), [])
+})
+
+test("#4966: a lock the same Desk takes again while a stopped one's is being cleared is given back with its prepared index", async () => {
+  const desk = await behind()
+  const prepared = `${indexOf(desk)}.desk-${2 ** 30}`
+  const repairing = `Desk process ${2 ** 30} is repairing this checkout to ${git(desk, ["rev-parse", "HEAD"]).trim()}. Its prepared index is index.desk-${2 ** 30}.\n`
+  writeFileSync(lockOf(desk), repairing)
+  const first = deskLock(indexOf(desk)).made
+  // The clearer asks Git about a repair only after it has read the lock, so that is where the lock is replaced.
+  let replaced = false
+  clearDeadLock(args => {
+    if (!replaced) {
+      replaced = true
+      renameSync(lockOf(desk), path.join(desk, ".git", "gone"))
+      writeFileSync(lockOf(desk), repairing)
+      writeFileSync(prepared, "theirs\n")
+    }
+    return gitIn(desk)(args)
+  }, indexOf(desk))
+  assert.ok(replaced)
+  assert.notEqual(deskLock(indexOf(desk)).made, first)
+  assert.equal(readFileSync(lockOf(desk), "utf8"), repairing)
+  assert.equal(readFileSync(prepared, "utf8"), "theirs\n")
+})
+
 test("#4966: a lock stays while the Desk that made it runs, and goes once it has ended", async t => {
   const desk = await behind()
   const holder = spawn(process.execPath, ["--input-type=module", "-e", `
@@ -98,7 +136,7 @@ test("#4966: an older Desk's lock, which has nothing beside it, stays while a pr
   assert.equal(readFileSync(lockOf(desk), "utf8"), text)
 })
 
-test("#4966: taking and giving back the lock leaves nothing behind, and a lock in the way leaves only itself", async () => {
+test("#4966: taking and giving back the lock leaves nothing behind, and a second try while it is held leaves nothing either", async () => {
   const index = path.join(await mkTempRoot("desk-lock-"), "index")
   const files = () => readdirSync(path.dirname(index)).sort()
   for (let again = 0; again < 2; again += 1) {
@@ -109,11 +147,4 @@ test("#4966: taking and giving back the lock leaves nothing behind, and a lock i
     unlockIndex(index)
     assert.deepEqual(files(), [])
   }
-  // A Desk killed right after it took the lock leaves its claim as a second name of it. The next one with that number doesn't write in the lock.
-  writeFileSync(`${index}.lock`, "theirs\n")
-  linkSync(`${index}.lock`, `${index}.desk-${process.pid}-claim`)
-  assert.equal(lockIndex(index, "archiving in this checkout"), "held")
-  assert.equal(readFileSync(`${index}.lock`, "utf8"), "theirs\n")
-  assert.deepEqual(files(), ["index.lock"])
-  rmSync(`${index}.lock`)
 })

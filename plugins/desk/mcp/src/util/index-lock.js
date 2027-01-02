@@ -1,8 +1,9 @@
 // The lock Desk holds on a checkout's index while it moves the checkout or stages an archive, and what clears it once that Desk is dead.
 // Sync (`runtime/deliver.js`) and archives (`tools/archive-state.js`) take it; a save that meets a dead one clears it too (`util/git-stage.js`).
 
-import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, openSync, readFileSync, utimesSync, writeFileSync, writeSync } from "node:fs"
+import { closeSync, constants, copyFileSync, existsSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, writeSync } from "node:fs"
 import { uptime } from "node:os"
+import * as path from "node:path"
 
 import { processIsAlive } from "../readiness/leftovers.js"
 import { removeWithRetry } from "./remove-retry.js"
@@ -20,10 +21,13 @@ const CLEARING_MS = 60_000
 // prepared index is a separate file.
 const DESK_LOCK = /^Desk process ([1-9]\d*) is (?:(moving|repairing) this checkout to ([0-9a-f]{40}(?:[0-9a-f]{24})?)|archiving in this checkout)\. Its prepared index is index\.desk-\1\.\n(?:Branch: (\S+)\n)?$/u
 
+// Two locks of one Desk can have the same text. Their times to the nanosecond tell them apart.
+const madeAt = file => lstatSync(file, { bigint: true }).mtimeNs
+
 export function deskLock(index) {
   try {
     const [text, pid, kind = "archiving", target, branch] = DESK_LOCK.exec(readFileSync(`${index}.lock`, "utf8")) ?? []
-    return text ? { text, pid: Number(pid), kind, target, branch, prepared: `${index}.desk-${pid}`, at: lstatSync(`${index}.lock`).mtimeMs } : null
+    return text ? { text, pid: Number(pid), kind, target, branch, prepared: `${index}.desk-${pid}`, at: lstatSync(`${index}.lock`).mtimeMs, made: madeAt(`${index}.lock`) } : null
   } catch {
     return null
   }
@@ -31,27 +35,32 @@ export function deskLock(index) {
 
 // Windows gives a process's number to another one within milliseconds of its end, so there the number in a lock can't say that its Desk still runs
 // (#4966). So on Windows that Desk also keeps a file beside the lock open, in a way that lets nobody else open it, and Windows closes it the moment the
-// Desk ends. The file's name has the lock's own ID on the disk and its text is the lock's, so one that is left over says nothing about another lock.
-// Where there is no such file, as with an older Desk's lock, the number decides.
+// Desk ends. The file is named after the lock's own ID on the disk and its time, and holds the lock's text until the Desk gives the lock back.
+// The number still decides where there is no such file: for an older Desk's lock, and on a disk without hard links, whose IDs can come back.
 const WINDOWS = process.platform === "win32"
 // libuv's UV_FS_O_EXLOCK, which Node passes on but doesn't name: nobody else can open the file meanwhile.
 const OPEN_ALONE = 0x10000000
-const locked = new Map()
+const HOLDER = ".desk-holder-"
+const holders = new Map()
 
 /* istanbul ignore next -- coverage is measured on Linux */
-const holderFile = (index, lock) => `${index}.desk-holder-${lstatSync(lock, { bigint: true }).ino}`
+function holderFile(index, lock) {
+  const { ino, mtimeNs } = lstatSync(lock, { bigint: true })
+  return ino === 0n ? null : `${index}${HOLDER}${ino}-${mtimeNs}`
+}
 
 /* istanbul ignore next -- coverage is measured on Linux */
-function openHolder(index, lock, text) {
+function openHolder(index, claim, text) {
   if (!WINDOWS) return null
-  let file, descriptor
+  let holder = null
   try {
-    file = holderFile(index, lock)
-    descriptor = openSync(file, constants.O_RDWR | constants.O_CREAT | constants.O_TRUNC | OPEN_ALONE, 0o666)
-    writeSync(descriptor, text)
-    return { file, descriptor }
+    const file = holderFile(index, claim)
+    if (file === null) return null
+    holder = { file, descriptor: openSync(file, constants.O_RDWR | constants.O_CREAT | constants.O_TRUNC | OPEN_ALONE, 0o666) }
+    writeSync(holder.descriptor, text)
+    return holder
   } catch {
-    if (descriptor !== undefined) closeHolder({ file, descriptor })
+    closeHolder(holder)
     return null
   }
 }
@@ -59,10 +68,24 @@ function openHolder(index, lock, text) {
 /* istanbul ignore next -- coverage is measured on Linux */
 function closeHolder(holder) {
   if (!holder) return
+  // Without its text it says nothing, should it stay.
+  try { ftruncateSync(holder.descriptor) } catch { /* It goes below. */ }
   try {
     closeSync(holder.descriptor)
-    removeWithRetry(holder.file, { force: true })
-  } catch { /* Left over, it says nothing about another lock. */ }
+    rmSync(holder.file, { force: true })
+  } catch { /* The next Desk to take the lock removes it. */ }
+}
+
+// Only for a Desk that has the lock: a holder file nobody keeps open is then left over from an earlier one.
+/* istanbul ignore next -- coverage is measured on Linux */
+function removeOldHolders(index, own) {
+  if (!WINDOWS) return
+  try {
+    for (const name of readdirSync(path.dirname(index))) {
+      const file = path.join(path.dirname(index), name)
+      if (name.startsWith(`${path.basename(index)}${HOLDER}`) && file !== own?.file) try { rmSync(file, { force: true }) } catch { /* Another Desk has it open. */ }
+    }
+  } catch { /* They hold nothing back. */ }
 }
 
 // Whether the Desk that made this lock still has its file open, or null when there is none to tell by.
@@ -83,10 +106,10 @@ function holderIsOpen(index, { text }) {
 export function lockIndex(index, doing, more = "") {
   const claim = `${index}.desk-${process.pid}-claim`
   let holder = null
+  // Said at once, so that whoever waits for the lock can look often.
+  if (existsSync(`${index}.lock`)) return "held"
   try {
     const text = `Desk process ${process.pid} is ${doing}. Its prepared index is index.desk-${process.pid}.\n${more}`
-    // One that a killed Desk with this number left can still be a second name of the lock itself.
-    removeWithRetry(claim, { force: true })
     writeFileSync(claim, text)
     holder = openHolder(index, claim, text)
     try {
@@ -95,11 +118,12 @@ export function lockIndex(index, doing, more = "") {
     } catch (error) {
       if (error.code === "EEXIST") return "held"
       // Some disks have no links.
-      writeFileSync(`${index}.lock`, text, { flag: "wx" })
       closeHolder(holder)
-      holder = openHolder(index, `${index}.lock`, text)
+      holder = null
+      writeFileSync(`${index}.lock`, text, { flag: "wx" })
     }
-    locked.set(index, holder)
+    removeOldHolders(index, holder)
+    holders.set(index, holder)
     holder = null
     return "locked"
   } catch (error) {
@@ -113,8 +137,8 @@ export function lockIndex(index, doing, more = "") {
 /** Gives back the lock this process took with `lockIndex`. When the lock can't be removed that is thrown, and the lock is still this process's. */
 export function unlockIndex(index) {
   removeWithRetry(`${index}.lock`, { force: true })
-  closeHolder(locked.get(index))
-  locked.delete(index)
+  closeHolder(holders.get(index))
+  holders.delete(index)
 }
 
 // Git compares a file's time with the index's to decide whether an edit in the same
@@ -205,8 +229,11 @@ export function bootedAt() {
   try { return Date.now() - uptime() * 1000 } catch { return 0 }
 }
 
-/** Whether the Desk that made this lock is still running. After a restart another process can have its number. */
-export const holderIsAlive = (index, held) => holderIsOpen(index, held) ?? (held.at > bootedAt() && processIsAlive(held.pid))
+/** Whether the Desk that made this lock is still running, as far as this machine can tell. */
+export const holderRuns = (index, held) => holderIsOpen(index, held) ?? processIsAlive(held.pid)
+
+// After a restart another process can have the same ID.
+const holderIsAlive = (index, held) => holderIsOpen(index, held) ?? (held.at > bootedAt() && processIsAlive(held.pid))
 
 // A dead Desk's Git call can outlive it and still be writing files. When to stop waiting for it, or null when nothing is.
 function writingUntil(held) {
@@ -281,7 +308,8 @@ export function clearDeadLock(git, index) {
   // Take the lock away in one step. If another session had already replaced it, give that one back.
   const taken = `${index}.desk-${process.pid}-dead`
   try {
-    if (deskLock(index)?.text !== held.text || holderIsAlive(index, held)) return
+    const same = now => now?.text === held.text && now.made === held.made
+    if (!same(deskLock(index))) return
     // An archive never moved the checkout, and the index in place is whole on either side of its rename.
     if (held.kind !== "archiving") {
       // The time is off the note while files are written, except by an older version of Desk that was repairing.
@@ -289,14 +317,15 @@ export function clearDeadLock(git, index) {
       if (reached === 1) recordUnfinished(index, { ...held, from, written })
       else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
     }
-    // Before the lock goes: a running Desk can have the dead one's number by now, and prepares its index under that name once it has the lock.
-    for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) {
-      try { removeWithRetry(file, { force: true }) } catch { /* The lock goes all the same. */ }
+    const removePrepared = () => {
+      for (const file of [`${held.prepared}.lock`, `${held.prepared}-before`, held.prepared]) removeWithRetry(file, { force: true })
     }
-    renameWithRetry(lock, taken)
-    if (readFileSync(taken, "utf8") !== held.text) linkSync(taken, lock)
+    // A running Desk can have the dead one's number on Windows. Once the lock is free, it prepares its own index under that name.
     /* istanbul ignore next -- coverage is measured on Linux */
-    else if (WINDOWS) removeWithRetry(holderFile(index, taken), { force: true })
+    if (WINDOWS && processIsAlive(held.pid)) try { removePrepared() } catch { /* The lock goes all the same. */ }
+    renameWithRetry(lock, taken)
+    if (!same({ text: readFileSync(taken, "utf8"), made: madeAt(taken) })) linkSync(taken, lock)
+    else if (!WINDOWS || !processIsAlive(held.pid)) removePrepared()
     removeWithRetry(taken, { force: true })
   } catch { /* Another session cleared it first. */ } finally {
     try { removeWithRetry(claim, { force: true }) } catch { /* It lapses on its own. */ }
