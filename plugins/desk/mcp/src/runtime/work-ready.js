@@ -354,7 +354,7 @@ async function readUndecided(pulls, env, attempt, { now, seconds = SECONDS.undec
 }
 
 /** Puts what GitHub says of `names` in `refs`, workflow runs too. What couldn't be read stays out. */
-async function readInto(refs, names, env, attempt, { ask = (args, options) => gh(args, env, options), checkOnly, ...times } = {}) {
+async function readInto(refs, names, env, attempt, { ask = (args, options) => gh(args, env, options), checkOnly, ...times }) {
   const runs = names.filter((name) => !name.includes("#"))
   for (const [ref, found] of await attempt(() => readRefs(names.filter((name) => name.includes("#")), env, undefined, ask))) refs.set(ref, found)
   // A card save asks only about its own waits, and has no time to ask again.
@@ -485,10 +485,10 @@ async function released({ ref, tag }, found, ask) {
 }
 
 /**
- * Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. With `ownBranchUnknown` (outside a worker, where the
- * card's desk and so its branch aren't known), a stopped pull request on a card's branch may be the card's own work, so that isn't known either.
+ * Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. Without `workerCard` (outside the card's own worker) the
+ * card's desk and so its branch aren't known, so a stopped pull request on a card's branch may be the card's own work, and that isn't known either.
  */
-export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard, { ownBranchUnknown = false } = {}) {
+export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
   const refs = new Map()
   const targets = new Set(pending.map(({ ref }) => ref))
   const reviewed = (ref) => reviews.some((name) => name.toLowerCase() === ref.toLowerCase())
@@ -503,7 +503,7 @@ export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard, { o
     if (found?.state === "MERGED" && wait.tag && !(await released(wait, found, ask))) return true
     if (found?.state !== "OPEN") continue
     const own = (branch && found.headRefName === branch) || (alone && reviewed(wait.ref))
-    if (!own && ownBranchUnknown && found.__typename === "PullRequest" && /^card-[0-9a-f]{12}$/u.test(found.headRefName ?? "") && stoppedBy(found) !== null) return null
+    if (!own && !branch && found.__typename === "PullRequest" && /^card-[0-9a-f]{12}$/u.test(found.headRefName ?? "") && stoppedBy(found) !== null) return null
     if (!own || found.__typename !== "PullRequest") return true
     const stopped = stoppedBy(found)
     if (stopped === undefined) return null

@@ -120,7 +120,8 @@ const dayOf = (at) => {
 const waitWords = (wait) => wait.at !== undefined ? dayOf(wait.at)
   : wait.ref.includes("/actions/runs/") ? `https://github.com/${wait.ref}`
   : `${wait.ref} ${wait.tag ? `to be released in ${wait.tag}` : wait.closes ? "to close" : "to merge"}`
-const sameRef = (one, other) => one.ref !== undefined && other.ref?.toLowerCase() === one.ref.toLowerCase()
+// `kept` holds only GitHub waits: a date in it holds the step by itself.
+const sameRef = (one, kept) => one.ref?.toLowerCase() === kept.ref.toLowerCase()
 
 /**
  * Compare the rows actually replaced and saved, including edits made with `correct` or `replace_section`. A step keeps its wait while a wait in its
@@ -170,7 +171,7 @@ export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, 
         const response = await run(["api", ...args, "--hostname", "github.com"], { timeoutMs })
         if (response.code !== 0 && !partial) throw new Error(response.stderr)
         return JSON.parse(response.stdout)
-      }, workerCard, { ownBranchUnknown: workerCard === undefined })
+      }, workerCard)
     } catch {
       return null
     }

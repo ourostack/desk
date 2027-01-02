@@ -303,7 +303,8 @@ test("#4748: bytes a pull installs while a rename waits are never replaced", asy
     fsp.rename = async (from, to) => {
       if (!held && path.basename(to) === path.basename(name) && path.dirname(to).endsWith(path.basename(path.dirname(path.join(desk, name))))) {
         held = true
-        writeFile(path.join(desk, name), bytes)
+        if (bytes === null) mkdirSync(path.join(desk, ".git/rebase-merge"))
+        else writeFile(path.join(desk, name), bytes)
         throw Object.assign(new Error("busy"), { code: "EBUSY" })
       }
       return rename(from, to)
@@ -320,6 +321,12 @@ test("#4748: bytes a pull installs while a rename waits are never replaced", asy
   assert.match(answer.track_row_note, /changed while Desk was saving/u)
   assert.equal(read(desk, track), peerRow)
   assert.doesNotMatch(git(desk, "show", `HEAD:${track}`), /processing/u)
+  git(desk, "checkout", "--", track)
+  const row = read(desk, track)
+  heldOnce(track, null)
+  const rebasing = await task_update({ deskRoot: desk, input: { track: "ops", slug: "harbor-lights", status: "blocked" }, schedulePush: () => {} })
+  assert.match(rebasing.track_row_note, /rebase started/u)
+  assert.equal(read(desk, track), row)
 })
 
 for (const phase of ["index lock", "after staging", "commit"]) {
