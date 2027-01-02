@@ -921,7 +921,7 @@ test("what keeps a main red goes first among the asks, and so does a card it poi
   const oak = host("oak", { issues: "org:o" })
   assert.deepEqual(ids(oak.ready().ready).slice(0, 4), ["home/garden/first", "home/garden/helper", "home/garden/newest", "home/garden/later"])
   github({ issues: [issue("o/r#4")] })
-  assert.deepEqual(ids(oak.ready().ready), ["until", "newest", "first", "helper", "later"].map((slug) => `home/garden/${slug}`))
+  assert.deepEqual(ids(oak.ready().ready), ["newest", "first", "helper", "later", "until"].map((slug) => `home/garden/${slug}`))
 })
 
 test("every card a step points to takes the asked-for card's place", { skip }, () => {
@@ -1012,7 +1012,7 @@ test("an issue an asked-for card waits for stays free though another card mentio
     mentions: card("mentions", { steps: steps("dig, like o/r#1 and o/r#2, in https://github.com/o/r/pull/3") }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready), ["o/r#1", "home/garden/both", "home/garden/mentions"])
+  assert.deepEqual(ids(ready), ["home/garden/both", "o/r#1", "home/garden/mentions"])
   assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
 })
 

@@ -579,8 +579,8 @@ async function judgeSteps(card, known) {
     }
     const begun = leftSince(blockers.map(({ pull }) => pull))
     const waited = begun < Infinity || named !== null || Boolean(ended) || ["in review", "merged"].includes(state)
-    // `in progress` may be a new card's first step as well as one an agent left, so it stands in both lines.
-    ready.push({ names, reason: reason + runs, begun, waited: waited || state === "in progress", untouched: !waited })
+    // `in progress`, or only a next line, may be a new card's as well as one an agent left, so it stands in both lines.
+    ready.push({ names, reason: reason + runs, begun, waited: waited || id === null || state === "in progress", untouched: !waited })
   }
   if (ready.length > 0) {
     // The card may have its place because of the step that was left longest, or whose wait is over, so the agent is told about that one too.
