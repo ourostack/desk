@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { execFile, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, promises as fsp, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
@@ -171,7 +171,7 @@ test("#4748: a rebase that begins during the track check leaves the row alone", 
   assert.equal(read(desk, track), row)
 })
 
-for (const phase of ["track", "staged", "replay conflict"]) test(`#4748: a pull at ${phase} cannot turn conflicted or restored bytes into a commit`, async () => {
+for (const phase of ["track", "index probe", "staged", "replay conflict"]) test(`#4748: a pull at ${phase} cannot turn conflicted or restored bytes into a commit`, async () => {
   const desk = await diverged({ unrelated: phase === "staged" })
   if (phase === "replay conflict") {
     writeFile(path.join(desk, card), `${read(desk, card)}\nLocal edit.\n`)
@@ -180,7 +180,11 @@ for (const phase of ["track", "staged", "replay conflict"]) test(`#4748: a pull 
   let pulled = false
   const spawnGit = (command, args, options) => {
     const result = spawnSync(command, args, options)
-    if (!pulled && (phase === "staged" ? args[2] === "add" : args[2] === "status" && args.at(-1) === "track.md")) {
+    // At the index probe the card is written and its unmerged-path check has passed.
+    const at = phase === "staged" ? args[2] === "add"
+      : phase === "index probe" ? args.includes("index.lock") && read(desk, card).includes("Our edit.")
+      : args[2] === "status" && args.at(-1) === "track.md"
+    if (!pulled && at) {
       pulled = true
       if (phase === "replay conflict") assert.notEqual(spawnSync("git", pull, { cwd: desk, timeout: 30_000 }).status, 0)
       else git(desk, ...pull)
@@ -201,7 +205,7 @@ for (const phase of ["track", "staged", "replay conflict"]) test(`#4748: a pull 
     return
   }
   assert.equal(git(desk, "log", "-1", "--format=%s"), "local work")
-  if (phase === "track") {
+  if (phase === "track" || phase === "index probe") {
     assert.match(git(desk, "ls-files", "-u"), /task\.md/u)
     assert.match(git(desk, "stash", "list"), /autostash/u)
   } else assert.equal(git(desk, "diff", "--cached", "--name-only"), "")
@@ -287,6 +291,35 @@ test("#4748: recheck a card just before writing, even if a pull has already fini
     assert.equal(read(desk, card), running ? original : `${original}Peer edit.\n`)
     if (running) renameSync(marker, `${marker}-finished`)
   }
+})
+
+test("#4748: bytes a pull installs while a rename waits are never replaced", async (t) => {
+  const desk = await diverged({ unrelated: true })
+  const rename = fsp.rename
+  t.after(() => { fsp.rename = rename })
+  // The first rename onto `name` finds the file held open, and a pull installs newer bytes meanwhile.
+  const heldOnce = (name, bytes) => {
+    let held = false
+    fsp.rename = async (from, to) => {
+      if (!held && path.basename(to) === path.basename(name) && path.dirname(to).endsWith(path.basename(path.dirname(path.join(desk, name))))) {
+        held = true
+        writeFile(path.join(desk, name), bytes)
+        throw Object.assign(new Error("busy"), { code: "EBUSY" })
+      }
+      return rename(from, to)
+    }
+  }
+  const peerCard = `${read(desk, card)}Peer edit.\n`
+  heldOnce(card, peerCard)
+  await assert.rejects(task_update({ deskRoot: desk, input: { track: "ops", slug: "harbor-lights", step: { id: "pilot", evidence: "Our step." } }, schedulePush: () => {} }),
+    /changed while Desk/u)
+  assert.equal(read(desk, card), peerCard)
+  const peerRow = `${read(desk, track)}Peer row.\n`
+  heldOnce(track, peerRow)
+  const answer = await update(desk)
+  assert.match(answer.track_row_note, /changed while Desk was saving/u)
+  assert.equal(read(desk, track), peerRow)
+  assert.doesNotMatch(git(desk, "show", `HEAD:${track}`), /processing/u)
 })
 
 for (const phase of ["index lock", "after staging", "commit"]) {
