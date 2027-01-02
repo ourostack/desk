@@ -510,12 +510,15 @@ function checkPeer(root, files, now, spawnGit, beaten) {
   return theirs.length === 0 ? null : beaten({ theirs, now: later })
 }
 
+// Keep the exact revision checked, not HEAD at the time of writing: a commit can land even after the last read.
+const CHECKED = "refs/worktree/desk-save-checked"
+
 // What a save that committed still has to say: the files other commits changed since `base` that this checkout doesn't hold as HEAD does, where the next save would undo those commits (#4438), with the steps that end it.
 // `raced` says another session's commit already held the change, so none is this save's; `own` is this save's commit, when it's known. Null when no other commit landed, or none left anything to do. Looks at the whole desk, because the next save may cover more than this one did.
-function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, own, restored, rereads = 3 }) {
-  const listing = ["."]
+function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, own, restored, rereads = 3, listing = ["."], receipt = true }) {
   const read = spawnGit("git", ["-C", root, "rev-list", "--first-parent", "--max-count=2", "HEAD"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 10_000 })
   const [now, parent = ""] = read.status === 0 ? String(read.stdout).trim().split("\n") : []
+  if (receipt && now && !git(spawnGit, root, ["update-ref", "--no-deref", CHECKED, now]).ok) return { files: [], steps: [unlistedStep(root, listing)] }
   if (now !== undefined && parent === base && !raced) return null
   const since = now === undefined ? null : othersInListing({ root, base, now, listing, staged: new Map(), sure: true, had, removing, untracking, kept, spawnGit })
   const others = since === null || own === undefined ? null : versionsSince(root, listing, base, now, spawnGit, own)
@@ -530,7 +533,7 @@ function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, race
   const unblocked = changed.filter((file) => blocked(file) === undefined)
   const [missing, edited] = [unblocked.filter((file) => since.missing.has(file)), unblocked.filter((file) => !since.missing.has(file))]
   const later = rereads > 0 ? headOf(root, spawnGit) : now
-  if (later !== now) return outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, own, restored, rereads: rereads - 1 })
+  if (later !== now) return outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, own, restored, listing, receipt, rereads: rereads - 1 })
   if (own !== undefined) for (const file of untracking) {
     if (since.standing.get(file)?.head) restored.push(file)
   }
@@ -543,6 +546,29 @@ function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, race
     ...(edited.length > 0 ? [{ step: `${edited.join(", ")} changed here as well, and that change isn't saved. It may be another session's, so keep it. Read what the other commit did, and take it into the file before anyone saves it, or that save undoes it.`, argv: ["git", "-C", root, ...(base === "" ? ["log", "-p", "--reverse", now] : ["diff", base, now]), "--", ...edited.map(literalPath)] }] : []),
   ]
   return { files: stale.sort(), steps }
+}
+
+// A branch move without an index update looks like a staged reversal. Check before `git add` can
+// overwrite the staged copy. A caller naming a file itself can still save a deliberate reversal.
+function behindSinceSave(root, base, files, listing, kept, spawnGit) {
+  if (!files.length || !base) return null
+  const read = git(spawnGit, root, ["rev-parse", "--verify", "--quiet", CHECKED])
+  if (read.status === 1) return null
+  const previous = read.stdout.trim()
+  if (!read.ok) return unknownPeer(root, files)
+  if (previous === base) return null
+  const ancestor = git(spawnGit, root, ["merge-base", "--is-ancestor", previous, base])
+  if (ancestor.status === 1) return null
+  if (!ancestor.ok) return unknownPeer(root, files)
+  const scope = fitsCommandLine(files) ? files.map(literalPath) : listing
+  const stale = outOfDate({ root, base: previous, listing: scope, raced: true, receipt: false, had: new Set(), removing: new Set(), untracking: new Set(), kept, spawnGit })
+  if (!stale) return null
+  if (!stale.files.length) return unknownPeer(root, files)
+  const reason = `Another commit changed ${listOf(stale.files)} since the last save. Saving the folder could undo it, so nothing was committed.`
+  return commitNotMade(failedCommit(reason, {
+    summary: reason, overtaken: stale.files,
+    steps: [...stale.steps, { step: "Then save the folder again. If you merged edits, save those files by their exact paths first." }],
+  }))
 }
 
 function withOutOfDate(answer, stale) {
@@ -899,6 +925,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (stagedBefore === null) return unread()
   const { begun, had, removing, untracking, kept, early } = callersChanges({ root: deskRoot, prefix, base, listing, waiting, staged: stagedBefore, spawnGit })
   if (begun === null) return unread()
+  const named = new Set(included.map((name) => path.posix.normalize(name)))
+  const implicit = stagedBefore.map(({ path: name }) => path.posix.relative(prefix, name)).filter((file) => !named.has(file))
+  const behind = behindSinceSave(deskRoot, base, implicit, listing, kept, spawnGit)
+  if (behind) return behind
   const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
   // Only the listed paths that hold unstaged work are staged: the old side of a `git rm` or `git mv` is neither on disk nor in
   // the index, and `git add` refuses the whole call for one such path.
@@ -1044,13 +1074,15 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? (committed.inHead ? lastToChange(deskRoot, receiptFiles, spawnGit, verified) : "HEAD"))
   // A published save leaves this checkout's HEAD where it was.
   const restored = []
-  const stale = published ? null : outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit, restored })
+  const check = () => outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit, restored })
+  let stale = committed.inHead ? check() : null
   if (committed.inHead) {
     const changedAgain = checkPeer(deskRoot, receiptFiles, verified, spawnGit, beaten)
     if (changedAgain) return changedAgain
   }
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(committed.inHead), published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
+  if (!published && !committed.inHead) stale = check()
   if (committed.inHead) answer.desk_note = `${answer.desk_note} ${IN_HEAD_NOTE}`
   else Object.assign(answer, cards)
   if (committed.lockNote) answer.desk_note = `${answer.desk_note} ${committed.lockNote}`

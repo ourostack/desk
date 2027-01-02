@@ -3,8 +3,9 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { removeTreeSync } from "../_remove_tree.js"
-import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, stepSaying, withSpawn, write } from "./_other_commits.js"
+import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, landMany, manyNames, onDisk, realSpawn, runStep, save, stepSaying, withSpawn, write } from "./_other_commits.js"
 
 const DESK = { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": "base\n" }
 const makesCommit = (args) => args.includes("commit-tree")
@@ -25,6 +26,131 @@ async function thenSaveTheFolder(root, answer) {
   const next = await save(root, { paths: ["notes"] })
   assert.equal(next.status, "committed", JSON.stringify(next))
 }
+
+const remote = (args) => args.at(-1) === "remote"
+
+test("a peer landing after the push receipt's last Git call is kept through the next folder save", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "our line\n", "draft.md": "staged\n" })
+  git(root, ["add", "draft.md"])
+  write(root, { "draft.md": "still editing\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }), { when: remote, after: true })
+  assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+  await thenSaveTheFolder(root, answer)
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "our line")
+  assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
+  assert.equal(git(root, ["show", ":draft.md"]), "staged")
+  assert.equal(await onDisk(root, "draft.md"), "still editing\n")
+})
+
+test("a late peer's text and a local edit both survive the comparison and folder save", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n", "notes/c.md": "base\nlocal\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }), { when: remote, after: true })
+  assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+  assert.match(answer.out_of_date.steps.map((step) => runStep(root, step)).join("\n"), /\+their line/u)
+  assert.equal(await onDisk(root, "notes/c.md"), "base\nlocal\n")
+  write(root, { "notes/c.md": `${THEIRS}local\n` })
+  const next = await save(root, { paths: ["notes"] })
+  assert.equal(next.status, "committed", JSON.stringify(next))
+  assert.equal(git(root, ["show", "HEAD:notes/c.md"]), `${THEIRS}local`)
+})
+
+test("a commit even after the answer's last check cannot be undone by saving the folder", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n" })
+  const first = await save(root, { paths: ["notes/a.md"] })
+  assert.equal(first.status, "committed")
+  landElsewhere(root, { "notes/c.md": THEIRS, "notes/new.md": THEIRS })
+  write(root, { "notes/b.md": "later\n" })
+  const next = await save(root, { paths: ["notes"] })
+  assert.equal(next.status, "commit_failed", JSON.stringify(next))
+  assert.deepEqual(next.commit.route_around.overtaken, ["notes/c.md", "notes/new.md"])
+  assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim(), JSON.stringify(next))
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+  assert.equal(await onDisk(root, "notes/b.md"), "later\n")
+  for (const step of next.commit.route_around.steps) runStep(root, step)
+  const retry = await save(root, { paths: ["notes"] })
+  assert.equal(retry.status, "committed", JSON.stringify(retry))
+  assert.equal(git(root, ["show", "HEAD:notes/b.md"]), "later")
+  for (const file of ["notes/c.md", "notes/new.md"]) assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
+})
+
+test("a folder save checks before staging a local edit over an unseen commit", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n", "notes/c.md": "only staged\n" })
+  git(root, ["add", "notes/c.md"])
+  write(root, { "notes/c.md": "still editing\n" })
+  await save(root, { paths: ["notes/a.md"] })
+  landElsewhere(root, { "notes/c.md": THEIRS })
+  const answer = await save(root, { paths: ["notes"] })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.route_around.steps.map((step) => runStep(root, step)).join("\n"), /\+their line/u)
+  assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
+  assert.equal(git(root, ["show", ":notes/c.md"]), "only staged")
+  assert.equal(await onDisk(root, "notes/c.md"), "still editing\n")
+})
+
+test("a staged move after an unrelated commit is still saved with the folder", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n" })
+  await save(root, { paths: ["notes/a.md"] })
+  landElsewhere(root, { "outside.md": THEIRS })
+  git(root, ["mv", "notes/b.md", "notes/moved.md"])
+  const answer = await save(root, { paths: ["notes"] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(git(root, ["show", "HEAD:notes/moved.md"]), "base")
+  assert.equal(git(root, ["show", "HEAD:outside.md"]), THEIRS.trim())
+})
+
+test("an intentional staged reversal after moving the branch back isn't a late peer commit", async () => {
+  const root = await deskHolding(DESK)
+  const before = git(root, ["rev-parse", "HEAD"])
+  write(root, { "notes/a.md": "ours\n" })
+  await save(root, { paths: ["notes/a.md"] })
+  git(root, ["update-ref", "HEAD", before])
+  const answer = await save(root, { paths: ["notes"] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+})
+
+test("an unreadable comparison stops the folder save before it changes the index", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n" })
+  await save(root, { paths: ["notes/a.md"] })
+  landElsewhere(root, { "notes/c.md": THEIRS })
+  write(root, { "notes/c.md": "local\n" })
+  for (const fails of [args => args.includes("--quiet") && args.includes("refs/worktree/desk-save-checked"), args => args.includes("--is-ancestor"), args => args.includes("--max-count=2")]) {
+    const spawnGit = (command, args, options) => fails(args) ? FAILED : realSpawn(command, args, options)
+    const answer = await desk_save({ deskRoot: root, input: { paths: ["notes"], message: "ours" }, spawnGit, schedulePush: () => {} })
+    assert.equal(answer.status, "commit_unknown", JSON.stringify(answer))
+    assert.match(answer.next, /notes\/c\.md/u)
+    assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
+    assert.equal(git(root, ["show", ":notes/c.md"]), "base")
+    assert.equal(await onDisk(root, "notes/c.md"), "local\n")
+  }
+})
+
+test("a save that can't record its check still commits and warns before another save", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n" })
+  const answer = await withSpawn((command, args, options) => args.includes("refs/worktree/desk-save-checked") ? FAILED : realSpawn(command, args, options), () => save(root, { paths: ["notes/a.md"] }))
+  assert.equal(answer.status, "committed")
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "ours")
+  assert.match(answer.next, /out_of_date\.steps/u)
+})
+
+test("a folder save cannot delete a peer's additions too numerous for one command line", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "ours\n" })
+  await save(root, { paths: ["notes/a.md"] })
+  const files = manyNames()
+  landMany(root, files, THEIRS, "theirs")
+  const answer = await save(root, { paths: ["many"] })
+  assert.equal(answer.status, "commit_failed")
+  assert.equal(answer.commit.route_around.overtaken.length, files.length)
+  assert.equal(git(root, ["show", `HEAD:${files.at(-1)}`]), THEIRS.trim())
+})
 
 for (const [name, options] of Object.entries({ "before the save's own": {}, "on top of the save's own": { when: committed } })) {
   test(`a commit that lands ${name} is named, and following the answer keeps it through a folder save`, async () => {
