@@ -2422,7 +2422,7 @@ test("the force-push note on a queue that rebases keeps the PR first, not a merg
     const { spawnGh } = fakeGh({ prs, graphql: makeGraphqlPrPayload({ number: 7, headRefName: "fix-1", mergeMethod, author: "other-dev", viewer: "me" }) })
     return noteOf(decide(claudeCall("git push --force origin fix-1", dir), { phase: "pre", env: {}, spawnGh })).split("\n").at(-1)
   }
-  assert.match(nextStep("REBASE"), /keep the PR: rebase on the base, .*the commit you last pushed.* If that push is rejected .*replacement PR/u)
+  assert.match(nextStep("REBASE"), /keep the PR: rebase on the base, .*the commit you last pushed.* If that push is rejected because they pushed, settle with what they pushed/u)
   assert.doesNotMatch(nextStep("REBASE"), /merge the base branch/u)
   assert.match(nextStep("SQUASH"), /merge the base branch/u)
 })

@@ -2912,9 +2912,9 @@ function undoForcePush({ repo, branch, oid, deletes }) {
 }
 
 const NEXT_NORMAL_PUSH =
-  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If the PR's merge queue rebases, it drops merge commits, so rebase on the base branch instead, and push with --force-with-lease=<branch>:<the commit you last pushed>. If that push is rejected, open a replacement PR from a fresh branch.";
+  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If the PR's merge queue rebases, it drops merge commits, so rebase on the base branch instead, and push with --force-with-lease=<branch>:<the commit you last pushed>. If that push is rejected because somebody else pushed, settle with what they pushed, as desk:git-hygiene says. Open a replacement PR only when GitHub won't let you push there.";
 const NEXT_REBASE_QUEUE_PUSH =
-  "Next time, add a commit and push normally (for a stray file, git rm --cached <path>). To take in the base branch, keep the PR: rebase on the base, because this PR's merge queue drops merge commits and the conflict fixes in them, and push with --force-with-lease=<branch>:<the commit you last pushed>. If that push is rejected or somebody else is working on the branch, open a replacement PR from a fresh branch with git merge --squash.";
+  "Next time, add a commit and push normally (for a stray file, git rm --cached <path>). To take in the base branch, keep the PR: rebase on the base, because this PR's merge queue drops merge commits and the conflict fixes in them, and push with --force-with-lease=<branch>:<the commit you last pushed>. If somebody else is working on the branch, leave it to them. If that push is rejected because they pushed, settle with what they pushed, as desk:git-hygiene says. Open a replacement PR only when GitHub won't let you push there.";
 
 /** A force push that is rejected if anyone else, another agent on the same account included, has pushed since `sha`. */
 const leasedPush = (remote, branch, sha, source = branch) =>
@@ -2943,7 +2943,7 @@ function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
     const remote = remoteName || "origin";
     return `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
       `Its merge queue rebases and every commit is from your account, so a force push is a normal way to update ${branch}. Next time, name the commit you last pushed: ${leasedPush(remote, branch, "LAST_SHA_YOU_PUSHED")}\n` +
-      `That's the newest "update by push" in git reflog show ${shellWord(`refs/remotes/${remote}/${branch}`)}, if git reflog show ${shellWord(branch)} lists it too. If not, another agent on your account pushed it, and the lease would overwrite their work.`;
+      `That's the newest "update by push" in git reflog show ${shellWord(`refs/remotes/${remote}/${branch}`)}, if git reflog show ${shellWord(branch)} lists it too. If not, another agent on your account pushed it, and the lease would overwrite their work, unless you hold the PR's claim: then start from the commit the branch was at right after you claimed, and name that one.`;
   }));
   return [
     `${FORCE_PUSH_FIRST_SENTENCE} ${lines.join(" ")}`,
@@ -3152,7 +3152,7 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
     if (!pushed) {
       const byUrl = /[:/]/u.test(pushRemote);
       return [
-        `Settle conflicts with ${pr.baseRefName} on a fresh branch, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. If this merge conflicts:`,
+        `Settle conflicts with ${pr.baseRefName} in a rebase, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. Claim #${pr.number} and settle it in place, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). If somebody else is on it, leave it to them. Only if GitHub won't let you push there at all, open a replacement:`,
         `git merge --abort   # discards anything settled so far\n` +
           `git fetch ${shellWord(remote)}\n` +
           (byUrl ? `git fetch ${shellWord(pushRemote)} ${shellWord(head)}\n` : pushRemote === remote ? "" : `git fetch ${shellWord(pushRemote)}\n`) +
@@ -3169,7 +3169,7 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
         leasedPush(pushRemote, head, pushed, branch),
       `If you've already settled the conflicts, commit the merge instead of aborting it. Then, before the fetch and rebase, run:\n` +
         `git reset --soft "$(git merge-base HEAD ${base})" && git commit -m "WHAT_THE_PR_DOES"`,
-      `If somebody else is working on ${head}, or the push is rejected because they pushed, open a replacement PR as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). Don't lease a commit you only fetched, because that overwrites their work.`,
+      `If somebody else is working on ${head}, leave it to them. If the push is rejected because they pushed, settle with what they pushed, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). Don't lease a commit whose change isn't in yours, because that overwrites their work.`,
     ].join("\n");
   }
   return null;

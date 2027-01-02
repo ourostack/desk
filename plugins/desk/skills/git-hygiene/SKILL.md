@@ -46,10 +46,20 @@ Desk shows this beside `git merge` and `git pull` when the queue rebases.
 
 1. **Leave the merge.** Run `git merge --abort` if one is in progress, which discards anything settled so far. If you've already settled the conflicts, commit the merge instead, then run `git reset --soft "$(git merge-base HEAD origin/main)" && git commit -m "<what the pull request does>"`, which keeps the files as settled, in one commit.
 2. **Rebase.** Run `git fetch origin` and `git rebase origin/main`.
-3. **Push over your own last push only.** Run `git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>`. That commit is the newest `update by push` in `git reflog show refs/remotes/origin/<branch>`, and `git reflog show <branch>` must list it too. Never name a commit you only fetched: agents share an account, so a commit under your name can be another agent's, and the lease would overwrite it.
+3. **Push over your own last push, or the commit you claimed.** Run `git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>`. That commit is the newest `update by push` in `git reflog show refs/remotes/origin/<branch>`, and `git reflog show <branch>` must list it too. Never name a commit you only fetched: agents share an account, so a commit under your name can be another agent's, and the lease would overwrite it. One exception: if you hold the pull request's claim, which keeps others off it, name the commit the branch was at right after you claimed, and start from that one. If the last push wasn't yours, claim before you rebase; if you've already rebased, claim and redo it from that commit. Name no other unless all of its change is in what you push.
 4. **Check that auto-merge is still on.**
 
-Open a replacement when the push is rejected, when the last push didn't come from your branch, or when somebody else is working on it. Finish or abort any rebase, then:
+If the push is rejected because the pull request is still queued, wait until it's out and push again with the same lease.
+
+If the lease is rejected as stale, and the pull request hasn't merged and your own push didn't land after all, somebody else has pushed, and their work stays. Fetch it, then look who pushed and when:
+
+- **They're still working on it:** their claim on the pull request or its issue is live (`gh ouro-pr status`), or they pushed in the last hour and haven't released their claim since. A bot or Desk itself never is. Leave it to them, even with a conflict. Save your work on another branch and say on the pull request where it is.
+- **They aren't:** settle the conflict again with what they pushed, check that all of their change is in the result, test, and push with the lease naming the exact commit you settled with. Write that commit down when you fetch, and don't look it up again: a newer one could be there by then.
+- **Rejected a second time:** stop, save your work the same way and leave it, so that two agents don't keep settling over each other.
+
+If whoever claimed it only rebased your branch, keep the pull request: `git fetch origin`, then `git rebase --onto origin/<branch> <the commit you last pushed>` brings over what you hadn't pushed, and a normal push works.
+
+Open a replacement only when GitHub won't let you push to the branch at all. Finish or abort any rebase, then:
 
 ```bash
 git fetch origin
@@ -322,12 +332,12 @@ After every commit and before pushing or claiming it shipped, run `git show --st
 
 Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase"), unless the merge queue rebases ("Fix a conflict in place when the queue rebases").
 
-Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). One push needs no permission: your own pull request's branch, when its merge queue rebases, nobody else is working on it, and the lease names the commit you last pushed. If that push is rejected, open a replacement ("Fix a conflict in place when the queue rebases"). Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
+Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). One push needs no permission: the branch of your own pull request, or of one whose claim you hold, when its merge queue rebases, nobody else is working on it, and the lease names the commit you last pushed, or the one the branch was at right after you claimed, or, after a stale rejection, the one you settled with, all of whose change is in yours. If that push is rejected, follow "Fix a conflict in place when the queue rebases". Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
 
 Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
 
 1. Never force-push `main`, `master`, a shared feature branch, or a release branch.
-2. Use `git push --force-with-lease=<branch>:<sha> origin <branch>`, not bare `--force`. Name the commit you last pushed, or the one the operator approved replacing.
+2. Use `git push --force-with-lease=<branch>:<sha> origin <branch>`, not bare `--force`. Name the commit you last pushed, the one the branch was at right after you claimed its pull request, the one you settled with after a stale rejection, or the one the operator approved replacing.
 3. Confirm `git cherry origin/<branch>` shows no `+` line you did not mean to drop.
 4. For rewritten history (a mailmap rename, `git filter-repo`, an AI-attribution strip), confirm `git fetch origin && git log HEAD..origin/<branch>` is empty right before the push, because a rewrite silently drops commits that landed after your last fetch. Prefer rewriting in a fresh `git clone --mirror`. If commits were dropped, fetch the orphaned tip by its hash (GitHub keeps it for about 90 days), rebase the chain onto the rewritten base, and push again.
 
