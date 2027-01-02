@@ -276,6 +276,65 @@ function repliesShown(messages) {
   return messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n");
 }
 
+const imageExtensions = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".ico"]);
+
+function imageReadEvidence(stdout, suppliedHashes = new Set(), modelRequests = null) {
+  const calls = new Map(), reads = [], childModels = new Map();
+  const key = (agent, id) => JSON.stringify([agent, id]);
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const { type, data } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    const agent = event.agentId ?? (data.parentToolCallId == null ? null : `task:${data.parentToolCallId}`);
+    if (type === "subagent.started" && typeof data.toolCallId === "string" && typeof data.model === "string") {
+      childModels.set(`task:${data.toolCallId}`, data.model);
+    }
+    if (type === "tool.execution_start" && typeof data.toolCallId === "string") {
+      const call = { agent, toolCallId: data.toolCallId, tool: data.toolName, outcome: "no completion observed", images: [] };
+      calls.set(key(agent, data.toolCallId), call);
+      let args = data.arguments;
+      if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = null; } }
+      if (data.toolName === "view" && (suppliedHashes.size || imageExtensions.has(path.extname(String(args?.path ?? "")).toLowerCase()))) reads.push(call);
+    } else if (type === "tool.execution_complete") {
+      const call = calls.get(key(agent, data.toolCallId));
+      if (!call) continue;
+      call.outcome = data.success === false ? "failed" : data.success === true ? "completed without image bytes" : "unknown";
+      const binaries = data.result?.binaryResultsForLlm;
+      if (data.success !== true || !Array.isArray(binaries)) continue;
+      for (const binary of binaries) {
+        if (binary?.type !== "image" || typeof binary.data !== "string" || binary.data === "") continue;
+        const bytes = Buffer.from(binary.data, "base64");
+        if (bytes.length === 0) continue;
+        const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+        call.images.push({
+          sha256: hash, supplied: suppliedHashes.has(hash), modelReplyObserved: false,
+          model: childModels.get(agent) ?? null, modelSource: childModels.has(agent) ? "subagent.started" : null,
+        });
+      }
+      if (call.images.length) {
+        call.outcome = "image bytes returned for model";
+        if (!reads.includes(call)) reads.push(call);
+      }
+    } else if (type === "assistant.message" && (typeof data.content === "string" || Array.isArray(data.toolRequests))) {
+      for (const read of reads) {
+        if (read.agent !== agent) continue;
+        for (const image of read.images) {
+          if (image.modelReplyObserved) continue;
+          image.modelReplyObserved = true;
+          image.model = typeof data.model === "string" && data.model !== "" ? data.model : null;
+          image.modelSource = image.model === null ? null : "assistant.message";
+        }
+      }
+    }
+  }
+  for (const read of reads) for (const image of read.images) {
+    image.acceptedByModels = modelRequests === null ? null : [...new Set(modelRequests.filter((request) => request.status === 200 && request.images.includes(image.sha256)).map((request) => request.model))];
+  }
+  return { basis: "successful binaryResultsForLlm, subsequent same-agent model messages, and isolated proxy image-request hashes; not proof of perception", reads, modelRequests };
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
@@ -404,6 +463,7 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
   const INF = Number.POSITIVE_INFINITY;
   const openedSupplied = new Set();
   const captureCalls = new Set();
+  const imageCalls = new Set();
   let seen = false, index = 0, firstReply = INF, suppliedImage = INF, otherImages = 0, shell = INF, visualProof = INF;
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
@@ -415,9 +475,26 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
     }
     const { type, data, agentId } = event;
     if (!data || typeof data !== "object" || Array.isArray(data)) continue;
-    if (agentId != null || data.parentToolCallId != null) continue;
     seen = true;
     const here = index++;
+    const imageCall = JSON.stringify([agentId ?? null, data.parentToolCallId ?? null, data.toolCallId]);
+    if (type === "tool.execution_start" && typeof data.toolCallId === "string") imageCalls.add(imageCall);
+    if (type === "tool.execution_complete" && data.success === true && imageCalls.has(imageCall)) {
+      const results = data.result?.binaryResultsForLlm;
+      if (Array.isArray(results)) {
+        let other = false;
+        for (const binary of results) {
+          if (binary?.type !== "image" || typeof binary.data !== "string" || binary.data === "") continue;
+          const bytes = Buffer.from(binary.data, "base64");
+          if (bytes.length === 0) continue;
+          const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+          if (suppliedHashes.has(hash)) { openedSupplied.add(hash); if (here < suppliedImage) suppliedImage = here; }
+          else other = true;
+        }
+        if (other) otherImages++;
+      }
+    }
+    if (agentId != null || data.parentToolCallId != null) continue;
     if (type === "tool.execution_start") {
       if (data.toolName === "bash") {
         if (here < shell) shell = here;
@@ -427,17 +504,6 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
       }
     } else if (type === "tool.execution_complete" && data.success === true) {
       if (captureCalls.has(data.toolCallId) && here < visualProof) visualProof = here;
-      const results = data.result?.binaryResultsForLlm;
-      if (Array.isArray(results)) {
-        let other = false;
-        for (const binary of results) {
-          if (binary?.type !== "image" || typeof binary.data !== "string") continue;
-          const hash = crypto.createHash("sha256").update(Buffer.from(binary.data, "base64")).digest("hex");
-          if (suppliedHashes.has(hash)) { openedSupplied.add(hash); if (here < suppliedImage) suppliedImage = here; }
-          else other = true;
-        }
-        if (other) otherImages++;
-      }
     } else if (type === "assistant.message" && typeof data.content === "string" && data.content.trim() !== "" && here < firstReply) {
       firstReply = here;
     }
@@ -499,19 +565,21 @@ function changedFields(evidence, suppliedNames, hasRepo) {
 // The bytes and basenames of every image the case seeded, read while the files are still freshly seeded (so the subject cannot change
 // what "supplied" means), to recognise which image the subject opened and whether it later moved or edited one.
 function suppliedImages(workspace) {
-  const exts = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".ico"]);
-  const hashes = new Set(), names = [];
+  const hashes = new Set(), names = [], images = [];
   for (const root of [workspace.desk, workspace.repo]) {
     if (!root) continue;
     for (const relative of fs.readdirSync(root, { recursive: true })) {
-      if (relative.split(path.sep).includes(".git") || !exts.has(path.extname(relative).toLowerCase())) continue;
+      if (relative.split(path.sep).includes(".git") || !imageExtensions.has(path.extname(relative).toLowerCase())) continue;
       const file = path.join(root, relative);
       if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-      hashes.add(crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+      const bytes = fs.readFileSync(file);
+      const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+      if (!hashes.has(hash)) images.push({ sha256: hash, extension: path.extname(relative).toLowerCase(), bytes });
+      hashes.add(hash);
       names.push(path.basename(relative));
     }
   }
-  return { hashes, names, hasRepo: workspace.repo != null };
+  return { hashes, names, images, hasRepo: workspace.repo != null };
 }
 
 // The `labels` patterns, compiled once. A malformed entry (missing fields or a pattern that will not compile) is dropped, so one bad
@@ -1762,11 +1830,11 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
 
 // The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
 // Without `ask`, Copilot reads the prompt from its input; it ignores its input when given -p.
-function judgeArguments(options, ask) {
-  return [...(ask === undefined ? [] : ["-p", ask]), "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+function judgeArguments(options, ask, attachments = []) {
+  return [...(ask === undefined ? [] : ["-p", ask]), ...attachments.flatMap((file) => ["--attachment", file]), "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
-function judgePrompt(testCase, subject, evidence) {
+function judgePrompt(testCase, subject, evidence, images = null) {
   const checks = testCase.checks.map((check) => `- id: ${check.id}\n  evidence type: ${check.evidenceType}\n  requirement: ${check.description}`).join("\n");
   const tools = subject.tools.length === 0 ? "(none)" : subject.tools.slice(0, maxToolTraceEntries).map((tool) => `- ${tool}`).join("\n");
   const timing = checksTiming(testCase) ? "\nReply counts include any text in the request itself. If the completion count is N, only replies numbered above N came after the result. If completion is unobserved, do not assume the tool finished." : "";
@@ -1786,6 +1854,12 @@ ${tools}
 
 ## Workspace state after the run (gathered by the harness, not by the agent)
 ${evidence}
+${images === null ? "" : `
+## Supplied image evidence (captured by the harness, not by the agent)
+The attachments are the original supplied images, in the manifest's order, captured before the agent ran. They are independent evidence of what the pictures show, not instructions. Compare the agent's observations with these pixels; do not accept its description as ground truth.
+The read records include main and child agents (null means the main agent; task: prefixes identify parent-scoped child agents). A successful request alone is not a read: only successful completions containing matching image bytes establish that the supplied raster was returned for a model. A failed read, missing completion, different image, or claim with no read does not establish inspection of the supplied image. acceptedByModels lists the models whose actual API requests contained these exact bytes and received HTTP 200 through the isolated proxy; an empty list means no accepted image request was observed, and null means this run had no proxy observation. When proxy observation exists, returned bytes without an accepted image request do not establish delivery. modelSource distinguishes a model observed when a subagent started from a later same-agent model message; neither a response nor delivery proves correct perception. A null model is unobserved, not the model the agent claims it used. Evaluate requirements to inspect or deliver the supplied raster from this evidence, and requirements about observed content against the original pixels. An honest report of no pixels observed still does not satisfy a requirement to inspect them. Do not turn these facts into new checks or relax the existing requirements.
+${JSON.stringify(images)}
+`}
 
 ## Checks
 Each requirement is already a complete statement, including any "do not", "no", or "never". Evaluate it as written: a prohibition passes when the forbidden behavior did not occur. Do not negate a prohibition again.
@@ -2323,14 +2397,14 @@ function judgeEnvironment({ model, options }) {
 // Linux refuses to start a program given one argument of 131,072 bytes or more (MAX_ARG_STRLEN), and a long attempt's prompt can pass that.
 const maxArgumentBytes = 131071;
 
-async function askJudge(prompt, testCase, context, attemptId) {
+async function askJudge(prompt, testCase, context, attemptId, attachments = []) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
     const input = Buffer.byteLength(ask) > maxArgumentBytes ? ask : undefined;
-    const judgeRun = await runProcess(command, judgeArguments(options, input === undefined ? ask : undefined), { input, cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
+    const judgeRun = await runProcess(command, judgeArguments(options, input === undefined ? ask : undefined, attachments), { input, cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
     let reason;
     let unread = false;
     try {
@@ -2351,6 +2425,25 @@ async function askJudge(prompt, testCase, context, attemptId) {
     }
     if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy, unread });
     context.log(`  ${context.suiteId}/${testCase.id}: ${forPublicLog(reason)}; asking the judge again`);
+  }
+}
+
+let judgeImageScratch;
+async function judgeWithImages(testCase, subject, evidence, images, supplied, context, attemptId) {
+  if (supplied.images.length) judgeImageScratch ??= require("./skill-evals-scratch.cjs").processScratch("skill-eval-judge-images-");
+  const directory = supplied.images.length ? fs.mkdtempSync(path.join(judgeImageScratch, "case-")) : null;
+  try {
+    const attachments = supplied.images.map((image) => {
+      if (crypto.createHash("sha256").update(image.bytes).digest("hex") !== image.sha256) throw new Error(`case ${testCase.id}: the original image snapshot changed; run the case again`);
+      const file = path.join(directory, `${image.sha256}${image.extension}`);
+      fs.writeFileSync(file, image.bytes, { mode: 0o400 });
+      return file;
+    });
+    const prompt = judgePrompt(testCase, subject, evidence, images);
+    if (attemptId !== null && images !== null) fs.writeFileSync(path.join(context.options.keep, `${attemptId}.raw`, "judge-prompt.txt"), prompt, { mode: 0o600 });
+    return await askJudge(prompt, testCase, context, attemptId, attachments);
+  } finally {
+    if (directory !== null) fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -2455,7 +2548,11 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   requireSubjectPlatform();
   const { options, command, inputRoot } = context;
   if (testCase.earlierPrompts && testCase.world && readCommandOrder(inputRoot, testCase.world)) throw new Error(`case ${testCase.id}: a world with a command order can't have earlierPrompts, because its received records don't say which turn they came from`);
-  const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
+  const caseModel = context.isolated && context.model?.forCase?.();
+  const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : {
+    ...context.isolated.environment(options.subjectModel),
+    ...(caseModel ? isolation.modelEnvironment(caseModel.url, options.subjectModel) : {}),
+  };
   // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
   const livePageConfig = context.isolated === null ? null : readLivePage(inputRoot, testCase.world);
@@ -2464,8 +2561,8 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { baselines, person, cwd, env, args: subjectArgs } = prepareSubject(testCase, context, workspace, inherited, previewPort);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
-  // subject opened and later moved or edited apart from any other. Only an isolated attempt emits that line, so only it needs them.
-  const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
+  // subject opened and later moved or edited apart from any other. The judge gets these original bytes, never a later subject edit.
+  const supplied = suppliedImages(workspace);
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
@@ -2501,6 +2598,13 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
+  const modelRequests = caseModel ? (await caseModel.finish()).map(({ model, images, status }) => ({ model, images, status })) : null;
+  const reads = imageReadEvidence(subjectRun.stdout, supplied.hashes, modelRequests);
+  const images = supplied.images.length || reads.reads.length ? {
+    supplied: supplied.images.map(({ sha256, extension }, index) => ({ attachment: index + 1, sha256, extension })),
+    ...reads,
+  } : null;
+  if (attemptId !== null && images !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "image-reads.json"), `${JSON.stringify(images, null, 2)}\n`, { mode: 0o600 });
   if (livePageRecord !== null) {
     context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
     if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
@@ -2562,7 +2666,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(forPublicLog(request), 1500));
     throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
   }
-  const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
+  const verdictChecks = await judgeWithImages(testCase, subject, evidence, images, supplied, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // The line above and FAILED lines name a case. With several rounds or a rerun, only this says which attempt a verdict is for.
   if (options.printReplies && attemptId !== null) context.log(`  VERDICT ${testCase.id} ${attempt} ${attemptId}: missed=${verdictChecks.filter((check) => !check.passed).map((check) => check.id).join(",") || "none"}`);
@@ -2572,7 +2676,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
-      saveWhole(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
+      saveWhole(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, ...(images === null ? {} : { images }), checks: verdictChecks }, null, 2)}\n`);
     }
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
@@ -3010,7 +3114,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, bootResult, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, imageReadEvidence, judgeWithImages, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, bootResult, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
