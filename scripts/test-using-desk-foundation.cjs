@@ -371,7 +371,7 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
-    "Read the README and list local commands first. Before asking, giving steps or saying \"unverified\", try all allowed routes (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
+    "Before tests, read README; list local commands. Before asking, giving steps or saying \"unverified\", try all allowed routes (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
     "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
@@ -519,7 +519,7 @@ function main() {
   ]);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
-    "Safeguard, refusal or unclear limit? Stop that action. Tool absent? Use a permitted one.",
+    "Blocked? Stop that action on refusal, safeguard or unclear limit. Else try allowed routes. File it (`friction_add`).",
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
@@ -528,7 +528,6 @@ function main() {
     "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
-    "File it (`friction_add`)",
     "unless taken",
     "a child tells its parent",
   ]);
