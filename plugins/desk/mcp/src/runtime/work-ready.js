@@ -59,6 +59,10 @@ export function readConfig(file) {
   } catch (error) {
     throw new AxError({ code: "work-config-unreadable", exit: 2, thing: "work", problem: `${file} can't be read as JSON: ${error.message}`, fix: "pass --config <file>, as plugins/desk/docs/work.md describes" })
   }
+  // Use the same address for the clone key and the inventory. Let Git follow `..` through symlinks.
+  for (const desk of config.desks ?? []) {
+    if (!path.isAbsolute(desk.repo) && !/^[^/]+:/u.test(desk.repo)) desk.repo = `${process.cwd()}${path.sep}${desk.repo}`
+  }
   return { ...SECONDS, host: os.hostname(), desks: [], watch: [], reach: "https://api.github.com/", ...config, turn: config.turn && { every: 20, ...config.turn } }
 }
 

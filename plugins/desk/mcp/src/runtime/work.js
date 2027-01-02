@@ -467,7 +467,7 @@ function claim({ id, config, worker, folder, env, seat, err }) {
 // Git treats ? and # literally on its own transports. In an SSH home path the user names the directory.
 function servedDesk({ repo, branch }) {
   const url = /^([a-z][a-z0-9+.-]*:\/\/)(?:([^/?#]*)@)?(.*)$/iu.exec(repo)
-  if (!url) return { repo: /^[^/]+:/u.test(repo) ? repo : path.resolve(repo), branch }
+  if (!url) return { repo, branch }
   const [, scheme, login, address] = url
   const ssh = /^(?:ssh|git\+ssh|ssh\+git):/iu.test(scheme)
   let name = ssh || /^(?:file|git):/iu.test(scheme) ? address : address.split(/[?#]/u, 1)[0]
@@ -560,10 +560,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       memory.desks = desks
     }
     // Don't start work from a new desk with the old starter's settings.
-    if (!isDeepStrictEqual(current.desks, config.desks)) {
+    if (!isDeepStrictEqual(current, config)) {
       queue = []
       owed = false
-      return
+      return renew()
     }
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
@@ -711,7 +711,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
   const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
+  let renewing = false
   const renew = () => {
+    if (renewing) return
+    renewing = true
     for (const name of own) unwatchFile(name)
     log("ended itself: Desk or its config changed")
     setTimeout(() => exit(0), 3000)

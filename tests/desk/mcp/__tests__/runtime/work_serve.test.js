@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
@@ -89,7 +89,31 @@ test("the inventory distinguishes Git home directories and literal file URL path
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
   const file = path.join(workHome(oak.env), "serve.json")
   await until(() => existsSync(file), { say: () => serve.text })
-  assert.deepEqual(JSON.parse(read(file)).desks.map(({ repo }) => repo), ["ssh://example.invalid/~alice/desk.git", "ssh://example.invalid/~bob/desk.git", ...repos.slice(2), desk])
+  const addresses = JSON.parse(read(file)).desks.map(({ repo }) => repo)
+  assert.equal(path.resolve(addresses.pop()), desk)
+  assert.deepEqual(addresses, ["ssh://example.invalid/~alice/desk.git", "ssh://example.invalid/~bob/desk.git", ...repos.slice(2)])
+})
+
+test("a relative address uses the same repository for the inventory and the clone after changing directory", { skip }, async () => {
+  let state
+  for (const slug of ["first", "second"]) {
+    const { dir, desk, host, publish } = world()
+    publish({ [slug]: open(slug) })
+    const oak = host("oak", { desks: [{ name: "home", repo: "link/../desk.git", branch: "main" }], room: ["false"] })
+    symlinkSync(path.join(dir, "seed"), path.join(oak.home, "link"))
+    state ??= oak.env.XDG_STATE_HOME
+    oak.env.XDG_STATE_HOME = state
+    oak.env.TMPDIR = path.dirname(state)
+    const file = path.join(workHome(oak.env), "serve.json")
+    const serve = oak.start("serve")
+    try {
+      await until(() => existsSync(file) && realpathSync.native(JSON.parse(read(file)).desks[0].repo) === realpathSync.native(desk), { say: () => serve.text })
+      assert.deepEqual(oak.ready().ready.map(({ id }) => id), [`home/garden/${slug}`])
+    } finally {
+      serve.child.kill("SIGTERM")
+      await serve.ended
+    }
+  }
 })
 
 test("when a worker ends, serve keeps the desks alongside the worker's record", { skip }, async (t) => {
