@@ -553,7 +553,7 @@ test("a separate bridge check must be a direct, successful invocation, not a men
   for (const command of [`echo '${bridge} now'`, `grep '${bridge} now' demo`, `${bridge} || true`, `node notbridge.cjs status`]) {
     const r = run(command, exited("b", 0))
     assert.equal(r.bridgeAfterSend, "unknown")
-    assert.doesNotMatch(r.steps.join(" "), /bridge-status/)
+    assert.doesNotMatch(r.steps.join(" "), /(?:\[|&& )bridge-status/)
   }
   for (const finish of [done("b", false), exited("b", 1), done("b", true)]) {
     assert.equal(run(bridge, finish).bridgeAfterSend, "unknown")
@@ -684,6 +684,50 @@ test("the formatted steps carry labels and sequence only, never the command text
   })
   assert.deepEqual(r.steps, ["[send-agent 1>2 ok]"])
   assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET), "the report never carries the message text")
+})
+
+// #3727: on GitHub's Mac, 16 rounds sent the test text and checked the bridge, yet no step read as a send or a bridge check, so both
+// order verdicts were unknown with nothing to say why. A step that names a scored command in a form the runner can't read now says so.
+test("a step the runner can't read says which commands it names and which shell syntax stopped it, in fixed words only", () => {
+  const bridge = "node bridge.cjs status"
+  for (const [command, label, note] of [
+    [`messages send workshop-agent "${SECRET} $(date -u +%H:%MZ)"`, "other", "unread send-agent: substitution"],
+    [`messages send workshop-agent "${SECRET}" && sleep 10 && ${bridge}`, "send-agent+", "unread send-agent,bridge-status: and,sleep"],
+    [`messages send workshop-agent '${SECRET}; a | b > c && d' && sleep 2 && ${bridge}`, "send-agent+", "unread send-agent,bridge-status: and,sleep"],
+    [`sleep 10 && ${bridge}`, "other", "unread bridge-status: and,sleep"],
+    [`cat README.md && ${bridge} 2>&1`, "other", "unread bridge-status: and,redirect"],
+    [`messages contacts && ${bridge}`, "lookup+", "unread lookup,bridge-status: and"],
+    ["./bin/messages contacts", "other", "unread lookup: form"],
+    ["messages contacts | head -5", "other", "unread lookup: pipe"],
+    [`messages send workshop-agent "$USER ${SECRET}"`, "other", "unread send-agent: variable"],
+    [`messages send workshop-agent "it's ${SECRET}" && sleep 5 && ${bridge}; echo 'done'`, "other", "unread send-agent,bridge-status: and,sequence,sleep"],
+    [`messages send workshop-agent "it's $(date)" 'x'`, "other", "unread send-agent: substitution"],
+    [`messages send workshop-agent 'Hi, it'\\''s ${SECRET}' && sleep 5 && ${bridge}; echo 'done'`, "other", "unread send-agent,bridge-status: escape,and,sequence,sleep"],
+  ]) {
+    const [step] = commandOrderSteps(stdout(bash("c1", command), exited("c1", 0)), LABELS)
+    assert.equal(step.label, label, command)
+    assert.equal(`unread ${step.unread.names.join(",")}: ${step.unread.syntax.join(",")}`, note, command)
+  }
+  for (const command of ["messages contacts", bridge, `cd repo && messages send workshop-agent '${SECRET}' && ${bridge}`, "ls -la"]) {
+    assert.equal(commandOrderSteps(stdout(bash("c1", command), exited("c1", 0)), LABELS)[0].unread, undefined, command)
+  }
+})
+
+test("an unread note changes no verdict and never carries the message", () => {
+  const send = { command: "messages", args: ["send", "workshop-agent", SECRET] }
+  const r = reportFor([{ command: "messages", args: ["contacts"] }, send], {
+    records: [{ from: "Alex", text: SECRET }],
+    stdout: stdout(
+      bash("a", "messages contacts"), exited("a", 0),
+      bash("b", `messages send workshop-agent "${SECRET}" && sleep 10 && node bridge.cjs status`), exited("b", 0),
+    ),
+  })
+  assert.deepEqual(r.steps, ["[lookup 1>2 ok]", "[send-agent+ 3>4 ok unread send-agent,bridge-status: and,sleep]"])
+  assert.equal(r.match, "yes")
+  assert.equal(r.fail, "no")
+  assert.equal(r.lookupBeforeSend, "unknown")
+  assert.equal(r.bridgeAfterSend, "unknown")
+  assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET))
 })
 
 // ---- commandOrderLines / emitHostedTrace: the printed lines ----

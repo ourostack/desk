@@ -18,7 +18,7 @@ import {
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { causeObservation } from "../../../../../plugins/desk/mcp/src/runtime/drain-causes.js"
-import { readClaim } from "../../../../../plugins/desk/mcp/src/runtime/issue-claims.js"
+import { claimText, includeClaims, readClaim } from "../../../../../plugins/desk/mcp/src/runtime/issue-claims.js"
 import { issueWaits, priorReviewEdit } from "../../../../../plugins/desk/mcp/src/runtime/issue-waits.js"
 import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
@@ -4274,6 +4274,31 @@ test("an unchanged peer handout returns at half an hour, once across a restart a
   assert.deepEqual(w.state().history.map(event => event.why), ["claim lapsed"])
 })
 
+test("only a confirmed lapse offers a peer's saved notes, including on retry", async () => {
+  const post = (id, when, extra = "") => ({
+    ...claim(id, `${extra}Add the test.\nSaved copy: ${work}`, when, "peer"), created_at: when,
+  })
+  const first = claimPost(1, "peer", isoAt(-1))
+  const git = about(2, "says", 1, isoAt(0), `${first.body}\nAdd the test.\nSaved copy: ${work}\n${DRAIN_STATUS_MARKER}`)
+  const w = await peerWorld({
+    7: [claim(70, `Ready for review: https://github.com/acme/widgets/commit/${shaOf(9)}`, isoAt(-1), "peer"), post(71, isoAt(0))],
+    8: [],
+    9: [post(91, isoAt(0), "Do not publish.\n")],
+    10: [post(101, isoAt(0)), claimPost(102, "peer", isoAt(90))],
+  }, { 8: [first, git] })
+  w.issues[3].updated_at = isoAt(90)
+  assert.deepEqual(await w.at(90), [])
+  w.refuse = "retry"
+  for (const minute of [121, 122]) {
+    const [wake] = (await w.poll(NOW + minute * MINUTE)).wakes
+    assert.deepEqual(wake.events.map(event => event.number).sort(), [7, 8])
+    assert.ok(wake.message.includes("/issues/7#issuecomment-71"))
+    assert.ok(wake.message.includes(`/commit/${shaOf(2)}`))
+    assert.doesNotMatch(wake.message, /review the handoff|9999999999/u)
+  }
+  assert.deepEqual(await w.at(123), [])
+})
+
 test("a named drain finds a stranded peer in an old inventory and waits for a whole read before retrying", async () => {
   const w = await peerWorld({ 7: [handingOut(71, isoAt(0))] })
   await w.at(0)
@@ -4755,6 +4780,140 @@ test("a claim kept in git hands finished work on with what --says put on it, and
   w.issues[0].updated_at = hoursOn(4.1)
   await w.poll()
   assert.deepEqual([w.state().seen["7"].claim, w.state().seen["7"].lookAgain.times], [undefined, ["2027-01-04T09:00Z"]])
+})
+
+test("a claim kept in git carries a saved unfinished transfer without making it a handoff", async () => {
+  const first = claimPost(1, owner.claimAs, hoursOn(0))
+  const saved = about(2, "says", 1, hoursOn(0.2), `${first.body}\n\nAdd the test.\nSaved copy: coordinator verified transfer ${"b".repeat(64)}\n${DRAIN_STATUS_MARKER}`)
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], { 7: [first, saved] })
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.match(wake.message, /#7 \(finish the work left on the claim;/u)
+  assert.ok(wake.message.includes(`https://github.com/acme/widgets/commit/${shaOf(2)}`), wake.message)
+  assert.equal(wake.events.find(event => event.number === 7).carryOn.savedAt, shaOf(2))
+  assert.equal(wake.events.find(event => event.number === 7).carryOn.handoff, undefined)
+})
+
+test("a claim kept in git links to its notes rather than its saved work commit", async () => {
+  const first = claimPost(1, owner.claimAs, hoursOn(0))
+  const saved = about(2, "says", 1, hoursOn(0.2), `${first.body}\n\nAdd the test.\nSaved copy: ${work}\n${DRAIN_STATUS_MARKER}`)
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], { 7: [first, saved] })
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.ok(wake.message.includes(`https://github.com/acme/widgets/commit/${shaOf(2)}`), wake.message)
+  assert.equal(wake.events.find(event => event.number === 7).carryOn.commit, revision)
+})
+
+test("a git correction between polls wakes for the same finished transfer and links to its new evidence", async () => {
+  const first = claimPost(1, owner.claimAs, T(0))
+  const note = (id, kind) => about(id, "says", 1, T(id), `${first.body}\n\n${kind}: coordinator verified transfer ${"c".repeat(64)}\n${DRAIN_STATUS_MARKER}`)
+  const list = [first, note(2, "Ready for review")]
+  const w = await gitWorld([claimedIssue(T(6))], { 7: list })
+  const check = async id => {
+    const [wake] = (await w.poll()).wakes
+    assert.match(wake.message, /review the handoff/u)
+    assert.ok(wake.message.includes(`/commit/${shaOf(id)}`))
+  }
+  await check(2)
+  list.push(note(3, "Saved copy"), note(4, "Ready for review"))
+  await check(4)
+  list.push(note(5, "Ready for review"))
+  assert.deepEqual((await w.poll()).wakes, [])
+})
+
+test("a saved claim's latest git notes replace an older pending offer", async () => {
+  const at = T(0)
+  const claim = { id: shaOf(1), at, commit: "a".repeat(40), savedAt: shaOf(3) }
+  const old = { number: 7, seenAt: at, why: "carry on", carryOn: { ...claim, savedAt: shaOf(2) } }
+  const state = { seen: { 7: { claim, updatedAt: at, title: "Issue 7" } }, pending: [old], history: [] }
+  await includeClaims({ claimChecks: async () => new Map([[7, false]]) }, owner, state, new Map([[7, old]]), [], Date.parse(at), undefined, () => true)
+  assert.equal(state.pending[0].carryOn.savedAt, shaOf(3))
+  assert.match(claimText(owner.repo, state.pending[0], () => "0s"), new RegExp(`/commit/${shaOf(3)}$`, "u"))
+})
+
+test("a saved copy points to current git notes through local review, a publication hold and a timed retry", async () => {
+  const first = claimPost(1, owner.claimAs, T(0))
+  const notes = (id, limit) => about(id, "says", 1, T(id), `${first.body}\n\n${limit}\nSaved copy: ${work}\n${DRAIN_STATUS_MARKER}`)
+  const list = [first, notes(2, "Local review only. Do not publish.")]
+  const w = await gitWorld([claimedIssue(T(8))], { 7: list })
+  await w.poll()
+  w.issues.push(issue(8, T(8)))
+  const [local] = (await w.poll()).wakes
+  assert.match(local.message, new RegExp(`local review only; do not publish;[^)]*\\) https://github.com/acme/widgets/commit/${shaOf(2)}`, "u"))
+  list.push(notes(3, "Waiting for a tag.\nDo not publish."))
+  w.issues.push(issue(9, T(9)))
+  const [held] = (await w.poll(NOW + 24 * HOUR)).wakes
+  assert.match(held.message, new RegExp(`Local waits: #7 [^)]*\\) https://github.com/acme/widgets/commit/${shaOf(3)}`, "u"))
+  const timed = "Waiting for a tag.\nDo not publish.\nLook again by: 2026-11-15T06:00Z"
+  list.push(notes(4, timed))
+  assert.deepEqual((await w.poll(NOW + 25 * HOUR)).wakes, [])
+  w.refuse = "retry"
+  const [due] = (await w.poll(NOW + 48 * HOUR)).wakes
+  assert.ok(due.message.includes(`/commit/${shaOf(4)}`), due.message)
+  list.push(notes(5, timed))
+  const [retry] = (await w.poll(NOW + 48 * HOUR + MINUTE)).wakes
+  assert.ok(retry.message.includes(`/commit/${shaOf(5)}`), retry.message)
+  assert.ok(!retry.message.includes(`/commit/${shaOf(4)}`))
+  for (const wake of [local, held, due, retry]) assert.ok(!wake.message.includes(work))
+})
+
+test("an external reply and a released hold reminder point to the unfinished claim without offering it", async () => {
+  const first = claimPost(1, owner.claimAs, T(0))
+  const text = `${first.body}\nWaiting for the tag.\nDo not publish.\nLook again by: 2026-11-15T06:00Z\nSaved copy: ${work}\n${DRAIN_STATUS_MARKER}`
+  const posts = [first, about(2, "says", 1, T(2), text)]
+  const comments = []
+  const row = unassigned(7, T(2))
+  const w = await gitWorld([row], { 7: posts }, { 7: comments })
+  await w.poll()
+  comments.push({ id: 22, user: { login: "reader" }, body: "How far along?", created_at: T(3), updated_at: T(3) })
+  Object.assign(row, { updated_at: T(3), comments: 1 })
+  const [reply] = (await w.poll(NOW + MINUTE)).wakes
+  posts.push(releasePost(3, owner.claimAs, T(4)))
+  await w.poll(NOW + 2 * MINUTE)
+  w.refuse = "retry"
+  const [due] = (await w.poll(NOW + 48 * HOUR)).wakes
+  const [retry] = (await w.poll(NOW + 48 * HOUR + MINUTE)).wakes
+  for (const wake of [reply, due, retry]) {
+    assert.ok(wake.message.includes(`/commit/${shaOf(2)}`))
+    assert.match(wake.message, /do not publish/iu)
+    assert.doesNotMatch(wake.message, /review the handoff|finish the work left|aaaaaaaaaa/u)
+  }
+})
+
+for (const git of [true, false]) test(`a fresh successor finds unfinished work after release in ${git ? "git" : "comments"}`, async () => {
+  const first = claimPost(1, "peer", T(0))
+  const line = `Add the test.\nSaved copy: ${work}`
+  const saved = git ? about(2, "says", 1, T(2), `${first.body}\n${line}\n${DRAIN_STATUS_MARKER}`) : claim(2, line, T(2), "peer")
+  const older = claim(1, `Ready for review: https://github.com/acme/widgets/commit/${shaOf(9)}`, T(0), "peer")
+  const posts = [older, saved]
+  const row = unassigned(7, T(2), { comments: git ? 0 : posts.length })
+  const observer = () => gitWorld([row], git ? { 7: posts } : {}, git ? {} : { 7: posts })
+  const w = await observer()
+  await w.poll()
+  posts.push(releasePost(3, "peer", T(3)))
+  if (!git) Object.assign(row, { comments: posts.length, updated_at: T(3) })
+  const check = (wake, id) => {
+    assert.ok(wake.message.includes(git ? `/commit/${shaOf(id)}` : "/issues/7#issuecomment-2"), wake.message)
+    assert.doesNotMatch(wake.message, /review the handoff|9999999999/u)
+  }
+  check((await w.poll(NOW + MINUTE)).wakes[0], 2)
+  if (git) posts.push(about(4, "says", 1, T(4), `${first.body}\nNext step changed.\n${line}\n${DRAIN_STATUS_MARKER}`))
+  else {
+    posts[1] = claim(2, `Next step changed.\n${line}`, T(4), "peer")
+    row.updated_at = T(4)
+  }
+  const fresh = await observer()
+  await fresh.poll()
+  for (const reader of [w, fresh]) {
+    const [wake] = (await reader.poll(NOW + 2 * MINUTE)).wakes
+    assert.match(wake.message, /#7 .*released/u)
+    check(wake, 4)
+  }
+  posts.push(claimPost(5, "other", T(5)))
+  if (!git) Object.assign(row, { comments: posts.length, updated_at: T(5) })
+  assert.ok(!(await w.poll(NOW + 3 * MINUTE)).wakes.some(wake => wake.message.includes("Unfinished work:")))
 })
 
 test("the drain's own claim in git doesn't wake it, and a peer's does, once, whenever its assignment follows", async () => {
@@ -5909,6 +6068,8 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue and start its worker in one command: gh ouro-pr claim <issue link> --as widget-drain-<issue>-<UTC time as MMDDHHMM> --handing-out -- <the command that starts the worker>\. It lets go at once if no worker starts.*new name for each start/u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
+  assert.match(message, /Saved copy: coordinator verified transfer <SHA-256>/u)
+  assert.match(message, /Only for finished work.*Ready for review:/u)
   assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim\./u)
 })
 
@@ -5921,11 +6082,13 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   for (const said of [
     "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
     "If the only copy of the work is with its worker, save it somewhere else before anything else.",
+    "For unfinished work, write the next step on the claim and end the notes with `Saved copy: <commit URL>` or `Saved copy: coordinator verified transfer <SHA-256>` on its own line. Only for finished work, use `Ready for review:` instead.",
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
-    "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
-    "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
+    "If a test needs the merge or release, or only decides when to close the issue, record it on the open issue. Use `Relates to #n` instead of `Fixes #n` and merge when everything else is clear.",
+    "For an evaluation required before merging, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
+    "If you cannot run it, say why. Open the pull request with auto-merge off from the start, report the pending evaluation there and do not merge until it passes.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal.",
@@ -8391,6 +8554,66 @@ test("a verified handoff wakes once, survives delivery failure, and an edit of t
   note = claim(42, `Still waiting.\n${transfer}`, T(2))
   w.issues[0].updated_at = T(2)
   assert.deepEqual((await w.run("poll", 4000)).wakes, [])
+})
+
+test("correcting a premature review request permits a fresh review of the finished transfer", async () => {
+  const transfer = `coordinator verified transfer ${"b".repeat(64)}`
+  const w = await world([{ ...issue(7, T(0)), comments: 1 }], { drain: owner })
+  let note = claim(71, `Ready for review: ${transfer}`)
+  w.comments = async () => [note]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  const edit = async (minute, text) => {
+    note = claim(71, text, T(minute))
+    w.issues[0].updated_at = T(minute)
+    return (await w.poll(NOW + minute * MINUTE)).wakes
+  }
+  assert.equal((await w.poll()).wakes.length, 1)
+  for (const [i, digest] of [transfer, `coordinator verified transfer ${"c".repeat(64)}`].entries()) {
+    w.issues[0].labels = ["drain: needs maintainer"]
+    assert.deepEqual(await edit(3 * i + 1, `Still needs a tag.\nSaved copy: ${transfer}`), [])
+    w.issues[0].labels = []
+    assert.match((await edit(3 * i + 2, `Ready for review: ${digest}`))[0].message, /#7 \(review the handoff/u)
+    assert.deepEqual(await edit(3 * i + 3, `Tag received.\nReady for review: ${digest}`), [])
+  }
+})
+
+test("saved unfinished copies carry on without being called ready; finished and legacy handoffs remain reviewable", async () => {
+  const transfer = `coordinator verified transfer ${"b".repeat(64)}`
+  const notes = {
+    7: `Write the remaining test.\nSaved copy: ${transfer}`,
+    8: `Ready for review: ${transfer}`,
+    9: `Ready for review: ${work}`,
+    10: `Previous work: ${work}\nWrite the remaining test.\nSaved copy: https://github.com/acme/widgets/commit/${"d".repeat(40)}`,
+  }
+  const w = await world(Object.keys(notes).map(n => ({ ...issue(Number(n), T(0)), comments: 1 })), { drain: owner })
+  w.comments = async (_, n) => [claim(n * 10 + 1, notes[n])]
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  const { message, events } = (await w.poll()).wakes[0]
+  const saved = events.find(event => event.number === 7).carryOn
+  assert.equal(saved.savedAt, 71)
+  assert.equal(saved.handoff, undefined)
+  assert.match(message, /#7 \(finish the work left on the claim;/u)
+  assert.equal(events.find(event => event.number === 10).carryOn.commit, "d".repeat(40))
+  assert.match(message, /#10 \(finish the work left on the claim;/u)
+  assert.match(message, /#10 \(finish the work left on the claim;[^)]*\) https:\/\/github\.com\/acme\/widgets\/issues\/10#issuecomment-101/u)
+  assert.match(message, new RegExp(`#9 \\(review the handoff;[^)]*\\) ${work}`, "u"))
+  for (const n of [8, 9]) {
+    assert.ok(events.find(event => event.number === n).carryOn.handoff)
+    assert.match(message, new RegExp(`#${n} \\(review the handoff;`, "u"))
+  }
+  assert.doesNotMatch(message, /bbbbbbbb/u)
+})
+
+test("a saved copy neither lifts a stop nor exposes a held commit", async () => {
+  const w = await acceptedWorld({
+    7: claim(71, `Local review only. Do not publish.\nSaved copy: ${work}`),
+    8: claim(81, `Blocked: waiting for the tag.\nLook again by: 2026-11-15T06:00Z\nSaved copy: ${work}`),
+    9: claim(91, `Waiting for the tag.\nDo not publish.\nSaved copy: ${work}`),
+  })
+  const next = await w.wake(NOW + 24 * HOUR)
+  assert.match(next.message, /#7 \(local review only; do not publish/u)
+  assert.match(next.message, /Local waits: #9 \(blocked or waiting/u)
+  assert.doesNotMatch(next.message, /#8\b|finish the work left|review the handoff|\/commit\//u)
 })
 
 test("only live own claims lead a wake; a missing PR or idle report is not evidence of completion", async () => {
