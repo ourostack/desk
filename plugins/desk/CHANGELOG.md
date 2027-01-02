@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1685 — 2027-01-02
+
+[`work serve`](docs/work.md) goes on opening workers while it reads GitHub. A read takes minutes when there are many issues, and a machine with room used to stand still for all of it. It still opens one at a time and only when there is room, and it asks GitHub no more often. If a read fails, `serve` keeps the list it had instead of going on with half of a new one.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1684 — 2027-01-02
 
 Desk now locks the branch before updating files at startup. A busy branch or a squash preference no longer leaves incoming changes staged, and Desk does not automatically stash your edits. When staged changes appear during a boot check, the warning can now tell you which entries matched, changed, cleared or were unmerged on recheck.
