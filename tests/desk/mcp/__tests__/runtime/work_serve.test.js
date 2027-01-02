@@ -290,7 +290,8 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   const start = () => { serves.push(oak.start("serve")); return serves.at(-1) }
   const opened = () => serves.flatMap(({ text }) => [...text.matchAll(/opened o\/r#(\d+):/gu)].map(([, number]) => number))
   const say = () => serves.map(({ text }) => text).join("\n--\n")
-  t.after(() => { for (const { child } of serves) child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  // Asked to end, because one that is killed doesn't report what it covered.
+  t.after(async () => { const last = serves.at(-1); last.child.kill("SIGTERM"); await last.ended; for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   const first = start()
   await until(() => opened().length >= 6, { ms: 120_000, say })
   // It ends as soon as it opened one, which is when an update ends it. That one starts all the same, and counts.
