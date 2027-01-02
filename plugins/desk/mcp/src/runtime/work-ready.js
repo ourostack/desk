@@ -1054,6 +1054,23 @@ async function issueItem(issue, { refs, saved: branches, ownOf, covered, free, t
   }
 }
 
+async function pullItem(pull, { refs, withIssues, claimed, changed, busy, placeOf, now, env }) {
+  const id = refOf(pull)
+  const stopped = stoppedBy(pull)
+  const judged = await judgePull(pull, { refs, now, env, branch: cardName(id) })
+  const somebody = judged.reason && (claimed(id, withIssues(pull)) || busy(pull))
+  return {
+    id,
+    title: pull.title,
+    ...placeOf(id, onlyConflicts(pull) ? 3 : 5),
+    changed: changed(pull),
+    created: pull.createdAt,
+    begun: leftSince([pull]),
+    print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]),
+    ...(somebody || judged),
+  }
+}
+
 /** A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request. */
 function givePullPlaces(items, places) {
   const given = new Set()
@@ -1065,6 +1082,23 @@ function givePullPlaces(items, places) {
     Object.assign(item, { group, place })
   }
 }
+
+// Why something waits that could otherwise go: the first of these that says something.
+const WAITS = [
+  ({ stopped }) => stopped,
+
+  ({ waits }) => waits,
+
+  ({ seat }) => seat && `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}`,
+
+  ({ id, github }) => hadElsewhere(id, github) && "another machine's agent has had it since GitHub was last read",
+
+  ({ look }) => look && "its agent has just ended, and work serve hasn't looked at it since",
+
+  ({ until, unread, fails, github, config, now }) => (until > now || (unread > github.at && asksGitHub(config, github))) && `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}`,
+
+  ({ again, cuts, now }) => again > now && `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row`,
+]
 
 // What goes first among what is ready: the first of these that tells two apart.
 const ORDER = [
@@ -1243,15 +1277,31 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
     return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
-  const issueContext = { refs, saved: github.saved, ownOf, covered, free, taken, cardOf: (issue) => onCards.get(refOf(issue).toLowerCase()), withIssues, claimed, changed, busy, cloudBusy, placeOf, orWanted, urgent, byItself, config, now, env }
+  const context = {
+    refs,
+    saved: github.saved,
+    ownOf,
+    covered,
+    free,
+    taken,
+    cardOf: (issue) => onCards.get(refOf(issue).toLowerCase()),
+    withIssues,
+    claimed,
+    changed,
+    busy,
+    cloudBusy,
+    placeOf,
+    orWanted,
+    urgent,
+    byItself,
+    config,
+    now,
+    env,
+  }
   const items = [
     ...cards.map((card) => cardItem(card, { judged, placeOfCard })),
-    ...await Promise.all(issues.map((issue) => issueItem(issue, issueContext))),
-    ...await Promise.all(pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !issueFixes.has(refOf(pull).toLowerCase()) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map(async (pull) => {
-      const stopped = stoppedBy(pull)
-      const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
-      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]), ...((judged.reason && (claimed(refOf(pull), withIssues(pull)) || busy(pull))) || judged) }
-    })),
+    ...await Promise.all(issues.map((issue) => issueItem(issue, context))),
+    ...await Promise.all(pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !issueFixes.has(refOf(pull).toLowerCase()) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => pullItem(pull, context))),
   ]
   givePullPlaces(items, places)
   const prints = new Map(items.map(({ id, print }) => [id, hashOf(print)]))
@@ -1270,7 +1320,22 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     // There was nothing to do, but it reads differently now.
     if (memory[id]?.idle && memory[id].idle !== prints.get(id)) memory[id] = { ...memory[id], idle: undefined, until: 0, unread: undefined }
     const { fails = 0, same = 0, look, until = 0, unread = 0 } = memory[id] ?? {}
-    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : hadElsewhere(id, github) ? "another machine's agent has had it since GitHub was last read" : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now || (unread > github.at && asksGitHub(config, github)) ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
+    const facts = {
+      stopped,
+      waits,
+      seat,
+      id,
+      github,
+      config,
+      look,
+      until,
+      unread,
+      fails,
+      again,
+      cuts,
+      now,
+    }
+    const why = WAITS.reduce((found, says) => found || says(facts), null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) {
       waiting.push({ id, title, reason: why })

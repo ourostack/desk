@@ -1,0 +1,1 @@
+- Desk's `work`: two changes that each add a reason to wait, or that change how a pull request is offered, conflict less often. Which work is ready, and in which order, hasn't changed.

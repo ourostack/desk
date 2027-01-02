@@ -21,7 +21,31 @@ import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { LATER, onlyIn, usedBy } from "./work-folders.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksGitHub, asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+// One name a line, so that two changes that each need another one merge.
+import {
+  asksGitHub,
+  asksOf,
+  beforeTurn,
+  cardName,
+  claimKept,
+  endedWorker,
+  hadElsewhere,
+  judgeAgain,
+  lookAt,
+  noteFile,
+  noteStarts,
+  notRead,
+  openDesk,
+  openRefs,
+  readConfig,
+  saidBy,
+  sameWork,
+  seatsNow,
+  stopOf,
+  waitMs,
+  WORKED,
+  workHome,
+} from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
