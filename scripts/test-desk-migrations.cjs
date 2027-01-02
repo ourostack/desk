@@ -1014,7 +1014,7 @@ test("the tidy migration tidies and announces: announce-and-proceed wording and 
   assert.match(blocks.Migrate, /If the tidy cannot finish in this session[^\n]*say the reason in one line[^\n]*\n- Only if the human says not now, run: \$defer/u);
   assert.doesNotMatch(blocks.Migrate, /unstage it/u);
   // Fix round 4: the tidy stages as it goes, so its own earlier steps never read as another session's work.
-  assert.match(blocks.Migrate, /Stage as you go[\s\S]{0,200}task_update, track_update and track_create stage what they write\. Right after any other change the tidy makes[\s\S]{0,120}git add exactly that path[.;]/u);
+  assert.match(blocks.Migrate, /Stage as you go[\s\S]{0,200}task_update, track_update and track_create commit what they write themselves, so nothing of theirs is left to stage\. Right after any other change the tidy makes[\s\S]{0,120}git add exactly that path[.;]/u);
   assert.match(blocks.Migrate, /let staged changes through as this tidy's own work and refuse unstaged changes or untracked files, which belong to another session; never pass allow_dirty/u);
   assert.match(blocks.Migrate, /git diff --name-only -- <tidy paths> and git ls-files --others --exclude-standard -- <tidy paths> print nothing[\s\S]{0,400}Otherwise write _meta\/organization\.json[\s\S]{0,40}\$record\n {3}Then commit with desk_save/u);
   assert.doesNotMatch(blocks.Migrate, /git status --porcelain -- <path>/u, "mid-tidy, git status also lists the tidy's own staged work");
@@ -1024,8 +1024,8 @@ test("the tidy migration tidies and announces: announce-and-proceed wording and 
   assert.match(blocks.Migrate, /to_track when the kept task is in another track[\s\S]{0,300}re-file that track's tasks first/u);
   assert.match(blocks.Migrate, /into _meta\/ when it concerns the whole desk\. Never create a task just to hold files\. A loose folder that is clearly a task gets a card with task_create instead of a move\. A loose entry whose name fails the name rules gets an outcome name/u);
   // The undo: a revert Git applies cleanly still leaves REVERT_HEAD, so desk_save holds until git revert --quit ends it; a conflicted revert holds and is left for the human.
-  assert.match(blocks.Migrate, /run git revert --no-commit <tidy commit>\. If Git reports a conflict, stop and tell the human which paths conflict[\s\S]{0,200}never git revert --abort, which also drops other sessions' staged work, and commit nothing[\s\S]{0,100}Otherwise restore the record with git checkout <tidy commit> -- [^,]+organization\.json, end the revert with git revert --quit, which keeps what it staged, and commit both with desk_save/u);
-  assert.doesNotMatch(blocks.Migrate, /git revert --no-commit <tidy commit>, restore the record/u, "desk_save holds while REVERT_HEAD stands, so the undo must end the revert before it commits");
+  assert.match(blocks.Migrate, /Run git revert --no-commit <tidy commits, newest first>\. If Git reports a conflict, stop and tell the human which paths conflict[\s\S]{0,200}never git revert --abort, which also drops other sessions' staged work, and commit nothing[\s\S]{0,100}Otherwise restore the record with git checkout <the desk_save commit> -- [^,]+organization\.json, end the revert with git revert --quit, which keeps what it staged, and commit both with desk_save/u);
+  assert.doesNotMatch(blocks.Migrate, /git revert --no-commit <tidy commits?[^>]*>, restore the record/u, "desk_save holds while REVERT_HEAD stands, so the undo must end the revert before it commits");
   assert.doesNotMatch(blocks["Safety check"], /--safety|tidy-status/u, "anything that only has to wait never fails the Safety check");
 });
 

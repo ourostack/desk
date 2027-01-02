@@ -144,6 +144,38 @@
       ]
     },
     {
+      "id": "cli:work ready",
+      "group": "desk-work",
+      "when": "Wondering what a fresh agent could start on now across this machine's desks and GitHub, in order, and what each other card or issue waits for",
+      "effect": "read",
+      "errors": [
+        { "code": "work-config-unreadable", "means": "The file given with --config is missing or is not JSON, so nothing was looked at", "fix": "Pass --config with the path of this machine's work config, as plugins/desk/docs/work.md describes" },
+        { "code": "work-desk-unreadable", "means": "Git could not reach a desk repository the config lists", "fix": "Run git ls-remote on the repository named in the message and repair its address or sign-in" }
+      ]
+    },
+    {
+      "id": "cli:work serve",
+      "group": "desk-work",
+      "when": "Setting up a machine whose service manager should keep one agent working on every ready card, issue or stopped pull request while it has room",
+      "effect": "consequential",
+      "confirm": "This starts agents on this machine by itself, one after another, and they work with your sign-ins until you stop it; go ahead?",
+      "errors": [
+        { "code": "work-already-serving", "means": "Another work serve answers on this machine, so this one ended without opening anybody", "fix": "Leave that one running, or stop it before you start this one" },
+        { "code": "work-config-unreadable", "means": "Its config file is missing or is not JSON, so it never began", "fix": "Correct the file named in the message against plugins/desk/docs/work.md, then start it again" }
+      ]
+    },
+    {
+      "id": "cli:work run",
+      "group": "desk-work",
+      "when": "Putting one agent on a card, issue or pull request you name, and being told who has it when somebody already works on it",
+      "effect": "consequential",
+      "confirm": "This starts an agent on that card or issue, and it works with your sign-ins until it ends; go ahead?",
+      "errors": [
+        { "code": "work-refused", "means": "Somebody else has this card or issue, or it is not ready, so no agent was started", "fix": "Leave it to whoever the message names and pick another from work ready" },
+        { "code": "work-config-unreadable", "means": "The config file is missing or is not JSON, so no agent was started", "fix": "Name an existing work config with --config, then run it again" }
+      ]
+    },
+    {
       "id": "cli:drains poll",
       "group": "drains-issues",
       "when": "Watching issues or taking shared pickups. Runners use --pickup-receipts to retry unsaved work and add --resume to recheck one saved offer before dispatch.",
@@ -275,7 +307,7 @@
       "when": "A dry run listing which lanes on this host are finished, by a done card their desk pushed, and could end, and why every other lane is held",
       "effect": "read",
       "errors": [
-        { "code": "process-list-failed", "means": "ps refused to list this host's processes, so no lane was judged", "fix": "Run the ps command the message names yourself to see why, then plan again" }
+        { "code": "process-list-failed", "means": "Desk could not verify that ps listed all running processes on Linux or macOS, so no lane was judged", "fix": "Follow the message's instruction, then plan again" }
       ]
     },
     {
@@ -834,6 +866,16 @@
         { "code": "private-view-dir-in-git", "means": "The view folder sits inside a Git work tree, where the task names could be committed.", "fix": "Point XDG_STATE_HOME at a folder outside every Git work tree, then run it again." },
         { "code": "private-view-visibility-unknown", "means": "This desk's visibility is not known yet, so its job IDs cannot be derived.", "fix": "Run a factory flush, then run private-view again." },
         { "code": "private-view-secret-missing", "means": "The machine secret that keys this desk's job IDs does not exist yet.", "fix": "Run a factory flush to create the secret, then start private-view once more." }
+      ]
+    },
+    {
+      "id": "cli:node plugins/desk/mcp/src/runtime/work-push.js",
+      "group": "desk-work",
+      "when": "Started by Git before every push of an agent that work run opened, to refuse it once another worker has that agent's card. Nobody runs it by hand",
+      "effect": "write",
+      "errors": [
+        { "code": "push-replaced", "means": "Another worker has this work now, so nothing was pushed.", "fix": "Stop there and change nothing else." },
+        { "code": "push-unchecked", "means": "Who has this work couldn't be read, so nothing was pushed and the commits are only on this machine.", "fix": "Wait a minute, then push again." }
       ]
     },
     {

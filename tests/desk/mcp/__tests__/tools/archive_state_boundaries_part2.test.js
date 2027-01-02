@@ -13,6 +13,7 @@ import {
 import { archiveFixture,commitOutside,git,interrupted } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
+import { realGit } from "./_real_git.js"
 
 const prepare = (f,extra = {}) => prepareArchiveState({
   effectiveRoot:f.root,srcDir:f.source,archiveDir:f.destination,srcFile:path.join(f.source,"task.md"),
@@ -21,7 +22,7 @@ const prepare = (f,extra = {}) => prepareArchiveState({
 const sourceRelative = "t/mode-proof"
 const archiveRelative = "t/_archive/mode-proof"
 const failedGit = (matches,answer) => (command,args,options) =>
-  matches(args) ? answer : spawnSync(command,args,options)
+  matches(args) ? answer : realGit(command,args,options)
 const failed = { status:128,stdout:"",stderr:"CONTROLLED_GIT_FAILURE" }
 
 async function plainFixture() {
@@ -50,7 +51,7 @@ async function trackFixture(f) {
 // Both limits are a thousand times smaller here, so 60 files stand for the tens of thousands a task folder can hold.
 const smallLimits = (command,args,options) => {
   if (args.join(" ").length > 1024) return { status:null,stdout:null,stderr:null,error:Object.assign(new Error("argument list too long"),{ code:"E2BIG" }) }
-  const answer = spawnSync(command,args,options)
+  const answer = realGit(command,args,options)
   return String(answer.stdout ?? "").length > (options.maxBuffer ?? 1024 * 1024) / 1024
     ? { ...answer,status:null,error:Object.assign(new Error("output too long"),{ code:"ENOBUFS" }) } : answer
 }
@@ -100,7 +101,7 @@ test("a file changed between its check and its hashing is refused when an interr
   await fs.rename(f.source,f.destination)
   const spawnGit = (command,args,options) => {
     if (args.includes("check-attr")) writeFileSync(path.join(f.destination,"later.txt"),"outside\n")
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }
   await assert.rejects(prepare(f,{spawnGit,relocated:true}),/source changed while its bytes were being admitted/u)
   assert.equal(await fs.readFile(path.join(f.destination,"later.txt"),"utf8"),"outside\n")
@@ -240,7 +241,7 @@ test("an oversized attribute response is retried in smaller batches without losi
   const spawnGit = (cmd,args,options) => {
     if (args[2] === "check-attr" && options.input.split("\0").length > 2)
       return {status:null,stdout:"partial",error:{code:"ENOBUFS"}}
-    return spawnSync(cmd,args,options)
+    return realGit(cmd,args,options)
   }
   await assert.rejects(prepare(f,{relocated:true,spawnGit}),/hash-object/u)
 })
@@ -273,7 +274,7 @@ for (const answer of [failed,{status:1,stdout:"",stderr:""}])
     const f = await archiveFixture()
     let active = false
     const spawnGit = (command,args,options) => active && args[2] === "rev-parse" && args[3] === "--verify"
-      ? answer : spawnSync(command,args,options)
+      ? answer : realGit(command,args,options)
     const state = await prepare(f,{spawnGit})
     active = true
     await assert.rejects(state.atUse(),/current HEAD could not be qualified|HEAD changed/u)
@@ -309,7 +310,7 @@ for (const [fault,answer] of [["stage failure",failed],["stage error",{status:nu
     const f = await archiveFixture()
     let active = false, staged = false, intercepted = false
     const spawnGit = (command,args,options) => {
-      if (!active) return spawnSync(command,args,options)
+      if (!active) return realGit(command,args,options)
       if (args[2] === "update-index" && args.includes("--index-info")) {
         staged = true
         if (fault.startsWith("stage")) { intercepted = true; return answer }
@@ -320,7 +321,7 @@ for (const [fault,answer] of [["stage failure",failed],["stage error",{status:nu
       }
       // The archive's commit is refused before it lands: its pre-commit step (#632 commits without `git commit`).
       if (beforeLanding(args) && fault === "commit failure") { intercepted = true; return failed }
-      return spawnSync(command,args,options)
+      return realGit(command,args,options)
     }
     const state = await prepare(f,{spawnGit})
     await move(f,state)

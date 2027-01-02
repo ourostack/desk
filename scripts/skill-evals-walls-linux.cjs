@@ -22,10 +22,8 @@ let state = null;
 
 /** This process's own folder for the sockets and the filter, which goes when it ends. */
 function stateDirectory() {
-  if (state === null) {
-    state = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-walls-"));
-    process.once("exit", () => fs.rmSync(state, { recursive: true, force: true }));
-  }
+  // Loaded here because this file also runs alone inside the walls, as the relay.
+  state ??= require("./skill-evals-scratch.cjs").processScratch("skill-eval-walls-");
   return state;
 }
 

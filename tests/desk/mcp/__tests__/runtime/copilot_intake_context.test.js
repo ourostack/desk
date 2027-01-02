@@ -36,9 +36,11 @@ test("a known root skill success receives bounded source-owned intake context, n
     assert.deepEqual(invoke(cwd, env, { ...good, toolArgs, toolCallId }), result)
     assert.ok(Buffer.byteLength(result.additionalContext) < 10000)
     for (const text of ["task", "Outcome", "Assumptions", "Recommended decisions", "Done means",
-      "before", "existing", "go", "normal chat", "using-superpowers-with-desk", "end with `Say go and I'll start on <outcome>.`, then stop"])
+      "normal chat", "using-superpowers-with-desk", "proceed within its scope without another proposal or approval request",
+      "do not write code or tests in this turn", "in your final chat reply: `Reply go and I'll start on <outcome>.`",
+      "interactive question tools are unavailable", "Saying you will wait does not ask.", "Stop after the request, before implementation."])
       assert.ok(result.additionalContext.includes(text), text)
-    assert.doesNotMatch(result.additionalContext, /run the boot|session-boot|task_signoff|accepted|permissionDecision|host forbids asking/u)
+    assert.doesNotMatch(result.additionalContext, /run the boot|session-boot|task_signoff|accepted|permissionDecision|host forbids asking|implementation waits for your go/iu)
     assert.equal(JSON.stringify(good), JSON.stringify(input(cwd)), "input and tool result stay untouched")
   }
 })

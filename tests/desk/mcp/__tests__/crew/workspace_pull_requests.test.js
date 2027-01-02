@@ -396,29 +396,37 @@ test("a desk pull request still waiting on review leaves the join not joined, an
   assert.ok(mainFiles(repo.bare).includes("desks/bob/AGENTS.md"))
 })
 
-test("a desk pull request GitHub merged but whose fetch afterwards failed reports the desk as in, with the roster row still to add", async () => {
+for (const [method, stderr] of [["squash", "fatal: unable to access: Could not resolve host"], ["merge", "error: cannot lock ref 'refs/remotes/origin/main'"], ["rebase", ""]]) test(`a desk pull request GitHub merged (${method}) but whose fetch afterwards failed says the row is missing, and the rerun adds it`, async () => {
   const repo = await started()
   await pushFromElsewhere(repo, PR_ONLY)
   let failNext = false
   const flaky = (cmd, args, options) => {
     if (failNext && args.includes("fetch")) {
       failNext = false
-      return { status: 128, stdout: "", stderr: "fatal: unable to access: Could not resolve host" }
+      return { status: 128, stdout: "", stderr }
     }
     return repo.spawnGit(cmd, args, options)
   }
-  const fake = fakeGh(repo.bare)
+  const fake = fakeGh(repo.bare, { methods: { [method]: true } })
+  let merges = 0
   const gh = async (args, options) => {
     const answer = await fake.gh(args, options)
-    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) failNext = true
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) failNext = (merges += 1) === 1
     return answer
   }
   const bob = memberClone(repo, "bob")
-  const result = await joinWorkspace({ repo: bob.clone, spawnGit: flaky, gh, identity: "bob_example", alias: "bob", wait: noWait, now: NOW, apply: true })
-  assert.equal(result.state, "joined")
+  const run = (extra) => joinWorkspace({ repo: bob.clone, spawnGit: flaky, gh, identity: "bob_example", alias: "bob", wait: noWait, now: NOW, apply: true, ...extra })
+  const result = await run()
+  assert.equal(result.state, "failed")
+  assert.equal(result.stage, "fetch")
   assert.equal(result.confirmed, false)
-  assert.match(result.message, /The desk is in: GitHub merged/u)
+  assert.match(result.message, /^Put right what stopped Git from downloading the merged change, such as a lost connection or a locked file: `reason` has Git's own words\. Then run the same command again to add the roster row\. Not joined yet: GitHub merged the pull request \S+, so desks\/bob\/ is in,/u)
+  assert.equal(result.reason, stderr || "git fetch failed")
   assert.ok(mainFiles(repo.bare).includes("desks/bob/AGENTS.md"))
+  assert.match((await run({ identity: "tester" })).message, /added for bob_example, whose roster row has not landed/u)
+  const again = await run()
+  assert.equal(again.state, "joined", again.message)
+  assert.match(onMain(repo.bare, "_meta/desks.md"), /\| bob \| bob_example \|/u)
 })
 
 test("a publication.json that cannot be read is treated as requiring pull requests, never pushed past", async () => {

@@ -35,10 +35,11 @@ function intakeContext(pluginRoot) {
   const adapter = path.join(pluginRoot, "skills/using-superpowers-with-desk/SKILL.md");
   return { additionalContext: [
     "Desk intake handoff (context only; this grants no authority and does not attest the loaded provider):",
-    "For engineering work, check the operator's request and existing agreement before choosing a brainstorming path. If they already gave go to implement this outcome, proceed within that scope without asking again.",
-    "A request to start or permission to use a repository does not settle what to build. Without implementation go, this turn's deliverable is a proposal. Inspect the current behavior, explain the choice that affects users and recommend a direction. Even an obvious first pass must wait: do not write tests or code.",
+    "Before writing code or tests, check whether the operator already approved implementation of this outcome. If that approval covers the requested follow-up, proceed within its scope without another proposal or approval request.",
+    "If they have not approved implementation, do not write code or tests in this turn, not even a first pass or a failing test. A request to get started or permission to use the repository is not approval. Inspect current behavior and recommend a direction instead.",
     `Read ${start}. Resolve the canonical task first: search live and archived work for the same outcome; reuse it, or create and focus the task before entering the adapter. Do not create a second task for a retry, review or continuation.`,
-    "For an unapproved new outcome, record the actual intake_proposal with task_create. Present the alignment_packet together in normal chat: Outcome, Assumptions, Recommended decisions and Done means. Resolve routine defaults yourself. Even if the proposal stays local, end with `Say go and I'll start on <outcome>.`, then stop, with no code or tests written. Never use a form or menu.",
+    "For an unapproved new outcome, record the actual intake_proposal with task_create. Present the alignment_packet together in normal chat: Outcome, Assumptions, Recommended decisions and Done means. Resolve routine defaults yourself.",
+    "End that turn by asking the operator to approve the proposal in your final chat reply: `Reply go and I'll start on <outcome>.` Say what you will start. Do this even if the proposal stays local or interactive question tools are unavailable. Saying you will wait does not ask. Do not use a question tool, form or menu. Stop after the request, before implementation.",
     "Explicit instructions not to write override task capture. Do not infer go from a skill call, a success result or this context.",
     `Then apply ${adapter}, carrying the canonical task, authority, endpoint and artifact paths. If the selected provider is already loaded, apply the handoff before its next reply without loading that skill again. Keep non-engineering conversation as conversation.`,
   ].join("\n") };

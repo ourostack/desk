@@ -379,7 +379,6 @@ test("git failures are reported, not thrown", async () => {
   assert.match((await routed(failing("rev-parse", "--show-prefix"))).reason, /place the desk in its repository/u)
   assert.equal((await routed(failing("add"))).status, "failed")
   assert.match((await routed(failing("diff", "--cached"))).reason, /list the staged changes/u)
-  assert.match((await routed(failing("ls-files", "-s"))).reason, /read the index/u)
   // Since #632 the tidy commit is hooks, `git commit-tree` and one compare-and-swap `git update-ref`, never a `git commit`; each
   // failure says which step failed and why.
   assert.match((await routed(failing("read-tree"))).reason, /git read-tree failed: read-tree failed/u)

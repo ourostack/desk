@@ -29,7 +29,7 @@ export function reached(steps, number) {
   return step;
 }
 
-/** This month's cost in dollars beyond the Workers plan: a save is one Artifacts operation and at most a fifth of one for its key, each save, and each desk or space a search looks in, keeps one awake for about 90 seconds, measured as up to 12 GB-seconds, each desk is kept twice, there and in its store, and Ouro's sign-in is billed for each person who used it that month (its price list says the first 50,000 are free, and our bills charge from the first). Counting every sign-in makes this an estimate that errs high. */
+/** This month's cost in dollars beyond the Workers plan: a save is one Artifacts operation and at most a fifth of one for its key, each save, each desk or space a search looks in, and each look at GitHub that nobody asked for, keeps one awake for about 90 seconds, measured as up to 12 GB-seconds, each desk is kept twice, there and in its store, and Ouro's sign-in is billed for each person who used it that month (its price list says the first 50,000 are free, and our bills charge from the first). Counting every sign-in makes this an estimate that errs high. */
 export function cost({ saves, looks, bytes, signIns }) {
   const size = bytes / GB;
   return (Math.max(0, saves * 1.2 - 10_000) / 1000) * 0.15 + (Math.max(0, (saves + looks) * 12 - 400_000) / 1_000_000) * 12.5 + Math.max(0, size - 1) * 0.5 + Math.max(0, size - 5) * 0.2 + signIns * 0.03;
@@ -50,7 +50,7 @@ export async function tellSlugger(env) {
       env.DB.prepare("SELECT iif(max(day) = ?, sum(count), 0) AS n FROM counts WHERE name = 'unfinished'").bind(today),
       env.DB.prepare("SELECT json_group_array(json_array(day, name, n)) AS n FROM (SELECT day, name, sum(count) AS n FROM counts WHERE day >= ? AND name IN ('new_person', 'desk_made') GROUP BY day, name HAVING n >= ?)").bind(yesterday, NEW_A_DAY),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
-      env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'looked_in'").bind(`${month}-01`),
+      env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name IN ('looked_in', 'looked_itself')").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM (SELECT bytes FROM accounts UNION ALL SELECT bytes FROM spaces)"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'signed_in'").bind(`${month}-01`),
       env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE closed BETWEEN 1 AND ?").bind(Date.now() - 3_600_000),
@@ -81,15 +81,15 @@ export async function tellSlugger(env) {
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "estimated_cost", Math.round(dollars)]);
   if (news.length) await env.DB.batch(news.map((one) => env.DB.prepare("INSERT OR IGNORE INTO news (name, what, number) VALUES (?, ?, ?)").bind(...one)));
-  const { results: waiting } = await env.DB.prepare("SELECT name, what, number FROM news WHERE sent = 0").all();
-  for (const one of waiting) if (await send(env, one)) await env.DB.prepare("UPDATE news SET sent = ? WHERE name = ?").bind(Date.now(), one.name).run();
+  const { results: waiting } = await env.DB.prepare("SELECT delivery, what, number FROM news WHERE sent = 0").all();
+  for (const one of waiting) if (await send(env, one)) await env.DB.prepare("UPDATE news SET sent = ? WHERE delivery = ?").bind(Date.now(), one.delivery).run();
 }
 
-async function send(env, { name, what, number }) {
+async function send(env, { delivery, what, number }) {
   const body = JSON.stringify({ what, number });
   const text = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", text.encode(env.NEWS_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, text.encode(body))).toHex();
-  const headers = { "content-type": "application/json", "x-desk-event": SAID[what](number), "x-desk-delivery": name, "x-hub-signature-256": `sha256=${signature}` };
+  const headers = { "content-type": "application/json", "x-desk-event": SAID[what](number), "x-desk-delivery": delivery, "x-hub-signature-256": `sha256=${signature}` };
   return fetch(env.NEWS_URL, { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) }).then(({ ok }) => ok, () => false);
 }

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { FULL } from "../src/repo.js";
 import { zip } from "../src/zip.js";
 import { browser, client, connect, person, rpc, startService } from "./service.js";
 
@@ -33,11 +34,7 @@ const folder = (t) => {
 };
 const run = (at, ...command) => execFileSync(command[0], command.slice(1), { cwd: at, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1e8 }).toString();
 
-test("a downloaded desk has every note as a file, and its whole history as a Git repository", async (t) => {
-  const who = person();
-  const sam = await connect(service, who);
-  const first = await sam.save({ title: "Répertoire", text: "Lisbon in May." });
-  await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
+async function download(t, who, ...paths) {
   const { web, page } = await open(who);
   assert.match(page.html, /You have one way to sign in/);
   service.ouro.person = who;
@@ -47,7 +44,16 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   assert.match(response.headers.get("content-disposition"), /Desk\.zip/);
   const at = folder(t);
   writeFileSync(join(at, "desk.zip"), Buffer.from(await response.arrayBuffer()));
-  run(at, "unzip", "-q", "desk.zip");
+  run(at, "unzip", "-q", "desk.zip", ...paths);
+  return { at, file, web };
+}
+
+test("a downloaded desk has every note as a file, and its whole history as a Git repository", async (t) => {
+  const who = person();
+  const sam = await connect(service, who);
+  const first = await sam.save({ title: "Répertoire", text: "Lisbon in May." });
+  await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
+  const { at, file, web } = await download(t, who);
   assert.equal(readFileSync(join(at, "Desk/notes", `${first.note}.md`), "utf8"), "# Répertoire\n\nLisbon in June.\n");
   run(at, "git", "clone", "-q", "Desk/history.git", "again");
   assert.equal(run(join(at, "again"), "git", "log", "--format=%s").trim().split("\n").length, 2);
@@ -57,6 +63,52 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   const late = new URL(file);
   late.searchParams.set("at", Number(late.searchParams.get("at")) + 1);
   for (const other of [late, `${service.url}/account/desk.zip`]) assert.match((await web.visit(other)).html, /This download has run out/);
+});
+
+test("a desk full of old folder listings makes room on the next save and downloads every version", async (t) => {
+  const who = person();
+  const sam = await connect(service, who);
+  const saves = [];
+  for (let batch = 0; batch < 8; batch += 1) {
+    const next = await Promise.all(Array.from({ length: 50 }, (_, i) => {
+      const n = batch * 50 + i;
+      const title = Array.from({ length: 60 }, (_, j) => String.fromCodePoint(0x4e00 + ((n * 7919 + j * (n + 241)) % 20_000))).join("");
+      return sam.save({ title, text: `Orchard ${n}`, folder: "notes/2027-01" });
+    }));
+    for (const saved of next) assert.match(saved.text, /^Saved\./);
+    saves.push(...next);
+  }
+  const history = async () => join((await download(t, who, "Desk/history.git/*")).at, "Desk/history.git");
+  const before = await history();
+  const head = run(before, "git", "--git-dir=.", "rev-parse", "HEAD").trim();
+  // Put back the old loose files from the download, then fill the remaining space.
+  await service.stop();
+  try {
+    service.damage("Orchard 0", (db) => {
+      const used = () => db.prepare("SELECT (page_count - freelist_count) * page_size AS bytes FROM pragma_page_count, pragma_freelist_count, pragma_page_size").get().bytes;
+      const compact = used();
+      assert.ok(compact < 3_000_000, `400 short notes with long UTF-8 names used ${compact} bytes`);
+      for (const { path } of db.prepare("SELECT path FROM files WHERE typeof(data) = 'text'").all()) {
+        db.prepare("UPDATE files SET data = ? WHERE path = ?").run(readFileSync(join(before, path.slice("/git/".length))), path);
+      }
+      db.exec("DELETE FROM pieces");
+      assert.ok(used() > compact + 500_000, "the repeated listings used at least half a megabyte more");
+      for (let part = 0; used() < FULL; part += 1) db.prepare("INSERT INTO files VALUES ('/full', ?, '', zeroblob(?))").run(part, Math.min(1_000_000, FULL - used()));
+    });
+  } finally {
+    await service.start();
+  }
+  const old = saves[170];
+  const changed = await sam.save({ note: old.note, version: old.version, text: "The pears are ripe." });
+  assert.match(changed.text, /^Saved\./);
+  assert.match((await sam.search({ note: old.note })).text, /The pears are ripe/);
+  const after = await history();
+  const git = (...args) => run(after, "git", "--git-dir=.", ...args).trim();
+  assert.equal(git("rev-parse", "HEAD^"), head);
+  assert.equal(git("rev-list", "--count", "HEAD"), "401");
+  assert.match(git("show", `HEAD^:notes/${old.note}.md`), /Orchard 170/);
+  assert.match(git("show", `HEAD:notes/${old.note}.md`), /The pears are ripe/);
+  assert.equal(git("fsck", "--strict"), "");
 });
 
 test("a zip can hold more files than the old format counts", async (t) => {
@@ -215,6 +267,42 @@ test("a sign-in left waiting for the owner connects nobody's Claude without aski
   assert.ok(make.html.includes(newcomer.email));
   assert.match((await other.press(make, "Not now")).html, /Nothing was connected/);
   assert.equal((await service.rows(`SELECT 1 FROM ways_in WHERE person = '${newcomer.oid}'`)).length, 0, "and no desk was made");
+});
+
+test("someone signing in or making a desk is noted as using Desk, before any app asks for anything", async (t) => {
+  const people = async () => (await service.rows("SELECT 1 FROM in_use WHERE kind = 'person'")).length;
+  // Started afresh each time, because a person is noted once a minute at most.
+  const fresh = async () => { await service.stop(); await service.start(); await service.rows("DELETE FROM in_use"); };
+  const web = browser(service);
+  service.ouro.person = person();
+  const { address } = await client(service);
+  await fresh();
+  await web.visit(service.url);
+  await web.visit(`${service.url}/callback?state=made-up&code=made-up`);
+  assert.equal(await people(), 0, "pages anyone can open say nothing");
+  const page = await web.visit(address.replace(/^https?:\/\/[^/]+/, service.url));
+  assert.equal(await people(), 1);
+  await fresh();
+  const { fetch } = globalThis;
+  let left;
+  const back = t.mock.method(globalThis, "fetch", async (...asked) => {
+    if (String(asked[0]).startsWith(`${service.url}/callback?`)) {
+      left = await people();
+      await fresh();
+    }
+    return fetch(...asked);
+  });
+  const make = await web.press(page, "Continue");
+  back.mock.restore();
+  assert.equal(left, 1, "on the way to signing in");
+  assert.equal(await people(), 1, "and on coming back");
+  await fresh();
+  await web.press(make, "Make my desk");
+  assert.equal(await people(), 1);
+  const { web: theirs } = await open(service.ouro.person);
+  await fresh();
+  assert.match((await theirs.visit(`${service.url}/account`)).html, /Sign out everywhere/);
+  assert.equal(await people(), 1, "and on their own page, already signed in");
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {

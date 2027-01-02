@@ -16,6 +16,8 @@ import * as path from "node:path"
 import { normalizeRemote } from "../factory/binding.js"
 import { tokenRefusalEvidence } from "../factory/flush.js"
 import { liftHoldHint, publicationDeferred } from "../runtime/publication-mode.js"
+import { cutOffPush, pushLanded } from "../runtime/push-landed.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { pullRequestRoute } from "../util/route-around.js"
 
 const GIT_TIMEOUT_MS = 60_000
@@ -45,8 +47,8 @@ export function runGit(args, { cwd, spawnGit, token, config = [] }) {
   delete env.AGENCY_SESSION_ID
   // Only the network calls get the chosen account's token; hooks and every other Git call never see it.
   if (token !== undefined) env.GH_TOKEN = token
-  const result = spawnGit("git", [...config, "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
-  return { ok: result.status === 0, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
+  const result = stoppable(spawnGit)("git", [...config, "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
+  return { ok: result.status === 0, status: result.status, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
 }
 
 /** A failure once the remote work started, at `stage`: the caller reports it rather than throwing it. */
@@ -145,7 +147,11 @@ export async function sharedWrite({ top, origin, sparse, add, branch, title, prB
     const publish = () => {
       git(["add", "--", ...add], "commit")
       git(["commit", "--quiet", "-m", commitMessage], "commit", "the commit was refused (this repository's commit hooks or signing): ")
-      network(["push", "--quiet", "--force", remote, `HEAD:refs/heads/${branch}`], tree, "push", "the push was refused: ")
+      const reach = (args) => runGit(args, { cwd: tree, token, spawnGit, config: route(remote) })
+      const pushed = reach(["push", "--quiet", "--force", remote, `HEAD:refs/heads/${branch}`])
+      if (pushed.status !== null) return must(pushed, "push", "the push was refused: ")
+      const landed = pushLanded(reach, remote, `refs/heads/${branch}`, git(["rev-parse", "HEAD"], "push"))
+      if (landed !== "landed") throw new Failed("push", `${cutOffPush(landed)} (branch ${branch} of ${store})`)
     }
     if ((await write(tree, false)) === null) return { status: "unchanged" }
     publish()

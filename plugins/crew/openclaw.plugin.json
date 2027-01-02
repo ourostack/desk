@@ -1,7 +1,7 @@
 {
   "id": "crew",
   "name": "Crew",
-  "version": "0.2.33",
+  "version": "0.2.35",
   "entry": "openclaw.mjs",
   "skills": [
     "skills"
