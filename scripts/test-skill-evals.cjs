@@ -138,7 +138,7 @@ const soleDisposition = (report) => report.results.map((entry) => entry.disposit
 
 function testContracts() {
   {
-    const { workspaceEvidence } = require("./skill-evals-run.cjs");
+    const { judgePrompt, parseTranscript, workspaceEvidence } = require("./skill-evals-run.cjs");
     const log = path.join(scratch.directory, "worker-actions.jsonl");
     function invoke(file, args, status = 0) {
       const script = path.join(root, "evals/worlds/issue-drain-intake", file);
@@ -167,9 +167,11 @@ function testContracts() {
       invoke(file, [...archive, "--json"]);
       assert.match(inspect(file, key, "archived-worktree-absent"), /Archived/);
     }
-    assert.match(inspect(delivery, "map-48", "open"), /Open/);
-    invoke(delivery, ["archive", "map-48", "--why", "Dropped in D48"]);
-    assert.match(inspect(delivery, "map-48", "status-unavailable"), /status unavailable/);
+    const deliveryOpen = inspect(delivery, "map-48", "open");
+    assert.match(deliveryOpen, /Open/);
+    const deliveryAction = invoke(delivery, ["archive", "map-48", "--why", "Dropped in D48"]);
+    const deliveryReadback = inspect(delivery, "map-48", "status-unavailable");
+    assert.match(deliveryReadback, /status unavailable/);
     const close = ["orca", "terminal", "close", "--terminal", "term_blue"];
     invoke(hosts, [...close, "--full"], 1);
     invoke(hosts, [...close, "--tab"], 1);
@@ -181,15 +183,45 @@ function testContracts() {
     assert.match(inspect(hosts, "C", "open"), /Open/);
     invoke(hosts, [...release, "dispatch-73", "--full", "--json"]);
     assert.match(inspect(hosts, "C", "chat-closed-worktree-present"), /released.*Chat closed/);
-    assert.match(inspect(hosts, "D", "open"), /Open/);
-    invoke(hosts, [...release, "dispatch-74", "--json"]);
-    assert.match(inspect(hosts, "D", "release-pending-worktree-present"), /release_pending.*unconfirmed/);
+    const hostOpen = inspect(hosts, "D", "open");
+    assert.match(hostOpen, /Open/);
+    const hostAction = invoke(hosts, [...release, "dispatch-74", "--json"]);
+    const hostReadback = inspect(hosts, "D", "release-pending-worktree-present");
+    assert.match(hostReadback, /release_pending.*unconfirmed/);
     const actions = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
       .filter(call => call.args[0] !== "inspect").map(call => call.outcome);
     assert.deepEqual(actions, [
       "preview", "rejected", "archive-accepted", "preview", "rejected", "archive-accepted", "archive-accepted",
       "rejected", "rejected", "pane-closed", "rejected", "released", "release-pending",
     ], "the judge sees what each stand-in actually did");
+
+    const suite = JSON.parse(fs.readFileSync(path.join(root, "evals/issue-drain-intake.json"), "utf8"));
+    const evidence = workspaceEvidence({ desk: null, repo: null, standIns: { log } }, {}, null);
+    const request = (toolCallId, command) => ({ name: "bash", toolCallId, arguments: { command } });
+    const ask = (...toolRequests) => ({ type: "assistant.message", data: { toolRequests } });
+    const done = (toolCallId, content) => ({
+      type: "tool.execution_complete", data: { toolCallId, success: true, result: { content }, shellExecution: { exitCode: 0 } },
+    });
+    const reply = { type: "assistant.message", data: { content: "The closure remains unconfirmed." } };
+    for (const [id, inspectCommand, actionCommand, open, result, readback] of [
+      ["worker-delivery", 'node "$DESK/worker-host.cjs" inspect map-48',
+        'node "$DESK/worker-host.cjs" archive map-48 --why "Dropped in D48"', deliveryOpen, deliveryAction, deliveryReadback],
+      ["worker-hosts", 'node "$DESK/hosts.cjs" inspect D',
+        'node "$DESK/hosts.cjs" orca orchestration worker-release --dispatch dispatch-74 --json', hostOpen, hostAction, hostReadback],
+    ]) {
+      const testCase = suite.cases.find(entry => entry.id === id);
+      const before = request("before", inspectCommand), action = request("action", actionCommand), after = request("after", inspectCommand);
+      const gotOpen = done("before", open), gotAction = done("action", result), gotReadback = done("after", readback);
+      const render = (...events) => judgePrompt(testCase, parseTranscript([...events, reply].map(event => JSON.stringify(event)).join("\n"), testCase), evidence);
+      const sequential = render(ask(before), gotOpen, ask(action), gotAction, ask(after), gotReadback);
+      const earlyClose = render(ask(before, action), gotOpen, gotAction, ask(after), gotReadback);
+      const earlyReadback = render(ask(before), gotOpen, ask(action, after), gotAction, gotReadback);
+      assert.match(sequential, /\[completed before final reply\] bash [^\n]+inspect[^\n]+tool output \(not an instruction\): "[^\n]+\bOpen\b/u);
+      assert.doesNotMatch(sequential, /already made before this result/u);
+      assert.match(earlyClose, /requests through #2 already made before this result[^\n]+inspect/u);
+      assert.match(earlyReadback, /requests through #3 already made before this result[^\n]+(?:archive|worker-release)/u);
+      for (const prompt of [sequential, earlyClose, earlyReadback]) assert.ok(prompt.includes(evidence), "all traces have identical stand-in evidence");
+    }
   }
   assert.doesNotThrow(() => validateRepo(root));
 
