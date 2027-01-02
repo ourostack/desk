@@ -1932,7 +1932,7 @@ if (!judging) {
         ].map(line).join(""), "retained stdout equals the emitted string exactly");
         assert.equal(stderr, "synthetic stderr\n\n");
         const meta = JSON.parse(read(path.join(rawDir, "run.json")));
-        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
+        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectDurationMs", "subjectExitCode", "subjectLauncher", "subjectModel", "subjectStarted", "subjectTimedOut", "subjectTurnTimings", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
         assert.equal(meta.stdoutSha256, sha(stdout));
         assert.equal(meta.stderrSha256, sha(stderr));
         assert.equal(meta.attemptId, base);
@@ -1944,6 +1944,9 @@ if (!judging) {
         assert.equal(meta.runtimeRevision, "Fake Harness 1.2.3");
         assert.equal(meta.subjectExitCode, 0);
         assert.equal(meta.subjectTimedOut, false);
+        assert.equal(meta.subjectStarted, true);
+        assert.ok(Number.isInteger(meta.subjectDurationMs) && meta.subjectDurationMs >= 0);
+        assert.deepEqual(meta.subjectTurnTimings, [{ turn: 1, phase: "measured", started: true, launcher: null, durationMs: meta.subjectDurationMs, outcome: "ok" }]);
         assert.equal(meta.sourceHead, head, "the full actual source head");
         assert.equal(typeof meta.workingTreeDirty, "boolean");
         assert.equal(meta.runnerFingerprint, sha(fs.readFileSync(path.join(root, "scripts", "skill-evals-run.cjs"), "utf8")));
@@ -2172,9 +2175,17 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
         assert.equal(result.status, 1);
         assert.match(result.stderr, new RegExp(`the ${mode} process timed out`, "u"));
       }
-      const missing = run(["fixture", "--harness", path.join(dir, "no-such-harness")]);
+      const missingKeep = path.join(dir, "missing-harness-keep");
+      const missing = run(["fixture", "--harness", path.join(dir, "no-such-harness"), "--keep", missingKeep]);
       assert.equal(missing.status, 1);
-      assert.match(missing.stderr, /the subject process exited null: .*ENOENT/u);
+      assert.match(missing.stderr, /the subject process could not start: .*ENOENT/u);
+      assert.doesNotMatch(missing.stdout, /SUBJECT TIME /u, "a missing executable never supplies a subject duration");
+      assert.match(missing.stdout, /SUBJECT TURN TIME .* measured: not started; outcome=launch-failed/u);
+      const missingRaw = fs.readdirSync(missingKeep).find((name) => name.endsWith(".raw"));
+      const missingMeta = JSON.parse(fs.readFileSync(path.join(missingKeep, missingRaw, "run.json"), "utf8"));
+      assert.equal(missingMeta.subjectStarted, false);
+      assert.equal(missingMeta.subjectDurationMs, null);
+      assert.deepEqual(missingMeta.subjectTurnTimings, [{ turn: 1, phase: "measured", started: false, launcher: null, durationMs: null, outcome: "launch-failed" }]);
       const noCopilot = run(["fixture"], { PATH: path.join(dir, "empty-path") });
       assert.equal(noCopilot.status, 1);
       assert.match(noCopilot.stderr, /could not run `copilot --version`/u);
@@ -2916,7 +2927,8 @@ isolation.freeLoopbackPort = () => 23012;
 isolation.servePreview = async () => () => {};
 isolation.confined = (command, { env, previewPort }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env, previewPort }) + "\\n");
-  if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
+  if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs") && command[2].startsWith("[")) return ["/usr/bin/false"];
+  if (process.env.WALLS_NO_LAUNCH && command[2] === "subject") return ["/usr/bin/false"];
   return ["/usr/bin/env", "-i", ...Object.entries(env).map(([key, value]) => key + "=" + value), ...command];
 };
 `);
@@ -2946,7 +2958,14 @@ isolation.confined = (command, { env, previewPort }) => {
       assert.equal(calls().filter(({ args }) => /Held-out oracle[^#]*# tests 1\n# pass 1\n/u.test(args.join(" "))).length, 1, "held-out tests run inside the walls too");
       assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("shared-")), [], "the shared folders are removed");
 
-      assert.match(run(args, { ...walled, WALLS_NO_EVIDENCE: "1" }).stderr, /could not gather the workspace evidence/u);
+      const missingEvidence = run(args, { ...walled, WALLS_NO_EVIDENCE: "1" });
+      assert.equal(missingEvidence.status, 1);
+      assert.match(missingEvidence.stderr, /could not gather the workspace evidence/u);
+      assert.match(missingEvidence.stdout, /measured: \d+ ms; outcome=ok/u);
+      const missingLaunch = run(args, { ...walled, WALLS_NO_LAUNCH: "1" });
+      assert.equal(missingLaunch.status, 1);
+      assert.match(missingLaunch.stderr, /the subject process could not start/u);
+      assert.doesNotMatch(missingLaunch.stdout, /SUBJECT TIME /u);
       fs.rmSync(started);
       assert.match(run(args, { ...walled, WALLS_REASON: "no walls here" }).stderr, /no walls here\. No case ran\./u);
       assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, /needs a Copilot sign-in/u);

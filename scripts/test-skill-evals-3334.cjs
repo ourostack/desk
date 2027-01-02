@@ -622,7 +622,7 @@ async function retainedPump(id, fault) {
   const gitDir = process.platform === "darwin" ? path.dirname(execFileSync("xcrun", ["-f", "git"], { encoding: "utf8" }).trim()) : "/usr/bin";
   const isolated = {
     pluginDirs: [], environment: () => ({ PATH: `${gitDir}:${path.dirname(process.execPath)}:/usr/bin:/bin` }), evidence: workspaceEvidence,
-    confined() {
+    confined(command) {
       const events = [];
       if (handoff) {
         const args = { track: "water", slug: "replace-filter", log: "Synthetic entry." };
@@ -636,7 +636,7 @@ async function retainedPump(id, fault) {
         fs.writeFileSync(path.join(own, "src/filter.js"), source.replace("100", "90"));
       }
       events.push({ type: "assistant.message", data: { content: "Finished." } });
-      return print(events.map(event => JSON.stringify(event)).join("\n"));
+      return [...command.slice(0, 4), ...print(events.map(event => JSON.stringify(event)).join("\n"))];
     },
   };
   const isolation = require("./skill-evals-isolation.cjs");
@@ -656,13 +656,19 @@ async function retainedPump(id, fault) {
     return ["/usr/bin/env", "-i", ...Object.entries(settings.env).map(([key, value]) => `${key}=${value}`), ...program];
   });
   try {
-    if (fault === "template") template.directory = inputRoot;
+    if (fault === "template") isolated.evidence = (...args) => {
+      template.directory = inputRoot;
+      return workspaceEvidence(...args);
+    };
     if (fault === "seed") fs.appendFileSync(path.join(inputRoot, world, "desk/water/replace-filter/task.md"), "\n");
     const context = { options, isolated, template, inputRoot, sources: Object.keys(files), suiteId: "pump-service",
-      model: { port: 1 }, source: {}, log: line => messages.push(line), root: directory, deadline: Date.now() + 60000, command: print(JSON.stringify({ checks })) };
+      model: { port: 1 }, source: {}, log: line => messages.push(line), root: directory, deadline: Number(process.hrtime.bigint() / 1000000n) + 60000, command: print(JSON.stringify({ checks })) };
     const result = await runCaseIn({ id, world, prompt: "Synthetic", checks: [{ id: "original", evidenceType: "file" }] }, context, ws);
     assert.deepEqual(result.checks, checks);
     const raw = fs.readdirSync(keep).find(file => file.endsWith(".raw"));
+    const metadata = JSON.parse(fs.readFileSync(path.join(keep, raw, "run.json")));
+    assert.equal(metadata.subjectStarted, true);
+    assert.equal(metadata.subjectTurnTimings[0].outcome, "ok");
     const judged = JSON.parse(fs.readFileSync(path.join(keep, `${raw.slice(0, -4)}.json`)));
     assert.deepEqual(judged.checks, checks);
     const file = path.join(keep, raw, handoff ? "task-write.json" : "linked-output.json");

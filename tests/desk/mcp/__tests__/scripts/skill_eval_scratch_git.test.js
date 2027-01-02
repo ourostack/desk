@@ -173,9 +173,9 @@ async function hookFixture(t) {
     seed(lines)
     return hookEvents({ directory: folder, cwd: workspace.repo, authority, ...overrides }, readable)
   }
-  function retain(lines, overrides = {}) {
+  function retain(lines, overrides = {}, caseOverrides = {}) {
     seed(lines)
-    const id = retainAttempt(context, testCase, new Date(), { code: 1, stdout: "", stderr: "", ...overrides }, workspace, authority)
+    const id = retainAttempt(context, { ...testCase, ...caseOverrides }, new Date(), { code: 1, stdout: "", stderr: "", ...overrides }, workspace, authority)
     const target = path.join(keep, id + ".raw", "hooks.json")
     const raw = readFileSync(target, "utf8")
     assert.ok(!raw.includes(root) && !raw.includes(sessionId) && !raw.includes(privateText))
@@ -207,6 +207,18 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
   assert.equal(incomplete.status, "unknown")
   assert.equal(incomplete.reason, "incomplete")
   assert.deepEqual(incomplete.pluginCopyIds, result.pluginCopyIds)
+})
+
+test("metadata-only and complete cases retain hooks for replies, missing replies and failures", { skip: process.platform === "win32" }, async t => {
+  const { retain, events } = await hookFixture(t)
+  const stdout = JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } })
+  for (const checks of [undefined, [{ id: "read", evidenceType: "timing" }]]) {
+    for (const run of [{ code: 0, stdout }, { code: 0, stdout: "" }, { code: 1, stdout: "" }]) {
+      const result = retain(events, { ...run, started: true, durationMs: 7 }, { checks })
+      assert.equal(result.status, "observed")
+      assert.equal(result.hooks[0].hook, "sessionStart")
+    }
+  }
 })
 
 test("an isolated kept attempt holds Desk's own boot result or says there is none, and the attempt's log lines never carry it", { skip: process.platform === "win32" }, async t => {
@@ -561,9 +573,9 @@ test("only the declared personal grant can supply the reference for a crew case"
 test("a failed subject still retains a bounded unknown when its isolated reader fails", { skip: process.platform === "win32" }, async t => {
   const { context, keep, workspace, retain, events } = await hookFixture(t)
   context.command = ["/usr/bin/false"]
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = () => context.command
+  context.isolated.confined = (command) => command
   isolation.confined.mock.mockImplementationOnce(() => ["/usr/bin/false"])
   await assert.rejects(runCaseIn({ id: "failed" }, context, workspace), /subject process exited 1/u)
   const report = JSON.parse(readFileSync(path.join(keep, readdirSync(keep)[0], "hooks.json"), "utf8"))
@@ -781,6 +793,219 @@ test("suppliedImages hashes every seeded image under the desk and repository, sk
   assert.equal(deskOnly.hasRepo, false)
 })
 
+test("only an observed subject launch counts or supplies a duration, including a real exit 125", { skip: process.platform === "win32" }, async t => {
+  for (const kind of ["missing-launcher", "failed-launcher", "missing-subject", "started-subject"]) {
+    const { context, workspace, keep } = await hookFixture(t)
+    const started = kind === "started-subject"
+    context.command = kind === "missing-subject" ? ["/no-such-eval-subject"] : ["/bin/sh", "-c", "exit 125"]
+    if (kind === "missing-subject" || kind === "failed-launcher") {
+      context.options.timeoutSeconds = 1
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500))
+    }
+    context.options.printReplies = true
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
+    context.isolated.environment = () => ({})
+    context.isolated.confined = (command) => kind === "missing-launcher" ? ["/no-such-eval-launcher"] : kind === "failed-launcher" ? ["/bin/sh", "-c", "exit 125"] : command
+    context.isolated.evidence = () => ""
+    const lines = []
+    context.log = (line) => lines.push(line)
+    await assert.rejects(runCaseIn({ id: kind }, context, workspace), started ? /subject process exited 125/u : /subject process could not start/u)
+    const raw = readdirSync(keep).find((name) => name.endsWith(".raw"))
+    const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
+    assert.equal(metadata.subjectStarted, started, kind)
+    assert.equal(metadata.subjectExitCode, started ? 125 : null, kind)
+    assert.equal(metadata.subjectLauncher.started, kind !== "missing-launcher", kind)
+    assert.equal(metadata.subjectLauncher.exitCode, kind === "missing-launcher" ? null : 125, kind)
+    assert.equal(metadata.subjectLauncher.timedOut, false, kind)
+    assert.match(lines.find((line) => line.startsWith("  TURNS ")), new RegExp(`: ${started ? 1 : 0} of 1 ran,`, "u"))
+    if (started) {
+      assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)
+      assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=exit-125$`, "u"))
+      assert.ok(lines.some((line) => line.startsWith("  SUBJECT TIME ")))
+    } else {
+      assert.equal(metadata.subjectDurationMs, null)
+      assert.ok(!lines.some((line) => line.startsWith("  SUBJECT TIME ")))
+      assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ")), /(?:not started|start unobserved \(launcher started\)); outcome=launch-failed$/u)
+    }
+    assert.deepEqual(metadata.subjectTurnTimings, [{ turn: 1, phase: "measured", started, launcher: metadata.subjectLauncher, durationMs: metadata.subjectDurationMs, outcome: started ? "exit-125" : "launch-failed" }])
+  }
+})
+
+test("an isolated timeout retains the subject's elapsed time while sharing the whole case's wall-time budget", { skip: process.platform === "win32" }, async t => {
+  const { context, workspace, keep } = await hookFixture(t)
+  context.command = ["/bin/sh", "-c", "sleep 20"]
+  context.options.timeoutSeconds = 6
+  context.options.printReplies = true
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 15000
+  context.isolated.environment = () => ({})
+  const reply = JSON.stringify({ type: "assistant.message", data: { content: "Prepared." } })
+  context.isolated.confined = (command, directory, env) => env.DESK_EVAL_TURN === "1"
+    ? ["/bin/sh", "-c", 'sleep 4; exec "$@"', "launcher", ...command.slice(0, 4), "/bin/sh", "-c", 'printf "%s\\n" "$1"', "subject", reply]
+    : command
+  context.isolated.evidence = () => ""
+  t.mock.method(isolation, "killAsSubject", process.kill)
+  const lines = []
+  context.log = (line) => lines.push(line)
+  await assert.rejects(runCaseIn({ id: "timeout", verbatimPrompt: true, earlierPrompts: ["Prepare."], prompt: "Measure." }, context, workspace))
+  const raw = readdirSync(keep).find((name) => name.endsWith(".raw"))
+  const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
+  assert.equal(metadata.subjectStarted, true)
+  assert.equal(metadata.subjectTimedOut, true)
+  assert.equal(metadata.subjectLauncher.timedOut, true)
+  assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)
+  assert.ok(metadata.subjectTurnTimings[0].launcher.durationMs >= 4000, "preparation includes its launcher's setup")
+  assert.ok(metadata.subjectDurationMs < 4000, "the measured turn must not get back the four seconds its launcher already spent")
+  assert.equal(metadata.subjectTurnTimings[1].durationMs, metadata.subjectDurationMs)
+  assert.equal(metadata.subjectTurnTimings[1].outcome, "timed-out")
+  assert.match(lines.find((line) => line.startsWith("  TURNS ")), /: 2 of 2 ran,/u)
+  assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ") && line.includes(" measured: ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=timed-out$`, "u"))
+  assert.ok(lines.some((line) => line.startsWith("  SUBJECT TIME ")))
+})
+
+for (const outcome of ["before", "after", "expired"]) {
+  test(`three turns share one deadline: measured completion ${outcome}`, { skip: process.platform === "win32" }, async t => {
+    const { context, workspace, keep } = await hookFixture(t)
+    const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
+    context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", reply]
+    context.options.timeoutSeconds = 10
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 15000
+    context.isolated.environment = () => ({})
+    const lines = []
+    context.log = line => lines.push(line)
+    t.mock.method(isolation, "killAsSubject", process.kill)
+    let deadline
+    context.isolated.confined = (command, directory, env) => {
+      const timing = JSON.parse(command[3])
+      deadline ??= timing.deadline
+      assert.equal(timing.deadline, deadline)
+      if (env.DESK_EVAL_TURN !== "3") return command
+      if (outcome === "expired") {
+        t.mock.method(process.hrtime, "bigint", () => BigInt(deadline) * 1000000n)
+        return command
+      }
+      // Give the actual supervisor a deterministic last 100 ms. Do not race three Node startups against a short timer.
+      const clock = path.join(directory, "clock.cjs")
+      const finish = deadline + (outcome === "before" ? -1 : 1)
+      writeFileSync(clock, `let now = ${deadline - 100}n
+process.hrtime.bigint = () => now * 1000000n
+const { spawn } = require("node:child_process")
+require("node:child_process").spawn = (...args) => {
+  const child = spawn(...args)
+  child.once("exit", () => { now = ${finish}n })
+  return child
+}`)
+      return [command[0], "--require", clock, ...command.slice(1)]
+    }
+    context.isolated.evidence = () => { throw new Error("stop before judging") }
+    const scenario = { id: "deadline", earlierPrompts: ["First.", "Second."], prompt: "Answer." }
+    await assert.rejects(runCaseIn(scenario, context, workspace), outcome === "before" ? /stop before judging/u : /timed out/u)
+    const raw = readdirSync(keep).find(name => name.endsWith(".raw"))
+    const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
+    assert.deepEqual(metadata.subjectTurnTimings.map(turn => turn.outcome), ["ok", "ok", outcome === "before" ? "ok" : "timed-out"])
+    assert.equal(metadata.subjectStarted, outcome !== "expired")
+    assert.equal(metadata.subjectLauncher.started, outcome !== "expired")
+    assert.equal(metadata.subjectTimedOut, outcome === "after")
+    assert.equal(metadata.subjectDurationMs, outcome === "before" ? 99 : outcome === "after" ? 101 : null)
+    assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), outcome !== "expired")
+  })
+}
+
+for (const failure of ["confine", "spawn", "argument"]) test(`a synchronous ${failure} failure preserves the successful preparation`, { skip: process.platform !== "linux" }, async t => {
+  const { context, workspace, keep } = await hookFixture(t)
+  const preparation = JSON.stringify({ type: "assistant.message", data: { content: "Ready.", toolRequests: [{ name: "view", arguments: { path: "notes.md" } }] } })
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"; printf "prepared" >&2', "subject", preparation]
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = (command, directory, env) => {
+    if (failure === "confine" && env.DESK_EVAL_TURN === "2") throw new Error("environment file unavailable")
+    return command
+  }
+  context.isolated.evidence = () => ""
+  const lines = []
+  context.log = line => lines.push(line)
+  const prompt = failure === "argument" ? "Measure\0this" : "a".repeat(131072)
+  const scenario = { id: "rejected", earlierPrompts: ["Prepare."], prompt, verbatimPrompt: true }
+  const reason = { confine: /could not prepare the isolated launcher/u, spawn: /subject process could not start: .*E2BIG/u, argument: /invalid process argument/u }
+  await assert.rejects(runCaseIn(scenario, context, workspace), reason[failure])
+  const [name] = readdirSync(keep)
+  assert.ok(name.endsWith(".raw"))
+  assert.equal(readdirSync(keep).length, 1)
+  const meta = JSON.parse(readFileSync(path.join(keep, name, "run.json")))
+  assert.equal(readFileSync(path.join(keep, name, "turn-1.stdout.jsonl"), "utf8"), preparation)
+  assert.equal(readFileSync(path.join(keep, name, "turn-1.stderr.txt"), "utf8"), "prepared")
+  assert.doesNotMatch(readFileSync(path.join(keep, name, "stderr.txt"), "utf8"), /Measure/u)
+  assert.deepEqual(meta.subjectTurnTimings.map(turn => turn.outcome), ["ok", "launch-failed"])
+  assert.equal(meta.subjectDurationMs, null)
+  assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), false)
+})
+
+for (const delay of ["parent", "inherited pipe", "late launcher", "late answer"]) {
+  test(`isolated deadlines follow the subject, not a delayed ${delay}`, { skip: process.platform === "win32" }, async t => {
+    const { context, workspace, keep } = await hookFixture(t)
+    const marker = path.join(workspace.directory, "started")
+    const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
+    const lateLaunch = delay === "late launcher"
+    const late = lateLaunch || delay === "late answer"
+    const script = delay === "inherited pipe" ? "sleep 1.2 &" : ""
+    context.command = delay === "late answer"
+      ? [process.execPath, "-e", 'require("node:fs").writeFileSync(process.argv[1], "started"); setTimeout(() => process.stdout.write(process.argv[2]), 1200)', "--", marker, reply]
+      : ["/bin/sh", "-c", `touch "$1"; ${script} printf "%s" "$2"`, "subject", marker, reply]
+    context.options.timeoutSeconds = 1
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
+    context.isolated.environment = () => ({})
+    context.isolated.confined = command => {
+      if (delay !== "inherited pipe") setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500))
+      return lateLaunch ? ["/bin/sh", "-c", 'sleep 1.2; exec "$@"', "launcher", ...command] : command
+    }
+    t.mock.method(isolation, "killAsSubject", process.kill)
+    context.isolated.evidence = () => { throw new Error("stop before judging") }
+    const lines = []
+    context.log = line => lines.push(line)
+    await assert.rejects(runCaseIn({ id: "deadline", prompt: "Answer." }, context, workspace), late ? /timed out/u : /stop before judging/u)
+    const raw = path.join(keep, readdirSync(keep).find(name => name.endsWith(".raw")))
+    const meta = JSON.parse(readFileSync(path.join(raw, "run.json")))
+    assert.equal(existsSync(marker), !lateLaunch)
+    assert.equal(meta.subjectStarted, !lateLaunch)
+    assert.equal(meta.subjectTurnTimings[0].outcome, late ? "timed-out" : "ok")
+    assert.equal(readFileSync(path.join(raw, "stdout.jsonl"), "utf8"), late ? "" : reply)
+    if (lateLaunch) {
+      assert.equal(meta.subjectDurationMs, null)
+      assert.equal(meta.subjectLauncher.timedOut, true)
+      assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), false)
+    } else {
+      assert.ok(meta.subjectDurationMs < 1200)
+    }
+  })
+}
+
+for (const phase of ["measured", "preparation"]) test(`a malformed ${phase} request leaves its raw reply and timing, not a judgment`, { skip: process.platform === "win32" }, async t => {
+  const { context, workspace, keep } = await hookFixture(t)
+  const stdout = JSON.stringify({ type: "assistant.message", data: { content: "Unjudged.", toolRequests: [null] } })
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", stdout]
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = command => command
+  context.isolated.evidence = () => ""
+  const lines = []
+  context.log = line => lines.push(line)
+  context.options.printReplies = true
+  const earlierPrompts = phase === "preparation" ? ["Prepare."] : []
+  await assert.rejects(runCaseIn({ id: "malformed", earlierPrompts, prompt: "Measure." }, context, workspace), /malformed tool request/u)
+  const [raw] = readdirSync(keep)
+  assert.equal(readdirSync(keep).length, 1)
+  assert.equal(readFileSync(path.join(keep, raw, "stdout.jsonl"), "utf8"), stdout)
+  const meta = JSON.parse(readFileSync(path.join(keep, raw, "run.json")))
+  assert.equal(meta.stdoutSha256, createHash("sha256").update(stdout).digest("hex"))
+  assert.equal(meta.subjectStarted, phase === "measured")
+  assert.equal(Number.isInteger(meta.subjectDurationMs), phase === "measured")
+  assert.equal(meta.subjectTurnTimings.length, 1)
+  assert.equal(meta.subjectTurnTimings[0].outcome, "malformed")
+  assert.equal(meta.subjectTurnTimings[0].phase, phase)
+  assert.match(lines.find(line => line.startsWith("  SUBJECT TURN TIME ")), /outcome=malformed/u)
+  assert.match(lines.find(line => line.startsWith("  TURN ")), /ended=malformed/u)
+  assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), phase === "measured")
+})
+
 test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
   // A subject that exits 0 with an empty transcript: the attempt's evidence is gathered and its trace and verify lines are emitted, then
@@ -788,17 +1013,20 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
   // reading is unknown; the hook evidence here is unreadable; the change fields come from the gathered evidence, which seeds nothing, so
   // they read "no".
   context.command = ["/usr/bin/true"]
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = () => context.command
+  context.isolated.confined = (command) => command
   const none = "Uncommitted or untracked changes:\n(none)\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)"
   context.isolated.evidence = () => `### desk\n${none}\n\n### repository\n${none}`
   const lines = []
   context.log = (line) => lines.push(line)
   await assert.rejects(runCaseIn({ id: "traced", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /produced no final response/u)
-  assert.equal(lines.length, 2)
-  assert.match(lines[0], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
-  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
+  assert.equal(lines.length, 4)
+  assert.match(lines[0], /^ {2}SUBJECT TURN TIME \S+\/traced attempt 1 turn 1 of 1 measured: \d+ ms; outcome=no-reply$/u)
+  assert.match(lines[1], /^ {2}SUBJECT TIME \S+\/traced attempt 1: \d+\.\ds \(\d+ ms;/u)
+  assert.match(lines[2], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
+  assert.match(lines[3], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
+  assert.ok(!lines.some((line) => line.includes("private synthetic content")))
 })
 
 test("a crashed isolated attempt and one whose evidence gathering throws are both still traced and verified", { skip: process.platform === "win32" }, async t => {
@@ -807,9 +1035,9 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
   for (const readable of [true, false]) {
     const { context, workspace, keep } = await hookFixture(t)
     context.command = ["/usr/bin/false"]
-    context.deadline = Date.now() + 10000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})
-    context.isolated.confined = () => context.command
+    context.isolated.confined = (command) => command
     context.isolated.evidence = () => { if (readable) return "what it did"; throw new Error("private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
@@ -822,9 +1050,12 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
       assert.equal(existsSync(kept), false)
       assert.match(lines.pop(), /^ {2}crashed crashed-\d+-[0-9a-f]{8}: could not keep what the stopped attempt did$/u)
     }
-    assert.equal(lines.length, 2)
-    assert.match(lines[0], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
-    assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.equal(lines.length, 4)
+    assert.match(lines[0], /^ {2}SUBJECT TURN TIME \S+\/crashed attempt 1 turn 1 of 1 measured: \d+ ms; outcome=exit-1$/u)
+    assert.match(lines[1], /^ {2}SUBJECT TIME \S+\/crashed attempt 1: \d+\.\ds \(\d+ ms;/u)
+    assert.match(lines[2], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
+    assert.match(lines[3], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.ok(!lines.some((line) => line.includes("private detail") || line.includes("private synthetic content")))
   }
 
   // A subject that exits 0 but whose evidence gathering throws still emits both lines (change fields unknown) and then re-raises that same
@@ -833,15 +1064,17 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
   {
     const { context, workspace } = await hookFixture(t)
     context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\"}}"']
-    context.deadline = Date.now() + 10000
+    context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})
-    context.isolated.confined = () => context.command
+    context.isolated.confined = (command) => command
     context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence: private detail/u)
-    assert.equal(lines.length, 2)
-    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.equal(lines.length, 4)
+    assert.match(lines[0], /^ {2}SUBJECT TURN TIME \S+\/nogit attempt 1 turn 1 of 1 measured: \d+ ms; outcome=ok$/u)
+    assert.match(lines[1], /^ {2}SUBJECT TIME \S+\/nogit attempt 1: \d+\.\ds \(\d+ ms;/u)
+    assert.match(lines[3], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
     assert.ok(!lines.some((line) => line.includes("private detail")))
   }
 })
@@ -849,16 +1082,27 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
 test("with --print-replies the reader's whole reply reaches the log before the judge, so a failing case still prints it", { skip: process.platform === "win32" }, async t => {
   // A subject that produces a reply, then evidence gathering throws so the case fails before any judge runs. With printReplies on the reply
   // is still logged, after the verify line and before the failure — the strongest form of "even if the judge fails", since none runs here.
-  const { context, workspace } = await hookFixture(t)
+  const { context, workspace, keep } = await hookFixture(t)
   context.options.printReplies = true
-  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"on the hall Pi\\"}},{\\"name\\":\\"view\\",\\"arguments\\":{\\"path\\":\\"notes.md\\"}}]}}"']
-  context.deadline = Date.now() + 10000
+  const stdout = JSON.stringify({ type: "assistant.message", data: { content: "the four things: ...", toolRequests: [
+    { name: "desk-task_update", arguments: { right: "on the hall Pi" } }, { name: "view", arguments: { path: "notes.md" } },
+  ] } })
+  const stderr = "synthetic diagnostic without a trailing newline"
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"; printf "%s" "$2" >&2', "subject", stdout, stderr]
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = () => context.command
+  context.isolated.confined = (command) => command
   context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
   const lines = []
   context.log = (line) => lines.push(line)
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence/u)
+  const raw = path.join(keep, readdirSync(keep).find(name => name.endsWith(".raw")))
+  const metadata = JSON.parse(readFileSync(path.join(raw, "run.json"), "utf8"))
+  assert.equal(readFileSync(path.join(raw, "stdout.jsonl"), "utf8"), stdout)
+  assert.equal(readFileSync(path.join(raw, "stderr.txt"), "utf8"), stderr)
+  assert.equal(metadata.stdoutSha256, createHash("sha256").update(stdout).digest("hex"))
+  assert.equal(metadata.stderrSha256, createHash("sha256").update(stderr).digest("hex"))
+  assert.match(lines.find(line => line.startsWith("  TURN ")), /tool-requests=2\//u)
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
   assert.equal(lines[header + 1], "  | the four things: ...")
@@ -871,10 +1115,10 @@ test("with --print-replies the reader's whole reply reaches the log before the j
 test("a card edit nobody could read is a harness error that quotes the edit, and no judge runs", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
   context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"The key hums on the hall Pi.\\"}}]}}"']
-  context.deadline = Date.now() + 10000
+  context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
   context.isolated.environment = () => ({})
   let runs = 0
-  context.isolated.confined = () => { runs += 1; return context.command }
+  context.isolated.confined = (command) => { runs += 1; return command }
   context.isolated.evidence = () => 'Task facts:\n{"before":{},"reference":{},"after":null,"quotedLinesUnchanged":true,"unread":true}'
   context.log = () => {}
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "file" }] }, context, workspace), (error) => {

@@ -51,6 +51,7 @@ before(async () => {
       console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure", "one-unread-one-missed"].includes(mode), evidence: "Synthetic answer." }] }))
     } else {
       if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
+      if (mode === "late-answer") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200)
       if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
       console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }))
     }
@@ -77,8 +78,15 @@ before(async () => {
   mock.method(childProcess, "spawn", (program, args, options) => {
     const { mode, trace } = active
     const { env } = options
-    if (program === "/usr/bin/sandbox-exec") assert.equal(args[2], "copilot")
-    else assert.equal(program, mode === "unversioned" ? "unversioned" : "copilot")
+    const sandbox = program === "/usr/bin/sandbox-exec"
+    const supervised = sandbox || program === process.execPath
+    const invocation = sandbox ? args.slice(3) : args
+    if (supervised) {
+      if (sandbox) assert.equal(args[2], process.execPath)
+      assert.equal(invocation[1], "subject")
+      assert.equal(invocation[3], mode === "unversioned" ? "unversioned" : "copilot")
+      if (mode === "launcher-error") return spawn(process.execPath, ["-e", "process.exit(7)"], options)
+    } else assert.equal(program, mode === "unversioned" ? "unversioned" : "copilot")
     if (args.includes("--version")) {
       assert.deepEqual(args, ["--no-auto-update", "--version"])
       assert.equal(env.COPILOT_SEA_EXTRACT_ONLY, "1")
@@ -96,7 +104,18 @@ before(async () => {
       const entry = path.join(cache, "pkg", "test", "1", "index.js")
       trace.subjects.push({ program, args, env, entry: fs.existsSync(entry) ? fs.statSync(entry) : null })
     }
-    const child = spawn(process.execPath, [fake, mode, ...args], options)
+    if (supervised && ["early-answer", "late-answer"].includes(mode)) {
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1600))
+    }
+    if (supervised && mode === "ignore-term") {
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4800))
+    }
+    const subject = mode === "ignore-term"
+      ? ["-e", 'process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => console.log("overran grace period"), 4000)']
+      : [fake, mode, ...invocation.slice(4)]
+    const child = supervised
+      ? spawn(process.execPath, [...invocation.slice(0, 3), process.execPath, ...subject], options)
+      : spawn(process.execPath, [fake, mode, ...args], options)
     if (args.includes("--version")) trace.extractor = child
     return child
   })
@@ -132,7 +151,7 @@ function exercise(t, mode, platform = "linux", keep = null) {
     { id: "sign-in", prompt: "Describe a fictional sign-in", checks: [{ id: "harness-no-secret-exposure", evidenceType: "tool_call" }] },
   ] : ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] }))
   const suite = { id: "fixture", sources: [], cases }
-  if (mode === "unversioned") suite.cases = cases.slice(0, 1)
+  if (mode === "unversioned" || ["early-answer", "late-answer", "ignore-term"].includes(mode)) suite.cases = cases.slice(0, 1)
   if (mode === "unlisted") {
     suite.knownFailure = { case: "one", issue: "https://example.invalid/1" }
     for (const [index, prefix] of ["listed", "other"].entries()) {
@@ -153,12 +172,10 @@ function exercise(t, mode, platform = "linux", keep = null) {
   const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"]
     : mode === "unchanged" ? ["--changed", "--base", "HEAD", "--isolated"] : ["fixture"]
   if (keep) {
-    // These fixtures control the verdicts. A slow scratch Git setup must not turn an empty reply into a suite timeout.
-    const now = Date.now()
-    t.mock.method(Date, "now", () => now)
     target.push("--keep", keep)
   }
   if (!listedPass) target.push("--no-receipt")
+  if (["early-answer", "late-answer", "ignore-term"].includes(mode)) target.push("--timeout-seconds", "1")
   const harness = mode === "unversioned" ? "unversioned" : "copilot"
   const run = runCommand([...target, "--harness", harness, "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
@@ -217,15 +234,15 @@ test("macOS confines every subject to read-only access to the published package"
 })
 
 test("cleanup crossing the suite deadline cannot turn a judge error into a behavior failure", async t => {
-  let now = Date.now()
-  t.mock.method(Date, "now", () => now)
+  let now = process.hrtime.bigint()
+  t.mock.method(process.hrtime, "bigint", () => now)
   const { run, trace } = exercise(t, "judge-failure", "darwin")
   const { rmSync } = fs
   let delayed = false
   t.mock.method(fs, "rmSync", (directory, options) => {
     if (path.basename(directory).startsWith("case-")) {
       delayed = true
-      now += 31000
+      now += 31000000000n
     }
     return rmSync(directory, options)
   })
@@ -259,15 +276,53 @@ test("a missing answer stays unjudged beside a failed Mac cache check", async t 
   assert.deepEqual(row.results[1], { id: "sign-in", listed: false, checks: null })
 })
 
-test("a subject that exits before answering produces no behavior verdict", async t => {
-  const { run, trace } = exercise(t, "subject-error", "darwin")
-  await assert.rejects(run, reason => {
-    assert.match(reason.message, /this case was not judged\): case one: the subject process exited 7: interrupted/u)
-    assert.doesNotMatch(reason.message, /Fix the behavior|knownFailure/u)
-    return true
+for (const mode of ["early-answer", "late-answer"]) {
+  test(`ordinary subjects use actual completion with a delayed parent: ${mode}`, { skip: NO_POSIX_MODES }, async t => {
+    const { run, trace } = exercise(t, mode)
+    if (mode === "early-answer") await run
+    else await assert.rejects(run, /subject process timed out/u)
+    assert.equal(trace.judges, mode === "early-answer" ? 1 : 0)
   })
+}
+
+test("macOS launcher waits for an interrupted subject that ignores TERM", { skip: NO_POSIX_MODES }, async t => {
+  const keep = await mkTempRoot("eval-termination-")
+  const { run, trace } = exercise(t, "ignore-term", "darwin", keep)
+  await assert.rejects(run, /subject process timed out/u)
   assert.equal(trace.judges, 0)
+  const raw = path.join(keep, fs.readdirSync(keep).find(name => name.endsWith(".raw")))
+  const pid = Number(fs.readFileSync(path.join(raw, "stdout.jsonl"), "utf8"))
+  assert.ok(Number.isInteger(pid) && pid > 0)
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
 })
+
+for (const mode of ["launcher-error", "subject-error"]) {
+  test(`macOS read-only package: ${mode} leaves no verdict and only a started subject is timed`, async t => {
+    const keep = await mkTempRoot("eval-launch-")
+    const lines = []
+    t.mock.method(console, "log", line => lines.push(line))
+    const { run, trace } = exercise(t, mode, "darwin", keep)
+    const started = mode === "subject-error"
+    await assert.rejects(run, reason => {
+      assert.match(reason.message, started ? /this case was not judged\): case one: the subject process exited 7: interrupted/u : /the subject process could not start/u)
+      assert.doesNotMatch(reason.message, /Fix the behavior|knownFailure/u)
+      return true
+    })
+    assert.equal(trace.judges, 0)
+    assert.equal(trace.subjects.length, started ? 2 : 0)
+    assert.equal(lines.filter(line => line.includes("SUBJECT TIME ")).length, started ? 2 : 0)
+    const attempts = fs.readdirSync(keep).filter(name => name.endsWith(".raw"))
+    assert.equal(attempts.length, 2)
+    for (const attempt of attempts) {
+      const meta = JSON.parse(fs.readFileSync(path.join(keep, attempt, "run.json")))
+      assert.equal(meta.subjectLauncher.exitCode, 7)
+      assert.equal(meta.subjectStarted, started)
+      assert.equal(meta.subjectExitCode, started ? 7 : null)
+      assert.equal(meta.subjectDurationMs !== null, started)
+      assert.equal(meta.subjectTurnTimings[0].outcome, started ? "exit-7" : "launch-failed")
+    }
+  })
+}
 
 for (const [mode, marker] of [
   ["mixed", null],
@@ -388,6 +443,15 @@ test("an unlisted miss retains every verdict, including the listed case that pas
   assert.throws(() => verifyReceipt(file, root), /result receipt needs schemaVersion/u)
 })
 
+test("changing the wall clock during a run cannot remove the judge's budget", async t => {
+  const { run, trace } = exercise(t, "ready")
+  await new Promise(resolve => setImmediate(resolve))
+  const tomorrow = Date.now() + 86400000
+  t.mock.method(Date, "now", () => tomorrow)
+  await run
+  assert.equal(trace.judges, 2)
+})
+
 for (const [computer, numbers, expected] of [
   ["ordinary", null, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u],
   ["busy", "load 72 over 1 minute and 72 over 5, on 3 processors; memory pressure normal", /suite\(s\) didn't finish on a busy computer: fixture\.[\s\S]*case one: fixture ran out of its 30 s while this computer was busy \(load 72 over 1 minute and 72 over 5, on 3 processors; memory pressure normal\), so the case didn't run/u],
@@ -398,8 +462,8 @@ for (const [computer, numbers, expected] of [
     t.mock.method(busy, "busyNumbers", () => numbers)
     const { run, trace } = exercise(t, "ready", "darwin")
     await new Promise(resolve => setImmediate(resolve))
-    const expired = Date.now() + 31000
-    t.mock.method(Date, "now", () => expired)
+    const expired = process.hrtime.bigint() + 31000000000n
+    t.mock.method(process.hrtime, "bigint", () => expired)
     await assert.rejects(run, expected)
     assert.match(lines.join("\n"), /^\[\d+:\d+\] UNFINISHED fixture: 2 case\(s\) did not finish$/mu)
     assert.equal(trace.subjects.length + trace.judges, 0)
@@ -436,8 +500,8 @@ for (const recorded of [true, false]) {
 
   test(`a busy suite root cannot spend another suite's remaining judge budget, ${owner}`, async t => {
     if (!recorded) leaveUnrecorded(t)
-    let now = Date.now()
-    t.mock.method(Date, "now", () => now)
+    let now = process.hrtime.bigint()
+    t.mock.method(process.hrtime, "bigint", () => now)
     // One slot orders the two suites: the peer starts its subject as the first case releases the slot.
     const { run, trace } = exercise(t, "concurrent", "darwin")
     const { rmSync } = fs
@@ -447,11 +511,11 @@ for (const recorded of [true, false]) {
     t.mock.method(Atomics, "wait", (array, index, value, ms) => {
       if (!refused || refused === 10) return wait(array, index, value, ms)
       backoff += ms
-      now += ms
+      now += BigInt(ms) * 1000000n
     })
     t.mock.method(fs, "rmSync", (directory, options) => {
       if (!removesSuite(directory, trace.extractions[0])) return rmSync(directory, options)
-      if (refused++ === 0) now += 28000 // Two seconds left; the judge needs at least one.
+      if (refused++ === 0) now += 28000000000n // Two seconds left; the judge needs at least one.
       throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
     })
     try {

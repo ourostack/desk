@@ -1,6 +1,7 @@
 import { after, before, mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
+import { PassThrough } from "node:stream"
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
@@ -22,11 +23,15 @@ const answers = {
   subject: JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }),
   judge: JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }),
 }
-function answering(text) {
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+function answering(text, timing) {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
   // Before any timer, even one already due after a stall.
   process.nextTick(() => {
-    child.stdout.emit("data", `${text}\n`)
+    child.emit("spawn")
+    child.stdout.end(`${text}\n`)
+    const now = Number(process.hrtime.bigint() / 1000000n)
+    child.stderr.end(timing ? `${timing.tag}start ${now}\n${timing.tag}end ${now} 0\n` : "")
+    child.emit("exit", 0)
     child.emit("close", 0)
   })
   return child
@@ -37,6 +42,17 @@ before(() => {
   mock.method(account, "copilotEnvironment", () => ({ PATH: process.env.PATH, COPILOT_GITHUB_TOKEN: "synthetic" }))
   mock.method(childProcess, "spawnSync", (program, ...rest) => program === "copilot" ? { status: 0, stdout: "GitHub Copilot CLI 1.0.0" } : spawnSync(program, ...rest))
   mock.method(childProcess, "spawn", (program, args, options) => {
+    if (program === process.execPath && args[1] === "subject") {
+      if (hangs === "pipes" && options.env.DESK_EVAL_TURN === "2") {
+        const child = new EventEmitter()
+        process.nextTick(() => child.emit("error", new Error("spawn EMFILE")))
+        return child
+      }
+      if (hangs === "launcher") return spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options)
+      if (hangs === "setup") return spawn(process.execPath, ["-e", 'console.error("waiting for the launcher"); setTimeout(() => {}, 60000)'], options)
+      if (hangs === "subject") return spawn(process.execPath, [...args.slice(0, 3), process.execPath, "-e", "setTimeout(() => {}, 60000)"], options)
+      return answering(answers.subject, JSON.parse(args[2]))
+    }
     if (program !== "copilot") return spawn(program, args, options)
     const step = args.includes("--version") ? "extraction" : args.includes("-s") ? "judge" : "subject"
     return step === hangs ? spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options) : answering(answers[step])
@@ -66,6 +82,7 @@ async function run(t, step, { actions, args = ["--timeout-seconds", "1"] } = {})
   const lines = []
   t.mock.method(console, "log", (line) => { lines.push(String(line)) })
   const suite = { id: "fixture", sources: [], cases: ["one", "two"].map((id) => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
+  if (step === "pipes") suite.cases[0].earlierPrompts = ["Prepare."]
   const api = {
     validateRepo: (root) => ({ entries: [{ file: `${root}/fixture.json`, fingerprint: "changed", suite }] }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: (message) => { throw new Error(message) },
@@ -76,6 +93,25 @@ async function run(t, step, { actions, args = ["--timeout-seconds", "1"] } = {})
 
 const loaded = { load: [380, 240, 90] }
 const numbers = "load 380 over 1 minute and 240 over 5, on 10 processors; memory pressure normal"
+
+for (const busy of [false, true]) {
+  test(`deadline before subject launch is an unjudged loss on a ${busy ? "busy" : "quiet"} machine`, { skip }, async t => {
+    computer(t, busy ? loaded : { load: [1, 1, 1] })
+    const { error, output } = await run(t, "launcher")
+    assert.match(error, /not a behavior failure; this case was not judged.*timed out before the subject started/u)
+    assert.equal(error.includes(numbers), busy)
+    assert.doesNotMatch(error, /Fix the behavior/u)
+    assert.doesNotMatch(output, /SUBJECT TIME |checks passed/u)
+  })
+  test(`suite deadline before launch keeps the ${busy ? "busy" : "quiet"} launcher diagnostic`, { skip }, async t => {
+    computer(t, busy ? loaded : { load: [1, 1, 1] })
+    const { error, output } = await run(t, "setup", { args: ["--suite-timeout-seconds", "3", "--timeout-seconds", "10"] })
+    assert.match(error, /not a behavior failure; this case was not judged.*timed out before the subject started.*waiting for the launcher/u)
+    assert.equal(error.includes(numbers), busy)
+    assert.doesNotMatch(error, /Fix the behavior/u)
+    assert.doesNotMatch(output, /SUBJECT TIME |checks passed/u)
+  })
+}
 
 test("a case that times out on a busy computer shows the numbers and says it didn't run", { skip }, async t => {
   computer(t, loaded)
@@ -101,6 +137,7 @@ test("a busy computer never stops, queues or caps a run", { skip }, async t => {
   const { error, output } = await run(t, "nothing", { args: [] })
   assert.equal(error, null)
   assert.match(output, /2\/2 check\(s\) passed across 2 case\(s\)/u)
+  assert.equal(output.match(/SUBJECT TIME /gu)?.length, 2)
 })
 
 test("a judge that times out on a busy computer leaves the case unjudged and keeps the advice", { skip }, async t => {
@@ -145,6 +182,18 @@ function slot(t) {
   t.after(() => removeTreeSync(keep))
   return { keep, once: ["--one-attempt", "--keep", keep] }
 }
+
+test("a failed spawn without pipes preserves completed preparation", { skip }, async t => {
+  const { keep, once } = slot(t)
+  const { error } = await run(t, "pipes", { args: once })
+  assert.match(error, /subject process could not start: spawn EMFILE/u)
+  const attempt = fs.readdirSync(keep).find(name => name.startsWith("one-") && name.endsWith(".raw"))
+  const meta = JSON.parse(fs.readFileSync(path.join(keep, attempt, "run.json")))
+  assert.deepEqual(meta.subjectTurnTimings.map(turn => turn.outcome), ["ok", "launch-failed"])
+  assert.equal(meta.subjectDurationMs, null)
+  assert.equal(fs.readFileSync(path.join(keep, attempt, "turn-1.stdout.jsonl"), "utf8"), `${answers.subject}\n`)
+  assert.equal(fs.existsSync(path.join(keep, `${meta.attemptId}.json`)), false)
+})
 
 for (const [name, step, args, expected] of [
   ["a case that times out", "subject", ["--timeout-seconds", "1"], /These timeouts say nothing about the skill/u],

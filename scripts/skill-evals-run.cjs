@@ -7,7 +7,7 @@
 const { spawn, spawnSync } = require("node:child_process");
 const { copilotEnvironment } = require("./copilot-account.cjs");
 const isolation = require("./skill-evals-isolation.cjs");
-// Loaded when needed: a subject's readable copy of this script doesn't include it, and never times a process.
+// Loaded when needed: the subject's readable copy doesn't include the host-load sampler.
 const busyNumbers = () => require("./skill-evals-busy.cjs").busyNumbers();
 const busyAdvice = () => require("./skill-evals-busy.cjs").advice();
 
@@ -163,7 +163,8 @@ function harnessCommand(harness) {
   return /\.(?:c|m)?js$/u.test(harness) ? [process.execPath, path.resolve(harness)] : [harness];
 }
 
-function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 }) {
+const terminationGraceMs = 2000;
+function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = terminationGraceMs }) {
   if (platform === "win32") {
     child.kill();
     return null;
@@ -181,7 +182,10 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
+// The runner and supervisor share the host's monotonic clock, even when the wall clock is adjusted mid-turn.
+const monotonicMs = () => Number(process.hrtime.bigint() / 1000000n);
+
+function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, input }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -190,42 +194,68 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
     let settled = false;
     let hardKill = null;
     let drainTimer = null;
+    let started = false;
     // The wall time of the subject (or judge) process alone, spawn to exit, so a case's own speed can be read apart from the
     // evidence collection and judging that follow it (ourostack/desk#3376).
-    const startedMs = Date.now();
-    const child = spawn(command[0], [...command.slice(1), ...args], {
-      cwd,
-      env,
-      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      windowsHide: true,
-      detached: process.platform !== "win32",
-    });
-    if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
+    const startedMs = monotonicMs();
+    if (deadline !== undefined && startedMs >= deadline) {
+      resolve({ code: null, stdout, stderr, timedOut: true, busy: busyNumbers(), started, durationMs: null });
+      return;
+    }
+    let endedMs;
+    let child;
+    try {
+      child = spawn(command[0], [...command.slice(1), ...args], {
+        cwd,
+        env,
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      // OS failures such as E2BIG can be synchronous, before there is a child to emit an error.
+      if (typeof error.errno !== "number" && error.code !== "ERR_INVALID_ARG_VALUE") throw error;
+      // Node's argument diagnostic can quote the prompt.
+      const reason = error.code === "ERR_INVALID_ARG_VALUE" ? "invalid process argument (check for null bytes)" : error.message;
+      resolve({ code: null, stdout, stderr: reason, timedOut, busy, started, durationMs: null });
+      return;
+    }
     const finish = (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      resolve({ code, stdout, stderr, timedOut, busy, durationMs: Date.now() - startedMs });
+      const endedAt = endedMs ?? monotonicMs();
+      resolve({ code, stdout, stderr, timedOut, busy, started, endedAt, durationMs: started ? endedAt - startedMs : null });
     };
+    const timeLeft = deadline === undefined ? timeoutSeconds * 1000 : deadline - monotonicMs();
     const timer = setTimeout(() => {
       timedOut = true;
       hardKill = killProcessTree(child, { kill });
       busy = busyNumbers();
-    }, timeoutSeconds * 1000);
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    }, Math.max(1, timeLeft));
     child.on("error", (error) => {
       stderr = `${stderr}${error.message}`;
       finish(null);
     });
+    // A failed spawn can emit its error without ever creating pipes.
+    if (input !== undefined) child.stdin?.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
+    child.stdout?.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    child.on("spawn", () => { started = true; });
     // A detached grandchild (for example a live preview server) can inherit stdio and keep `close` waiting after the
     // subject exits; settle shortly after `exit` so case cleanup can stop the stray process instead of hanging.
     child.on("exit", (code) => {
+      endedMs = monotonicMs();
+      clearTimeout(timer);
+      if (!timedOut && deadline !== undefined && endedMs >= deadline) {
+        timedOut = true;
+        busy = busyNumbers();
+      }
       drainTimer = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         finish(code);
       }, 500);
       drainTimer.unref();
@@ -234,8 +264,64 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
   });
 }
 
+// A launcher starting doesn't mean the subject started. Observe it inside the launcher, on the same process group.
+function measuredSubject({ tag, deadline }, command) {
+  // The walls pass only standard streams. Keep timing out of the transcript and don't wait for inherited pipes to drain.
+  const receipt = (data) => process.stderr.write(`${tag}${data}\n`);
+  const start = monotonicMs();
+  if (start >= deadline) {
+    receipt("expired");
+    process.exitCode = 125;
+    return;
+  }
+  const child = spawn(command[0], command.slice(1), { stdio: ["ignore", "inherit", "inherit"] });
+  // Another case can block the runner in synchronous evidence collection. Enforce the same deadline here too.
+  const left = Math.max(1, deadline - monotonicMs());
+  setTimeout(() => child.kill("SIGTERM"), left).unref();
+  setTimeout(() => child.kill("SIGKILL"), left + terminationGraceMs).unref();
+  // Stay with the subject through the group's TERM grace period. Exiting early would cancel the runner's KILL timer.
+  process.on("SIGTERM", () => child.kill("SIGTERM"));
+  child.on("spawn", () => receipt(`start ${start}`));
+  child.on("error", error => {
+    receipt(`end ${monotonicMs()} null`);
+    process.stderr.write(error.message);
+    process.exitCode = 125;
+  });
+  child.on("exit", code => {
+    receipt(`end ${monotonicMs()} ${code}`);
+    process.exitCode = code ?? 125;
+  });
+}
+
+function measuredSubjectRun(launcher, { tag, deadline }, wrapped) {
+  let start, end, code = null, expired = false;
+  const stderr = launcher.stderr.replace(new RegExp(`${tag}(?:start (\\d+)|end (\\d+) (\\d+|null)|expired)\\n`, "gu"), (_, at, finished, status) => {
+    if (at !== undefined) start = Number(at);
+    else if (finished !== undefined) {
+      end = Number(finished);
+      code = status === "null" ? null : Number(status);
+    } else expired = true;
+    return "";
+  });
+  const started = start !== undefined;
+  // A busy parent can observe exit after the deadline, even when the answer was already complete inside the walls.
+  // A launcher that returned an exit code without reaching the supervisor failed to launch, even if noticed late.
+  const timedOut = end !== undefined ? end >= deadline : expired || (launcher.timedOut && (started || launcher.code === null));
+  return {
+    ...launcher,
+    stdout: started ? launcher.stdout : "",
+    stderr,
+    launcher: wrapped ? { started: launcher.started, exitCode: launcher.code, timedOut, durationMs: launcher.durationMs } : null,
+    code: started ? code : null,
+    timedOut,
+    busy: timedOut ? launcher.busy : null,
+    started,
+    durationMs: started ? Math.max(0, (end ?? launcher.endedAt) - start) : null,
+  };
+}
+
 function checksTiming(testCase) {
-  return testCase?.checks.some((check) => check.evidenceType === "timing");
+  return testCase?.checks?.some((check) => check.evidenceType === "timing");
 }
 
 // Wide enough to carry a real record to the judge: a card's request sentence, a search snippet (SNIPPET_MAX_CHARS is 280) and the like run
@@ -367,6 +453,9 @@ function parseTranscript(stdout, testCase) {
       if (content !== "") messages.push(content);
       if (finalReplyOnly) response = toolRequests.length === 0 ? content : "";
       else if (content !== "") response = content;
+    }
+    if (!Array.isArray(toolRequests) || toolRequests.some(request => typeof request?.name !== "string")) {
+      return { response: "", messages, tools, malformed: true };
     }
     for (const request of toolRequests) {
       if (timing) {
@@ -990,9 +1079,12 @@ function errorForPublicLog(text) {
   return text.split("\n").map((line) => forPublicLog(line).replace(/^(\s*):(?=:)/u, "$1: ")).join("\n");
 }
 
-function turnEnd(run, response) {
+function turnEnd(run, testCase) {
   if (run.timedOut) return "timed-out";
+  if (run.started === false) return "launch-failed";
   if (run.code !== 0) return `exit-${run.code}`;
+  const { response, malformed } = parseTranscript(run.stdout, testCase);
+  if (malformed) return "malformed";
   return response === "" ? "no-reply" : "ok";
 }
 
@@ -1005,12 +1097,12 @@ function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns
   const logged = loggedCommands(standIns.log);
   const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged, path.basename(standIns.log))), sessions = new Set(facts.map(({ session }) => session));
   const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
-  context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
+  context.log(`  TURNS ${tag}: ${runs.filter((run) => run.started === true).length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
     const { response, messages, tools } = parseTranscript(run.stdout, testCase);
-    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
+    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, testCase)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
   }
-  if (runs.length < wanted) return;
+  if (runs.length < wanted || runs.at(-1).started !== true) return;
   // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
   // was deleted. A log deleted and then written again in the measured turn can't be told from a whole one if it was empty before.
   const size = fs.statSync(standIns.log, { throwIfNoEntry: false })?.size, before = standIns.judgedFrom ?? 0;
@@ -2030,7 +2122,11 @@ function describeSessionError({ errorType, statusCode, message }) {
 // On a busy computer a timeout carries the numbers read as it happened. `lost` says what that cost.
 function describeFailure(run, lost = "") {
   const error = sessionError(run);
-  return `${run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
+  if (run.timedOut && !run.started) {
+    const detail = bothEnds(run.stderr.trim());
+    return `timed out before the subject started${run.busy ? ` while this computer was busy (${run.busy})` : ""}${detail ? `: ${detail}` : ""}`;
+  }
+  return `${run.started === false ? "could not start" : run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
 
 // The first line of an error says what failed; the last lines say how it ended.
@@ -2044,7 +2140,7 @@ let signInRefused = null;
 // Seconds a process may run: its own limit, cut to what is left of the suite's, so a suite that runs out of time stops everywhere.
 function budget(context, testCase, seconds, lost = "didn't run") {
   if (signInRefused !== null) throw new Error(`case ${testCase.id}: not run, because the model refused the sign-in`);
-  const left = (context.deadline - Date.now()) / 1000;
+  const left = (context.deadline - monotonicMs()) / 1000;
   if (left < 1) {
     const busy = busyNumbers();
     throw Object.assign(new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s${busy ? ` while this computer was busy (${busy}), so the case ${lost}` : ""}`), { busy });
@@ -2311,7 +2407,7 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   const directory = path.join(options.keep, `${attemptId}.raw`);
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
-    writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun, earlierRuns);
     for (const [index, run] of earlierRuns.entries()) {
       fs.writeFileSync(path.join(directory, `turn-${index + 1}.stdout.jsonl`), run.stdout, { mode: 0o600 });
       fs.writeFileSync(path.join(directory, `turn-${index + 1}.stderr.txt`), run.stderr, { mode: 0o600 });
@@ -2327,9 +2423,11 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   return attemptId;
 }
 
-function writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun) {
+function writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun, earlierRuns) {
   const { options } = context;
   const write = (name, content) => fs.writeFileSync(path.join(directory, name), content, { mode: 0o600 });
+  const measuredTurn = (testCase.earlierPrompts?.length ?? 0) + 1;
+  const runs = [...earlierRuns, subjectRun];
   write("stdout.jsonl", subjectRun.stdout);
   write("stderr.txt", subjectRun.stderr);
   write("run.json", `${JSON.stringify({
@@ -2347,7 +2445,18 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     startedAt: startedAt.toISOString(),
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
-    subjectTimedOut: subjectRun.timedOut,
+    subjectTimedOut: subjectRun.started !== false && subjectRun.timedOut,
+    subjectStarted: runs.length === measuredTurn ? subjectRun.started ?? null : false,
+    subjectLauncher: runs.length === measuredTurn ? subjectRun.launcher ?? null : null,
+    subjectDurationMs: runs.length === measuredTurn && subjectRun.started !== false ? subjectRun.durationMs ?? null : null,
+    subjectTurnTimings: runs.map((run, index) => ({
+      turn: index + 1,
+      phase: index + 1 === measuredTurn ? "measured" : "preparation",
+      started: run.started ?? null,
+      launcher: run.launcher ?? null,
+      durationMs: run.started === false ? null : run.durationMs ?? null,
+      outcome: turnEnd(run, testCase),
+    })),
     stdoutSha256: sha256(subjectRun.stdout),
     stderrSha256: sha256(subjectRun.stderr),
   }, null, 2)}\n`);
@@ -2361,7 +2470,8 @@ async function runCaseOnce(testCase, context, attempt = 1) {
     return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
-    context.completedAt = Date.now();
+    context.completedAt = new Date();
+    context.finishedMs = monotonicMs();
     if (workspace) {
       workspace.stopPreview?.();
       await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
@@ -2515,17 +2625,17 @@ async function prepareSubjectRuntime(context, testCase) {
   runtime.shared = protectRuntime(runtime);
 }
 
-function runtimeCommand(command, env, runtime) {
-  if (!runtime) return command;
+function runtimeLauncher(env, runtime) {
+  if (!runtime) return [];
   env.COPILOT_HOME = path.join(env.HOME, ".copilot");
   env.XDG_CACHE_HOME = path.join(env.HOME, ".cache");
   env.COPILOT_CACHE_HOME = path.join(env.XDG_CACHE_HOME, "copilot");
   env.COPILOT_PKG_CACHE_HOME = runtime.shared ? runtime.directory : env.COPILOT_CACHE_HOME;
   delete env.COPILOT_EVENTS_LOG_DIRECTORY;
   delete env.COPILOT_PROCESS_LOG_FILE;
-  if (!runtime.shared || process.platform !== "darwin") return command;
+  if (!runtime.shared || process.platform !== "darwin") return [];
   const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(runtime.directory)}))`;
-  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
+  return ["/usr/bin/sandbox-exec", "-p", profile];
 }
 
 // The reply of a subject that finished, or null when it crashed, timed out or said nothing.
@@ -2568,15 +2678,27 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
-  const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
+  const deadline = monotonicMs() + budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds) * 1000;
   const turns = subjectTurns(testCase, subjectArgs);
   if (options.printReplies) workspace.standIns.source = standInSource(workspace.standIns);
   // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.
   const prepareTurn = (turn) => {
     const turnEnv = { ...env, ...turn.variables };
     const subjectCommand = [...command, ...turn.args];
-    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, turnEnv, previewPort);
-    return { env: turnEnv, run: (seconds) => runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject }) };
+    const launcher = context.isolated ? [] : runtimeLauncher(turnEnv, context.runtime);
+    const timing = { tag: `desk-subject-${crypto.randomUUID()}:`, deadline };
+    const script = context.isolated ? path.join(context.template.directory, "readable", "skill-evals-run.cjs") : __filename;
+    const supervised = [process.execPath, script, "subject", JSON.stringify(timing), ...subjectCommand];
+    let program;
+    try {
+      program = context.isolated ? context.isolated.confined(supervised, workspace.directory, turnEnv, previewPort) : [...launcher, ...supervised];
+    } catch (error) {
+      // Retain previous turns even if the wall cannot reserve a port or write this turn's environment.
+      const stderr = `could not prepare the isolated launcher: ${error.message}`;
+      return { env: turnEnv, run: () => ({ started: false, code: null, timedOut: false, durationMs: null, stdout: "", stderr }) };
+    }
+    const settings = context.isolated ? { cwd, deadline, kill: isolation.killAsSubject } : { cwd, deadline, env: turnEnv };
+    return { env: turnEnv, run: async () => measuredSubjectRun(await runProcess(program, [], settings), timing, !!context.isolated || launcher.length > 0) };
   };
   let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
@@ -2585,7 +2707,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   }
   const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
   const earlierRuns = [];
-  let subjectRun, left = timeoutSeconds;
+  let subjectRun;
   for (const [index, turn] of turns.entries()) {
     if (index > 0) {
       earlierRuns.push(subjectRun);
@@ -2593,11 +2715,15 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
       // Stand-ins may rebuild their state from the whole log, so it stays one file and only the judge's reading starts here.
       if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
     }
-    subjectRun = await prepared.run(left);
-    if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
-    if (finalReply(subjectRun, testCase) === null) break;
-    // The turns share the case's one limit.
-    left = Math.max(1, left - subjectRun.durationMs / 1000);
+    subjectRun = await prepared.run();
+    const outcome = turnEnd(subjectRun, testCase);
+    const phase = index === turns.length - 1 ? "measured" : "preparation";
+    const elapsed = subjectRun.started ? `${subjectRun.durationMs} ms` : subjectRun.launcher?.started ? "start unobserved (launcher started)" : "not started";
+    context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${elapsed}; outcome=${outcome}`);
+    // A preparation failure must never supply a duration for an unstarted measured turn.
+    if (phase === "measured" && subjectRun.started) context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
+    if (turns.length > 1 && subjectRun.started) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
+    if (outcome !== "ok") break;
   }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
@@ -2629,7 +2755,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
       printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, found);
     }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
-    if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
+    if (subjectRun.timedOut) throw Object.assign(subjectRun.started ? new Error(message) : harnessError(message), { busy: subjectRun.busy });
     throw harnessError(message);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
@@ -2646,6 +2772,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
   printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
+  if (subject.malformed) throw harnessError(`case ${testCase.id}: the subject returned a malformed tool request`);
   if (subject.response === "" && !testCase.finalReplyOnly) throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
@@ -2666,9 +2793,6 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // The line above and FAILED lines name a case. With several rounds or a rerun, only this says which attempt a verdict is for.
   if (options.printReplies && attemptId !== null) context.log(`  VERDICT ${testCase.id} ${attempt} ${attemptId}: missed=${verdictChecks.filter((check) => !check.passed).map((check) => check.id).join(",") || "none"}`);
-  // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
-  // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
-  context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
@@ -2855,7 +2979,7 @@ async function runSuite(entry, context, api) {
     ...context,
     suiteId: suite.id,
     sources: suite.sources,
-    deadline: Date.now() + options.suiteTimeoutSeconds * 1000,
+    deadline: monotonicMs() + options.suiteTimeoutSeconds * 1000,
     pluginDirs: pluginDirectories(suite, context.pluginsRoot),
     isolated,
     command: isolated?.command ?? context.command,
@@ -2893,7 +3017,7 @@ async function runSuite(entry, context, api) {
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
-  const completedAt = new Date(suiteContext.completedAt);
+  const completedAt = suiteContext.completedAt;
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
@@ -2912,9 +3036,8 @@ async function runSuite(entry, context, api) {
     // Every loss was a timeout on a busy computer and no check failed, so nothing here is about the wording.
     const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
     const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged, onlyUnread: rejected.every((error) => error.unread === true) };
-    if (suiteContext.completedAt >= suiteContext.deadline) {
+    if (suiteContext.finishedMs >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
-      return { suite: suite.id, outcome: "failed", ...lost };
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
   }
@@ -3197,10 +3320,11 @@ module.exports = {
   skillDescriptionProblems,
 };
 
-// Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
+// These entry points run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
   const readers = { hooks: (request) => hookEvents(request, __dirname), boot: bootResult };
-  if (Object.hasOwn(readers, process.argv[2])) {
+  if (process.argv[2] === "subject") measuredSubject(JSON.parse(process.argv[3]), process.argv.slice(4));
+  else if (Object.hasOwn(readers, process.argv[2])) {
     let request = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", chunk => { request += chunk; });

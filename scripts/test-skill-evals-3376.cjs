@@ -338,6 +338,8 @@ else {
   const misread = run("evals/private-trial.json");
   assert.match(misread.stdout, /asking the judge again/u);
   assert.match(misread.stderr, /this case was not judged/u);
+  assert.match(misread.stdout, /SUBJECT TIME private-trial\/beside-project attempt 1: \d+\.\ds \(\d+ ms;/u, "an unreadable judgment must not discard the completed subject's raw timing");
+  assert.ok(misread.stdout.indexOf("SUBJECT TIME") < misread.stdout.indexOf("asking the judge again"), "timing must be printed before judging can fail");
   assert.doesNotMatch(misread.stdout + misread.stderr, /##\[|^\s*::/mu, "nor an error that quotes a judge's reply");
   assert.ok(!facts(["first wake"], "be garbled").some((line) => line.startsWith("VERDICT")), "an attempt nobody judged has no verdict");
   const early = facts(["stop here", "second wake"]);
@@ -351,12 +353,28 @@ else {
   const stopped = path.join(inputRoot, "stopped"), garbled = path.join(inputRoot, "garbled");
   const rawOf = (folder) => fs.readdirSync(folder).filter((name) => name.endsWith(".raw")).map((name) => path.join(folder, name));
   fs.writeFileSync(file, JSON.stringify(withEarlier(["stop here", "second wake"])));
-  assert.notEqual(run("evals/private-trial.json", "--keep", stopped).status, 0);
+  const stoppedRun = run("evals/private-trial.json", "--keep", stopped);
+  assert.notEqual(stoppedRun.status, 0);
+  assert.match(stoppedRun.stdout, /SUBJECT TURN TIME private-trial\/beside-project attempt 1 turn 1 of 3 preparation: \d+ ms; outcome=exit-3/u);
+  assert.doesNotMatch(stoppedRun.stdout, /SUBJECT TIME /u, "an unstarted measured turn must not inherit its failed preparation's timing");
   assert.ok(rawOf(stopped).length > 0);
   for (const attempt of rawOf(stopped)) {
     assert.match(fs.readFileSync(path.join(attempt, "evidence.txt"), "utf8"), /argv as JSON\):\n- gh \["for","stop here"\]/u);
     assert.equal(fs.existsSync(path.join(attempt, "turn-1.stdout.jsonl")), false, "the turn that stopped is stdout.jsonl, and only finished ones are numbered");
+    const metadata = JSON.parse(fs.readFileSync(path.join(attempt, "run.json"), "utf8"));
+    assert.equal(metadata.subjectStarted, false);
+    assert.equal(metadata.subjectLauncher, null);
+    assert.equal(metadata.subjectDurationMs, null, "the measured turn never started");
+    assert.equal(metadata.subjectTurnTimings.length, 1);
+    const [timing] = metadata.subjectTurnTimings;
+    assert.deepEqual({ ...timing, durationMs: 0 }, { turn: 1, phase: "preparation", started: true, launcher: null, durationMs: 0, outcome: "exit-3" });
+    assert.ok(Number.isInteger(timing.durationMs) && timing.durationMs >= 0, "retain the process that actually ran");
   }
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "stop here" })));
+  const failedMeasured = run("evals/private-trial.json", "--keep", path.join(inputRoot, "failed-measured"));
+  assert.notEqual(failedMeasured.status, 0);
+  assert.match(failedMeasured.stdout, /SUBJECT TURN TIME private-trial\/beside-project attempt 1 turn 2 of 2 measured: \d+ ms; outcome=exit-3/u);
+  assert.match(failedMeasured.stdout, /SUBJECT TIME private-trial\/beside-project attempt 1: \d+\.\ds \(\d+ ms;/u, "a started measured process keeps its actual timing even when it fails");
   fs.writeFileSync(file, JSON.stringify(withEarlier(["garble the log", "second wake"])));
   const unread = run("evals/private-trial.json", "--keep", garbled);
   assert.notEqual(unread.status, 0);
@@ -398,17 +416,19 @@ async function isolatedTurnsKeepTheirOwnEnvironment() {
   const { runCaseIn, workspaceEvidence } = require("./skill-evals-run.cjs");
   const inputRoot = fs.realpathSync(tmp("3809-isolated-"));
   const ws = scratchDesk(), file = path.join(inputRoot, "environment.sh"), ran = path.join(inputRoot, "ran.txt");
+  fs.mkdirSync(path.join(ws.directory, "readable"));
+  require("./skill-evals-run.cjs").copyRunnerScripts(path.join(ws.directory, "readable"));
   const reply = JSON.stringify({ type: "assistant.message", data: { content: "Finished." } });
   const isolated = {
     pluginDirs: [], environment: () => ({ PATH: process.env.PATH }), evidence: workspaceEvidence,
     confined(command, directory, env) {
       fs.writeFileSync(file, `export DESK_EVAL_TURN='${env.DESK_EVAL_TURN}'\n`);
-      return ["/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
+      return [...command.slice(0, 4), "/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
     },
   };
   const checks = [{ id: "answered", evidence: "seen", passed: true }];
   const context = { options: options({ "--input-root": inputRoot }), isolated, template: ws, inputRoot, sources: [], suiteId: "turns", model: { port: 1 }, source: {}, log() {}, root: inputRoot,
-    deadline: Date.now() + 60_000, command: [process.execPath, "-e", "process.stdout.write(process.argv[1])", "--", JSON.stringify({ checks })] };
+    deadline: Number(process.hrtime.bigint() / 1000000n) + 60_000, command: [process.execPath, "-e", "process.stdout.write(process.argv[1])", "--", JSON.stringify({ checks })] };
   const isolation = require("./skill-evals-isolation.cjs"), confined = isolation.confined;
   isolation.confined = (command) => command;
   try {
