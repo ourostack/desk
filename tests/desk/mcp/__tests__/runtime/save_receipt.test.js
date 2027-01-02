@@ -1957,3 +1957,118 @@ test("a save that was published is never called unpublished once somebody has ch
     if (published) assert.match(again.changed_since_note, /this save is published there/u)
   }
 })
+
+test("a save sent again that nobody touched is published once, and the answer claims no more than Git could say", async () => {
+  for (const how of ["push failed", "answer unread", "answer unread, Git can't say"]) {
+    const fixture = await makeGitDesk("desk-save-untouched-")
+    const root = fixture.desk
+    git(root, "config", "user.name", "Desk Test")
+    git(root, "config", "user.email", "desk-test@example.invalid")
+    git(root, "switch", "-c", "elsewhere")
+    const { send, crash } = helpers(root, fixture.root)
+    const input = { track: "ops", slug: "harbor-lights", note: WORDS.note }
+    const without = (verb) => (cmd, args, opts) => args.includes(verb) ? { status: 1, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, opts)
+    if (how === "push failed") assert.equal((await send(input, { spawnGit: without("push") })).status, "commit_failed")
+    else {
+      assert.equal((await send(input, { heard: false })).status, "updated", how)
+      crash()
+    }
+    const again = await send(input, how.endsWith("can't say") ? { spawnGit: without("hash-object") } : {})
+    assert.equal(again.status, "updated", `${how}: ${JSON.stringify(again)}`)
+    assert.equal(again.changed_since_note, undefined, how)
+    git(root, "fetch", "origin", "main")
+    assert.equal(count(git(root, "show", "origin/main:ops/harbor-lights/task.md"), WORDS.note), 1, how)
+  }
+})
+
+/** A desk whose branch publishes to the default one when `shared`, with tasks slow and keeper, each with a file beside its card. */
+async function moveDesk(shared) {
+  const made = await desk({ slugs: ["slow", "keeper"] })
+  const { root } = made
+  writeFileSync(path.join(root, "work", "slow", "notes.md"), "notes\n")
+  commitAll(root)
+  if (!shared) return { ...made, ref: "HEAD" }
+  const remote = `${root}-remote.git`
+  git(root, "init", "--bare", "--initial-branch=main", remote)
+  git(root, "remote", "add", "origin", remote)
+  git(root, "push", "origin", "HEAD:refs/heads/main")
+  git(root, "fetch", "origin", "main")
+  git(root, "remote", "set-head", "origin", "main")
+  git(root, "switch", "-c", "elsewhere")
+  return { ...made, ref: "origin/main" }
+}
+const MOVES = [["rename", { to_slug: "renamed" }, "work/renamed"], ["track move", { to_track: "other" }, "other/slow"]]
+const refusing = (cmd, args, opts) => args.includes("push") || args.includes("commit-tree") || args.includes("commit") ? { status: 1, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, opts)
+const inRef = (root, ref) => git(root, "ls-tree", "-r", "--name-only", ref)
+
+test("a move whose folders were saved without its track card isn't called finished, and its advice finishes it", async () => {
+  for (const shared of [false, true]) {
+    for (const [kind, move, to] of MOVES) {
+      const label = `${kind}, shared ${shared}`
+      const { root, ref, send } = await moveDesk(shared)
+      const input = { ...SLOW, ...move }
+      assert.equal((await send(input, { spawnGit: refusing })).status, "commit_failed", label)
+      await deskSave(root, { message: "the folders", paths: ["work/slow", to] })
+      const told = await send(input)
+      assert.equal(told.status, "unfinished", `${label}: ${JSON.stringify(told)}`)
+      assert.ok(told.check_paths.includes("work/track.md"), label)
+      await deskSave(root, { message: "the rest", paths: told.check_paths })
+      const again = await send(input)
+      assert.equal(again.status, "updated", `${label}: ${JSON.stringify(again)}`)
+      assert.doesNotMatch(git(root, "show", `${ref}:work/track.md`), /^\|.*slow/mu, label)
+    }
+  }
+})
+
+test("finishing a move never brings back a file somebody has removed since", async () => {
+  for (const shared of [false, true]) {
+    for (const how of ["on disk", "staged"]) {
+      const label = `${how}, shared ${shared}`
+      const { root, ref, send } = await moveDesk(shared)
+      const input = { ...SLOW, to_slug: "renamed" }
+      const notes = path.join(root, "work", "renamed", "notes.md")
+      assert.equal((await send(input, { spawnGit: refusing })).status, "commit_failed", label)
+      if (how === "staged") git(root, "rm", "-q", "-f", "work/renamed/notes.md")
+      else rmSync(notes)
+      const told = await send(input)
+      assert.deepEqual([told.status, told.removed_paths], ["unfinished", ["work/renamed/notes.md"]], `${label}: ${JSON.stringify(told)}`)
+      await deskSave(root, { message: "the move", paths: told.check_paths })
+      const again = await send(input)
+      assert.equal(again.status, "updated", `${label}: ${JSON.stringify(again)}`)
+      assert.doesNotMatch(inRef(root, ref), /notes\.md/u, label)
+      assert.equal(existsSync(notes), false, label)
+    }
+  }
+})
+
+test("a move that is in is never denied once its old name is used again or its card has gone on", async () => {
+  for (const shared of [false, true]) {
+    for (const later of ["old name used again", "card archived"]) {
+      const label = `${later}, shared ${shared}`
+      const { root, ref, send, crash } = await moveDesk(shared)
+      const input = { ...SLOW, to_slug: "renamed" }
+      assert.equal((await send(input, { heard: false })).status, "updated", label)
+      crash()
+      if (later === "card archived") {
+        await plainly(root, { track: "work", slug: "renamed", status: "cancelled" })
+        await server.TOOL_IMPLS.task_archive({ deskRoot: root, input: { track: "work", slug: "renamed" }, schedulePush: () => "deferred" })
+      } else await server.TOOL_IMPLS.task_create({ deskRoot: root, input: { track: "work", slug: "slow", title: "Another" }, schedulePush: () => "deferred" })
+      const tree = inRef(root, ref)
+      const again = await send(input)
+      // The card is no longer where the move put it, so Desk says that it can't tell, and never that the move is missing.
+      if (later === "card archived") assert.deepEqual([again.status, again.saved], ["unfinished", { move: "unknown" }], `${label}: ${JSON.stringify(again)}`)
+      else assert.equal(again.status, "updated", `${label}: ${JSON.stringify(again)}`)
+      assert.equal(inRef(root, ref), tree, label)
+    }
+  }
+})
+
+test("when Git can't say what happened to a move since, a resend commits nothing", async () => {
+  const { root, send } = await moveDesk(false)
+  const input = { ...SLOW, to_slug: "renamed" }
+  await send(input, { spawnGit: refusing })
+  const head = git(root, "rev-parse", "HEAD")
+  const again = await send(input, { spawnGit: (cmd, args, opts) => args.includes("log") ? { status: 1, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, opts) })
+  assert.match(again.status, /^commit_/u, JSON.stringify(again))
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})

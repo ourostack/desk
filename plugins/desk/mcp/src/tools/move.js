@@ -1180,34 +1180,63 @@ function publishMove({ root, relPaths, folders, top, message, unarchive, cardBas
   return publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, linkedBefore, moveBranch: branch, expectedEntries, capturedEntries: top })
 }
 
-/** Whether `ref` has the move: nothing is left at the old place and the card is at the new one. What anybody changed there since doesn't matter. Null when Git can't say. */
-function moveIsIn({ root, folders, entries, before }, card, ref, spawnGit) {
-  const held = new Set(entries.map((entry) => entry.path))
-  const gone = before.filter((file) => !held.has(file))
-  // An unarchive into a folder that is already there moves file by file, and then a "folder" is the card itself.
-  const cards = folders.slice(1).map((place) => path.posix.basename(place) === card && held.has(place) ? place : `${place}/${card}`).filter((file) => held.has(file))
-  const [left, there] = [gone, cards].map((paths) => paths.length === 0 ? [] : treeLines(spawnGit, root, ref, paths))
-  return left === null || there === null ? null : left.length === 0 && there.length > 0
+/**
+ * What commits since the move's own base did with it in `ref`: `in` when all of it got there, whatever happened at those paths afterwards, and `partly` when only some did. Null when Git can't say.
+ * `removed` are files of the move that somebody has deleted since, in the index or on disk.
+ */
+function moveInRef({ root, folders, relPaths, entries, before, head }, ref, spawnGit, { shared }) {
+  const places = [...folders, ...relPaths.filter((file) => !folders.some((folder) => file === folder || file.startsWith(`${folder}/`)))]
+  const log = git(spawnGit, root, ["--literal-pathspecs", "log", "--reverse", "--full-history", "--no-renames", "--relative", "--name-status", "-z", "--format=%x01", head ? `${head}..${ref}` : ref, "--", ...places])
+  const held = indexEntries(root, places, spawnGit)
+  const deleted = git(spawnGit, root, ["--literal-pathspecs", "ls-files", "--deleted", "-z", "--", ...places])
+  const [then, now] = [head, ref].map((commit) => commit ? treeLines(spawnGit, root, commit, places) : [])
+  if (!log.ok || held === null || !deleted.ok || then === null || now === null) return null
+  const offDisk = new Set(deleted.stdout.split("\0"))
+  const staged = new Set(held.map((entry) => entry.path))
+  const removed = entries.map((entry) => entry.path).filter((file) => !staged.has(file) || offDisk.has(file))
+  const kept = new Set(entries.map((entry) => entry.path))
+  const was = new Set(before)
+  const commits = log.stdout.split("\x01").slice(1).map((text) => {
+    const words = text.split("\0").map((word) => word.trim()).filter(Boolean)
+    return words.flatMap((word, at) => at % 2 === 0 ? [{ gone: word === "D", file: words[at + 1] }] : [])
+  })
+  // Only the move itself deletes its old files and writes its new ones. A file it edited in place, such as a track card, can have been changed by anybody.
+  const ofMove = ({ gone, file }) => gone ? was.has(file) && !kept.has(file) : kept.has(file) && !was.has(file)
+  const start = commits.findIndex((changes) => changes.some(ofMove))
+  if (start === -1) return { removed }
+  const moved = new Set(commits.flat().filter(ofMove).map(({ file }) => file))
+  // On the default branch somebody can have changed a track card before the move, in a commit this checkout didn't have yet.
+  const edited = new Set(commits.slice(shared ? start : 0).flat().map(({ file }) => file))
+  const missing = [
+    ...before.filter((file) => !kept.has(file) && !moved.has(file)),
+    ...entryLines(entries).filter((line) => {
+      const file = line.slice(line.indexOf("\t") + 1)
+      return was.has(file) ? !edited.has(file) && !then.includes(line) && !now.includes(line) : !moved.has(file) && staged.has(file)
+    }),
+  ]
+  return { removed, in: missing.length === 0, partly: missing.length > 0 }
 }
 
-/** Commits a move an earlier task_update made and didn't commit, exactly as that call checked it, or answers `changed` and commits nothing: once somebody has committed a change to any of it, only a person or agent who has read it can say what belongs in the commit. `commit` is what `commitMove` gave its `ready`. */
-export function finishMove({ card, commit: planned, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+/** Commits a move an earlier task_update made and didn't commit, exactly as that call checked it, or answers `changed` and commits nothing: once somebody has committed a change to part of it or removed one of its files, only a person or agent who has read it can say what belongs in the commit. `commit` is what `commitMove` gave its `ready`. */
+export function finishMove({ commit: planned, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const { root, deskRoot, relPaths, folders, entries, message, head, branch } = planned
   if (entries === undefined) return {}
   const target = defaultBranchForPublication(root, spawnGit)
   const receipt = (published) => moveReceipt({ deskRoot, env, spawnGit, schedulePush, published })
-  let committed
-  if (target === null) {
-    if (moveIsIn(planned, card, "HEAD", spawnGit)) return receipt(false)
-    committed = commitIndexPaths(root, relPaths, entries, message, spawnGit, branch, { head, acceptSame: true })
-    if (committed.overtaken) return { changed: [...folders, ...relPaths.filter((file) => !folders.some((folder) => file === folder || file.startsWith(`${folder}/`)))].map((file) => shownRelPath(deskRoot, path.join(root, file))) }
-  } else {
-    const ref = `refs/remotes/origin/${target}`
-    // The push can have landed with the answer lost, and then only the remote knows.
-    const fetched = () => git(spawnGit, root, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${ref}`]).ok
-    if (moveIsIn(planned, card, ref, spawnGit) || (fetched() && moveIsIn(planned, card, ref, spawnGit))) return receipt(true)
-    committed = publishMove(planned, target, spawnGit)
-  }
+  const changed = (removed = []) => ({
+    changed: [...folders, ...relPaths.filter((file) => !folders.some((folder) => file === folder || file.startsWith(`${folder}/`)))].map((file) => shownRelPath(deskRoot, path.join(root, file))),
+    ...(removed.length > 0 && { removed: removed.map((file) => shownRelPath(deskRoot, path.join(root, file))) }),
+  })
+  const ref = target === null ? "HEAD" : `refs/remotes/origin/${target}`
+  const look = () => moveInRef(planned, ref, spawnGit, { shared: target !== null })
+  let found = look()
+  // The push can have landed with the answer lost, and then only the remote knows.
+  if (target !== null && !found?.in && git(spawnGit, root, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${ref}`]).ok) found = look()
+  if (found === null) return withNext({ commit: commitFailure({ root, paths: relPaths, message, committed: { ok: false, stderr: "nothing was committed: Git could not say what has happened to these files since the move", readback: "unknown" }, deskRoot }) })
+  if (found.in) return receipt(target !== null)
+  if (found.partly || found.removed.length > 0) return changed(found.removed)
+  const committed = target === null ? commitIndexPaths(root, relPaths, entries, message, spawnGit, branch, { head, acceptSame: true }) : publishMove(planned, target, spawnGit)
+  if (committed.overtaken) return changed()
   // `inHead`: the earlier commit went in after all.
   if (!committed.ok && !committed.inHead) return withNext({ commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) })
   return receipt(committed.published === true)

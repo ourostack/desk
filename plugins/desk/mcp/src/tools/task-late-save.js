@@ -298,7 +298,7 @@ async function answerWith(args, update) {
     const finished = await finishCommits(args, done)
     if (finished.changed) {
       const { saved, files } = await unfinished(args, { ...prior, steps })
-      return { status: "unfinished", saved, files, check_paths: finished.changed, summary: "task_update: Read `files`, save `check_paths` with desk_save `paths` once they are as they should be, then send exactly this call again: the folder has moved, but Git doesn't have the whole move, and somebody has committed a change to part of it since. Desk committed nothing now. The call then writes what is still missing of it, and nothing twice." }
+      return { status: "unfinished", saved, files, check_paths: finished.changed, ...(finished.removed && { removed_paths: finished.removed }), summary: "task_update: Read `files`, save `check_paths` with desk_save `paths` once they are as they should be, then send exactly this call again: the folder has moved, but Git doesn't have the whole move, and somebody has committed part of it or removed a file of it since. Desk committed nothing now. The call then writes what is still missing of it, and nothing twice." }
     }
     if (finished.commit) return has(lastWrite(input)) ? finished : stillToDo(finished, "The rest of this call has not run.", "it isn't finished yet")
     const note = "Desk had already written part of this same call, so it finished the rest and wrote nothing twice."
