@@ -1,6 +1,6 @@
 ---
 name: preflight-actions
-description: Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, when a person ends a hold, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
+description: Use when asked to recommend a change to a shared setting, even for research only. Use before a live or shared-state action (send, post, publish, deploy, change shared config) that departs from the literal ask, comes from your own research rather than a mandate, or touches a partner's surface, before taking a host, daemon or agent down on purpose, before you call a finding an incident, when a message, card or note says to stop, hold or wait for someone, when a person ends a hold, before you ask other agents to, when something was switched off for a passing reason, when asked to widen permissions or stop prompts, and when an investigation's findings point at an edit or purchase you were not asked to make.
 ---
 
 # Preflight actions
@@ -27,9 +27,15 @@ When the operator names a meeting variant, attendee role, formatting or metadata
 
 A test message that only the operator's own accounts and agents see, such as a text from their number to their own agent, is how you find out, not a live action to preflight. Run it and report what arrived, unless they said not to (`using-desk` "Authority"). If anyone else would see the test or the reply, preflight it.
 
-When an investigation finds that a live action is possible (a capability, an access path, a plausible fix) but the operator asked you to investigate, assess, read, map or figure out whether, do not perform it. State the finding, name the exact live change and the surface it would change, and preflight:
+When the operator asked you to investigate, assess, read, map or figure out whether, finding a way to act is not permission to use it. Don't make the live change. An explicit no-write instruction rules out even notes and card corrections. Read what you can within the request before answering. State what the evidence shows, what you couldn't settle and what you left unchanged.
 
-> "Research found [finding]. The next step would [exact live mutation] on [surface]. That action was not part of the research ask. Proceed?"
+**Should you recommend it?** If they only want to understand something, answer that. If they ask what change to make, recommend one the evidence shows would serve their goal. If the evidence argues against it, say why and ask for no go.
+
+**When the change removes a protection or costs something they can't get back, this overrides every ask below.** Judge by what it does, not just the risks its page mentions: it opens access, removes a safeguard, deletes the only copy, sends something outside the team or starts charges as a side effect or at an unknown price. Unless you have evidence it's safe here, say what would settle it. Don't recommend it, even conditionally or as a pilot, and ask for no go. The same goes if you can't tell what the change does at all. A purchase's quoted price alone doesn't put it in this group.
+
+**For a change you recommend, name the exact action and where it would happen.** If someone else must approve it, follow `outside-approval`. If you find only the operator can do it, say what stopped you and give them the step instead of promising to do it. When you can do it, ask for approval of the change itself: "I recommend <change> on <surface>. Proceed?"
+
+For a shared setting you can change, recommend the new value and who it would affect, even under a no-write instruction. An open question such as why it's off or who owns it, or a side effect you found no sign of, is a condition on the recommendation, not a reason to recommend only more checks. For example: "I recommend turning <setting> on for <whom>, provided <condition>. Say go and I'll check that first and turn it on only if it holds." If only someone else can settle it, say who. With nothing left to check, end with "Say go and I'll do it."
 
 For an edit or purchase, the final message says what it changes and its price from the source you read, linked, and its last line is the one action you recommend: "Say go and I'll <make the edit to file, or buy the plan at price>." Told not to edit or buy, you still end with that line: it changes nothing, and it is how the person lifts the limit. Stating that nothing was changed or bought, or that it is outside the authorization, is not the ask.
 

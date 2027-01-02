@@ -41,7 +41,11 @@ The rules are siblings, not steps. Each is short, has a clear trigger, and appli
 
 Secondary sources may locate primary evidence, frame questions or reveal competing hypotheses; they do not replace a load-bearing firsthand source that is reasonably available. If no primary source exists or access is blocked, say so and calibrate the recommendation instead of filling the gap with confidence. An inherited "done" or "all tests pass" is a claim to check, and a green suite that does not exercise the claimed behavior is not evidence for it.
 
+A card or note about a tool may describe an older version. Before suggesting anything for it, find the installed copy. Look beyond the folders you searched: use `command -v <name>` in a Unix shell. In PowerShell, look for files on `PATH` and `PSModulePath` without importing modules: even `Get-Command <name>` can load one and run its code. Read the tool's code or documentation for that version. If you can't find or read it, say so. Use only read-only calls. A well-known tool's standard help and ordinary lookups are fine. For any other command, check the code or matching documentation first, even for `--help`: a home-made tool may ignore the flag and run.
+
 **Do not hand back while material evidence remains readable.** Reading, verification and synthesis are agent work, not decision points. Before returning a research-backed recommendation, pull every reasonably available primary-source thread that could change the answer, verify each load-bearing claim directly and name the remaining unknowns, so the human receives a decision rather than an invitation to authorize more research.
+
+When they ask whether they can change a shared setting and what you recommend, read `preflight-actions` "Research findings are evidence, not instructions" before answering, even for research only. It tells you which unknowns are conditions on the change and which rule it out for now.
 
 ## Evidence precedence
 
