@@ -163,6 +163,8 @@ test("dispatch: the handled runs survive a restart, so nothing fires again, and 
 })
 
 test("dispatch: two polls that overlap fire a head once", async () => {
+  // A lease keeps one host's polls apart (relay_lease.test.js); this keeps what still holds if two ever meet, so its lease never refuses.
+  const overlapping = (file, { until }) => ({ until: new Date(until).toISOString(), holds: () => true, release: () => {} })
   const w = await setup([IMMEDIATE])
   let runs = []
   let during = null
@@ -175,8 +177,8 @@ test("dispatch: two polls that overlap fire a head once", async () => {
     const api = await w.world.connect(...args)
     return { ...api, get: async (...call) => { const answer = await api.get(...call); await during?.(); return answer } }
   }
-  during = async () => { during = null; await w.poll(NOW + 60_000) }
-  await pollRelays({ paths, drainFiles, connect, now: NOW + 60_000 })
+  during = async () => { during = null; await pollRelays({ paths, drainFiles, connect: w.world.connect, now: NOW + 60_000, lease: overlapping }) }
+  await pollRelays({ paths, drainFiles, connect, now: NOW + 60_000, lease: overlapping })
   assert.equal(w.world.writes.length, 1)
   await w.poll(NOW + 120_000)
   assert.equal(w.world.writes.length, 1)
