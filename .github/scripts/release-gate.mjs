@@ -113,7 +113,10 @@ function testedMerge(repo, head, api) {
         item.base?.ref !== "main" || item.base.sha !== parent)) return false
   const jobs = attemptJobs(repo, run, api)
   const gate = unique(jobs, "CI gate")
-  if (!passed(gate) || !passed(unique(jobs, WINDOWS_CHECK)) || blockingJob(jobs, run.event)) return false
+  const windows = unique(jobs, WINDOWS_CHECK)
+  if (!passed(gate) || !passed(windows) || blockingJob(jobs, run.event)) return false
+  // A docs-only PR passes the required check without testing the code pending release underneath it.
+  if (!Array.isArray(windows.steps) || !passed(unique(windows.steps, "Fail unless every shard reported and every file passed"))) return false
   const prefix = `Tested pull request ${pr.number} on main at merge `
   const markers = gate.steps?.filter((step) => step.name.startsWith(prefix))
   if (markers?.length !== 1 || !passed(markers[0])) return false

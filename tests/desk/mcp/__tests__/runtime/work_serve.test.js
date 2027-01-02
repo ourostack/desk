@@ -275,6 +275,37 @@ test("serve gives every second agent for what was asked to work that stopped, an
   assert.deepEqual(opened().slice(0, 3), ["left1", "left2", "new"])
 })
 
+test("an issue with the turn's label gets one start in so many, counted over a restart, and a refused one uses up no turn and holds nobody up twice", { skip }, async (t) => {
+  const { dir, host, github, publish } = world()
+  publish({ kept: card("kept", { status: "done" }) })
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const asks = [21, 22, 23, 24, 25, 26, 27, 28].map((number) => issue(`o/r#${number}`, { labels: ["asked-for"], createdAt: at(number) }))
+  const ideas = [1, 2, 3].map((number) => issue(`o/r#${number}`, { labels: ["idea"], createdAt: at(`0${number}`) }))
+  const issues = [...asks, ...ideas]
+  github({ issues, refs: Object.fromEntries(issues.map((one) => [`o/r#${one.number}`, one])) })
+  // Nobody gets the oldest idea.
+  const claim = ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 1 : 0)", "{issue}"]
+  const oak = host("oak", { issues: "org:o", turn: { label: "idea", every: 3 }, agent: staying(dir), claim, settleSeconds: 0, githubSeconds: 60, retrySeconds: 600, retryMaxSeconds: 600, staleSeconds: 60 })
+  const serves = []
+  const start = () => { serves.push(oak.start("serve")); return serves.at(-1) }
+  const opened = () => serves.flatMap(({ text }) => [...text.matchAll(/opened o\/r#(\d+):/gu)].map(([, number]) => number))
+  const say = () => serves.map(({ text }) => text).join("\n--\n")
+  // Asked to end, because one that is killed doesn't report what it covered.
+  t.after(async () => { const last = serves.at(-1); last.child.kill("SIGTERM"); await last.ended; for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  const first = start()
+  await until(() => opened().length >= 6, { ms: 120_000, say })
+  // It ends as soon as it opened one, which is when an update ends it. That one starts all the same, and counts.
+  first.child.kill("SIGKILL")
+  await first.ended
+  const before = opened().length
+  await until(() => pids(dir).length >= before - 1, { ms: 60_000, say })
+  start()
+  await until(() => opened().length >= 11, { ms: 120_000, say })
+  // The last turn finds no idea that is free, so the next in line gets it.
+  assert.deepEqual(opened(), ["28", "27", "1", "26", "2", "25", "24", "3", "23", "22", "21"])
+  assert.match(first.text, /refused o\/r#1: it couldn't be claimed/u)
+})
+
 test("a worker that dies before it says anything is noticed at once and tried again", { skip }, async (t) => {
   const { dir, host, publish } = world()
   publish({ a: open("a") })
@@ -450,6 +481,34 @@ test("work that was cut off goes first only while nothing new is asked for", { s
   assert.equal(first(), "home/garden/b")
   publish({ b: asks("b", "- [x] A roof\n- [x] A fence\n- [ ] A gate") })
   assert.equal(first(), "home/garden/a")
+})
+
+test("work another machine took since the last look isn't tried, and an issue among it waits for GitHub", { skip }, async (t) => {
+  const { dir, host, publish, github, asked, sit } = world()
+  publish({ a: open("a") })
+  const red = issue("o/r#1", { labels: ["fixes-main"] })
+  github({ issues: [red], refs: { "o/r#1": red } })
+  const full = path.join(dir, "full")
+  writeFileSync(full, "")
+  const fits = path.join(dir, "fits")
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { issues: "org:o", githubSeconds: 15, settleSeconds: 0.1, staleSeconds: 60, watch: [watched], room: ["node", "-e", `const fs = require("fs"); if (fs.existsSync(${JSON.stringify(full)})) process.exit(1); fs.writeFileSync(${JSON.stringify(fits)}, "")`] }).start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  await until(() => count(asked(), "is:issue") === 1, { say })
+  await sleep(1500)
+  const leave = ["o/r#1", "home/garden/a"].map((id) => sit(id, "elm"))
+  rmSync(full)
+  // There's room now, but all it knew of is taken.
+  await until(() => existsSync(fits), { say })
+  publish({ b: open("b") })
+  appendFileSync(watched, "x\n")
+  await until(() => serve.text.includes("ended home/garden/b: exit 0"), { say })
+  for (const gone of leave) gone()
+  await until(() => serve.text.includes("ended o/r#1"), { ms: 60_000, say })
+  assert.equal(count(asked(), "is:issue"), 2)
+  assert.doesNotMatch(serve.text, /refused/u)
 })
 
 test("an issue's agent is judged once GitHub has been read again, also after GitHub was down", { skip }, async (t) => {
