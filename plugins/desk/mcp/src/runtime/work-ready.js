@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { promisify } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { dateAhead, readIssueWait, readWait } from "../desk/waits.js"
+import { heldByStep, issuesHeldBy, namedBy, refOf, soleReview, WORKED } from "../desk/held.js"
 import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
@@ -17,7 +18,6 @@ import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
 
 const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180, unsureSeconds: 60 }
-export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
 const FIRST = ["priority", "fixes-main"]
 // How long somebody's issue or pull request counts as being worked on after its last push or comment. A claim on GitHub lapses then too.
@@ -133,7 +133,6 @@ const search = (size, nodes) => `query($q:String!,$endCursor:String){search(quer
 const LISTED = search(100, "... on Issue{id number createdAt updatedAt repository{nameWithOwner} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}}}")
 const ISSUES = "query($ids:[ID!]!){nodes(ids:$ids){... on Issue{id updatedAt title body state url assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){pageInfo{hasPreviousPage startCursor} nodes{body updatedAt viewerDidAuthor author{__typename}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}}}"
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
-const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 /** When an issue or pull request was made, or last reopened. */
 const sinceOf = (node) => node.timelineItems?.nodes[0]?.createdAt ?? node.createdAt
 
@@ -426,23 +425,6 @@ const lostWait = (lost, look) => `waited for ${lost.join(" and ")}, closed witho
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
-const soleReview = (names, refs) => new Set(names.filter((ref) => refs.get(ref)?.__typename === "PullRequest").map((ref) => ref.toLowerCase())).size === 1
-const heldByStep = ({ names, waits, state }, { refs, now, branch }) => {
-  const has = (ref) => names.some((name) => name.toLowerCase() === ref.toLowerCase())
-  const own = []
-  const awaited = (waits ?? []).filter(({ ref }) => ref).flatMap(({ ref, by }) => {
-    const pull = refs.get(ref)
-    // A stopped review is the step's work even when the step also waits for it.
-    if (pull?.__typename === "PullRequest" && (pull.headRefName === branch || (state === "in review" && has(ref) && soleReview(names, refs)))) own.push(ref)
-    return [ref, ...(pull?.state === "OPEN" && pull.headRefName !== branch && !has(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
-  }).map((ref) => ref.toLowerCase())
-  return [...new Set([...own, ...names.filter((name) => !awaited.includes(name.toLowerCase()))])]
-}
-/** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for, nor an issue whose pull request it waits for while that isn't the card's own. Without any, its next step is its one step. */
-const heldBy = ({ rows, next, repos }, known) => {
-  const left = (rows ?? []).filter((row) => !SETTLED.includes(row.state))
-  return (left.length > 0 ? left : [{ evidence: next, repo: null }]).flatMap((row) => heldByStep({ state: row.state, ...readWait(row.evidence, row.repo ?? repos[0]?.name) }, known))
-}
 
 /** Cards can name work outside the issue search. The queue shares its cache; a dispatch always reads afresh. */
 async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
@@ -746,7 +728,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
   const card = cards.find((one) => one.path === wanted)
   if (!card) return { waits: "it is finished or gone" }
   await readInto(refs, [...new Set(cardRefs(card))], env, attempt)
-  const claims = await readCardClaims(heldBy(card, { refs, now, branch }), prefix, env, attempt)
+  const claims = await readCardClaims(namedBy(card, { refs, now, branch }), prefix, env, attempt)
   return judgeCard(card, { refs, claims, now, env, branch })
 }
 
@@ -860,13 +842,14 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     await attempt(async () => { github.saved = await savedBranches(github.issues, env, github.problems) })
   }
   const { issues, pulls, refs, problems } = github
-  const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id) })
+  const named = (card) => namedBy(card, { refs, now, branch: cardName(card.id) })
+  const held = (card) => issuesHeldBy(card, { refs, now, branch: cardName(card.id) })
   // What cards name is read as soon as a card names it, and again with the rest.
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt)
 
   // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
-  const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
+  const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(named), config.claims, env, attempt, github.cardClaims)
   const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) })])))
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
@@ -898,7 +881,10 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
 
   const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
-  const taken = (node) => onCards.has(refOf(node).toLowerCase())
+  const taken = (issue) => onCards.has(refOf(issue).toLowerCase())
+  // A pull request belongs to every card that names it. A paused card's own one stays with it, and so does one that another step waits for.
+  const pullsOnCards = new Set(cards.flatMap((card) => named(card).map((ref) => ref.toLowerCase())))
+  const onCard = (pull) => pullsOnCards.has(refOf(pull).toLowerCase())
   const branches = new Set([...cards.map(({ id }) => id), ...issues.map(refOf)].map(cardName))
   // An issue an asked-for card waits for is free though another card mentions it.
   const free = (node) => {
@@ -912,7 +898,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const branch = cardName(id)
     return [...new Set([...fixing(fixes(issue), refs), ...pulls.filter((pull) => pull.headRefName === branch || withIssues(pull).includes(id))])]
   }
-  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
+  const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !onCard(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)
   const claims = withSaid(github.claims, [...issues, ...refs.values()])
   const over = new Map(config.desks.length === 0 && config.takeOver ? issues.map((issue) => [refOf(issue), endedWorker(env, refOf(issue))]) : [])
@@ -939,7 +925,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), ...judged }
     })),
-    ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
+    ...pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped]), ...(stopped ? claimed(refOf(pull), withIssues(pull)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? UNREAD : `it ${going(pull)}` }) }
     }),
