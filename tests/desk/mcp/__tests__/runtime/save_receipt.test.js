@@ -1840,3 +1840,28 @@ test("a call whose fields can't be read is refused each time it is sent, and its
     }
   }
 })
+
+test("a move or fold that began before its bad `correct` was refused is still reported when it is sent again", async () => {
+  const correct = [{ wrong: "Old." }]
+  const moved = await desk({ onGit: false })
+  const rename = { ...SLOW, to_slug: "renamed", correct }
+  await assert.rejects(moved.send(rename), /Pass `correct` as a list/u)
+  const card = path.join(moved.root, "work", "renamed", "task.md")
+  const text = readFileSync(card, "utf8")
+  const again = await moved.send({ ...rename, expected_hash: hashOf(card) })
+  assert.equal(again.status, "unfinished", JSON.stringify(again))
+  assert.match(again.summary, BEGAN)
+  assert.ok(again.move_paths.includes("work/renamed"), JSON.stringify(again))
+  assert.equal(readFileSync(card, "utf8"), text)
+
+  const folded = await desk({ slugs: ["slow", "keeper"], onGit: false })
+  const fold = { ...FOLDED, correct }
+  await assert.rejects(folded.send(fold), /Pass `correct` as/u)
+  await shelve(folded.root, "keeper")
+  const kept = folded.read("work", "_archive", "keeper", "task.md")
+  for (const hash of [undefined, hashOf(path.join(folded.root, "work", "slow", "task.md"))]) {
+    const told = await folded.send({ ...fold, ...(hash && { expected_hash: hash }) })
+    assert.deepEqual([told.status, told.files, told.fold_call?.into_task], ["unfinished", ["work/_archive/keeper/task.md"], "keeper"], JSON.stringify(told))
+  }
+  assert.equal(folded.read("work", "_archive", "keeper", "task.md"), kept)
+})

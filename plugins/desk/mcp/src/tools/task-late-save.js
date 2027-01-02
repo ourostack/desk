@@ -51,6 +51,14 @@ function landed(step) {
 
 const GUARDS = ["expected_hash", "expected_mtime", "child_session"]
 const ADDED = ["note", "body_append", "correct", "log"]
+// What the call corrects, or nothing when `correct` can't be read: a move or fold can have begun before the update refused it, and its caller still has to hear that.
+function correctionsIn(input) {
+  try {
+    return correctionList(input.correct) ?? []
+  } catch {
+    return []
+  }
+}
 // Either text can hold the other. New text that is part of the old shows nothing while the old is there, and old text inside the new isn't left over. Desk puts its "(checked ...)" before a closing mark.
 function isCorrected(text, { wrong, right }) {
   const old = plain(wrong).trim()
@@ -63,7 +71,7 @@ function textsThere(input, file, entry) {
   const text = existsSync(file) ? plain(readFileSync(file, "utf8")) : ""
   const logFile = path.join(path.dirname(file), "log.md")
   const log = existsSync(logFile) ? plain(readFileSync(logFile, "utf8")) : ""
-  const corrections = correctionList(input.correct) ?? []
+  const corrections = correctionsIn(input)
   const there = {
     correct: () => corrections.every((item) => isCorrected(text, item)),
     log: () => entry === undefined ? false : log.includes(entry.id),
