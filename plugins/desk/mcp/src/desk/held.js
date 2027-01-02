@@ -28,7 +28,7 @@ export const heldByStep = ({ names, waits, state }, { refs, now, branch }) => {
 }
 
 /** A card's unfinished steps, each with the `waits` and `names` of its evidence. Without any, its next step is its one step. */
-export const unfinished = ({ rows, next, repos }) => {
+const unfinished = ({ rows, next, repos }) => {
   const left = (rows ?? []).filter((row) => !SETTLED.includes(row.state))
   return (left.length > 0 ? left : [{ evidence: next, repo: null }]).map((row) => ({ id: row.id, after: row.depends_on ?? [], state: row.state, ...readWait(row.evidence, row.repo ?? repos[0]?.name) }))
 }

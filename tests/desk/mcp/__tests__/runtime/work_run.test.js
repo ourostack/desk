@@ -108,12 +108,8 @@ test("a worker ends with its agent though something still holds the output, and 
   const { dir, host, publish } = world()
   publish({ shed: OPEN })
   const oak = host("oak")
-  const pid = path.join(dir, "pid")
-  const held = oak.start("run", ID, "--", "node", "-e", `const c = require("child_process").spawn("sleep", ["30"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(${JSON.stringify(pid)}, String(c.pid)); c.unref()`)
-  try { assert.equal(await Promise.race([held.ended, sleep(10_000)]), 0, held.text) } finally {
-    // Process id 0 would be this test's own group.
-    if (read(pid)) process.kill(Number(read(pid)), "SIGKILL")
-  }
+  const held = oak.start("run", ID, "--", "node", "-e", `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { detached: true, stdio: "inherit" }).unref()`)
+  assert.equal(await Promise.race([held.ended, sleep(10_000)]), 0, held.text)
   const file = path.join(dir, "ticks")
   const talks = oak.start("run", ID, "--", "node", "-e", `setInterval(() => { console.log("."); require("fs").appendFileSync(${JSON.stringify(file)}, ".") }, 50)`)
   await until(() => read(file), { say: () => talks.text })
@@ -538,7 +534,7 @@ test("a worker stays until what its agent saved last is published, and otherwise
   const late = host("oak", { ...own, savedSeconds: 30 }).work("run", ID, "--", "sh", "-c", `${save}; (sleep 1; git push -q) &`)
   assert.equal(late.status, 0, late.stderr)
   assert.match(git("show", "main:garden/shed/task.md"), /More/u)
-  const silent = host("fir", { ...own, savedSeconds: 30, silentSeconds: 1, agent: ["sh", "-c", `trap "${save.replace("More.", "Last.")}; (sleep 2; git push -q) & exit 0" TERM; while :; do sleep 0.2; done`] }).work("run", ID)
+  const silent = host("fir", { ...own, savedSeconds: 30, silentSeconds: 1, agent: ["sh", "-c", `trap "${save.replace("More.", "Last.")}; (sleep 2; git push -q) & exit 0" TERM; while [ -d "$DESK_TEST_WORK_PROCESSES" ]; do sleep 0.2; done`] }).work("run", ID)
   assert.match(silent.stdout, /printed nothing/u)
   assert.match(git("show", "main:garden/shed/task.md"), /Last/u)
   const oak = host("oak", { ...own, savedSeconds: 1 })
