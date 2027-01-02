@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
+import { commitOneFile } from "./fast-refs.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
 import { drainsHome, readStates, writeStates } from "./poll-state.js"
@@ -323,14 +324,21 @@ function confirmsPush(repo, ref, commit) {
 function publishResult({ repo, host, now, identity, context }) {
   if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return { shared: false }
   const ref = `refs/heartbeats/${host}`
-  // Each step reads the one before: the heartbeat's blob, a tree holding it, a commit of that tree, then the push. Any step failing stops the publish.
-  const steps = [
-    () => ({ step: "hash-object", args: ["-w", "--stdin"], input: heartbeatBody({ identity, host, now, context }) }),
+  const body = heartbeatBody({ identity, host, now, context })
+  const message = `heartbeat ${host}`
+  const name = "keeper"
+  const email = "keeper@localhost"
+  const push = (commit) => ({ step: "push", args: ["-q", "origin", `+${commit}:${ref}`] })
+  // On a busy machine, starting Git once has taken longer than its whole limit, so the commit is made here where it can be.
+  const made = commitOneFile(repo, { file: "heartbeat.json", text: body, message, name, email })
+  // Otherwise Git makes it. Each step reads the one before: the heartbeat's blob, a tree holding it, a commit of that tree, then the push. Any step failing stops the publish.
+  const steps = made ? [push] : [
+    () => ({ step: "hash-object", args: ["-w", "--stdin"], input: body }),
     (blob) => ({ step: "mktree", args: [], input: `100644 blob ${blob}\theartbeat.json\n` }),
-    (tree) => ({ step: "commit-tree", config: ["-c", "user.name=keeper", "-c", "user.email=keeper@localhost"], args: [tree, "-m", `heartbeat ${host}`] }),
-    (commit) => ({ step: "push", args: ["-q", "origin", `+${commit}:${ref}`] }),
+    (tree) => ({ step: "commit-tree", config: ["-c", `user.name=${name}`, "-c", `user.email=${email}`], args: [tree, "-m", message] }),
+    push,
   ]
-  let out = ""
+  let out = made ?? ""
   for (const next of steps) {
     const { step, config = [], args, input } = next(out)
     const run = git(repo, [...config, step, ...args], input, step === "push" ? pushTimeoutMs() : GIT_TIMEOUT_MS)
