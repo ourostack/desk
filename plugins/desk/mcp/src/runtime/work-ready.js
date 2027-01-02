@@ -1200,6 +1200,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
 
   const unasked = config.claims ? [...new Set([
     ...issues.filter(who.free).flatMap((issue) => [refOf(issue), ...ownPulls(issue, github).flatMap(withIssues)]),
+
     ...pulls.filter((pull) => !who.taken(pull)).flatMap(withIssues),
   ])].filter((ref) => !github.claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)
@@ -1212,10 +1213,17 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const branches = new Set([...cards.map(({ id }) => id), ...issues.map(refOf)].map(cardName))
   // An open issue that is taken or listed here stands for the pull requests that fix it.
   const offered = (issue) => issue.state === "OPEN" && (who.taken(issue) || issues.some((one) => refOf(one) === refOf(issue)))
+  const alone = pulls
+    .filter((pull) => !who.taken(pull))
+
+    .filter((pull) => !branches.has(pull.headRefName))
+
+    .filter((pull) => !pull.closingIssuesReferences.nodes.some(offered))
+
   const items = [
     ...cards.map((card) => cardItem(card, { judged, placeOfCard })),
     ...await Promise.all(issues.map((issue) => issueItem(issue, known))),
-    ...pulls.filter((pull) => !who.taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some(offered)).map((pull) => pullItem(pull, known)),
+    ...await Promise.all(alone.map((pull) => pullItem(pull, known))),
   ]
   givePullPlaces(items, places)
 
