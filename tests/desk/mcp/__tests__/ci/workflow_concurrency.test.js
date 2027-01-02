@@ -523,14 +523,16 @@ test("the Windows suite starts only through the Linux workflow, main-tests.yml o
 // GitHub keeps one line per repository and runner name, oldest first, so main and its releases stood behind hundreds of pull request jobs
 // (ourostack/.github#922). `ubuntu-26.04` and `windows-2025` are the same machines as the `-latest` names, in a line no pull request joins.
 // A release has four short jobs in a row, so those have a third name and don't stand behind main's tests either.
-test("main's test jobs and releases ask for machines under names no pull request job uses", () => {
+test("main's tests, releases and the jobs that add up results don't wait in line with a pull request's tests", () => {
   const own = (linux) => `\${{ github.event_name == 'push' && 'ubuntu-26.04' || ${linux} }}`
   const both = "${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}"
   const shared = [own("'ubuntu-latest'"), own("matrix.runner"), both, "${{ github.event_name == 'push' && 'windows-2025' || 'windows-latest' }}"]
   for (const file of ["desk-mcp-tests.yml", "desk-windows-suite.yml"]) {
     for (const [id, job] of Object.entries(read(file).jobs)) {
       if (job.uses || id === "macos-checks") continue
-      assert.ok(shared.includes(job["runs-on"]), `${file} ${id}: ${job["runs-on"]}`)
+      // These only add up what the others found, in under a minute. Behind the tests, a pull request that had failed waited half an hour more to say so.
+      if (file === "desk-mcp-tests.yml" && ["desk-mcp-tests", "ci-gate", "windows-suite-result"].includes(id)) assert.equal(job["runs-on"], own("'ubuntu-24.04'"), id)
+      else assert.ok(shared.includes(job["runs-on"]), `${file} ${id}: ${job["runs-on"]}`)
     }
   }
   for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml", "rerun-lost-machine.yml"]) {

@@ -977,7 +977,7 @@ jobs:
     # Runs even when a shard failed, so this check reports coverage and fails naming the shard. Without it the
     # job would be skipped, and the CI gate would have to tell that skip from a docs-only one.
     if: ${{ !cancelled() && needs.quick-checks.outputs.code == 'true' }}
-    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     # Public, read-only and credential-free. This job carries no secret, no Microsoft or private Desk record and no
     # model access, so it can publish a relevant-revision request and status but can never mint a scored evaluation.
     permissions:
@@ -1316,7 +1316,7 @@ jobs:
     # It runs after a failed or skipped job. A cancelled pull request run takes no runner for it: a new push can't start until the run it replaces
     # has finished, so waiting here for a runner held every new push back (#4585).
     if: ${{ !cancelled() || github.event_name != 'pull_request' }}
-    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1444,7 +1444,7 @@ jobs:
     name: ${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}
     needs: [quick-checks, windows]
     if: ${{ !cancelled() || github.event_name != 'pull_request' }}
-    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       actions: read
