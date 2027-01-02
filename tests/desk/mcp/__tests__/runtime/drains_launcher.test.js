@@ -1211,7 +1211,7 @@ test("a reservation first seen while reprinting protects both releases even if t
   assert.deepEqual(kept(), [first, second, current])
 })
 
-test("seeing a reservation on an older release protects the current print after a restart too", async () => {
+test("seeing a reservation on an older release protects the current print even if the attempts folder is read-only", async t => {
   const { commit, poll, answer, kept, later, journal, restart } = await issuePoll()
   const first = commit("1")
   await poll(first, [])
@@ -1220,12 +1220,38 @@ test("seeing a reservation on an older release protects the current print after 
   await poll(second, [1])
   const file = path.join(journal, original.id)
   writeFileSync(file, "unknown send")
-  later()
+  const create = fs.mkdirSync
+  const fault = t.mock.method(fs, "mkdirSync", (folder, ...args) => {
+    if (String(folder).includes("issue-attempts")) throw Object.assign(new Error("read-only"), { code: "EACCES" })
+    return create(folder, ...args)
+  })
+  syncBuiltinESMExports()
+  try { later() } finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
   unlinkSync(file)
   const active = commit("3")
   await answer((await poll(active, [1, 2]))[0])
   restart(active)
   assert.deepEqual(kept(), [first, second, active])
+})
+
+test("an inconclusive callback cannot later be mistaken for an unsent print", async () => {
+  const { commit, poll, answer, paths, repo, kept, restart } = await issuePoll()
+  const first = commit("1")
+  await poll(first, [])
+  const [original] = await poll(first, [1])
+  const state = JSON.parse(readFileSync(paths.state, "utf8"))
+  state[repo].pending[0].waitForRead = true
+  writeFileSync(paths.state, JSON.stringify(state))
+  const result = await answer(original)
+  assert.equal(result.changed, false)
+  assert.equal(result.over, undefined)
+  const active = commit("2")
+  await poll(active, [-1])
+  restart(active)
+  assert.deepEqual(kept(), [first, active])
 })
 
 test("only a newer explicit closure counts, including after a full listing missed the issue", async () => {
@@ -1251,20 +1277,29 @@ test("only a newer explicit closure counts, including after a full listing misse
   assert.deepEqual(kept(), [active])
 })
 
-test("a missing issue on an individual reread is not an explicit closure", async () => {
+test("missing or transferred issues on individual rereads are not explicit closures", async () => {
   const { commit, poll, kept, paths, repo, later } = await issuePoll()
   const first = commit("1")
   await poll(first, [])
   await poll(first, [1])
+  const second = commit("2")
+  await poll(second, [1, 2])
   const state = JSON.parse(readFileSync(paths.state, "utf8"))
   state[repo].seen[1].updatedAt = "2026-12-01T11:45:00Z"
-  state[repo].leftovers = [1]
+  state[repo].leftovers = [1, 2]
   writeFileSync(paths.state, JSON.stringify(state))
-  const active = commit("2")
-  await poll(active, [], undefined, { get: async () => { throw Object.assign(new Error("moved"), { status: 404 }) } })
+  const active = commit("3")
+  await poll(active, [], undefined, { get: async route => {
+    if (route.endsWith("/1")) throw Object.assign(new Error("moved"), { status: 404 })
+    return { body: { number: 2, state: "closed", updated_at: "2026-12-01T12:03:00Z", repository_url: "https://api.github.com/repos/other/repo" } }
+  } })
   assert.deepEqual(JSON.parse(readFileSync(paths.state, "utf8"))[repo].pending, [])
   later()
-  assert.deepEqual(kept(), [first, active])
+  assert.deepEqual(kept(), [first, second, active])
+  await poll(active, [])
+  await poll(active, [-1])
+  later()
+  assert.deepEqual(kept(), [second, active], "the closure in another repository cannot settle #2")
 })
 
 test("a verified closure counts even if another issue needs a second read", async () => {

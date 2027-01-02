@@ -1806,6 +1806,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       // The printed revision outlives `seen`. Check it at retention, not against an intervening inventory.
       const unread = new Set(deferred.map(item => item.number))
       progress.closed = listed.issues.filter(issue => !issue.pull_request && !issue.missing && issue.state === "closed" &&
+        (issue.repository_url === undefined || (isText(issue.repository_url) && issue.repository_url.toLowerCase().endsWith(`/${drain.repo.toLowerCase()}`))) &&
         validTime(issue.updated_at) && !unread.has(issue.number) && !state.pending.some(event => event.number === issue.number))
     }
     progress.unread = [...deferred, ...activity].map(item => item.number)

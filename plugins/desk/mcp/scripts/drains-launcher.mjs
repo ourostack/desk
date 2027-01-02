@@ -287,12 +287,16 @@ export function compactIssueReceipts(dir, state, before, now) {
 // Shepherd reserves a batch by id, not by executable, release or destination. Remember seeing
 // an attempt outside the release folders: even a read-only or currently running copy may own it.
 const attempt = (dir, id) => path.join(dir, "issue-attempts", id)
+const fallbackAttempt = (dir, id) => path.join(dir, `.issue-attempt-${id}`)
 function rememberAttempt(dir, id) {
-  mkdirSync(attempt(dir, id), { recursive: true })
+  try { mkdirSync(attempt(dir, id), { recursive: true }) } catch {
+    // A damaged or read-only attempts folder must not lose a hold on the next refresh.
+    writeFileSync(fallbackAttempt(dir, id), "", { flag: "a" })
+  }
 }
 
 function unreserved(dir, home, id) {
-  if (lstatSync(attempt(dir, id), { throwIfNoEntry: false })) return null
+  if (lstatSync(fallbackAttempt(dir, id), { throwIfNoEntry: false }) || lstatSync(attempt(dir, id), { throwIfNoEntry: false })) return null
   const journal = path.join(home, "Library", "Caches", "shepherd", "issue-wakes")
   const stat = lstatSync(journal, { throwIfNoEntry: false })
   if (!stat?.isDirectory()) return null
@@ -427,23 +431,26 @@ function otherReleases(dir, own, done, offer) {
   })
 }
 
-// Local delivery has no Shepherd journal. Snapshot the markers before the producer writes its receipt, so a
-// concurrent reprint cannot lose its hold. A failed or ambiguous acknowledgement never clears one.
+// Snapshot the markers before the producer writes its receipt, so a concurrent reprint cannot lose its hold.
 export async function withCallbackReceipt(done, run, now = () => new Date()) {
   const [, script, kind, verb] = done
   if (kind !== "ack" && verb !== "ack") return run()
   const root = path.resolve(path.dirname(script), "../../../..")
   const dir = path.dirname(path.dirname(root))
   const copy = callbackCopy(dir, script)
-  if (done.some(arg => arg === "--error" || arg.startsWith("--error="))) {
-    // A failure is not an abandoned print. Leave the original whole-batch hold in place.
-    if (copy && kind === "ack" && done[5] === "--wake" && /^[0-9a-f]{16}$/u.test(done[6])) rememberAttempt(dir, done[6])
+  const issue = copy && kind === "ack" && done[5] === "--wake" && /^[0-9a-f]{16}$/u.test(done[6])
+  const failed = done.some(arg => arg === "--error" || arg.startsWith("--error="))
+  const own = !failed && copy && commandMarkers(copy, done)
+  if (!own) {
+    if (issue) rememberAttempt(dir, done[6])
     return run()
   }
-  const own = copy && commandMarkers(copy, done)
-  if (!own) return run()
   const others = kind === "ack" ? otherReleases(dir, copy, done, own.offer) : []
-  const result = await run()
+  let result
+  try { result = await run() } finally {
+    // A callback which couldn't clear its batch still establishes that delivery was attempted.
+    if (issue && !(result?.ok === true && result.changed === true)) rememberAttempt(dir, done[6])
+  }
   if (result.ok !== true) return result
   const delivered = result.changed === true || result.acknowledged > 0
   // `over` answers only the callback that ran. Another release's may still be on its way.
