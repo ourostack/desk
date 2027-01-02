@@ -477,9 +477,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()
-  // `turns` is what `lookAt` says of the asks. `stuckWent` says the last one that started had stopped before, so it's the others' turn.
-  let turns = new Map()
-  let stuckWent = false
+  // `turns` is what `lookAt` says of the asks. `went` is the line that the last one to start came from, so it's the other line's turn.
+  let turns = { begun: [], fresh: [] }
+  let went = "fresh"
   let nextLook = 0
   // Whether a look went without GitHub because nobody could be opened then.
   let owed = false
@@ -516,7 +516,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
       // What GitHub said before may be why none ran, so that has to be read again first.
       const read = github.at + seconds("github") + 1
-      if (end?.idle) memory[id] = { ...memory[id], idle: prints.get(id), until: Math.max(now + seconds("retry"), read) }
+      // One that had nothing to do had its turn all the same, or it would come back before the others each time.
+      if (end?.idle) memory[id] = { ...memory[id], ended: now, idle: prints.get(id), until: Math.max(now + seconds("retry"), read) }
       else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? read : 0) }
       else if (end?.failed) memory[id] = { ended: now, fails: fails + 1, same: same + 1, until: now + wait(fails + 1) }
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
@@ -576,10 +577,12 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   // Chosen only now, because whoever was refused or already runs has left the queue since it was made.
   const next = () => {
-    const others = turns.has(queue[0].id) ? queue.findIndex(({ id }) => turns.get(id) === !stuckWent) : 0
-    return queue.splice(Math.max(others, 0), 1)[0]
+    const lines = went === "begun" ? ["fresh", "begun"] : ["begun", "fresh"]
+    const first = (line) => queue.findIndex(({ id }) => id === turns[line].find((one) => queue.some((other) => other.id === one)))
+    const turn = lines.some((line) => turns[line].includes(queue[0].id)) ? lines.find((line) => first(line) >= 0) : undefined
+    return { ...queue.splice(turn ? first(turn) : 0, 1)[0], turn }
   }
-  const open = async ({ id, reason }) => {
+  const open = async ({ id, reason, turn }) => {
     const card = cardName(id)
     const token = randomBytes(12).toString("hex")
     let launch
@@ -589,7 +592,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
-    const mine = { id, file: launch, at: Date.now(), stuck: turns.get(id) }
+    const mine = { id, file: launch, at: Date.now(), turn }
     opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
@@ -651,7 +654,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
         connected.add(id)
         if (!started) continue
-        if (opening?.id === id) stuckWent = opening.stuck ?? stuckWent
+        if (opening?.id === id) went = opening.turn ?? went
         closeLaunch(id)
         openAt = Math.max(openAt, Date.now() + seconds("settle"))
         plan()

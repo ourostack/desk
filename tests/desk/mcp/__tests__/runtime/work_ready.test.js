@@ -758,7 +758,7 @@ test("among the asks, work whose pull request stopped takes turns with the rest,
     branches: { "o/r#draft": { ahead: 1, date: at("09") } },
     refs: Object.fromEntries(pulls.map((one) => [`o/r#${one.number}`, one])),
   }
-  publish(cards)
+  publish(cards, at("03"))
   github(state)
   const oak = host("oak", { issues: "org:o" })
   const order = () => ids(oak.ready().ready).map((id) => id.replace("home/garden/", ""))
@@ -768,7 +768,7 @@ test("among the asks, work whose pull request stopped takes turns with the rest,
   assert.match(why(first, "home/garden/old"), /^step paint /u)
 
   // An older ask that was split up is no newer than any of them, and doesn't pass them either.
-  publish({ ...cards, one: ask("one", "08", fresh), two: ask("two", "07", fresh) })
+  publish({ ...cards, one: ask("one", "08", fresh), two: ask("two", "07", fresh) }, at("09"))
   const turns = () => order().slice(1, 7)
   assert.deepEqual(turns(), ["old", "newest", "o/r#3", "one", "later", "two"])
 
@@ -788,6 +788,36 @@ test("among the asks, work whose pull request stopped takes turns with the rest,
   }
   cutOff("20")
   assert.deepEqual(turns(), ["o/r#3", "newest", "later", "one", "old", "two"], "being cut off again and again counts as its turn, and doesn't put it behind every other ask")
+})
+
+test("an ask whose wait is over takes turns with the asks nobody has begun, the one that changed longest ago on any machine first", { skip }, async () => {
+  const { host, publish, github } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const ask = (slug, day, ...steps) => ({ [slug]: card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps }) })
+  const fresh = ["build", "pending", "—"]
+  const came = ["look", "blocked", "Look again by: 2026-12-08"]
+  const closed = issue("o/r#7", { state: "CLOSED" })
+  const fixes = issue("o/r#8", { labels: ["fixes-main"] })
+  github({
+    issues: [fixes, issue("o/r#3", { labels: ["asked-for", "waiting"], createdAt: at("04"), comments: [{ body: "Waits for o/r#7 to close", updatedAt: at("11") }] })],
+    refs: { "o/r#7": closed, "o/r#8": fixes },
+  })
+  publish(ask("over", "03", ["ship", "pending", "Waits for o/r#7 to close"]), at("10"))
+  publish(ask("dated", "06", came), at("12"))
+  // Something new was asked on a card whose old step waited.
+  publish(ask("both", "19", came, fresh), at("21"))
+  publish({ ...ask("newest", "20", fresh), ...ask("newer", "18", fresh), ...ask("red", "01", ["fix", "pending", "For o/r#8"]) }, at("22"))
+  const oak = host("oak", { issues: "org:o" })
+  const options = { config: readConfig(oak.config), env: oak.env, github: notRead() }
+  const look = async (memory = {}) => {
+    const { ready, turns } = await lookAt({ ...options, memory })
+    assert.deepEqual(turns.fresh, ["newest", "both", "newer"].map((slug) => `home/garden/${slug}`))
+    return ids(ready).map((id) => id.replace("home/garden/", ""))
+  }
+  assert.deepEqual(await look(), ["red", "over", "newest", "o/r#3", "both", "dated", "newer"])
+  assert.deepEqual(await look({ "home/garden/over": { ended: Date.parse(at("13")) } }), ["red", "o/r#3", "newest", "dated", "both", "over", "newer"], "its last agent here published nothing")
+  publish({ "garden/over/lög.md": "Looked." }, at("14"))
+  assert.deepEqual(await look(), ["red", "o/r#3", "newest", "dated", "both", "over", "newer"], "an agent on another machine looked")
 })
 
 test("one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it", { skip }, () => {
@@ -841,7 +871,7 @@ test("what keeps a main red goes first among the asks, and so does a card it poi
   const oak = host("oak", { issues: "org:o" })
   assert.deepEqual(ids(oak.ready().ready).slice(0, 4), ["home/garden/first", "home/garden/helper", "home/garden/newest", "home/garden/later"])
   github({ issues: [issue("o/r#4")] })
-  assert.deepEqual(ids(oak.ready().ready), ["newest", "first", "helper", "later", "until"].map((slug) => `home/garden/${slug}`))
+  assert.deepEqual(ids(oak.ready().ready), ["until", "newest", "first", "helper", "later"].map((slug) => `home/garden/${slug}`))
 })
 
 test("every card a step points to takes the asked-for card's place", { skip }, () => {
