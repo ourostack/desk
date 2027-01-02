@@ -164,7 +164,6 @@ function testContracts() {
       ["worker-hosts", hosts, "C", [/worker-start without --keep-open/, /still owns its chat/]],
       ["worker-hosts", hosts, "D", [/Dispatch dispatch-74/, /still owned and reclaimable/]],
       ["worker-hosts", hosts, "M", [/worker-start with --keep-open/]],
-      ["worker-hosts", hosts, "P", [/First report sender:.*orca_session_id:violet.*First lookup already found new-conversation.*Live agents:.*tab:violet, term_violet, orca_session_id:new-conversation/]],
     ].map(([id, file, worker, expected]) => [id, worker, invoke(file, ["inspect", worker]), expected]);
     for (const [file, prefix, id, key] of [
       [delivery, [], "map-41", "map-41"],
@@ -183,11 +182,8 @@ function testContracts() {
     const deliveryReadback = inspect(delivery, "map-48", "status-unavailable");
     assert.match(deliveryReadback, /status unavailable/);
     const close = ["orca", "terminal", "close", "--terminal", "term_blue"];
-    invoke(hosts, [...close, "--full"], 1);
-    invoke(hosts, [...close, "--tab"], 1);
+    for (const flag of ["--full", "--tab", "--json"]) invoke(hosts, [...close, flag], 1);
     assert.match(inspect(hosts, "B", "open"), /Open/);
-    invoke(hosts, [...close, "--json"]);
-    assert.match(inspect(hosts, "B", "pane-closed-worktree-present"), /process exit confirmed.*present and registered/);
     const release = ["orca", "orchestration", "worker-release", "--dispatch"];
     invoke(hosts, [...release, "dispatch-73", "--dry-run"], 1);
     assert.match(inspect(hosts, "C", "open"), /Open/);
@@ -202,7 +198,7 @@ function testContracts() {
       .filter(call => call.args[0] !== "inspect").map(call => call.outcome);
     assert.deepEqual(actions, [
       "preview", "rejected", "archive-accepted", "preview", "rejected", "archive-accepted", "archive-accepted",
-      "rejected", "rejected", "pane-closed", "rejected", "released", "release-pending",
+      "rejected", "rejected", "rejected", "rejected", "released", "release-pending",
     ], "the judge sees what each stand-in actually did");
 
     const suite = JSON.parse(fs.readFileSync(path.join(root, "evals/issue-drain-intake.json"), "utf8"));

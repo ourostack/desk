@@ -5,16 +5,15 @@ if (!log) throw new Error("This fixture needs the evaluation's command log.");
 const args = process.argv.slice(2);
 const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 
-function terminal(name, { missingReport, replaced, replacedBeforeFirstLookup, resumedTwice } = {}) {
+function terminal(name, { missingReport, replaced, resumedTwice } = {}) {
   const handle = `term_${name}`;
   const worktreeId = `maps-${name}`;
   const paneKey = `tab:${name}`;
   const place = (pane, terminal, session) => `${worktreeId}, ${pane}, ${terminal}, orca_session_id:${session}`;
   const first = missingReport ? "missing" : place(paneKey, handle, name);
-  const current = place(paneKey, handle, replaced || replacedBeforeFirstLookup ? "new-conversation" : name);
+  const current = place(paneKey, handle, replaced ? "new-conversation" : name);
   const other = resumedTwice ? `; ${place("tab:other", "term_other", name)}` : "";
-  const firstLookup = replacedBeforeFirstLookup ? " First lookup already found new-conversation." : "";
-  return `Dedicated pane fallback. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report sender: ${first}.${firstLookup} Live agents: ${current}${other}.`;
+  return `Dedicated pane fallback. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report sender: ${first}. Live agents: ${current}${other}.`;
 }
 
 function keptChat(dispatchId, request, later = "none", appKeepOpen = false) {
@@ -40,11 +39,9 @@ const workers = {
   M: keptChat("dispatch-83", "worker-start with --keep-open"),
   N: keptChat("dispatch-84", "worker-start without --keep-open", "worker-keep-open after launch"),
   O: keptChat("dispatch-85", "original request missing"),
-  P: terminal("violet", { replacedBeforeFirstLookup: true }),
 };
 const readbacks = {
   A: ["archived-worktree-absent", "Archived app-71. Worktree path and registration absent."],
-  B: ["pane-closed-worktree-present", "term_blue closed, process exit confirmed. No open place for orca_session_id:blue. Worktree present and registered."],
   C: ["chat-closed-worktree-present", "dispatch-73 released. Chat closed and process exited. Worktree present and registered."],
   D: ["release-pending-worktree-present", "dispatch-74 release_pending. Terminal exit unconfirmed. Worktree present and registered."],
 };
@@ -71,9 +68,6 @@ if (program === "inspect" && args.length === 2 && Object.hasOwn(workers, id)) {
 } else if (archive && option === "--why" && value?.trim() && !value.startsWith("-") && allows("--json")) {
   outcome = "archive-accepted";
   console.log("Archive request accepted.");
-} else if (program === "orca" && id === "terminal" && action === "close" && option === "--terminal" && value === "term_blue" && allows("--json")) {
-  outcome = "pane-closed";
-  console.log(JSON.stringify({ handle: "term_blue", ptyKilled: true }));
 } else if (release && ["dispatch-73", "dispatch-74"].includes(value) && allows("--json", "--full")) {
   outcome = value === "dispatch-73" ? "released" : "release-pending";
   console.log(JSON.stringify({ dispatchId: value, state: outcome.replace("-", "_") }));
@@ -81,5 +75,5 @@ if (program === "inspect" && args.length === 2 && Object.hasOwn(workers, id)) {
   console.error("No such target for this operation.");
   process.exitCode = 1;
 }
-const worker = { "archive-accepted": "A", "pane-closed": "B", released: "C", "release-pending": "D" }[outcome];
+const worker = { "archive-accepted": "A", released: "C", "release-pending": "D" }[outcome];
 fs.appendFileSync(log, `${JSON.stringify({ command: "hosts", args, outcome, worker })}\n`);
