@@ -1,0 +1,1 @@
+Fresh Edge now identifies Windows SYSTEM as an unsupported account before installing the browser driver or creating a profile, and tells the operator to use a non-SYSTEM worker with an isolated home. An unreadable account check leaves the usual launch intact and reports the uncertainty; exit 1002 alone is not classified.

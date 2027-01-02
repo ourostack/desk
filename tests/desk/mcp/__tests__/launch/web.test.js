@@ -49,6 +49,7 @@ fs.appendFileSync(path.join(__dirname, "calls.log"), JSON.stringify({ args, cwd:
 const verb = args[1] === "eval" ? args[2] : args[1], mode = process.env.FAKE_CLI_MODE || ""
 if (args.includes("clik")) { process.stdout.write("playwright-cli help"); process.stderr.write("Unknown command: clik\\n"); process.exit(1) }
 if (verb === "open" && mode === "open-fail") { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
+if (verb === "open" && mode === "open-1002") { process.stderr.write("Browser process exited with code 1002\\n"); process.exit(1) }
 // "open-stall-once" hangs silently on the first open only, and "open-stall-then-fail" then fails on the second, so a retry is what gets the browser, or not.
 const openCalls = verb === "open" ? fs.readFileSync(path.join(__dirname, "calls.log"), "utf8").trim().split("\\n").filter((line) => JSON.parse(line).args[1] === "open").length : 0
 if (verb === "open" && (mode === "open-hang" || mode === "open-hang-loud" ||
@@ -187,10 +188,12 @@ async function setup({ cli = true, mode = "", npmMode, platform } = {}) {
   // Only the stub drivers see this empty directory. It contains no keychain.
   fs.mkdirSync(path.join(root, "Library", "Keychains"), { recursive: true })
   const env = { ...process.env, DESK_BROWSER_STATE_DIR: state, FAKE_CLI_MODE: mode, FAKE_CLI_SOURCE: cliSource, FAKE_DAEMON_SOURCE: daemonSource, FAKE_BROWSER_SOURCE: browserSource, FAKE_DAEMON_LOG: path.join(root, "daemons.log"), FAKE_NPM_MODE: npmMode ?? "ok", FAKE_FINAL: installDir }
+  if (platform === "win32") env.PROGRAMFILES = "C:\\Program Files"
   env.HOME = root
   const options = {
     env, tmpDir: tmp, npmCli: npm, exists: onlyEdge, platform: platform ?? process.platform,
     authDriver: fakeDriver().driver,
+    windowsIdentityReader: async () => "S-1-5-21-100-200-300-1001",
     runtimeStateReader: () => ({ execArgv: [], inspectorActive: false }),
     profileRoots: { msedge: path.join(profiles, "edge"), chrome: path.join(profiles, "chrome") },
   }
@@ -1794,6 +1797,107 @@ test("a missing browser, a failed start and bad input each give a plain message"
   assert.equal(text(await controller.call("browser_contxt")), "unknown tool: browser_contxt. Desk Browser's tools: browser_context, browser_command. Did you mean browser_context?")
   const gone = await controller.call("browser_context", { action: "close", contextId: "00000000-0000-4000-8000-000000000000" })
   assert.deepEqual(json(gone), { contextId: "00000000-0000-4000-8000-000000000000", closed: true })
+})
+
+test("fresh Edge under SYSTEM names the operator recovery before installing a driver or creating a profile", async () => {
+  const { options, state, tmp, calls } = await setup({ cli: false, platform: "win32" })
+  const controller = web.createController({
+    ...options, env: { ...options.env, USERNAME: "ordinary-user" },
+    windowsIdentityReader: async () => "S-1-5-18",
+  })
+  for (const browser of ["fresh", undefined]) {
+    const refused = await controller.call("browser_context", { action: "open", browser })
+    assert.equal(refused.isError, true)
+    assert.deepEqual(refused.structuredContent, { code: "browser_account_unsupported" })
+    assert.match(text(refused), /Microsoft Edge cannot run under the Windows SYSTEM account/u)
+    assert.match(text(refused), /operator.*non-SYSTEM Windows worker.*isolated home.*browser_context.*action "open".*browser "fresh"/u)
+    assert.doesNotMatch(text(refused), /Try again|use a fresh browser/u)
+    assert.equal(fs.existsSync(state), false, "no driver installation")
+    assert.deepEqual(fs.readdirSync(tmp), [], "no profile or context folder")
+    assert.deepEqual(calls(), [])
+    assert.deepEqual(controller.settings.contexts, {})
+  }
+})
+
+test("fresh Edge uses the token rather than USERNAME, and exit 1002 alone stays unclassified", async () => {
+  for (const mode of ["", "open-1002"]) {
+    const { options, tmp } = await setup({ mode, platform: "win32" })
+    const controller = web.createController({ ...options, env: { ...options.env, USERNAME: "SYSTEM" } })
+    try {
+      const reply = await controller.call("browser_context", { action: "open", browser: "fresh" })
+      if (mode) {
+        assert.equal(reply.isError, true)
+        assert.deepEqual(reply.structuredContent, { code: "browser_failure" })
+        assert.match(text(reply), /exited with code 1002/u)
+        assert.doesNotMatch(text(reply), /SYSTEM|BROWSER_ACCOUNT_UNSUPPORTED/u)
+        assert.deepEqual(fs.readdirSync(tmp), [])
+      } else assert.equal(json(reply).app, "Microsoft Edge")
+    } finally {
+      await controller.closeAll()
+    }
+  }
+})
+
+test("the Windows account check leaves fresh Chrome and non-Windows Edge unchanged", async () => {
+  for (const platform of ["win32", "linux"]) {
+    const { options } = await setup({ platform })
+    let reads = 0
+    const controller = web.createController({
+      ...options,
+      exists: platform === "win32" ? (file) => /Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/u.test(file) : options.exists,
+      windowsIdentityReader: async () => { reads++; return "S-1-5-18" },
+    })
+    try {
+      assert.equal(json(await controller.call("browser_context", { action: "open" })).app, platform === "win32" ? "Google Chrome" : "Microsoft Edge")
+      assert.equal(reads, 0)
+    } finally {
+      await controller.closeAll()
+    }
+  }
+})
+
+test("an unreadable Windows token is reported without blocking an ordinary Edge launch or leaking diagnostics", async () => {
+  const childProcess = require("node:child_process")
+  const original = childProcess.execFile
+  try {
+    for (const mode of ["ordinary", "malformed", "failed"]) {
+      const { options } = await setup({ platform: "win32" })
+      childProcess.execFile = (file, args, opts, callback) => {
+        if (!args.at(-1).includes("WindowsIdentity")) return original(file, args, opts, callback)
+        assert.equal(file, web.processTableCommand("win32", options.env)[0])
+        assert.ok(args.includes("-NoProfile") && args.includes("-NonInteractive"))
+        assert.match(args.at(-1), /WindowsIdentity.*GetCurrent\(\).*User\.Value/u)
+        assert.equal(opts.timeout, 5000)
+        assert.equal(opts.maxBuffer, 4096)
+        assert.equal(opts.windowsHide, true)
+        callback(mode === "failed" ? new Error(PASSWORD) : null, mode === "ordinary" ? "S-1-5-21-100-200-300-1001\r\n" : PASSWORD)
+      }
+      const controller = web.createController({ ...options, windowsIdentityReader: undefined })
+      try {
+        const reply = json(await controller.call("browser_context", { action: "open" }))
+        assert.equal(reply.app, "Microsoft Edge")
+        assert.equal(reply.note.includes("WINDOWS_ACCOUNT_UNKNOWN"), mode !== "ordinary")
+        if (mode !== "ordinary") assert.match(reply.note, /operator.*check.*account.*browser_context/u)
+        assert.equal(reply.note.includes(PASSWORD), false)
+      } finally {
+        await controller.closeAll()
+      }
+    }
+  } finally {
+    childProcess.execFile = original
+  }
+})
+
+test("an unreadable Windows token keeps the original Edge failure and adds the account-check recovery", async () => {
+  const { options, tmp } = await setup({ platform: "win32", mode: "open-1002" })
+  const controller = web.createController({ ...options, windowsIdentityReader: async () => { throw new Error(PASSWORD) } })
+  const failed = await controller.call("browser_context", { action: "open" })
+  assert.equal(failed.isError, true)
+  assert.deepEqual(failed.structuredContent, { code: "browser_failure" })
+  assert.match(text(failed), /exited with code 1002.*WINDOWS_ACCOUNT_UNKNOWN/su)
+  assert.match(text(failed), /operator.*check.*account.*browser_context/u)
+  assert.equal(text(failed).includes(PASSWORD), false)
+  assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
 test("a fresh browser's reply points out a page's web option, and says nothing on a page without one", async () => {

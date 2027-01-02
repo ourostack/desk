@@ -31,6 +31,10 @@ var PREFIX = "desk-browser-";
 var PROFILE_POLICY = 1;
 var AUTH_PROFILE_POLICY = 2;
 var safeErrors = new WeakMap();
+var INTERNAL_FAILURE = Object.freeze({
+  message: "Call the browser tool again: Desk's browser hit an unexpected problem: BROWSER_INTERNAL_FAILURE.",
+  code: "browser_internal_failure"
+});
 // Each context folder is its own Playwright CLI workspace, so one fixed session name per folder is enough.
 var SESSION = "desk";
 // Playwright commands that reach past this context's own browser: what each does, and what an agent may want instead.
@@ -160,6 +164,7 @@ function settings(o) {
     // What ["open-app"] hands a held app link to.
     opener: { platform: platform, env: env, spawn: o.openerSpawn || childProcess.spawn, waitMs: o.openerWaitMs || 5000 },
     authDriver: o.authDriver,
+    windowsIdentityReader: o.windowsIdentityReader || function () { return readWindowsIdentity(env); },
     runtimeStateReader: o.runtimeStateReader || function () {
       return { execArgv: process.execArgv, inspectorActive: Boolean(require("node:inspector").url()) };
     },
@@ -934,8 +939,40 @@ async function open(s, kind, notes, turn) {
   return opened;
 }
 
-function openFresh(s, kind, notes) {
+function readWindowsIdentity(env) {
+  return new Promise(function (resolve, reject) {
+    childProcess.execFile(processTableCommand("win32", env)[0], ["-NoProfile", "-NonInteractive", "-Command",
+      "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+    { env: env, encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 4096 }, function (error, stdout) {
+      if (error) reject(error);
+      else resolve(stdout.trim());
+    });
+  });
+}
+
+async function freshAccountNote(s, browser) {
+  if (s.platform !== "win32" || browser.channel !== "msedge") return "";
+  var unknown = "WINDOWS_ACCOUNT_UNKNOWN: Desk could not read this worker's Windows account. If Edge fails, ask the operator to check the worker's account before retrying browser_context with action \"open\" and browser \"fresh\".";
+  var sid;
+  try {
+    sid = await s.windowsIdentityReader();
+  } catch (error) {
+    return unknown;
+  }
+  if (typeof sid !== "string" || !/^S-\d+(?:-\d+)+$/.test(sid)) return unknown;
+  if (sid === "S-1-5-18") {
+    var unsupported = {
+      message: "Ask the operator to start Desk on a non-SYSTEM Windows worker with an isolated home, then call browser_context with action \"open\" and browser \"fresh\": Microsoft Edge cannot run under the Windows SYSTEM account (BROWSER_ACCOUNT_UNSUPPORTED). No browser was opened.",
+      code: "browser_account_unsupported"
+    };
+    throw plain(unsupported.message, unsupported.code);
+  }
+  return "";
+}
+
+async function openFresh(s, kind, notes) {
   var browser = chooseBrowser(s, false);
+  var accountNote = await freshAccountNote(s, browser);
   return ensurePlaywright(s).then(function () {
     var begun = Date.now();
     var firstMs = Math.min(s.firstOpenMs, s.openMs);
@@ -951,6 +988,13 @@ function openFresh(s, kind, notes) {
         });
       });
     });
+  }).then(function (opened) {
+    if (accountNote) opened.note += " " + accountNote;
+    return opened;
+  }, function (error) {
+    if (!accountNote) throw error;
+    var safe = safeErrorData(error) || INTERNAL_FAILURE;
+    throw plain(safe.message + " " + accountNote, safe.primaryCode || safe.code);
   });
 }
 
@@ -1357,7 +1401,7 @@ function createController(options) {
       var code = safe ? safe.primaryCode || safe.code : "browser_internal_failure";
       var structured = { code: code.toLowerCase() };
       if (safe && safe.diagnostic) structured.diagnostic = safe.diagnostic;
-      return { content: [{ type: "text", text: safe ? safe.message : "Call the browser tool again: Desk's browser hit an unexpected problem: BROWSER_INTERNAL_FAILURE." }], structuredContent: structured, isError: true };
+      return { content: [{ type: "text", text: safe ? safe.message : INTERNAL_FAILURE.message }], structuredContent: structured, isError: true };
     });
   }
   function context(input, turn) {
