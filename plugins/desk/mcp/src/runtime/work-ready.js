@@ -1243,10 +1243,10 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
     return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
-  const known = { refs, saved: github.saved, ownOf, covered, free, taken, cardOf: (issue) => onCards.get(refOf(issue).toLowerCase()), withIssues, claimed, changed, busy, cloudBusy, placeOf, orWanted, urgent, byItself, config, now, env }
+  const issueContext = { refs, saved: github.saved, ownOf, covered, free, taken, cardOf: (issue) => onCards.get(refOf(issue).toLowerCase()), withIssues, claimed, changed, busy, cloudBusy, placeOf, orWanted, urgent, byItself, config, now, env }
   const items = [
     ...cards.map((card) => cardItem(card, { judged, placeOfCard })),
-    ...await Promise.all(issues.map((issue) => issueItem(issue, known))),
+    ...await Promise.all(issues.map((issue) => issueItem(issue, issueContext))),
     ...await Promise.all(pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !issueFixes.has(refOf(pull).toLowerCase()) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map(async (pull) => {
       const stopped = stoppedBy(pull)
       const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
