@@ -580,11 +580,6 @@ function currentState(schedule, states) {
   if (state.offer) state.offer = { ...state.offer }
   if (state.lastError) state.lastError = deliveryReport(state.lastError)
   if (state.targetGone && state.targetGone.session !== schedule.session) clearOffer(state)
-  // A cooldown an earlier release set after a failed gate's prompt holds back only another failed gate's, never a finding.
-  if (!state.owedKey && state.notBefore && gateFailed(state.lastGate)) {
-    state.fallbackUntil = state.notBefore
-    delete state.notBefore
-  }
   if (state.owedKey) {
     // A skipped retry keeps the original slot. Move its deadline from the poll that skipped it,
     // even if the gate's completion time is unknown.
@@ -974,8 +969,12 @@ const claimFree = (claim, schedule, now, lastSentAt) => claim.sent
 // A prompt a failed gate sent anyway reports no finding, so its cooldown (fallbackUntil) holds back only another failed gate's
 // prompt, and the next check that can look still runs on time: on 2027-01-02 a stale-cards gate that timed out at 30 s sent its
 // prompt anyway, and the day's cooldown that followed kept every real check off until the next morning.
-function recordLanding(state, at) {
-  const fallback = gateFailed(state.lastGate)
+// The offer's own text says so, never this runner's latest gate: a re-check or another runner's gate can run before the receipt.
+const fallbackOffer = message => isText(message) &&
+  (/\n\nNote: this schedule's `when` gate failed \(.*\), so the prompt is delivered anyway\.$/su.test(message) ||
+    (message.endsWith(ALERT_TAIL) && message.slice(0, -ALERT_TAIL.length).endsWith("; its output is withheld.")))
+
+function recordLanding(state, at, fallback) {
   clearOffer(state)
   delete state.fallbackUntil
   const confirmed = exactTime(state.lastSentAt) ? Math.max(at, Date.parse(state.lastSentAt)) : at
@@ -1003,12 +1002,14 @@ function takeClaim(paths, schedule, { wake, slot, at, now, lastSentAt, blocked }
   }, { create: true })
 }
 
-function settleClaim(paths, name, wake, sent) {
+function settleClaim(paths, name, wake, sent, fallback) {
   const me = claimant(paths)
   updateStates(claimsFile(paths), claims => {
     const claim = claims[name]
     if (claim?.by !== me || claim.wake !== wake) return { result: false }
     claim.sent = sent
+    // Other runners take the cooldown from the claim: only the sender knows what its prompt said.
+    if (fallback) claim.fallback = true
     delete claim.blocked
     return { write: true, result: true }
   }, { create: true })
@@ -1025,7 +1026,7 @@ function reconcileClaim(paths, schedule, state, claim, now) {
   if (claim.sent) {
     const mine = claim.by === me && claim.wake === state.owedKey
     const newer = !state.lastSentAt || claim.sent > state.lastSentAt
-    return { state: mine || newer ? recordLanding(state, Date.parse(claim.sent)) : state }
+    return { state: mine || newer ? recordLanding(state, Date.parse(claim.sent), claim.fallback === true) : state }
   }
   if (claim.by === me || claimFree(claim, schedule, now, state.lastSentAt)) return { state }
   // Another runner owns this run. An offer of ours from before its claim can no longer confirm delivery.
@@ -1283,10 +1284,11 @@ export function ackSchedule({ paths, name, wake, error, now }) {
     if (unverifiable(name, states)) return ackHeld(states, schedule, readHold(states, name), wake, error, now)
     const owner = state.targetGone?.session === schedule.session && wake.startsWith("alert-")
     if (!owner && (state.offer?.withdrawn || state.owedKey !== wake)) return { result: ignored() }
+    const fallback = fallbackOffer(state.offeredMessage)
     const result = applyReceipt(states, { name, wake, error, now, source: schedule.source })
     if (state.offer && result.changed) state.offer.evidence = evidence(name, state)
     // The shared record comes first: if this runner's own write is lost, the claim still says the run landed.
-    if (claimsFile(paths) && !owner && !error && result.changed) settleClaim(paths, name, wake, states[name].lastSentAt)
+    if (claimsFile(paths) && !owner && !error && result.changed) settleClaim(paths, name, wake, states[name].lastSentAt, fallback)
     if (!owner && !error && result.changed) result.id = wake
     return { write: result.changed, result }
   })
@@ -1313,7 +1315,7 @@ function applyReceipt(states, { name, wake, error, now, source }) {
     if (state.targetGone) refreshFix(state, name, source)
     else if (state.lastError.startsWith(UNCONFIRMED)) return { ok: true, changed: true, reason: "delivery unconfirmed; the schedule stays due" }
   } else {
-    states[name] = recordLanding(state, now)
+    states[name] = recordLanding(state, now, fallbackOffer(state.offeredMessage))
   }
   if (state.targetGone) return { ok: true, changed: true, reason: alertMessage(name, state, now) }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the schedule stays due" : "recorded the delivery and moved the next run one interval on" }
