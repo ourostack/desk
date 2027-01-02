@@ -36,8 +36,8 @@ export function deskLock(index) {
 // Windows gives a process's number to another one within milliseconds of its end, so there a running process with the number in a lock doesn't have to
 // be the Desk that made it (#4966). So on Windows that Desk also keeps a file beside the lock open, in a way that lets nobody else open it, and Windows
 // closes it the moment the Desk ends. Once somebody can read that file, the Desk has ended, whoever has its number. The file's name has the lock's own
-// ID on the disk, which no later file gets, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
-// Only the number decides where there is no such file: for an older Desk's lock, for one its Desk leaves in place (`releaseHolder`), on a network disk, which can close a running Desk's file, and on a
+// ID on the disk, which NTFS gives to no later file, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
+// Only the number decides where there is no such file: for an older Desk's lock, for one a sync leaves in place while it can't tell whether the branch moved (`releaseHolder`), on a network disk, which can close a running Desk's file, and on a
 // disk without hard links or file IDs, where the file couldn't be named before the lock is there, and when the file couldn't be made or written.
 const WINDOWS = process.platform === "win32"
 // libuv's UV_FS_O_EXLOCK, which Node passes on but doesn't name: nobody else can open the file meanwhile.

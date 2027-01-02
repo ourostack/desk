@@ -14,7 +14,7 @@ import { killAndWait } from "../_kill_and_wait.js"
 import { commit, git, mkShared } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { clearDeadLock, deskLock, lockIndex, releaseHolder, unlockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
+import { clearDeadLock, deskLock, holderRuns, lockIndex, releaseHolder, unlockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 
 const windowsOnly = { skip: process.platform !== "win32" && "only Windows gives a number out again this soon" }
 const DELIVER = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url).href
@@ -233,6 +233,7 @@ test("#4966: what a stopped Desk with this number left never makes this Desk's l
   const now = lockFiles(desk).filter(name => name.includes("holder"))
   assert.equal(now.length, 1)
   assert.notEqual(now[0], old)
+  assert.equal(holderRuns(index, deskLock(index)), true)
   clearDeadLock(gitIn(desk), index)
   assert.equal(existsSync(lockOf(desk)), true)
   unlockIndex(index)
