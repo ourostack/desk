@@ -225,6 +225,25 @@ test("a clean fast-forward between the HEAD and diff reads neither invents nor h
   }
 })
 
+test("a large staged baseline still reports just the one new path", async (t) => {
+  const { repo, env, git } = fixture(t)
+  const blob = git("rev-parse", ":committed.md").toString().trim()
+  const input = Array.from({ length: 11000 }, (_, n) => `100644 ${blob}\tnote-${n}.md\n`).join("")
+  execFileSync("git", ["-C", repo, "update-index", "--index-info"], { env, input })
+  writeFileSync(path.join(repo, "additional"), "new\n")
+  t.mock.method(performance, "now", () => 0)
+  const line = await runBootChecks({
+    ...quiet, env,
+    spawnGit(command, args, options) {
+      return { status: 0, stdout: execFileSync(command, args, { ...options, env, timeout: 30000 }) }
+    },
+    checks: [{ id: "probe", budgetMs: 50, run() { git("add", "additional") } }],
+  })
+  assert.match(line, /1 path appeared in the staged diff: additional/)
+  assert.doesNotMatch(line, /note-/)
+  assert.equal(git("diff", "--cached", "--name-only").toString().trim().split("\n").length, 11001)
+})
+
 test("an index-drift block still renders, with 'not filed', when the launcher itself fails to start", async (t) => {
   const { repo, env, git } = fixture(t)
   writeFileSync(path.join(repo, "stray.txt"), "x\n")
@@ -293,6 +312,7 @@ test("HEAD movement alone still warns but does not report a file staged during t
   assert.match(line, /index entries matched the earlier HEAD/)
   assert.doesNotMatch(line, /file staged|may have staged/)
   assert.match(reason, /1 path.*index entries matched the earlier HEAD/)
+  assert.match(reason, /On recheck, same staged entry: 1/)
 })
 
 test("new staging remains visible alongside a HEAD-only difference", async (t) => {

@@ -22,6 +22,7 @@ function readGit(spawnGit, root, args, timeoutMs) {
   try {
     const result = spawnGit("git", ["-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { windowsHide: true,
       encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
       timeout: Math.floor(Math.min(INDEX_TRACE_TIMEOUT_MS, timeoutMs)),
       killSignal: "SIGKILL",
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
@@ -101,7 +102,7 @@ export function traceBootIndex(options) {
     const reverse = bootDiff(root, spawnGit, remaining() / 2, "--raw", "--no-abbrev", afterHead, beforeHead)
     const unchanged = new Set(reverse)
     const indexChanges = reverse ? drift.filter(name => !unchanged.has(after.get(name).record)).length : null
-    return { drift, headMoved, indexChanges }
+    return { drift, headMoved, indexChanges, entries: after }
   }
 }
 

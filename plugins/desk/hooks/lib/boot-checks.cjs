@@ -443,7 +443,7 @@ async function runBootChecks(options = {}) {
   }
   // Recheck once, after the other checks have had their time but before starting our repairs.
   // Keep every warning in its original position even when the recheck fails or runs out of time.
-  const recheck = drifts.some(({ change }) => change.entries) ? bootStagedEntries(trace) : null;
+  const recheck = drifts.length ? bootStagedEntries(trace) : null;
   for (const { position, label, change } of drifts) {
     lines[position] = await formatIndexDriftProblem({ kind: "boot check", label, ...change, recheck, env, host: options.host, fileProblem: indexDriftFileProblem });
   }

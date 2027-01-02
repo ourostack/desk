@@ -1631,6 +1631,10 @@ function failure(result, reason) {
 // A Crew checkout must not compare one history and then install or publish another.
 export function crewHistoryHeld(root, git) {
   if (!isCrewWorkspace(root)) return false
+  return historyRewritten(git)
+}
+
+export function historyRewritten(git) {
   const replacements = git(["replace", "--list"])
   if (replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== "") return true
   // Git applies legacy grafts even with GIT_NO_REPLACE_OBJECTS, and their
