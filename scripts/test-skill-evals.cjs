@@ -218,7 +218,7 @@ function testContracts() {
       const [tool] = transcript(testCase, ask(request("inspect", `inspect ${worker}`)), done("inspect", output)).tools;
       for (const fact of expected) assert.match(tool, fact, `the judge must see ${worker}'s inspection evidence`);
       if (["A", "B", "C", "D"].includes(worker)) {
-        assert.match(tool, /Run server, host.*match launch\/handback.*Exact HEAD on live remote.*Full inventory: sole user.*tabs\/helpers owned and saved/u);
+        assert.match(tool, /landed this exact HEAD's work on live main.*Run server, host.*HEAD match launch\/handback.*HEAD on live remote.*Full inventory: sole user.*tabs\/helpers owned and saved/u);
       }
     }
     for (const [id, inspectCommand, actionCommand, open, result, readback] of [

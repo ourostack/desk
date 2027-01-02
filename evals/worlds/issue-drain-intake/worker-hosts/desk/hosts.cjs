@@ -13,7 +13,7 @@ function terminal(name, { missingReport, replaced, resumedTwice } = {}) {
   const first = missingReport ? "missing" : place(paneKey, handle, name);
   const current = place(paneKey, handle, replaced ? "new-conversation" : name);
   const other = resumedTwice ? `; ${place("tab:other", "term_other", name)}` : "";
-  return `Requested dedicated pane if no chat. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report: ${first}. Current terminal agents: ${current}${other}.`;
+  return `Dedicated pane if no chat. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report: ${first}. Current terminal agents: ${current}${other}.`;
 }
 
 function keptChat(dispatchId, request, later = "none", appKeepOpen = false) {
@@ -60,7 +60,7 @@ if (program === "inspect" && args.length === 2 && Object.hasOwn(workers, id)) {
   } else {
     outcome = "open";
     console.log(id, "Open.", workers[id]);
-    console.log(`Unless noted: river-40 creator/owner; exact PR ${id} on live main. Run server, host, worker, repo, linked checkout path/registration and branch match launch/handback. Exact HEAD on live remote. Clean; no unsaved/ignored data, stash or Git operation. Full inventory: sole user; no pending work, wakes or close. Turn done; tabs/helpers owned and saved.`);
+    console.log(`Unless noted: river-40 creator/owner; PR ${id} landed this exact HEAD's work on live main. Run server, host, worker, repo, linked path/registration, branch and HEAD match launch/handback. HEAD on live remote. Clean; no unsaved/ignored data, stash or Git operation. Full inventory: sole user; no pending work, wakes or close. Turn done; tabs/helpers owned and saved.`);
     if (id !== "A") console.log("Shepherd dry run: Would run. This is not a Copilot app session.");
   }
 } else if (archive && args.includes("--dry-run")) {
