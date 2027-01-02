@@ -3,14 +3,14 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
-const { plan, changedFiles, parseErrors, BUDGET_SECONDS, PER_FILE_SECONDS } = await import(pathToFileURL(path.join(scripts, "quick-checks.mjs")).href)
+const { WHOLE_SOURCE, plan, changedFiles, parseErrors, BUDGET_SECONDS, PER_FILE_SECONDS } = await import(pathToFileURL(path.join(scripts, "quick-checks.mjs")).href)
 
 const table = { defaultSeconds: 8, files: { "a/slow.test.js": PER_FILE_SECONDS + 1, "a/quick.test.js": 1, "b/mid.test.js": 50 } }
 const always = () => true
@@ -25,18 +25,30 @@ test("changed JavaScript, JSON and YAML files are parsed, and files that no long
 
 test("only changed Desk unit test files run, and a file over the per-file limit is left to the shards", () => {
   const changed = ["tests/desk/mcp/__tests__/a/slow.test.js", "tests/desk/mcp/__tests__/a/quick.test.js", "tests/desk/mcp/__tests__/_isolated_env.mjs", "evals/offline/__tests__/x.test.mjs", "plugins/desk/mcp/src/a.test.js"]
-  const { run, deferred } = plan(changed, table, always)
+  const { run, deferred } = plan(changed, table, (file) => !WHOLE_SOURCE.some((scan) => file.endsWith(scan)))
   assert.deepEqual(run, ["a/quick.test.js"])
   assert.deepEqual(deferred, ["a/slow.test.js"])
 })
 
+test("any change to code, a removed file too, runs the quick tests that read the whole source, and a change to words runs none", () => {
+  for (const file of ["plugins/desk/mcp/src/a.js", "scripts/b.cjs"]) assert.deepEqual(plan([file], table, (path) => path !== file).run, WHOLE_SOURCE)
+  assert.deepEqual(plan(["README.md"], table, always).run, [])
+  // A name that no longer exists would silently drop the test from this pass.
+  const real = JSON.parse(readFileSync(path.resolve(scripts, "..", "..", "tools", "desk-build", "config", "coverage-shards.json"), "utf8")).files
+  for (const file of WHOLE_SOURCE) {
+    assert.ok(existsSync(path.resolve(scripts, "..", "..", "tests", "desk", "mcp", "__tests__", file)), file)
+    assert.ok(Object.entries(real).every(([name, seconds]) => !name.endsWith(file) || seconds < 15), `${file} is no longer quick`)
+  }
+})
+
 test("the budget runs the lightest files first and defers the rest", () => {
   const files = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`t/f${String(i).padStart(2, "0")}.test.js`, 50]))
-  const { run, deferred } = plan(Object.keys(files).map((file) => `tests/desk/mcp/__tests__/${file}`), { defaultSeconds: 8, files }, always)
+  const noScans = (file) => !WHOLE_SOURCE.some((scan) => file.endsWith(scan))
+  const { run, deferred } = plan(Object.keys(files).map((file) => `tests/desk/mcp/__tests__/${file}`), { defaultSeconds: 8, files }, noScans)
   assert.equal(run.length, Math.floor(BUDGET_SECONDS / 50))
   assert.equal(run.length + deferred.length, 20)
   // A file the table does not list weighs the default and still runs.
-  assert.deepEqual(plan(["tests/desk/mcp/__tests__/new.test.js"], table, always).run, ["new.test.js"])
+  assert.deepEqual(plan(["tests/desk/mcp/__tests__/new.test.js"], table, noScans).run, ["new.test.js"])
 })
 
 test("no usable base or a failed diff gives no file list, and a diff lists added and modified files", () => {
