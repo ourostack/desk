@@ -1,6 +1,7 @@
 // Which issues and pull requests a card has. `work` opens no agent of their own for those issues.
 
 import { createHash } from "node:crypto"
+import { soleReview } from "./review-pulls.js"
 import { SETTLED } from "./steps.js"
 import { readWait } from "./waits.js"
 
@@ -12,17 +13,15 @@ export const cardName = (id) => `card-${createHash("sha256").update(id).digest("
 
 export const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 
-export const soleReview = (names, refs) => new Set(names.filter((ref) => refs.get(ref)?.__typename === "PullRequest").map((ref) => ref.toLowerCase())).size === 1
-
 /** What one step has: what it names, not what it only waits for, nor an issue whose pull request it waits for while that isn't the card's own. */
-export const heldByStep = ({ names, waits, state }, { refs, now, branch }) => {
+export const heldByStep = ({ names, waits, state }, { refs, now, branch, linkedPulls }) => {
   const has = (ref) => names.some((name) => name.toLowerCase() === ref.toLowerCase())
   const own = []
   const awaited = (waits ?? []).filter(({ ref }) => ref).flatMap(({ ref, by }) => {
-    const pull = refs.get(ref)
+    const pull = linkedPulls?.get(ref.toLowerCase()) ?? refs.get(ref)
     // A stopped review is the step's work even when the step also waits for it.
     if (pull?.__typename === "PullRequest" && (pull.headRefName === branch || (state === "in review" && has(ref) && soleReview(names, refs)))) own.push(ref)
-    return [ref, ...(pull?.state === "OPEN" && pull.headRefName !== branch && !has(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
+    return [ref, ...(pull?.state === "OPEN" && !own.includes(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
   }).map((ref) => ref.toLowerCase())
   return [...new Set([...own, ...names.filter((name) => !awaited.includes(name.toLowerCase()))])]
 }
