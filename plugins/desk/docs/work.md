@@ -55,6 +55,8 @@ These times can be set too, in seconds: `debounceSeconds` (5, from an event to t
 
 GitHub's hourly allowance is shared by everything that uses the same account, so `serve` and `ready` read only what they have to. Each time they list all open issues of the search, but read in full only those that changed since this machine last did, or that it last read a day ago. The rest come from `issues.json` in Desk's state folder, under `work`. It can be deleted at any time: the next look then reads every issue in full once.
 
+A read can take minutes. `serve` goes on opening agents from the list it has meanwhile, and takes the new one once all of it is there. Only when it starts, without a list, does it wait for the first read. When GitHub's lists can't be read, or something else is missing for the first time, it keeps the list it had, says so, and reads again after `githubSeconds`.
+
 ## What is ready
 
 A card with status `processing` or `validating` is ready when one of its open steps, or its next step when it has no steps or all of them are settled, can be done now. To make it wait, end the step's evidence or the next step with one of these:
