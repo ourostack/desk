@@ -147,7 +147,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
-        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from .github/scripts/suite-durations.json.
+        # Quick checks groups up to four 210-second test groups per pull request runner. Main and dispatches time one group per machine.
         shard: ${{ fromJSON(inputs.shard-list || needs.scope.outputs.shard-list) }}
     steps:
       - name: Check out repository
@@ -255,6 +255,7 @@ jobs:
         shell: pwsh
         run: |
           $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $command += ' --pull-request' }
           ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command $command
         env:
           ONLY_FILES: ${{ inputs.only }}
