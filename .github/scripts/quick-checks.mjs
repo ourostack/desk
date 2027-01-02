@@ -1,5 +1,5 @@
 // The fail-fast pass every pull request runs before the full suites: it parses every changed JavaScript, JSON and YAML file and runs the
-// changed Desk unit test files that are quick on their own, so a syntax error or a broken test fails in about two minutes instead of after
+// changed Desk unit test files that are quick on their own, and the quick ones that read all of the source, so a syntax error or a broken test fails in about two minutes instead of after
 // the coverage shards. It narrows nothing: the coverage shards still run every test file, including the ones this pass leaves to them.
 // Usage: node quick-checks.mjs <base commit or empty>
 // Exit code: 1 when a file does not parse or a test fails, 0 otherwise.
@@ -18,6 +18,10 @@ const testsPrefix = "tests/desk/mcp/__tests__/"
 export const BUDGET_SECONDS = 600
 export const PER_FILE_SECONDS = 120
 
+// Quick tests that read much or all of the source, so a change or a deletion there can break one whose own file stays as it was (#5046). They run
+// whenever code changes. Add a test here when it scans the source and takes a few seconds.
+export const WHOLE_SOURCE = ["runtime/desk_failure.test.js", "runtime/no_sync_stdin_reads.test.js", "tools/route_around_contract.test.js", "util/remove_sites.test.js"]
+
 // Which changed files to parse and which changed test files to run. `changed` is repository-relative with forward slashes.
 export function plan(changed, durations, exists = (file) => fs.existsSync(path.join(repoRoot, file))) {
   const present = [...new Set(changed)].filter(exists).sort()
@@ -26,7 +30,8 @@ export function plan(changed, durations, exists = (file) => fs.existsSync(path.j
     json: present.filter((file) => file.endsWith(".json")),
     yaml: present.filter((file) => /\.ya?ml$/u.test(file)),
   }
-  const tests = present.filter((file) => file.startsWith(testsPrefix) && file.endsWith(".test.js")).map((file) => file.slice(testsPrefix.length))
+  const scans = changed.some((file) => /\.(?:[cm]?js|ts)$/u.test(file)) ? WHOLE_SOURCE.filter((file) => exists(testsPrefix + file)) : []
+  const tests = [...new Set([...scans, ...present.filter((file) => file.startsWith(testsPrefix) && file.endsWith(".test.js")).map((file) => file.slice(testsPrefix.length))])]
   const run = []
   const deferred = []
   let spent = 0
@@ -44,7 +49,7 @@ export function plan(changed, durations, exists = (file) => fs.existsSync(path.j
 
 export function changedFiles(base, git = (args) => spawnSync("git", args, { cwd: repoRoot, encoding: "utf8" })) {
   if (!base || /^0+$/u.test(base) || git(["cat-file", "-e", `${base}^{commit}`]).status !== 0) return null
-  const diff = git(["diff", "--name-only", "--no-renames", "--diff-filter=d", base, "HEAD"])
+  const diff = git(["diff", "--name-only", "--no-renames", base, "HEAD"])
   return diff.status === 0 ? diff.stdout.split("\n").filter(Boolean) : null
 }
 
@@ -79,12 +84,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (deferred.length > 0) console.log(`Left to the coverage shards (over this pass's time budget): ${deferred.join(", ")}`)
   let failed = errors.length > 0
   if (run.length > 0) {
-    console.log(`Running ${run.length} changed test files: ${run.join(", ")}`)
+    console.log(`Running ${run.length} test files that changed or read the whole source: ${run.join(", ")}`)
     const result = spawnSync(process.execPath, [
       "--import", path.join(repoRoot, testsPrefix, "_isolated_env.mjs"), "--test", "--test-concurrency=4",
       ...run.map((file) => path.join(repoRoot, testsPrefix, file)),
     ], { cwd: path.join(repoRoot, "plugins", "desk", "mcp"), stdio: "inherit", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } })
     if (result.status !== 0) failed = true
-  } else console.log("No changed test file to run here.")
+  } else console.log("No test file to run here.")
   process.exit(failed ? 1 : 0)
 }

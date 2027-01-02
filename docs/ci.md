@@ -36,17 +36,21 @@ One slow run only warns: `Windows suite` names any file that took 450 of its 1,6
 
 A Windows shard run that finds a file twice as slow or fast as its weight in `suite-durations.json` (and 20 seconds off) prints a `::warning::` naming it; refresh the table then.
 
-**Linux pull requests share setup across up to four coverage shards per machine.** A public Linux runner has four CPUs too, so four shards share checkout and installation, each still running its files one at a time. The shard plan and the coverage gate stay the same.
+**Two coverage shards share a Linux machine on a pull request**, so they share checkout and installation, each still running its files one at a time. The shard plan and the coverage gate stay the same.
 
-The stuck-shard watchdog waits nine minutes, not seven, because tests that share a machine run slower. Each shard has its own process group, raw coverage, timings and diagnostics. A failed or stuck shard fails the machine, while the others finish and hand their results to the gate.
+Four shared one for a few hours on 2 January 2027. They took 1.3 to 1.5 times their planned time, one that was still working passed its nine-minute limit, and a test with a one-second limit failed twice (#5029). In all, 3 of 9 full runs had a failed shard, against 3 of 25 with a machine each.
 
-Main does the same, except in its timing runs (below). No test moved from the pull request to main. On 2 January 2027 the 47-shard plan asks for 12 machines instead of 47 ([ourostack/.github#922](https://github.com/ourostack/.github/issues/922)).
+The stuck-shard watchdog waits 14 minutes, because its job is to end a shard that hangs, not a slow one. Each shard has its own process group, raw coverage, timings and diagnostics. A failed or stuck shard fails the machine, while the others finish and hand their results to the gate.
+
+Main does the same, except in its timing runs (below). No test moved from the pull request to main. The 47-shard plan asks for 24 machines instead of 47 ([ourostack/.github#922](https://github.com/ourostack/.github/issues/922)).
 
 **Windows pull requests share setup across up to four groups per machine** ([four CPUs on a public runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)). The groups run in parallel. Each still runs one file at a time in its own process and temporary home.
 
 The groups with browser close and workspace repair checks run alone so other groups cannot start processes during their PID checks (#4901, #4908).
 
-Main shares them the same way, except in its timing runs (below). `Windows suite` still requires every file once before merge.
+Main gives each Windows group its own machine in every run. From 10:52 to 13:55 UTC on 2 January 2027 they shared there too, and four of the first five main runs failed on Windows on their first try, in tests that meet a busy file or a process number used again (#4966, #4965). Of nine runs that day with a machine each, eight passed. A red main holds every release, so there the extra machines are worth it.
+
+`Windows suite` still requires every file once before merge.
 
 To measure [#4067](https://github.com/ourostack/desk/issues/4067), count a full day's `desk MCP tests` pull request runs, including all attempts, failures and cancellations. Sum each Windows job from its first setup step to completion, including the four jobs outside the suite. Exclude queue time and jobs that never started. Divide by the number of pull requests merged in the same period.
 
@@ -54,7 +58,7 @@ Fewer jobs alone don't prove a saving: competing for CPU and disk can make each 
 
 **Refresh the timings.** `suite-durations-refresh.yml` runs every six hours and on dispatch, because a new test file counts as the default few seconds until then, and an existing one can grow by minutes in a day. One file planned at 25 seconds took over 190 by the next day, and its coverage shard ran out of its seven minutes at the time (#4907).
 
-One main run in six hours is a timing run: each group gets a machine to itself, so a file's time is measured without company, and the run keeps an artifact named `main-timing-run` ([the turn script](../.github/scripts/main-turn.mjs) decides). The others share machines and ask for 53 machines for these groups, where a timing run asks for 198 (2 January 2027).
+One main run in six hours is a timing run: each group gets a machine to itself, so a file's time is measured without company, and the run keeps an artifact named `main-timing-run` ([the turn script](../.github/scripts/main-turn.mjs) decides). The others share machines and ask for 177 machines for these groups, because only Linux shares there, and a timing run asks for 200 (2 January 2027).
 
 The refresh takes the median per-file time of each suite's last two successful timing runs, using each shard's latest attempt per run and adding up a long coverage file's parts.
 
@@ -91,6 +95,8 @@ The coverage gate and the skill-evaluation request compare with the last commit 
 **When GitHub doesn't start the tests.** A `Main tests` run can end as `startup_failure` without having run a job (#4956). It says nothing about the code, so the release gate and the release's push read it like a cancelled run: a neighbouring run that finished decides, and a real failure still holds the release. The turn that started it starts it once more. If that fails too, the turn logs an error, and the commit still counts as untested, so the next merge's turn covers it. Without a next merge, re-run it by hand: `gh run rerun <run>`.
 
 **Main and its releases have their own line for machines.** GitHub keeps one line per repository and runner name, oldest first. That is measured, not documented ([ourostack/.github#922](https://github.com/ourostack/.github/issues/922)). Under `ubuntu-latest` and `windows-latest` a run on `main` waited behind every pull request job already there: on 2 January 2027 one had been queued for 50 minutes. So main's two test suites ask for `ubuntu-26.04` and `windows-2025`, [the same images](https://github.com/actions/runner-images#available-images) under names no pull request job here uses. When GitHub moves a `-latest` name to a newer image, move these with it. A release has several short jobs in a row, so it asks for `ubuntu-24.04`, as do main's turn and the rerun of a lost machine: they don't wait behind main's tests either. So do the three jobs that only add up a pull request's results (`desk MCP test suite`, `CI gate` and `Windows suite`): they take under a minute, and on 2 January 2027 one waited 23 minutes behind other pull requests' tests.
+
+Quick checks, the copy of the code, the skill checks and the X-ray ask for it too. They take at most four minutes, and every test waits for Quick checks. So a pull request stands in the tests' line once, where it stood there four times: for Quick checks, the tests, their combined result and the closing checks.
 
 **Qualify the affected native platforms on the actual candidate.** The Windows legs run on the pull request, so confirm the affected test files ran and passed there; the macOS checks run only on `main` after the merge (above), so for a macOS-specific change read `macOS checks` in the first `Main tests` run that started on or after your merge. If integration changes the candidate, the new push reruns the pull request's legs. For bounded Windows evidence on a branch, dispatch with an `only` regular expression, for example `gh workflow run desk-windows-suite.yml --ref <branch> -f 'only=^runtime/pr_publication\.test\.js$'`. A partial run qualifies only its selected tests.
 
@@ -231,7 +237,7 @@ Coverage shards set up Node without restoring npm's cache from GitHub Actions. O
 
 A machine can also stop answering during the tests. Its watchdog stops with it, so [shard 5](https://github.com/ourostack/desk/actions/runs/52238783414/job/161545366000) was closed at the job limit with no log or artifact ([#4001](https://github.com/ourostack/desk/issues/4001)). GitHub leaves such a job's running step at `in_progress`, while failed tests, a time limit and a cancellation all end their step. When one job of a first attempt ends that way, [another machine reruns it once](../.github/workflows/rerun-lost-machine.yml), for the Windows suite too, and its summary names the lost machine. Two lost machines in one run, or a second loss, stay red: look for a cause they share. A rerun on `main` may not wake a release that was waiting for it, because GitHub starts no workflows from most events its own token causes. The next merge or the daily release run picks it up.
 
-The seven-minute watchdog prints the shard's latest atomic `timings.json` and saves the process tree in `stuck-process-tree.txt` before stopping its group. Check `file_seconds` for time spent on earlier files. Each `running_files` entry gives the file and `started_at`. A `worker_summary` means the reporter received the worker's test counts at `received_at` but hasn't recorded file completion. It proves neither exit nor success. A missing summary alone can't tell whether the worker or the reporter stalled.
+The stuck-shard watchdog prints the shard's latest atomic `timings.json` and saves the process tree in `stuck-process-tree.txt` before stopping its group. Check `file_seconds` for time spent on earlier files. Each `running_files` entry gives the file and `started_at`. A `worker_summary` means the reporter received the worker's test counts at `received_at` but hasn't recorded file completion. It proves neither exit nor success. A missing summary alone can't tell whether the worker or the reporter stalled.
 
 Find `runner_pid` in the tree. Compare its cumulative `TIME` (CPU in hours, minutes and seconds) with `runner_cpu_ms_at_start` and, when present, `worker_summary.runner_cpu_ms` (milliseconds). A large increase points to CPU work in the parent; little change suggests waiting. A `Z` child had exited by the dump. Its elapsed time measures its age, not how long it was defunct ([#3278](https://github.com/ourostack/desk/issues/3278)).
 

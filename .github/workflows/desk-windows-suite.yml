@@ -27,7 +27,7 @@ on:
         type: boolean
         required: false
         default: false
-      # Up to four groups share a machine. main-tests.yml leaves it off for the runs that time each file on its own.
+      # Up to four groups share a machine, as on a pull request. Main leaves it off.
       share-machines:
         type: boolean
         required: false
@@ -166,7 +166,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
-        # Up to four 210-second test groups share a machine. Main's timing runs and dispatches have one on each.
+        # Up to four 210-second test groups share a machine. Main and dispatches have one on each.
         shard: ${{ fromJSON(inputs.shard-list || needs.scope.outputs.shard-list) }}
     steps:
       - name: Check out repository
