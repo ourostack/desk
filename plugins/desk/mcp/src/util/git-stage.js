@@ -43,6 +43,8 @@ export function withoutChatIds({ COPILOT_AGENT_SESSION_ID, AGENCY_SESSION_ID, ..
 }
 const commitEnvironment = () => ({ ...withoutChatIds(process.env), [TOOL_COMMIT_ENV]: "1" })
 
+export const UNMERGED_HELD = "Check the card and index. Git left a conflict during the save, so Desk did not stage or commit it."
+
 function rebasing(root) {
   const dir = writeGitDir(root)
   return rebaseDir(dir) || pullStarting(root, dir)
@@ -837,8 +839,9 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
  * `git add` exactly `relPaths` (relative to `root`); `all: true` adds `-A`, so a deletion in the working tree is staged too,
  * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `COMMIT_RETRY_TIMEOUT_MS` is
  * killed and reported as `{ ok: false, stderr: "timeout" }`. For an index lock, `clearsAt` is when a stopped Desk's Git can be presumed done (ms), or null to wait for the lock to go.
+ * With `refuseUnmerged`, a path Git holds as a conflict is never staged, also when a pull leaves one while this waits for the index.
  */
-export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false } = {}) {
+export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false, refuseUnmerged = false } = {}) {
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal }
   const deadline = Date.now() + LOCK_WAIT_MS
@@ -846,6 +849,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
   const add = () => rebasing(root) ? { status: 1, stderr: REBASE_HELD }
+    : refuseUnmerged && hasUnmergedPath(root, relPaths, spawnGit) ? { status: 1, stderr: UNMERGED_HELD }
     : run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C", LANGUAGE: "" } })
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
