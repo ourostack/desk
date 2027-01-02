@@ -101,7 +101,7 @@ test("both groups start before either finishes", async () => {
   assert.notEqual(readFileSync(other, "utf8"), process.env.HOME)
 })
 `
-    const { status, results, summary } = run({ "a.test.js": together, "b.test.js": `${together}\ntest("intentional failure", () => assert.fail())` }, ["--pull-request", "--durations", durations])
+    const { status, results, summary } = run({ "a.test.js": together, "b.test.js": `${together}\ntest("intentional failure", () => assert.fail())` }, ["--share", "--durations", durations])
     assert.equal(status, 1)
     assert.deepEqual(results.map(r => [r.file, r.pass, r.fail]).sort(), [["a.test.js", 1, 0], ["b.test.js", 1, 1]])
     assert.match(summary, /\| 2 \| 1 \| 0 \| 2 \| 1 \|/u)
@@ -683,9 +683,12 @@ test("required workflow artifact downloads bound attempt 1, clean partial files 
         }
 
         downloadRetryPairs += 1
+        // The standalone verdict also has to fetch shard results within its existing ten-minute budget.
+        const verdictCopy = relative === "workflows/desk-windows-suite.yml" && jobId === "windows-suite-result" && step.id === "download-copy"
+        const [primaryLimit, retryLimit] = verdictCopy ? [1, 1] : [2, 3]
         assert.ok(typeof step.id === "string" && step.id.length > 0, `${relative} (${jobId}): primary "${step.name}" must set id`)
         assert.equal(step["continue-on-error"], true, `${relative} (${jobId}): primary "${step.name}" must set continue-on-error: true`)
-        assert.equal(step["timeout-minutes"], 2, `${relative} (${jobId}): primary "${step.name}" must set timeout-minutes: 2`)
+        assert.equal(step["timeout-minutes"], primaryLimit, `${relative} (${jobId}): primary "${step.name}" must set timeout-minutes: ${primaryLimit}`)
         assert.ok(typeof step.with?.path === "string" && step.with.path.length > 0, `${relative} (${jobId}): primary "${step.name}" must set with.path`)
 
         const cleanup = steps[i + 1]
@@ -699,7 +702,7 @@ test("required workflow artifact downloads bound attempt 1, clean partial files 
         assert.equal(retry.name, `${step.name} (retry)`, `${relative} (${jobId}): retry step must be named "<primary> (retry)"`)
         assert.equal(retry.uses, step.uses, `${relative} (${jobId}): retry "${retry.name}" must use the same action version`)
         assert.deepEqual(retry.with, step.with, `${relative} (${jobId}): retry "${retry.name}" must use identical download inputs`)
-        assert.equal(retry["timeout-minutes"], 3, `${relative} (${jobId}): retry "${retry.name}" must set timeout-minutes: 3`)
+        assert.equal(retry["timeout-minutes"], retryLimit, `${relative} (${jobId}): retry "${retry.name}" must set timeout-minutes: ${retryLimit}`)
         assert.equal(retry["continue-on-error"], undefined, `${relative} (${jobId}): retry "${retry.name}" must not set continue-on-error`)
 
         const primaryIf = unwrapExpression(step.if)

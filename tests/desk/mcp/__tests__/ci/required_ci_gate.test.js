@@ -182,6 +182,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows.uses, "./.github/workflows/desk-windows-suite.yml")
   assert.deepEqual(windows.with, {
     "judged-by-caller": true,
+    "share-machines": true,
     shards: "${{ needs.quick-checks.outputs.windows-shards }}",
     "shard-list": "${{ needs.quick-checks.outputs.windows-shard-list }}",
     "checkout-copy": jobs["checkout-copy"].steps.at(-1).with.name,
@@ -189,7 +190,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
   // A copy of the code that couldn't be kept mustn't stop the suite, because each job then checks out for itself.
-  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy", "release-checks", "start-release"].includes(id) && (jobs[id]["runs-on"] === "ubuntu-latest" || id === "desk-runtime-packs"))
+  const ubuntu = Object.keys(jobs).filter((id) => !["ci-gate", "report-main-health", "windows", "windows-suite-result", "checkout-copy", "release-checks", "start-release"].includes(id) && (String(jobs[id]["runs-on"]).match(/\|\| 'ubuntu-(?:latest|24\.04)' \}\}$/u) || id === "desk-runtime-packs"))
   assert.deepEqual([...windows.needs].sort(), ubuntu.filter((id) => id !== "desk-mcp-coverage-shards").sort())
   const condition = windows.if.replace(/\s+/gu, " ")
   for (const part of ["!cancelled()", "github.event_name == 'pull_request'", "!github.event.pull_request.draft", "needs.quick-checks.outputs.code == 'true'", "needs.desk-mcp-tests.result == 'success'", "!contains(needs.*.result, 'failure')", "!contains(needs.*.result, 'cancelled')"]) assert.ok(condition.includes(part), part)
@@ -244,7 +245,8 @@ test("the required Windows check judges the shards' results with the same steps 
   assert.equal(verdict.if, "${{ always() && !inputs.judged-by-caller }}", "main and a dispatch still get the called suite's verdict")
   assert.equal(called.on.workflow_call.inputs["judged-by-caller"].default, false)
   const judged = "!cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped'"
-  const expected = verdict.steps.slice(1).map((step) => {
+  // The checkout and shard verdict are shared; each workflow restores the copy kept by its own producer.
+  const expected = [verdict.steps[1], ...verdict.steps.slice(-4)].map((step) => {
     const extra = step.if.replace("needs.scope.outputs.code == 'true'", "")
     const copy = { ...step, if: `\${{ ${judged}${extra} }}` }
     if (copy.run) copy.run = copy.run.replace("${{ needs.scope.outputs.shards }}", "${{ needs.quick-checks.outputs.windows-shards }}").replace('"$ONLY_FILES"', '""')
@@ -255,7 +257,7 @@ test("the required Windows check judges the shards' results with the same steps 
   const [checkout, ...rest] = expected
   const at = caller.steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"))
   assert.equal(at, 1)
-  assert.deepEqual(caller.steps[at], { ...checkout, id: "checkout", "timeout-minutes": 1, "continue-on-error": true })
+  assert.deepEqual(caller.steps[at], checkout)
   assert.deepEqual(caller.steps.slice(-rest.length), rest)
   assert.equal(caller["continue-on-error"], undefined)
   assert.equal(caller.permissions.contents, "read")

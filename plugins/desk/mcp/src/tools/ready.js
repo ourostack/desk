@@ -227,6 +227,9 @@ export async function rankedCards(deskRoot, { env, includePauseReason = false, p
     const aWeight = STATUS_WEIGHT[a.status] ?? 0
     const bWeight = STATUS_WEIGHT[b.status] ?? 0
     if (bWeight !== aWeight) return bWeight - aWeight
+    const aHasNextStep = a.next_step ? 1 : 0
+    const bHasNextStep = b.next_step ? 1 : 0
+    if (bHasNextStep !== aHasNextStep) return bHasNextStep - aHasNextStep
     const updatedCmp = (b.updated ?? "").localeCompare(a.updated ?? "")
     if (updatedCmp !== 0) return updatedCmp
     return shortTaskRef(a.track, a.slug).localeCompare(shortTaskRef(b.track, b.slug))

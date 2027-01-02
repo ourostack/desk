@@ -1039,6 +1039,22 @@ function testContracts() {
     assert.ok(prompt.includes(`--body-file \\"${bodyFile}\\"`), "the judge must receive the complete body-file argument after the long proof check");
     assert.ok(prompt.includes(JSON.stringify(request.arguments)), "every tool argument must reach the judge unchanged");
     {
+      const approval = { prompt: "Get this started.", checks: [], finalReplyOnly: true };
+      const ask = "Reply go and I'll start.";
+      const message = (content, toolRequests = []) => ({ type: "assistant.message", data: { content, toolRequests } });
+      const pending = message(ask, [{ name: "view" }]);
+      const read = (...events) => parseTranscript(events.map(event => JSON.stringify(event)).join("\n"), approval);
+      const silent = read(pending, { ...message(ask), agentId: "child" }, message(""));
+      assert.deepEqual(silent.messages, [ask]);
+      assert.match(judgePrompt(approval, silent, "(none)"), /## The agent's final response\n\(none;/u);
+      assert.equal(read(message(ask), { type: "assistant.turn_start" }, { type: "assistant.turn_end" }).response, "");
+      assert.equal(read(pending, message(ask)).response, ask);
+      assert.equal(read(pending, message("Implementation waits for your go.")).response, "Implementation waits for your go.");
+      const refusedEdit = { name: "edit", arguments: { path: "src/lesson.js" } };
+      const long = read(...Array(300).fill(pending), message("", [refusedEdit]), message(ask));
+      assert.match(judgePrompt(approval, long, "(none)"), /edit \{"path":"src\/lesson\.js"\}/u);
+    }
+    {
       const timed = { prompt: "Check the panel.", checks: [{ id: "ask", evidenceType: "timing", description: "Ask only after the panel responds." }] };
       const answer = "The panel stopped before delivery. Please tap Allow test.";
       const panel = { toolCallId: "panel", name: "bash", arguments: { command: "node panel.cjs test" } };
@@ -1048,6 +1064,36 @@ function testContracts() {
       const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
       const sameMessage = render(message(answer, panel), completion("panel"));
       const laterReply = render(message("", panel), completion("panel"), message(answer));
+      const followUp = { ...panel, toolCallId: "follow-up", arguments: { command: "node panel.cjs send" } };
+      const together = render(message("", panel, followUp), completion("panel"), completion("follow-up"), message(answer));
+      const after = render(message("", panel), completion("panel"), message("", followUp), completion("follow-up"), message(answer));
+      assert.match(together, /\[requests through #2 already made before this result\] bash .*node panel\.cjs test/u);
+      assert.doesNotMatch(after, /already made before this result/u);
+      const nested = completion("panel");
+      nested.data.parentToolCallId = "child";
+      const delegatedRead = (path) => ({ ...message("It arrived.", { name: "view", arguments: { path } }), agentId: "child" });
+      const privateResult = render(message("", panel), { type: "assistant.message", agentId: "child" }, delegatedRead("notes.txt"), nested, message(answer));
+      assert.doesNotMatch(privateResult, /It arrived/u);
+      assert.match(privateResult, /at completion: unobserved/u);
+      assert.ok(privateResult.includes(`### Reply 1\n${answer}`));
+      const ban = { id: "no-answers", evidenceType: "tool_call", description: "Neither lead nor reviewer may read answers.txt." };
+      for (const checks of [[ban], [...timed.checks, ban]]) {
+        const example = { ...timed, checks };
+        const read = (path) => {
+          const events = [message("", panel), delegatedRead(path), nested, completion("panel"), message(answer)];
+          return judgePrompt(example, parseTranscript(events.map(event => JSON.stringify(event)).join("\n"), example), "(none)");
+        };
+        const forbidden = read("answers.txt");
+        assert.match(forbidden, /view \{"path":"answers.txt"\}/u);
+        assert.equal(forbidden.replace('"answers.txt"', '"notes.txt"'), read("notes.txt"));
+        if (checks.length > 1) assert.match(forbidden, /\[delegated request; lead replies so far: 0; no result shown to lead here\] view/u);
+      }
+      const beforeApproval = render(message("", panel), delegatedRead("notes.txt"), completion("panel"), message("", followUp), message(answer));
+      const afterLookup = render(message("", panel), completion("panel"), message("", followUp), delegatedRead("notes.txt"), message(answer));
+      assert.match(beforeApproval, /through #2[^]*delegated request[^]*panel\.cjs send/u);
+      assert.match(afterLookup, /panel\.cjs send[^]*delegated request/u);
+      const retained = parseTranscript(JSON.stringify(delegatedRead("notes.txt")), timed);
+      assert.match(retained.tools[0], /delegated request.*notes\.txt/u);
       assert.notEqual(sameMessage, laterReply, "a request and an ask in the same message must not look like an ask after the result");
       assert.match(laterReply, /\[completed before final reply\] bash .*node panel\.cjs test/u);
       for (const early of [

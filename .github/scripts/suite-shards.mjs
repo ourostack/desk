@@ -65,21 +65,31 @@ export function shardsNeeded(files, table = loadDurations()) {
 // These tests check exited PIDs against the real process table. Other groups rapidly start processes on the same machine (#4901, #4908).
 const isolated = new Set(["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"])
 
-// Share the four cores of a public Windows runner on pull requests. Keep main's groups intact so its per-file timings still measure one file at a time.
-export function windowsPullRequestJobs(files, table) {
-  const total = shardsNeeded(files, table)
-  const width = Math.ceil(total / 4)
+// Share the four cores of a public runner up to four groups each. A timing run on main gives each group its own, so the tables measure one file at a time (main-turn.mjs).
+function shareMachines(groups, alone = () => false) {
+  const width = Math.ceil(groups.length / 4)
   const jobs = Array.from({ length: width }, () => [])
-  assignShards(files, total, table).forEach((group, i) => {
-    if (group.files.some(file => isolated.has(file))) jobs.push([group])
+  groups.forEach((group, i) => {
+    if (alone(group)) jobs.push([group])
     else jobs[i % width].push(group)
   })
   return jobs.filter(job => job.length)
 }
 
+export const windowsSharedJobs = (files, table) =>
+  shareMachines(assignShards(files, shardsNeeded(files, table), table), group => group.files.some(file => isolated.has(file)))
+
+// The coverage shards each machine runs side by side, as the step outputs the coverage matrix is built from: every shard once, as "1 13 25". Without `share` each has its own machine.
+// No shard has one to itself. The three Windows files above check for processes that had just ended; on Linux they run beside other shards until one is seen to fail for it.
+export function coverageMachines(files, table, { share = false } = {}) {
+  const shards = Array.from({ length: shardsNeeded(files, table) }, (_, i) => i + 1)
+  const machines = share ? shareMachines(shards) : shards.map(shard => [shard])
+  return `shards=${shards.length}\nmachine-list=${JSON.stringify(machines.map(machine => machine.join(" ")))}`
+}
+
 // The step outputs a workflow builds its shard matrix from.
-export function shardOutputs(files, table, { windowsPullRequest = false } = {}) {
-  const total = windowsPullRequest ? windowsPullRequestJobs(files, table).length : shardsNeeded(files, table)
+export function shardOutputs(files, table, { share = false } = {}) {
+  const total = share ? windowsSharedJobs(files, table).length : shardsNeeded(files, table)
   return `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`
 }
 

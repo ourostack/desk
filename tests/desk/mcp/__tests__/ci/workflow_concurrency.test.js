@@ -113,10 +113,10 @@ test("every job that checks out the repository recovers from a stalled checkout 
 test("a coverage shard whose checkout stalls still leaves its watchdog time to report", () => {
   const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
   const spent = job.steps.slice(0, 6).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
-  assert.ok(job["timeout-minutes"] - spent >= 8, "leave seven minutes for the watchdog and one for setup and reporting")
+  assert.ok(job["timeout-minutes"] - spent >= 10, "leave nine minutes for the watchdog and one for setup and reporting")
   const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
   assert.equal(runs.length, 1)
-  assert.match(runs[0].run, /sleep 420\b/u)
+  assert.match(runs[0].run, /sleep 540\b/u)
   assert.equal(runs[0].if, undefined, "a failed recovery must stop the shard")
   assert.equal(runs[0]["continue-on-error"], undefined)
 })
@@ -136,7 +136,9 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
 
   const { scope } = jobs
   const from = scope.steps.findIndex(step => step.with?.["fetch-depth"] === 0)
-  const [checkout, bundle, upload] = scope.steps.slice(from)
+  const checkout = scope.steps[from]
+  const bundle = scope.steps.find(step => step.id === "copy-bundle")
+  const upload = scope.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"))
   assert.deepEqual(checkout.with, { path: bundle["working-directory"], ...first.with }, "the copy holds the history a shard's own checkout would")
   assert.equal(download.with.name, `\${{ inputs.checkout-copy || '${upload.with.name}' }}`, "a caller that skips the scope job names its own copy")
   assert.equal(job.needs, "scope", "on main and a dispatch every shard starts after the copy is kept")
@@ -147,18 +149,72 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
   assert.equal(wait.run.replace("name=$COPY", "name=desk-mcp-tests-checkout-copy"), late.run, "both waits look the same way")
   assert.deepEqual([wait["timeout-minutes"], wait["continue-on-error"]], [late["timeout-minutes"], true])
   assert.equal(job.permissions.actions, "read", "it has to look for the copy")
-  for (const step of [checkout, bundle, upload]) assert.equal(step["continue-on-error"], true, "a copy no shard needed must not turn the run red")
+  for (const step of [bundle, upload]) assert.equal(step["continue-on-error"], true, "a copy no shard needed must not turn the run red")
   const limit = checkout["timeout-minutes"] + bundle["timeout-minutes"] + upload["timeout-minutes"]
   assert.ok(limit < scope["timeout-minutes"], "a stalled copy ends as a failed step; reaching the job's limit would cancel the run")
 })
 
-for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "windows-suite"], ["desk-mcp-tests.yml", "checkout-copy", "paired-shepherd"]]) test(`${workflow}: the kept checkout copy restores the tested commit, its history, branches and tags without the network`, { timeout: 60_000 }, (t) => {
+test("every Windows suite checkout stops early, with a required recovery before its consumer (#4095)", () => {
+  const { jobs } = read("desk-windows-suite.yml")
+  const { scope, "windows-suite-result": verdict, "report-main-health": report } = jobs
+  const checkouts = job => job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))
+  const recoveries = { scope: 2, "windows-suite": 1, "windows-suite-result": 1, "report-main-health": 2 }
+  for (const [id, job] of Object.entries(jobs)) {
+    const steps = checkouts(job)
+    assert.equal(steps.length, recoveries[id] ?? 0, `${id}: every checkout needs a recovery or is itself a recovery`)
+    for (const step of steps) assert.ok(step["timeout-minutes"] > 0 && step["timeout-minutes"] <= 2, `${id}: ${step.name}`)
+    if (steps.length) assert.equal(steps[0]["continue-on-error"], true, `${id}: the first failure must reach recovery`)
+    const spent = job.steps.reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
+    assert.ok(job["timeout-minutes"] > spent, `${id}: recovery must leave time for the job's work`)
+  }
+
+  const [first, decide, retry, recovered, count, bundle, upload] = scope.steps
+  assert.equal(decide.if, `steps.${first.id}.outcome == 'success'`)
+  assert.equal(retry.if, `steps.${first.id}.outcome == 'failure' || steps.${decide.id}.outputs.code == 'true'`)
+  assert.equal(retry["continue-on-error"], `\${{ steps.${first.id}.outcome == 'success' }}`, "both checkout attempts failing is fatal, but losing only the spare is not")
+  assert.equal(recovered.if, `steps.${first.id}.outcome == 'failure'`)
+  assert.deepEqual([recovered.run, recovered.env], [decide.run, decide.env])
+  assert.equal(recovered["working-directory"], retry.with.path)
+  assert.equal(count["working-directory"], `\${{ steps.${first.id}.outcome == 'success' && '.' || '${retry.with.path}' }}`)
+  assert.equal(scope.outputs.code, `\${{ steps.${decide.id}.outputs.code || steps.${recovered.id}.outputs.code }}`)
+  assert.equal(bundle.if, `steps.${retry.id}.outcome == 'success' && (steps.${decide.id}.outputs.code == 'true' || steps.${recovered.id}.outputs.code == 'true')`)
+  assert.equal(upload.if, `steps.${bundle.id}.outcome == 'success'`)
+
+  const [, checkout, download, clean, again, restore, results] = verdict.steps
+  assert.equal(checkout.if, "needs.scope.outputs.code == 'true'")
+  assert.equal(download.if, `\${{ !cancelled() && steps.${checkout.id}.outcome == 'failure' }}`)
+  assert.equal(download.with.name, upload.with.name)
+  assert.equal(download["continue-on-error"], true)
+  assert.equal(clean.if, `\${{ !cancelled() && steps.${checkout.id}.outcome == 'failure' && steps.${download.id}.outcome == 'failure' }}`)
+  assert.equal(again.if, clean.if)
+  assert.deepEqual(again.with, download.with)
+  assert.equal(again["continue-on-error"], undefined)
+  assert.equal(restore.if, `\${{ success() && steps.${checkout.id}.outcome == 'failure' }}`)
+  assert.equal(restore["continue-on-error"], undefined)
+  assert.equal(results.if, checkout.if, "the shard verdict only runs after checkout or recovery succeeds")
+
+  const [readReport, retryReport, runReport] = report.steps
+  assert.equal(retryReport.if, `steps.${readReport.id}.outcome == 'failure'`)
+  assert.equal(retryReport["continue-on-error"], undefined)
+  assert.equal(retryReport.with["sparse-checkout"], readReport.with["sparse-checkout"])
+  assert.equal(runReport["working-directory"], `\${{ steps.${readReport.id}.outcome == 'success' && '.' || '${retryReport.with.path}' }}`)
+  assert.equal(runReport.if, undefined, "the reporter must run after a successful retry, even if scope kept no copy")
+})
+
+for (const [workflow, keeper, user] of [
+  ["desk-windows-suite.yml", "scope", "windows-suite"],
+  ["desk-windows-suite.yml", "scope", "windows-suite-result"],
+  ["desk-mcp-tests.yml", "checkout-copy", "paired-shepherd"],
+]) test(`${workflow} / ${user}: the kept checkout copy restores the tested commit, its history, branches and tags without the network`, { timeout: 60_000 }, (t) => {
   const { jobs } = read(workflow)
-  const script = (job, name) => jobs[job].steps.find(step => step.id === name || step.name === name)?.run
+  const step = (job, name) => jobs[job].steps.find(step => step.id === name || step.name === name)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-checkout-copy-"))
   t.after(() => removeTreeSync(root))
-  const [source, copy, shard, bundle] = ["source", "copy", "shard", "bundle"].map(name => path.join(root, name))
-  for (const dir of [source, shard, bundle]) fs.mkdirSync(dir)
+  const [source, copy, shard, runnerTemp] = ["source", "copy", "shard", "runner-temp"].map(name => path.join(root, name))
+  const runnerPath = value => value.replace("${{ runner.temp }}", runnerTemp)
+  const downloadDir = runnerPath(step(user, "download-copy").with.path)
+  const restore = step(user, "Check out the kept copy")
+  for (const dir of [source, shard, downloadDir]) fs.mkdirSync(dir, { recursive: true })
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
   const commit = (message) => git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message)
   git(source, "init", "-qb", "main")
@@ -173,15 +229,15 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   git(copy, "fetch", "-q", "origin", tested)
 
   // Reach neither GitHub nor the source: only the bundle is available to the shard.
-  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: bundle }
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: runnerPath(restore.env.BUNDLE_DIR) }
   const run = (cwd, script) => execFileSync("bash", ["-c", script], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-  run(copy, script(keeper, "copy-bundle"))
+  run(copy, step(keeper, "copy-bundle").run)
   const kept = [path.join(copy, "checkout.bundle"), path.join(root, "bundles", "checkout.bundle")].find(file => fs.existsSync(file))
-  fs.renameSync(kept, path.join(bundle, "checkout.bundle"))
+  fs.renameSync(kept, path.join(downloadDir, "checkout.bundle"))
   fs.mkdirSync(path.join(shard, ".git"))
   fs.writeFileSync(path.join(shard, ".git", "shallow.lock"), "")
   fs.writeFileSync(path.join(shard, "left-behind.txt"), "")
-  run(shard, script(user, "Check out the kept copy"))
+  run(shard, restore.run)
 
   assert.equal(git(shard, "rev-parse", "HEAD"), tested)
   assert.deepEqual(fs.readdirSync(shard).sort(), [".git", "file.txt"])
@@ -189,13 +245,13 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   assert.equal(git(shard, "rev-parse", "v1"), git(source, "rev-parse", "v1"))
   assert.equal(git(shard, "status", "--porcelain"), "")
 
-  const bundleShepherd = script(keeper, "copy-shepherd-bundle")
+  const bundleShepherd = step(keeper, "copy-shepherd-bundle")?.run
   if (!bundleShepherd) return
   run(copy, bundleShepherd)
-  fs.renameSync(path.join(root, "bundles", "shepherd.bundle"), path.join(bundle, "shepherd.bundle"))
+  fs.renameSync(path.join(root, "bundles", "shepherd.bundle"), path.join(downloadDir, "shepherd.bundle"))
   fs.mkdirSync(path.join(shard, "paired-shepherd"))
   fs.writeFileSync(path.join(shard, "paired-shepherd", "left-behind.txt"), "")
-  run(shard, script(user, "Check out the kept copy of Shepherd"))
+  run(shard, step(user, "Check out the kept copy of Shepherd").run)
   assert.equal(git(path.join(shard, "paired-shepherd"), "rev-parse", "HEAD"), git(copy, "rev-parse", "HEAD"))
   assert.deepEqual(fs.readdirSync(path.join(shard, "paired-shepherd")).sort(), [".git", "file.txt"])
 })
@@ -462,4 +518,45 @@ test("the Windows suite starts only through the Linux workflow, main-tests.yml o
   const ciReport = read("desk-mcp-tests.yml").jobs["report-main-health"]
   assert.deepEqual(ciReport.permissions, { actions: "read", contents: "read", issues: "write" })
   assert.match(ciReport.steps.at(-1).run, /report-main-health\.sh "CI gate" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "main-tests\.yml" "\$BASE"/u)
+})
+
+// GitHub keeps one line per repository and runner name, oldest first, so main and its releases stood behind hundreds of pull request jobs
+// (ourostack/.github#922). `ubuntu-26.04` and `windows-2025` are the same machines as the `-latest` names, in a line no pull request joins.
+// A release has four short jobs in a row, so those have a third name and don't stand behind main's tests either.
+test("main's tests, releases and the jobs that add up results don't wait in line with a pull request's tests", () => {
+  const own = (linux) => `\${{ github.event_name == 'push' && 'ubuntu-26.04' || ${linux} }}`
+  const both = "${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}"
+  const shared = [own("'ubuntu-latest'"), own("matrix.runner"), both, "${{ github.event_name == 'push' && 'windows-2025' || 'windows-latest' }}"]
+  for (const file of ["desk-mcp-tests.yml", "desk-windows-suite.yml"]) {
+    for (const [id, job] of Object.entries(read(file).jobs)) {
+      if (job.uses || id === "macos-checks") continue
+      // These only add up what the others found, in under a minute. Behind the tests, a pull request that had failed waited half an hour more to say so.
+      if (file === "desk-mcp-tests.yml" && ["desk-mcp-tests", "ci-gate", "windows-suite-result"].includes(id)) assert.equal(job["runs-on"], own("'ubuntu-24.04'"), id)
+      else assert.ok(shared.includes(job["runs-on"]), `${file} ${id}: ${job["runs-on"]}`)
+    }
+  }
+  for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml", "rerun-lost-machine.yml"]) {
+    for (const [id, job] of Object.entries(read(file).jobs)) if (!job.uses) assert.equal(job["runs-on"], "ubuntu-24.04", `${file} ${id}`)
+  }
+})
+
+test("main's test groups share machines, except in the runs that time each file, and every count is made the way its tests then run", () => {
+  const { base, linux } = read("main-tests.yml").jobs
+  assert.equal(base.outputs.share, "${{ steps.base.outputs.share }}")
+  assert.equal(linux.with["share-machines"], "${{ needs.base.outputs.share == 'true' }}", "without an answer each group has its own machine")
+  const marks = base.steps.slice(-2)
+  for (const step of marks) assert.equal(step.if, "steps.base.outputs.share == 'false'", step.name)
+  assert.equal(marks[1].with.name, "main-timing-run")
+  const suite = read("desk-mcp-tests.yml")
+  const { jobs } = suite
+  const choice = "${{ github.event_name == 'pull_request' || inputs.share-machines || false }}"
+  for (const id of ["shards", "windows-shards"]) assert.equal(jobs["quick-checks"].steps.find((step) => step.id === id).env.SHARE_MACHINES, choice, id)
+  assert.equal(jobs["main-windows"].with["share-machines"], "${{ inputs.share-machines }}")
+  assert.equal(jobs.windows.with["share-machines"], true)
+  const windows = read("desk-windows-suite.yml")
+  for (const { on } of [suite, windows]) assert.equal(on.workflow_call.inputs["share-machines"].default, false)
+  const count = windows.jobs.scope.steps.find((step) => step.id === "shards")
+  const run = windows.jobs["windows-suite"].steps.find((step) => step.name === "Run the suite (standard user)")
+  for (const step of [count, run]) assert.equal(step.env.SHARE_MACHINES, "${{ inputs.share-machines || false }}", step.name)
+  assert.match(run.run, /if \(\$env:SHARE_MACHINES -eq 'true'\) \{ \$command \+= ' --share' \}/u)
 })

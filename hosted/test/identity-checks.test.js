@@ -637,6 +637,52 @@ test("C1: renewed is reported only when the provider, read back, shows the new K
   assert.deepEqual(cloud.sets, []);
 });
 
+test("Apple renewal reports local authentication and DNS failures as unsent", async (t) => {
+  for (const [failure, host] of [
+    ["ERROR: AADSTS700024: client assertion is not within its valid time range", "login.microsoftonline.com"],
+    ["ERROR: User 'x' does not exist in MSAL token cache", "login.microsoftonline.com"],
+    ["ERROR: Please run 'az login' to setup account.", "login.microsoftonline.com"],
+    ["ERROR: Failed to resolve graph.microsoft.com", "graph.microsoft.com"],
+    ["ERROR: HTTPSConnectionPool(host='graph.microsoft.com', port=443): NameResolutionError: getaddrinfo failed", "graph.microsoft.com"],
+  ]) {
+    const { go, cloud, logs } = setup(t);
+    cloud.patchFailure = failure;
+    const run = await go({ renewApple: true });
+    assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unreached");
+    assert.ok(logs.some((line) => line.includes("wasn't sent") && line.includes(host) && line.includes("--renew-apple")));
+    assert.deepEqual(cloud.sets, []);
+  }
+});
+
+test("Apple renewal does not mistake Graph's answers for local authentication failures", async (t) => {
+  for (const [failure, expected] of [
+    ['ERROR: Bad Request({"message":"AADSTS700024"})', "refused"],
+    ['ERROR: Bad Request({"message":"The limit is 512 characters."})', "refused"],
+    ['ERROR: Service Unavailable({"message":"AADSTS700024"}) HTTP 503', "unclear"],
+    ["ERROR: (ServiceUnavailable) Trace ID AADSTS50196", "unclear"],
+    ["ERROR: AADSTS700024\nERROR: Connection reset while sending to graph.microsoft.com", "unclear"],
+    ["ERROR: Failed to resolve graph.microsoft.com after timeout while reading response", "unclear"],
+  ]) {
+    const { go, cloud } = setup(t);
+    cloud.patchFailure = failure;
+    const run = await go({ renewApple: true });
+    assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, expected);
+  }
+});
+
+test("Apple renewal treats a socket hang up as unclear even alongside a refusal", async (t) => {
+  const { go, fake, cloud } = setup(t);
+  const runner = async (cmd, args, options) => {
+    if (args[0] === "rest" && args.includes("patch")) {
+      throw Object.assign(new Error("socket hang up"), { stderr: "ERROR: Bad Request" });
+    }
+    return fake.runner(cmd, args, options);
+  };
+  const run = await go({ renewApple: true, runner });
+  assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unclear");
+  assert.deepEqual(cloud.sets, []);
+});
+
 test("I4: when the provider's Key ID matches neither recorded key, or Graph shows none, nothing is sent (live-unknown)", async (t) => {
   for (const keyId of ["KEYIDZZZZZ", undefined]) {
     const { go, cloud } = setup(t);
