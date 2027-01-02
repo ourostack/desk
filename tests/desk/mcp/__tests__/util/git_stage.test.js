@@ -912,8 +912,8 @@ function raceAt(when, { always = false } = {}) {
 
 const publishing = (verb) => verb[0] === "commit" || verb[0] === "update-ref"
 
-// A save gives up after ten seconds in all, and one that starts over makes about a hundred Git calls. These cases are about starting over, so time
-// stands still in them, except where a case moves it: on a slow machine they would otherwise meet the end of that time instead (#5033).
+// `commitIndexPaths` has ten seconds in all unless its caller gives it more, and starting over costs it dozens of Git calls. These cases are about
+// starting over, so time stands still in them unless a case moves it. On a slow machine they would otherwise run out of it first (#5033).
 const stopClock = (t) => t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
 
 const afterSeeding = (verb, seeded) => seeded
@@ -960,14 +960,14 @@ test("#5033: a save whose time runs out while another writer keeps moving the br
   stopClock(t)
   const race = raceAt(publishing, { always: true })
   let updates = 0
-  // Each try takes four seconds, so the third one runs out of time before it gets to the branch.
+  // All ten seconds go by during the second try, before it gets to the branch.
   const spawn = (command, args, options) => {
-    if (args[2] === "stripspace") t.mock.timers.tick(4_000)
+    if (args[2] === "stripspace" && updates === 1) t.mock.timers.tick(10_000)
     if (args[2] === "update-ref") updates += 1
     return race.spawn(command, args, options)
   }
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn)
-  assert.equal(updates, 2)
+  assert.equal(updates, 1)
   assert.deepEqual([result.ok, result.readback, result.timedOut], [false, "unknown", true], result.stderr)
   assert.equal(headOf632(root), race.theirs(), "HEAD is the other writer's commit")
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n", "nothing of this call's is committed")
@@ -989,8 +989,9 @@ function racedThenReadAs(answer) {
   return { spawn, theirs: race.theirs }
 }
 
-test("#632: a HEAD the qualification cannot read again after another writer moved it is held, not committed on", async () => {
+test("#632: a HEAD the qualification cannot read again after another writer moved it is held, not committed on", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const raced = racedThenReadAs(() => ({ status: 2, stdout: "", stderr: "" }))
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", raced.spawn)
@@ -999,8 +1000,9 @@ test("#632: a HEAD the qualification cannot read again after another writer move
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n")
 })
 
-test("#632: a HEAD that reads as the one already qualified is held after the move, not committed on", async () => {
+test("#632: a HEAD that reads as the one already qualified is held after the move, not committed on", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const before = headOf632(root)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const raced = racedThenReadAs(() => ({ status: 0, stdout: `${before}\n`, stderr: "" }))
@@ -1009,8 +1011,9 @@ test("#632: a HEAD that reads as the one already qualified is held after the mov
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n")
 })
 
-test("#632: another writer who committed the very change this call holds leaves nothing to commit, and the call says so", async () => {
+test("#632: another writer who committed the very change this call holds leaves nothing to commit, and the call says so", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   let done = false
   const spawn = (command, args, options) => {
@@ -1026,8 +1029,9 @@ test("#632: another writer who committed the very change this call holds leaves 
   assert.match(result.stderr, /nothing to commit/u)
 })
 
-test("a commit that another writer's newer commit of the same file overtook leaves that commit in place", async () => {
+test("a commit that another writer's newer commit of the same file overtook leaves that commit in place", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   let theirs = null
   const spawn = (command, args, options) => {
@@ -1118,8 +1122,9 @@ test("#632: a HEAD that moves before the private index is seeded is not committe
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\n")
 })
 
-test("#632: the refused commit's capture finishes later on top of the other writer's commit, which stands", async () => {
+test("#632: the refused commit's capture finishes later on top of the other writer's commit, which stands", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const race = raceAt(publishing, { always: true })
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", race.spawn)
