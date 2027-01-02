@@ -1122,20 +1122,39 @@ test("an issue a step names is free while that step waits for the pull request t
   for (const number of [2, 3, 4, 5, 6]) assert.match(why(waiting, `o/r#${number}`), /the card .* has it/u)
 })
 
-test("an issue or pull request an asked-for card waits for stays free though another card mentions it", { skip }, () => {
+test("an issue an asked-for card waits for stays free though another card mentions it, or another step of its own, but not one it fixed itself", { skip }, () => {
   const { host, publish, github } = world()
-  const issues = [issue("o/r#1"), issue("o/r#2")]
+  const issues = [issue("o/r#1"), issue("o/r#2"), issue("o/r#4")]
   const stopped = pull("o/r#3", { mergeable: "CONFLICTING" })
-  github({ issues, pulls: [stopped], refs: { "o/r#1": issues[0], "o/r#2": issues[1], "o/r#3": stopped } })
+  github({ issues, pulls: [stopped], refs: { "o/r#1": issues[0], "o/r#2": issues[1], "o/r#3": stopped, "o/r#4": issues[2] } })
   const steps = (...evidence) => evidence.map((text, index) => [`s${index}`, "in progress", text])
   publish({
     asks: card("asks", { steps: steps("Waits for o/r#1 to close and o/r#3 to merge"), asked: "- [ ] A door, 2026-12-05" }),
     both: card("both", { steps: steps("o/r#2", "Waits for o/r#2 to close"), asked: "- [ ] A gate, 2026-12-04" }),
+    fixed: card("fixed", { steps: [["fix", "merged", "Fixes o/r#4"], ["close", "pending", "Waits for o/r#4 to close", "fix"]], asked: "- [ ] A hose, 2026-12-03" }),
     mentions: card("mentions", { steps: steps("dig, like o/r#1 and o/r#2, in https://github.com/o/r/pull/3") }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready), ["o/r#3", "o/r#1", "home/garden/both", "home/garden/mentions"])
-  assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
+  assert.deepEqual(ids(ready).sort(), ["home/garden/both", "home/garden/mentions", "o/r#1", "o/r#2", "o/r#3"])
+  assert.match(why(waiting, "o/r#4"), /the card home\/garden\/fixed has it/u)
+})
+
+test("a card that gets no agent holds no issue, nor does a step that only names one another step of its card waits for", { skip }, () => {
+  const { host, publish, github } = world()
+  const issues = [1, 2, 3, 4].map((number) => issue(`o/r#${number}`))
+  const claim = { committedDate: new Date().toISOString(), message: "Claimed.\n\n<!-- ouro-claim: elm -->" }
+  github({ issues, refs: Object.fromEntries(issues.map((node) => [`o/r#${node.number}`, node])), claims: { "o/r#4": claim } })
+  publish({
+    paused: card("paused", { status: "paused", next: "Once it rains, the newest build must have o/r#1." }),
+    passing: card("passing", { steps: [["a", "pending", "Waits for o/r#2 to close"], ["b", "pending", "Keep the hose out until o/r#2 is live"], ["c", "pending", "Fix o/r#3"], ["d", "pending", "Waits for o/r#3 to close", "e, f"], ["e", "delivered", "Dug"], ["f", "pending", "Try it", "c"]] }),
+    // Somebody's claim still keeps an agent off the step that names the issue, so that two never do the same work.
+    claimed: card("claimed", { steps: [["a", "pending", "Fix o/r#4"], ["b", "pending", "Waits for o/r#4 to close"]] }),
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/passing", "o/r#1", "o/r#2"])
+  assert.match(why(waiting, "o/r#3"), /the card home\/garden\/passing has it/u)
+  assert.match(why(waiting, "home/garden/claimed"), /elm's claim on o\/r#4/u)
+  assert.match(why(waiting, "home/garden/paused"), /it is paused/u)
 })
 
 test("even paused, a card keeps its branch and reviews, not a mention, a prerequisite or a finished step", { skip }, () => {
@@ -1330,7 +1349,7 @@ test("the place an issue gives its card goes on to what that card waits for, unl
     rest: card("rest", { steps: dig }),
   }, at("21"))
   github({ issues: [wanted(1, "10"), wanted(2, "08"), wanted(3, "25"), issue("o/r#9", { labels: ["later"], createdAt: at("22") })], refs: { "o/r#9": issue("o/r#9") } })
-  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/newer", "home/garden/last", "home/garden/holder", "o/r#9", "home/garden/other", "home/garden/old", "home/garden/rest"])
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#3", "home/garden/newer", "home/garden/last", "home/garden/holder", "o/r#9", "home/garden/other", "home/garden/old", "home/garden/rest"])
 })
 
 test("a finished pull request that only has a conflict goes ahead of bugs, by itself or for its issue", { skip }, () => {
