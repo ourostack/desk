@@ -463,12 +463,19 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   }
 }
 
+// Keep the configured address, but not a URL's login, query or fragment. Local paths and scp-style remotes aren't URLs.
+function servedDesk({ repo, branch }) {
+  return { repo: repo.replace(/^([a-z][a-z0-9+.-]*:\/\/)(?:[^/?#]*@)?([^?#]*).*$/iu, "$1$2"), branch }
+}
+
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
 async function serveWork({ config, file, script, env, log, exit = process.exit }) {
   const home = workHome(env)
   mkdirSync(home, { recursive: true })
   const memoryFile = path.join(home, "serve.json")
   const memory = readStates(memoryFile)
+  // A config change restarts serve. Replace the old list before even a reconnecting worker can cause a write.
+  memory.desks = config.desks.map(servedDesk)
   const seconds = (name) => config[`${name}Seconds`] * 1000
   const wait = (fails) => waitMs(config, fails)
   const connected = new Set()
@@ -542,6 +549,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
+        if (id === "desks") continue
         // Whether a worker changed anything can't be told from what was read before it ended.
         if (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
         const more = print === now.get(id) ? fails + 1 : 0

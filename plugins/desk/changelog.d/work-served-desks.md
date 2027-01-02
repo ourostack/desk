@@ -1,0 +1,1 @@
+**[`work serve`](docs/work.md#which-desks-the-starter-serves) reports which repositories and branches it serves.** Other programs can now tell when a desk has left the config without guessing from the clones left on disk.

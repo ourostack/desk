@@ -1,10 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
-import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
+import { addGitConfig, card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
 import { lives } from "./_work_lifetime.mjs"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -14,6 +14,54 @@ const count = (text, what) => text.split(what).length - 1
 /** An agent that writes its process id to `<dir>/pids` and stays. */
 const staying = (dir) => ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n"); setInterval(() => {}, 1000)`]
 const pids = (dir) => read(path.join(dir, "pids")).split("\n").filter(Boolean).map(Number)
+
+test("each serve look lists just the configured desks and branches, even when old clones remain", async () => {
+  const { dir, desk, git, host, publish } = world()
+  publish({ a: card("a", { status: "done" }) })
+  git("branch", "Team/Next", "main")
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const home = { name: "home", repo: desk, branch: "main", local: dir }
+  const other = { name: "other", repo: "https://reader@example.invalid/team/desk.git?private#here", branch: "main" }
+  const serve = async (desks, expected) => {
+    const oak = host("oak", { desks, watch: [watched] })
+    addGitConfig(oak.env, `url.${desk.replaceAll("\\", "/")}.insteadOf`, other.repo)
+    const file = path.join(workHome(oak.env), "serve.json")
+    if (existsSync(file)) utimesSync(file, 1, 1)
+    const starter = oak.start("serve", { GIT_ALLOW_PROTOCOL: "file" })
+    const check = async () => {
+      await until(() => existsSync(file) && statSync(file).mtimeMs > 1000, { say: () => starter.text })
+      assert.deepEqual(JSON.parse(read(file)).desks, expected)
+    }
+    try {
+      await check()
+      utimesSync(file, 1, 1)
+      appendFileSync(watched, "x")
+      await check()
+    } finally {
+      starter.child.kill("SIGTERM")
+      await starter.ended
+    }
+    return readdirSync(workHome(oak.env)).filter((name) => name.startsWith("desk-")).sort()
+  }
+  const first = await serve([home, other], [{ repo: desk, branch: "main" }, { repo: "https://example.invalid/team/desk.git", branch: "main" }])
+  assert.equal(first.length, 2)
+  const next = await serve([{ ...home, branch: "Team/Next" }], [{ repo: desk, branch: "Team/Next" }])
+  assert.ok(first.every((clone) => next.includes(clone)))
+  assert.deepEqual(await serve([], []), next)
+})
+
+test("when a worker ends, serve keeps the desks alongside the worker's record", { skip }, async (t) => {
+  const { desk, host, publish } = world()
+  publish({ a: open("a") })
+  const oak = host("oak", { debounceSeconds: 60 })
+  const serve = oak.start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  await until(() => serve.text.includes("ended home/garden/a: exit 0"), { say: () => serve.text })
+  const state = JSON.parse(read(path.join(workHome(oak.env), "serve.json")))
+  assert.ok(state["home/garden/a"].ended)
+  assert.deepEqual(state.desks, [{ repo: desk, branch: "main" }])
+})
 
 test("neither the terminal, work run nor the agent gets card words or the brief in its arguments", { skip }, async (t) => {
   const { dir, bin, host, publish } = world()
