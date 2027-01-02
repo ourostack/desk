@@ -123,7 +123,10 @@ During replay, Git lists the paths each commit changed and checks the private wo
 
 If Git can’t give Desk a complete path list for a save, the whole batch stays pending.
 
-If a cherry-pick times out, Desk replays the same commits once more in a clean private worktree. A second timeout stops that push and leaves the commits pending. If Git replacement refs could change which versions get published, Desk stops at the first timeout.
+If a cherry-pick times out,
+Desk replays the same commits once more in a clean private worktree.
+A second timeout stops that push and leaves the commits pending.
+If Git replacement refs could change which versions get published, Desk stops at the first timeout.
 
 When a push is blocked, `desk_status`, session start and the card tools list each file once and say when Desk last tried. `desk_push_failed_at` in a card tool's reply is that time. If `desk_push` is `pending`, the save is queued for a new push. Once every commit that was blocked has reached the remote, even through your own `git push`, those answers stop reporting that block.
 

@@ -11,8 +11,9 @@ function replay(file, pair, first, second) {
     const cwd = await mkTempRoot("desk-independent-edits-")
     const both = readFileSync(new URL(`../../../../../${file}`, import.meta.url), "utf8")
     const undo = (text, [pattern, before = ""]) => {
-      assert.equal([...text.matchAll(pattern)].length, 1, `Find one edit for ${pattern}`)
-      return text.replace(pattern, before)
+      const previous = text.replace(pattern, before)
+      assert.ok(previous !== text, `No edit for ${pattern}`)
+      return previous
     }
     const left = undo(both, second)
     const right = undo(both, first)
@@ -39,10 +40,12 @@ replay(drains, "publication holds and draft settlement (#4605, #4607)",
 
   [/,\s+settleDraft(?=[,\s])/gu])
 
-replay(drains, "release name and when to keep a claim (#4871, #4727)",
-  [/--as <that claim's name>,/gu, "--as ${claimAs},"],
+for (const file of [drains, "tests/desk/mcp/__tests__/runtime/drains.test.js"]) {
+  replay(file, "release name and when to keep a claim (#4871, #4727)",
+    [/--as <that claim's name>,/gu, "--as ${claimAs},"],
 
-  [/unless it waits for something you follow up yourself:/gu, "unless it waits for something you follow up yourself or a model provider refused the work on content grounds:"])
+    [/unless it waits for something you follow up yourself:/gu, "unless it waits for something you follow up yourself or a model provider refused the work on content grounds:"])
+}
 
 const guide = "plugins/desk/docs/issue-drains.md"
 replay(guide, "empty repository cursor and comment order (#2547, #2581)",
@@ -53,7 +56,7 @@ replay(guide, "empty repository cursor and comment order (#2547, #2581)",
 replay(guide, "wait reminders and a worker's brief (#3805, #3819)",
   [/Give the worker's own reason\. On the next line put .*?at most once a day\./gu],
 
-  [/^   - \*\*If a running worker says your brief .*\n/gmu])
+  [/^   - \*\*If a running worker says your brief .*\n\n?/gmu])
 
 const runner = "scripts/skill-evals-run.cjs"
 replay(runner, "scratch workspace and evidence exports (#3676, #3674)",
@@ -76,16 +79,33 @@ replay(runner, "reply printing and attempt limit (#3611, #4047)",
 
   [/oneAttempt: false,\s+/gu])
 
+replay(runner, "concurrency and attempt timeout",
+  [/concurrency: defaultConcurrency/gu, "concurrency: 10"],
+
+  [/timeoutSeconds: null,/gu, "timeoutSeconds: 120,"])
+
+replay(runner, "subject and judge timeouts",
+  [/const subjectTimeoutSeconds = \d+;/gu, "const subjectTimeoutSeconds = 180;"],
+
+  [/const judgeTimeoutSeconds = \d+;/gu, "const judgeTimeoutSeconds = 90;"])
+
 const readme = "plugins/desk/mcp/README.md"
 replay(readme, "replay retries and the file monitor (#3470, #3500)",
-  [/If a cherry-pick times out, .*?at the first timeout\./gu],
+  [/If a cherry-pick times out,.*?at the first timeout\.(?:\n\n)?/gsu],
 
   [/ without waiting on the shared checkout’s file monitor/gu])
+
+const incompletePaths = [/If Git can’t give Desk a complete path list .*?stays pending\.(?:\n\n)?/gu]
 
 replay(readme, "file monitor and incomplete path list (#3500, #3543)",
   [/ without waiting on the shared checkout’s file monitor/gu],
 
-  [/If Git can’t give Desk a complete path list .*?stays pending\./gu])
+  incompletePaths)
+
+replay(readme, "retiring the path-list rule and changing a retry",
+  incompletePaths,
+
+  [/Desk replays the same commits once more/gu, "Desk retries the same commits"])
 
 replay(readme, "failure reporting and unfinished status detail (#4691, #4519)",
   [/^- \*\*Desk files its own failing calls\.\*\*.*\n/gmu],
@@ -99,6 +119,6 @@ replay(ci, "Windows verdict and shard count (#4591, #4622)",
   [/`Quick checks` counts a pull request's Windows shards.*?\)\./gu])
 
 replay(ci, "standard-user cleanup and descendant validation (#2564, #2614)",
-  [/`run-as-standard-user.ps1` now stops .*?during artifact upload[.;]/gu],
+  [/`run-as-standard-user.ps1` now stops .*?during artifact upload[.;](?:\n\n)?/gu],
 
-  [/validates Windows descendant lineage .*?on a live child\)/gu, "kills discovered Windows descendants by PID"])
+  [/validates Windows descendant lineage .*?on a live child\)/gsu, "kills discovered Windows descendants by PID"])

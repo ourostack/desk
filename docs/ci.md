@@ -110,7 +110,10 @@ Original #1930 (job 140867971783, shard 20/26 on #1929) ran its test step 20.5 m
 
 `run-as-standard-user.ps1` now stops the standard-user process tree and any remaining `deskstd` processes in its `finally` block before exiting, so a cancelled step leaves no orphaned `cmd`, `node` or `conhost` processes running during artifact upload.
 
-`run-suite-files.mjs` validates Windows descendant lineage by `CreationDate` while excluding its own ancestor chain, terminates validated PIDs directly with `taskkill /F /PID` (skipping dead `child.pid` values and falling back to `/T` only when the process listing fails on a live child), and settles a timed-out child after a short grace period when a detached grandchild keeps stdio open, keeping that file red without stalling later files.
+`run-suite-files.mjs`
+validates Windows descendant lineage by `CreationDate` while excluding its own ancestor chain,
+terminates validated PIDs directly with `taskkill /F /PID` (skipping dead `child.pid` values and falling back to `/T` only when the process listing fails on a live child),
+and settles a timed-out child after a short grace period when a detached grandchild keeps stdio open, keeping that file red without stalling later files.
 
 **Read an interrupted Linux or Windows black-box run.** On [cancellation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation), the [workflow](../.github/workflows/desk-mcp-tests.yml) allows up to one minute for the progress upload. A hard stop, lost runner or failed upload can leave no artifact.
 

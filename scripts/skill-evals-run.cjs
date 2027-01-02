@@ -25,7 +25,9 @@ const path = require("node:path");
 const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-sonnet-5.6";
 const defaultReasoningEffort = "medium";
+
 const subjectTimeoutSeconds = 600;
+
 const judgeTimeoutSeconds = 300;
 
 // The judge only reads, so asking it again is cheap beside rerunning a suite; a judge process that fails gets one more try.
@@ -33,6 +35,7 @@ const judgeReplyLimit = 4;
 const judgeProcessLimit = 2;
 
 const defaultConcurrency = 12;
+
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
 
@@ -69,9 +72,12 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     reasoningEffort: defaultReasoningEffort,
     subjectReasoningEffort: null,
     judgeReasoningEffort: null,
+
     concurrency: defaultConcurrency,
+
     timeoutSeconds: null,
     suiteTimeoutSeconds: defaultSuiteTimeoutSeconds,
+
     cases: null,
     keep: null,
     inputRoot: null,
@@ -87,6 +93,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     "--harness": "harness",
     "--base": "base",
     "--concurrency": "concurrency",
+
     "--timeout-seconds": "timeoutSeconds",
     "--suite-timeout-seconds": "suiteTimeoutSeconds",
     "--case": "cases",
