@@ -189,7 +189,7 @@ export function buildFtsQuery(query) {
 }
 
 // Use the whole section, not the cropped snippet. Two desks' local BM25 ranges say nothing about each other.
-export function termCoverage(text, terms) {
+function termCoverage(text, terms) {
   const words = ` ${text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}\p{Co}]+/gu, " ")} `
   let count = 0
   for (const term of terms) if (words.includes(` ${term.replace(/_+/gu, " ").trim()} `)) count++
