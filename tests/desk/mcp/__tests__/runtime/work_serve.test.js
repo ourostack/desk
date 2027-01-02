@@ -5,6 +5,7 @@ import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
+import { lives } from "./_work_lifetime.mjs"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -13,7 +14,6 @@ const count = (text, what) => text.split(what).length - 1
 /** An agent that writes its process id to `<dir>/pids` and stays. */
 const staying = (dir) => ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n"); setInterval(() => {}, 1000)`]
 const pids = (dir) => read(path.join(dir, "pids")).split("\n").filter(Boolean).map(Number)
-const lives = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 test("neither the terminal, work run nor the agent gets card words or the brief in its arguments", { skip }, async (t) => {
   const { dir, bin, host, publish } = world()

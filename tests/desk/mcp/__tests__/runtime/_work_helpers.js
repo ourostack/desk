@@ -12,6 +12,7 @@ import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { killAndWait } from "../_kill_and_wait.js"
 import { removeTree } from "../_remove_tree.js"
+import { stopWorkers } from "./_work_lifetime.mjs"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
 // A worker that follows the instruction it gets and reports what it read.
@@ -22,9 +23,11 @@ const brief = fs.readFileSync(file, "utf8")
 `
 export const reportBrief = ["node", "-e", `${readBrief} console.log(brief)`, "{brief}"]
 const owned = []
+const cleanupErrors = []
 const lifetime = new URL("./_work_lifetime.mjs", import.meta.url)
 after(async () => {
   for (const dir of owned) await removeTree(dir)
+  if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "Work fixture cleanup failed")
 })
 
 function git(cwd, args, env = {}) {
@@ -258,8 +261,12 @@ export function world(state = {}) {
       if (watch) {
         watch.child.stdin.end()
         const [code, signal] = await watch.exited
+        if (existsSync(processes)) await stopWorkers(processes)
         assert.equal(code, 0, `Test worker cleanup failed: ${signal ?? code}`)
       }
+    } catch (error) {
+      // Throwing here skips the remaining worlds' hooks, leaving their pipes open.
+      cleanupErrors.push(error)
     } finally {
       await Promise.all(children.map((child) => killAndWait(child)))
     }
