@@ -51,6 +51,47 @@ test("each serve look lists just the configured desks and branches, even when ol
   assert.deepEqual(await serve([], []), next)
 })
 
+test("a look during restart and a failed first fetch both drop desks that left the config", async (t) => {
+  const { dir, desk, host, publish } = world()
+  publish({ a: card("a", { status: "done" }) })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const oak = host("oak", { watch: [watched] })
+  const file = path.join(workHome(oak.env), "serve.json")
+  const starter = oak.start("serve")
+  t.after(async () => { starter.child.kill("SIGTERM"); await starter.ended })
+  await until(() => existsSync(file), { say: () => starter.text })
+  host("oak", { desks: [] })
+  await until(() => starter.text.includes("ended itself"), { say: () => starter.text })
+  utimesSync(file, 1, 1)
+  appendFileSync(watched, "x")
+  await until(() => statSync(file).mtimeMs > 1000, { say: () => starter.text })
+  assert.deepEqual(JSON.parse(read(file)).desks, [])
+  await starter.ended
+
+  const missing = `${desk}.away`
+  const next = host("oak", { desks: [{ name: "next", repo: missing, branch: "main" }], retrySeconds: 0.5 }).start("serve")
+  t.after(async () => { next.child.kill("SIGTERM"); await next.ended })
+  await until(() => next.text.includes("couldn't look"), { say: () => next.text })
+  assert.deepEqual(JSON.parse(read(file)).desks, [{ repo: missing, branch: "main" }])
+  utimesSync(file, 1, 1)
+  await until(() => count(next.text, "couldn't look") >= 2, { say: () => next.text })
+  assert.equal(statSync(file).mtimeMs, 1000)
+})
+
+test("the inventory distinguishes Git home directories and literal file URL paths", async (t) => {
+  const { desk, host, publish } = world()
+  publish({ a: card("a", { status: "done" }) })
+  const repos = ["ssh://alice@example.invalid/~/desk.git", "ssh://bob@example.invalid/~/desk.git", "file:///garden#one", "file:///garden#two", "git@example.invalid:team/desk.git"]
+  const oak = host("oak", { desks: repos.map((repo, i) => ({ name: `desk${i}`, repo, branch: "main" })) })
+  for (const repo of repos) addGitConfig(oak.env, `url.${desk.replaceAll("\\", "/")}.insteadOf`, repo)
+  const serve = oak.start("serve", { GIT_ALLOW_PROTOCOL: "file" })
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const file = path.join(workHome(oak.env), "serve.json")
+  await until(() => existsSync(file), { say: () => serve.text })
+  assert.deepEqual(JSON.parse(read(file)).desks.map(({ repo }) => repo), ["ssh://example.invalid/~alice/desk.git", "ssh://example.invalid/~bob/desk.git", ...repos.slice(2)])
+})
+
 test("when a worker ends, serve keeps the desks alongside the worker's record", { skip }, async (t) => {
   const { desk, host, publish } = world()
   publish({ a: open("a") })

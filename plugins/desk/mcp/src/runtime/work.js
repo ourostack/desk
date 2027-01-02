@@ -9,6 +9,7 @@ import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -463,9 +464,14 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   }
 }
 
-// Keep the configured address, but not a URL's login, query or fragment. Local paths and scp-style remotes aren't URLs.
+// A Git file URL can have a literal ? or # in its path. In an SSH home path the user names the directory.
 function servedDesk({ repo, branch }) {
-  return { repo: repo.replace(/^([a-z][a-z0-9+.-]*:\/\/)(?:[^/?#]*@)?([^?#]*).*$/iu, "$1$2"), branch }
+  const url = /^([a-z][a-z0-9+.-]*:\/\/)(?:([^/?#]*)@)?(.*)$/iu.exec(repo)
+  if (!url) return { repo, branch }
+  const [, scheme, login, address] = url
+  let name = /^file:/iu.test(scheme) ? address : address.split(/[?#]/u, 1)[0]
+  if (login && /^(?:ssh|git\+ssh|ssh\+git):/iu.test(scheme)) name = name.replace(/^([^/]+)\/~\//u, (_, host) => `${host}/~${login.split(":")[0]}/`)
+  return { repo: scheme + name, branch }
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
@@ -474,8 +480,6 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   mkdirSync(home, { recursive: true })
   const memoryFile = path.join(home, "serve.json")
   const memory = readStates(memoryFile)
-  // A config change restarts serve. Replace the old list before even a reconnecting worker can cause a write.
-  memory.desks = config.desks.map(servedDesk)
   const seconds = (name) => config[`${name}Seconds`] * 1000
   const wait = (fails) => waitMs(config, fails)
   const connected = new Set()
@@ -544,6 +548,14 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
 
   const look = async (read) => {
     const begun = Date.now()
+    // A look can run while a config change is restarting serve. Publish a changed list even if the fetch
+    // fails, without keeping the heartbeat fresh just because a failing fetch is retried.
+    config.desks = readConfig(file).desks
+    const desks = config.desks.map(servedDesk)
+    if (!isDeepStrictEqual(memory.desks, desks)) {
+      writeStates(memoryFile, { ...memory, desks })
+      memory.desks = desks
+    }
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
     nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
