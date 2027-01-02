@@ -890,8 +890,9 @@ const lapses = ({ committedDate, message }) => Math.max(...[committedDate, ...cl
 export async function claimKept(ref, { prefix, worker, env, confirmed }) {
   const claim = (await readCardClaims([ref], prefix, env, (ask) => ask())).get(ref)
   // A custom holder can confirm a claim kept outside GitHub, but cannot override a published wait or successor.
-  if (!claim && confirmed) return null
-  if (claimHolder(claim) !== worker) return "GitHub doesn't show it as this worker's claim"
+  const holder = claimHolder(claim)
+  if (!holder && confirmed) return null
+  if (holder !== worker) return "GitHub doesn't show it as this worker's claim"
   return claimWaits(claim.message).length > 0 ? "it says what it waits for" : null
 }
 

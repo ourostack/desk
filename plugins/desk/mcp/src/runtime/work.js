@@ -17,7 +17,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { ownerState } from "../factory/loop-worker-state.js"
 import { assertOutsideGitWorkspace, ensureOwnerOnlyDirectory, protectLeafFile, realpathExistingPrefix } from "../factory/os-protect.js"
 import { protectWindowsPaths } from "../factory/windows-acl.js"
-import { readOwnProcessStart } from "../readiness/process-start.js"
+import { readOwnProcessStart, readProcessStart } from "../readiness/process-start.js"
 import { readStates, updateStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { spawnGitAsync, stopTree } from "./spawn-git-async.js"
@@ -491,7 +491,7 @@ function publishedClaimKept({ id, config, worker, env }, confirmed = false) {
   return claimKept(id, { prefix, worker, env, confirmed: confirmed && !prefix })
 }
 
-async function recoverClaim(context, lastLook = false) {
+async function recoverClaim(context, owner) {
   const { config, worker, id, env } = context
   let ours
   try {
@@ -505,10 +505,14 @@ async function recoverClaim(context, lastLook = false) {
     const left = await releaseClaim(context, "the claim command was interrupted and no agent started")
     if (left) return `couldn't release ${worker}'s claim on ${id}: ${left.why}. \`work serve\` will check again`
   }
-  // A request already at GitHub can still land after the first negative answer.
-  if (ours || lastLook) noteClaim(context)
+  // A request already at GitHub can still land. Count from the first negative answer, not from before a sleep.
+  if (ours || Date.now() >= owner.until) noteClaim(context)
+  else if (!owner.until) noteClaim(context, { ...owner, until: Date.now() + LOOK_MS })
   return ours ? `released ${worker}'s claim on ${id}` : `${id} has no claim to release for ${worker}`
 }
+
+// A boot ID becoming readable isn't evidence that the PID changed hands.
+const knownStart = (start) => String(start).startsWith("linux:unknown-boot:") ? null : start
 
 async function retryClaims(config, env, log) {
   if (!config.claim) return
@@ -516,31 +520,31 @@ async function retryClaims(config, env, log) {
   const claims = readStates(file, null)
   if (!claims) throw new Error(`couldn't read ${file}`)
   for (const [worker, owner] of Object.entries(claims)) {
-    if (!ISSUE.test(owner?.id) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
+    if (typeof owner?.id !== "string" || !ISSUE.test(owner.id) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
       log(`couldn't read the interrupted claim for ${worker} in ${file}`)
       continue
     }
     const { id } = owner
-    const state = await ownerState(owner, {})
+    const state = await ownerState({ pid: owner.pid, start: knownStart(owner.start) }, { startOf: async pid => knownStart(await readProcessStart(pid)) })
     if (state === "unknown") log(`couldn't tell whether ${worker} is still claiming ${id}`)
     // A later worker may have finished claiming while we were checking an earlier one.
     if (state !== "ended" || readStates(file)[worker]?.pid !== owner.pid) continue
     const folder = path.join(workHome(env), cardName(id))
-    log(await recoverClaim({ config, env, id, worker, folder }, Date.now() >= owner.until))
+    log(await recoverClaim({ config, env, id, worker, folder }, owner))
   }
 }
 
 /** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Returns what gives it back, with why. */
 async function claim(context) {
   const { id, config, worker, env, seat, err } = context
-  // Allow a full look interval after either five-minute command for a late write to become visible.
-  noteClaim(context, { pid: process.pid, start: await readOwnProcessStart(), until: Date.now() + 2 * CLAIM_MS + LOOK_MS })
+  const owner = { pid: process.pid, start: await readOwnProcessStart() }
+  noteClaim(context, owner)
   let done = await claimCommand(context, config.claim)
   const named = done.said.match(/[\w.-]+-(?:card|alone)-[0-9a-f]{12}-[0-9a-f]{4}(?![\w-])/gu) ?? []
   const ended = seat ? null : endedWorker(env, id)
   const holder = named.find((name) => (seat ? name !== worker && name.includes(cardName(id)) : name === ended))
   if (!done.ok && !done.cut && !done.error && holder && config.takeOver) done = await claimCommand(context, config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
-  if (done.cut) throw refused(id, `the claim command ${done.cut}: ${await recoverClaim(context)}`, `check who has ${id} with gh ouro-pr status ${id}`)
+  if (done.cut) throw refused(id, `the claim command ${done.cut}: ${await recoverClaim(context, owner)}`, `check who has ${id} with gh ouro-pr status ${id}`)
   noteClaim(context)
   if (done.error) throw done.error
   err.write(done.said && `${done.said}\n`)

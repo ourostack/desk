@@ -10,8 +10,13 @@ import { issue, localGarden, read, until, world } from "./_work_helpers.js"
 const id = "robin/garden#7"
 
 function interrupted(mode) {
-  const { dir, desk, host, bin } = world({ refs: { [id]: issue(id) } })
+  const { dir, desk, host } = world()
   const file = (name) => path.join(dir, name)
+  writeFileSync(file("api.cjs"), `
+    require("node:fs").writeFileSync(require("node:path").join(__dirname, "checked"), "yes")
+    const nodes = [{ viewerDidAuthor: true, updatedAt: "2026-01-01T00:00:00Z", body: "<!-- ouro-claim-release: elm -->" }]
+    console.log(JSON.stringify({ data: { a0: { issueOrPullRequest: { comments: { nodes } } } } }))
+  `)
   // Shorten only the five-minute command limit. The stand-in really hangs until stopped.
   writeFileSync(file("limit.cjs"), `
     const cp = require("node:child_process"), sync = cp.spawnSync, later = setTimeout
@@ -19,8 +24,9 @@ function interrupted(mode) {
     cp.spawnSync = (cmd, args, opts) => sync(cmd, args, { ...opts, timeout: limit(opts?.timeout) })
     // Windows cannot run the fixture's shebang. Always run that stand-in, never the machine's gh.
     const key = require("node:util").promisify.custom, exec = cp.execFile[key]
+    cp.execFile = cp.execFile.bind(null)
     cp.execFile[key] = (cmd, args, ...rest) => cmd === "gh"
-      ? exec(process.execPath, [${JSON.stringify(path.join(bin, "gh"))}, ...args], ...rest)
+      ? exec(process.execPath, [${JSON.stringify(file("api.cjs"))}, ...args], ...rest)
       : exec(cmd, args, ...rest)
     require("node:module").syncBuiltinESMExports()
     global.setTimeout = (fn, ms, ...args) => later(fn, limit(ms), ...args)
@@ -61,6 +67,7 @@ test("a claim cut off before or after writing never starts an agent and gives ba
     assert.match(result.stderr, /timed out/u)
     assert.ok(result.stderr.includes(id) && result.stderr.includes(worker), result.stderr)
     assert.equal(existsSync(at("owner")), false)
+    assert.equal(existsSync(at("checked")), mode === "after")
     assert.deepEqual(calls().trim().split("\n"), (mode === "before" ? ["claim", "status"] : ["claim", "status", "release"]).map(action => `${action} ${id} ${worker}`))
   }
 })
@@ -155,7 +162,13 @@ test("serve retries a late claim after PID reuse without touching a live start",
   await until(() => first.text.includes("no claim to release"), { say: () => first.text })
   first.child.kill("SIGTERM")
   await first.ended
-  const pending = { damaged: null, unknown: { id, pid: process.pid, start: null }, ...JSON.parse(read(file)) }
+  const pending = {
+    damaged: null,
+    array: { id: [id], pid: process.pid },
+    unknown: { id, pid: process.pid, start: null },
+    boot: { id, pid: process.pid, start: "linux:unknown-boot:12345" },
+    ...JSON.parse(read(file)),
+  }
   const live = "oak-alone-0123456789ab-0123"
   pending[live] = { id: "robin/garden#8", pid: process.pid, start: await readOwnProcessStart() }
   pending[worker] = { ...pending[worker], pid: process.pid, start: "previous process" }
@@ -165,7 +178,9 @@ test("serve retries a late claim after PID reuse without touching a live start",
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
   await until(() => serve.text.includes(`released ${worker}`), { say: () => serve.text })
   assert.match(serve.text, /couldn't read the interrupted claim for damaged/u)
+  assert.match(serve.text, /couldn't read the interrupted claim for array/u)
   assert.ok(serve.text.includes(`couldn't tell whether unknown is still claiming ${id}`), serve.text)
+  assert.ok(serve.text.includes(`couldn't tell whether boot is still claiming ${id}`), serve.text)
   assert.equal(read(at("owner")), "")
   delete pending[worker]
   assert.deepEqual(JSON.parse(read(file)), pending)
