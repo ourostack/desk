@@ -116,7 +116,8 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
 const day = (at) => new Date(at).toISOString().replace("T00:00:00.000Z", "").replace(":00.000Z", "Z")
 /** One wait in the words a card uses. */
 const inWords = ({ at, ref, tag, closes }) => at !== undefined ? day(at) : `${ref.includes("/actions/runs/") ? `https://github.com/${ref}` : ref}${tag ? ` to be released in ${tag}` : closes ? " to close" : ""}`
-const sameWait = (one, other) => one.ref === undefined ? one.at === other.at : one.ref.toLowerCase() === other.ref?.toLowerCase()
+/** Whether `other` still waits for all that `wait` did. A release comes after the merge, so a wait for the merge alone doesn't cover it. */
+const covers = (wait, other) => wait.ref === undefined ? wait.at === other.at : wait.ref.toLowerCase() === other.ref?.toLowerCase() && (!wait.tag || wait.tag === other.tag)
 const listed = (words) => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`
 
 function ago(at) {
@@ -130,21 +131,20 @@ const VERSIONS = 30
 /** When each of `waits` was added to step `id`. Only the last week is read: in a big desk, a card's whole history takes Git seconds. */
 async function addedAt(file, id, waits, oldRepo) {
   const added = new Map()
-  const until = Date.now() + TIMEOUT_MS
-  const git = async (args) => (await readInspectionGit(path.dirname(file), args, { timeoutMs: until - Date.now() })).stdout
+  const waitsIn = (lines, side) => {
+    const row = readSteps(lines.filter((line) => line[0] === " " || line[0] === side).map((line) => line.slice(1)).join("\n")).rows?.find((one) => one.id === id)
+    return (row && readWait(row.evidence, row.repo ?? oldRepo).waits) ?? []
+  }
   try {
-    const log = await git(["-c", "core.quotePath=false", "log", "--follow", "--since=7.days", "-n", String(VERSIONS), "--format=%x00%H %at", "--name-status", "--", path.basename(file)])
-    const versions = [...log.matchAll(/\0(\w+) (\d+)\s+(\w)[^\t]*\t(?:([^\t\n]*)\t)?([^\t\n]+)/gu)].map(([, commit, at, change, from, name]) => ({ commit, at: Number(at) * 1000, change, name, from }))
-    const oldest = versions.at(-1)
-    if (oldest && oldest.change !== "A") versions.push({ commit: `${oldest.commit}^`, name: oldest.from ?? oldest.name, before: true })
-    const seen = new Map()
-    for (const { commit, at, change, name, before } of versions) {
-      const row = readSteps(await git(["show", `${commit}:${name}`])).rows?.find((one) => one.id === id)
-      const had = (row && readWait(row.evidence, row.repo ?? oldRepo).waits) ?? []
-      for (const wait of waits.filter((one) => !added.has(one))) {
-        const has = had.some((one) => sameWait(wait, one))
-        if (has && !before) seen.set(wait, at)
-        if (seen.has(wait) && (!has || (change === "A" && !before))) added.set(wait, seen.get(wait))
+    // Each commit is compared with its own parent: after a merge, the next one in the log can be from another computer's line.
+    const { stdout } = await readInspectionGit(path.dirname(file), ["log", "--follow", "--since=7.days", "-n", String(VERSIONS), "--format=%x00%at", "--patch", "--unified=1000000", "--no-ext-diff", "--no-textconv", "--no-color", "--", path.basename(file)], { timeoutMs: TIMEOUT_MS })
+    for (const version of stdout.split("\0").slice(1)) {
+      const lines = version.split("\n")
+      const start = lines.findIndex((line) => line.startsWith("@@"))
+      if (start < 0) continue
+      const [had, has] = ["-", "+"].map((side) => waitsIn(lines.slice(start + 1), side))
+      for (const wait of waits) {
+        if (!added.has(wait) && has.some((one) => covers(wait, one)) && !had.some((one) => covers(wait, one))) added.set(wait, Number(lines[0]) * 1000)
       }
       if (added.size === waits.length) break
     }
@@ -181,7 +181,7 @@ export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, 
     const dated = left?.some(({ at, by }) => at !== undefined || by !== undefined)
     const pending = (waits ?? []).filter((wait) => (wait.at ?? wait.by ?? Infinity) > now)
       // A new date or a better wait replaces a date on its own. One taken from a list is lost.
-      .filter((wait) => !left || (wait.ref === undefined ? waits.length > 1 && !dated : !left.some((one) => sameWait(wait, one))))
+      .filter((wait) => !left || (wait.ref === undefined ? waits.length > 1 && !dated : !left.some((one) => covers(wait, one))))
     const others = !left && working ? await handoffs(old) : []
     if ((!pending.length && !others.length) || (!left && (await handoffs(row)).length)) continue
     const reviews = old.state === "in review" ? names : []

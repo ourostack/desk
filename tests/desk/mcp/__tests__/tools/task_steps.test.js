@@ -187,6 +187,39 @@ test("a date taken out of a list of waits is named", async () => {
   assert.match((await updateWith(root, { id: "ship", evidence: "Waits for o/widgets#12" }, gitHubWith())).steps_notes[0], /2099-01-05/u)
 })
 
+test("a wait for a release that becomes a wait for the merge is named, and the other way round is not", async () => {
+  const { root } = await newCard(undefined, { steps: [{ id: "ship", state: "pending", evidence: "Waits for o/widgets#12" }] })
+  assert.equal((await updateWith(root, { id: "ship", evidence: "Waits for o/widgets#12 to be released in v2-*" }, gitHubWith())).steps_notes, undefined)
+  assert.match((await updateWith(root, { id: "ship", evidence: "Built. Waits for o/widgets#12" }, gitHubWith())).steps_notes[0], /o\/widgets#12 to be released in v2-\*/u)
+})
+
+test("after two computers' histories merge, it still says when the wait was added", async () => {
+  const { root, file } = await newCard(undefined, { steps: [{ id: "ship", state: "pending", evidence: "" }] })
+  const git = (args, minutesAgo = 0) => {
+    const date = new Date(Date.now() - minutesAgo * 60_000 - 5000).toISOString()
+    const done = spawnSync("git", ["-C", root, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } })
+    assert.equal(done.status, 0, done.stderr)
+  }
+  const save = async (change, minutesAgo) => {
+    await fs.writeFile(file, change(await fs.readFile(file, "utf8")))
+    git(["add", "-A"])
+    git(["commit", "-qm", "save"], minutesAgo)
+  }
+  const waitsFor = (evidence) => (text) => text.replace(/(\| ship \| — \| — \| pending \| )[^|]*\|/u, `$1${evidence} |`)
+  git(["init", "-q", "-b", "one"])
+  await save((text) => `${text}\nA line.\n\nAnother line.\n\nLast line.\n`, 600)
+  git(["branch", "two"])
+  await save(waitsFor("Waits for o/widgets#12"), 300)
+  git(["checkout", "-q", "two"])
+  await save((text) => text.replace("Last line.", "Last line, changed."), 180)
+  git(["checkout", "-q", "one"])
+  git(["merge", "-q", "--no-edit", "two"], 120)
+  await save(waitsFor("Waits for o/widgets#12 and o/widgets#13"), 60)
+  const [note] = (await updateWith(root, { id: "ship", evidence: "Waits for o/widgets#14" }, gitHubWith())).steps_notes
+  assert.match(note, /o\/widgets#12 \(added 5 hours ago\)/u)
+  assert.match(note, /o\/widgets#13 \(added 1 hour ago\)/u)
+})
+
 test("it says when that wait was added", async () => {
   const { root, file } = await newCard(undefined, { steps: [{ id: "ship", state: "pending", evidence: "" }] })
   const git = (args, minutesAgo = 0) => {
