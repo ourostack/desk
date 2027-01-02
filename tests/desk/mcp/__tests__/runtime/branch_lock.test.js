@@ -10,7 +10,7 @@ import { commit, git, mkShared } from "./_sync_delivery.js"
 import { fastGitAnswer } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { runningSystem, withBranchLock } from "../../../../../plugins/desk/mcp/src/util/branch-lock.js"
+import { clearBranchLock, runningSystem, withBranchLock } from "../../../../../plugins/desk/mcp/src/util/branch-lock.js"
 
 // The branch's own lock (#4088): what a dead Desk leaves is cleared, and anyone else's is kept and named.
 
@@ -47,18 +47,22 @@ function killSave(desk, name) {
 }
 
 // A running Desk that holds the lock until it is killed.
-async function holdLock(desk) {
+async function holdLock(desk, installed) {
   const child = spawn(...node(`
     import { withBranchLock } from ${source("util/branch-lock.js")}
-    withBranchLock({ commonDir: ${JSON.stringify(path.join(desk, ".git"))}, file: ${JSON.stringify(branch(desk))}, commit: ${JSON.stringify(head(desk))} }, () => {
+    withBranchLock({ commonDir: ${JSON.stringify(path.join(desk, ".git"))}, file: ${JSON.stringify(branch(desk))}, commit: ${JSON.stringify(installed ?? head(desk))} }, install => {
+      ${installed === undefined ? "" : "install()"}
       process.stdout.write("held")
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120_000)
     })
   `), { stdio: ["ignore", "pipe", "inherit"], windowsHide: true })
-  await once(child.stdout, "data")
+  const exited = once(child, "exit")
+  await Promise.race([once(child.stdout, "data"), exited.then(([code, signal]) => {
+    throw new Error(`Branch-lock fixture exited before holding the lock (${code ?? signal})`)
+  })])
   return async () => {
     child.kill("SIGKILL")
-    await once(child, "exit")
+    await exited
   }
 }
 
@@ -208,20 +212,117 @@ test("#4088: on a disk without hard links the save goes through Git", async (t) 
   assert.deepEqual(records(desk), [])
 })
 
-test("#4088: a Desk killed just after the branch moved leaves nothing that stops or outlasts the next save", async () => {
+for (const viaGit of [false, true]) test(`#4088: a Desk killed just after the branch moved leaves nothing that outlasts the next saves${viaGit ? " when Git moves the branch" : ""}`, async () => {
   const desk = await fresh()
   const to = spare(desk)
-  spawnSync(...node(`
+  const killed = spawnSync(...node(`
     import { withBranchLock } from ${source("util/branch-lock.js")}
     withBranchLock({ commonDir: ${JSON.stringify(path.join(desk, ".git"))}, file: ${JSON.stringify(branch(desk))}, commit: ${JSON.stringify(to)} }, (install) => {
       install()
       process.kill(process.pid, "SIGKILL")
     })
   `), { timeout: 60_000, windowsHide: true })
+  assert.ifError(killed.error)
+  assert.notEqual(killed.status, 0)
   assert.equal(head(desk), to)
-  assert.equal(records(desk).length, 1)
-  for (const name of ["one.md", "two.md"]) assert.equal((await saveTo(desk, name)).status, "committed")
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.match(records(desk).join("\n"), new RegExp(`^${killed.pid}-[0-9a-f]{16}-${to}-[0-9a-f-]{36}$`, "u"))
+  const peer = path.join(desk, "peer.md")
+  writeFileSync(peer, "peer staged\n")
+  git(desk, ["add", "peer.md"])
+  writeFileSync(peer, "peer working\n")
+  if (viaGit) git(desk, ["config", "core.logAllRefUpdates", "false"])
+  for (const name of ["one.md", "two.md"]) {
+    const before = head(desk)
+    const saved = await saveTo(desk, name)
+    assert.equal(saved.status, "committed", JSON.stringify(saved))
+    assert.equal(git(desk, ["rev-parse", "HEAD^"]).trim(), before)
+    assert.equal(git(desk, ["show", `HEAD:${name}`]), `${name}\n`)
+    assert.equal(git(desk, ["show", ":peer.md"]), "peer staged\n")
+    assert.equal(readFileSync(peer, "utf8"), "peer working\n")
+    assert.deepEqual(records(desk), [])
+  }
+})
+
+test("#4088: a published branch's record is kept while its owner is still running", async () => {
+  const desk = await fresh()
+  const to = spare(desk)
+  const kill = await holdLock(desk, to)
+  try {
+    assert.equal(head(desk), to)
+    const before = records(desk)
+    assert.equal(before.length, 1)
+    clearBranchLock(path.join(desk, ".git"), branch(desk))
+    assert.deepEqual(records(desk), before)
+  } finally {
+    await kill()
+  }
+  clearBranchLock(path.join(desk, ".git"), branch(desk))
   assert.deepEqual(records(desk), [])
+  assert.equal(head(desk), to)
+})
+
+test("#4088: a peer that acquires the lock just before dying leaves a recoverable record", async (t) => {
+  const desk = await fresh()
+  await (await holdLock(desk))()
+  const common = path.join(desk, ".git")
+  const [record] = records(desk)
+  const lock = lockOf(desk)
+  unlinkSync(lock)
+  const kill = process.kill
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid === Number(record.split("-")[0]) && signal === 0 && !existsSync(lock)) {
+      fsModule.linkSync(path.join(common, "desk-branch-locks", record), lock)
+    }
+    return kill(pid, signal)
+  })
+  try {
+    clearBranchLock(common, branch(desk))
+  } finally {
+    t.mock.restoreAll()
+  }
+  assert.deepEqual(records(desk), [record])
+  assert.equal(existsSync(lock), true)
+  clearBranchLock(common, branch(desk))
+  assert.equal(existsSync(lock), false)
+  assert.deepEqual(records(desk), [])
+})
+
+test("#4088: a dead owner's record that is still the branch goes only while it names the commit it installed", async () => {
+  const desk = await fresh()
+  const [from, to] = [head(desk), spare(desk)]
+  await (await holdLock(desk, to))()
+  const common = path.join(desk, ".git")
+  const [record] = records(desk)
+  // The record and the branch are one file, so rewriting the branch in place rewrites the record too.
+  writeFileSync(branch(desk), `${from}\n`)
+  clearBranchLock(common, branch(desk))
+  assert.deepEqual(records(desk), [record])
+  assert.equal(head(desk), from)
+  writeFileSync(branch(desk), `${to}\n`)
+  clearBranchLock(common, branch(desk))
+  assert.deepEqual(records(desk), [])
+  assert.equal(head(desk), to)
+})
+
+test("#4088: a record another process clears while its owner is checked stops nothing", async (t) => {
+  const desk = await fresh()
+  const to = spare(desk)
+  await (await holdLock(desk, to))()
+  const common = path.join(desk, ".git")
+  const [record] = records(desk)
+  const kill = process.kill
+  t.mock.method(process, "kill", (pid, signal) => {
+    if (pid === Number(record.split("-")[0]) && signal === 0) unlinkSync(path.join(common, "desk-branch-locks", record))
+    return kill(pid, signal)
+  })
+  try {
+    clearBranchLock(common, branch(desk))
+  } finally {
+    t.mock.restoreAll()
+  }
+  assert.deepEqual(records(desk), [])
+  assert.equal(head(desk), to)
 })
 
 test("#4088: a move that fails gives the lock back", async () => {
@@ -307,6 +408,68 @@ test("#4088: a lock another writer takes while a dead Desk's is being cleared is
   assert.equal(answer, null)
   assert.equal(readFileSync(lockOf(desk), "utf8"), "another writer\n")
   assert.equal(head(desk), from)
+})
+
+for (const race of ["write after takeover", "replacement while reading ownership", "replacement during unlink retry"]) test(`#4088: a ${race} leaves the peer lock intact`, async (t) => {
+  const desk = await fresh()
+  await (await holdLock(desk))()
+  const [dead] = records(desk)
+  const [from, to] = [head(desk), spare(desk)]
+  const lock = lockOf(desk)
+  const replace = () => {
+    unlinkSync(lock)
+    writeFileSync(lock, "peer lock\n")
+  }
+  const attempt = () => move(desk, to, from)
+  let answer
+  if (race === "replacement during unlink retry") {
+    answer = withCall(t, "rmSync", (real) => (file, options) => {
+      if (file !== lock) return real(file, options)
+      replace()
+      throw Object.assign(new Error("busy"), { code: "EBUSY" })
+    }, attempt)
+  } else if (race === "replacement while reading ownership") {
+    const folder = path.join(desk, ".git", "desk-branch-locks")
+    answer = withCall(t, "readFileSync", (real) => (file, options) => {
+      const text = real(file, options)
+      if (typeof file === "string" && path.dirname(file) === folder && path.basename(file) !== dead) replace()
+      return text
+    }, attempt)
+  } else {
+    answer = withCall(t, "renameSync", (real) => (from, to) => {
+      real(from, to)
+      if (path.basename(String(from)) === dead) writeFileSync(lock, "peer lock\n")
+    }, attempt)
+  }
+  assert.equal(answer, null)
+  assert.equal(readFileSync(lock, "utf8"), "peer lock\n")
+  assert.equal(head(desk), from)
+})
+
+test("#4088: a Desk killed while taking over a dead owner's lock leaves it recoverable", async () => {
+  const desk = await fresh()
+  await (await holdLock(desk))()
+  const [dead] = records(desk)
+  const interrupted = spawnSync(...node(`
+    import fs from "node:fs"
+    import { syncBuiltinESMExports } from "node:module"
+    import { clearBranchLock } from ${source("util/branch-lock.js")}
+    const rename = fs.renameSync
+    fs.renameSync = (from, to) => {
+      rename(from, to)
+      if (from.endsWith(${JSON.stringify(dead)})) process.kill(process.pid, "SIGKILL")
+    }
+    syncBuiltinESMExports()
+    clearBranchLock(${JSON.stringify(path.join(desk, ".git"))}, ${JSON.stringify(branch(desk))})
+  `), { timeout: 60_000, windowsHide: true })
+  assert.ifError(interrupted.error)
+  assert.notEqual(interrupted.status, 0)
+  assert.equal(existsSync(lockOf(desk)), true)
+  assert.match(records(desk).join("\n"), new RegExp(`^${interrupted.pid}-`, "u"))
+  const saved = await saveTo(desk, "recovered.md")
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.equal(existsSync(lockOf(desk)), false)
+  assert.deepEqual(records(desk), [])
 })
 
 test("#4088: a file in the records folder that Desk didn't name is left there and stops nothing", async () => {
