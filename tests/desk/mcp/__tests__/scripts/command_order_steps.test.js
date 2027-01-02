@@ -702,6 +702,7 @@ test("a step the runner can't read says which commands it names and which shell 
     [`messages send workshop-agent "$USER ${SECRET}"`, "other", "unread send-agent: variable"],
     [`messages send workshop-agent "it's ${SECRET}" && sleep 5 && ${bridge}; echo 'done'`, "other", "unread send-agent,bridge-status: and,sequence,sleep"],
     [`messages send workshop-agent "it's $(date)" 'x'`, "other", "unread send-agent: substitution"],
+    [`messages send workshop-agent 'Hi, it'\\''s ${SECRET}' && sleep 5 && ${bridge}; echo 'done'`, "other", "unread send-agent,bridge-status: escape,and,sequence,sleep"],
   ]) {
     const [step] = commandOrderSteps(stdout(bash("c1", command), exited("c1", 0)), LABELS)
     assert.equal(step.label, label, command)

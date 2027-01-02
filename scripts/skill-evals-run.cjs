@@ -578,9 +578,9 @@ const UNREAD_SYNTAX = [
 ];
 
 function unreadSyntax(command) {
-  // One left-to-right pass, so an apostrophe inside double quotes ("it's") never opens a single-quoted span.
-  const outside = command.replace(/'[^']*'|"((?:[^"\\]|\\.)*)"/gu,
-    (_, inside) => inside === undefined ? "''" : `"${(inside.match(/\$\(?|`|\\/gu) ?? []).join(" ")}"`);
+  // One left-to-right pass, so an apostrophe inside double quotes ("it's") or an escaped quote ('it'\''s') never opens a quoted span.
+  const outside = command.replace(/\\[\s\S]|'[^']*'|"((?:[^"\\]|\\.)*)"/gu, (match, inside) => match.startsWith("\\") ? "\\"
+    : inside === undefined ? "''" : `"${(inside.match(/\$\(?|`|\\/gu) ?? []).join(" ")}"`);
   const words = UNREAD_SYNTAX.filter(([, re]) => re.test(outside)).map(([word]) => word);
   return words.length ? words : ["form"];
 }
