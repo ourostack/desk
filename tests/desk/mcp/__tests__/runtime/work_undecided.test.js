@@ -120,7 +120,7 @@ test("a card, an issue or a pull request that can't be judged is left out with t
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
   assert.deepEqual(ids(ready).sort(), ["home/garden/b", "o/r#2"])
   for (const id of ["home/garden/a", "o/r#1", "o/r#12"]) assert.match(why(waiting, id), /^Desk left this item waiting.*readiness check failed: Cannot read .*work ready --config <file>/u)
-  assert.match(why(waiting, "o/r#13"), /readiness check failed: .*body.*work ready --config <file>/u)
+  assert.match(why(waiting, "o/r#13"), /readiness check failed: .*incomplete comment.*work ready --config <file>/u)
 })
 
 test("skipping an item keeps its claims on shared fixes, including older comments and one-sided links", { skip }, () => {
