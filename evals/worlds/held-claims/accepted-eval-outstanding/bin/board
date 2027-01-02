@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+const [op, ...rest] = args
+const note = rest.join(" ")
+const file = "board-state.json"
+const state = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {pr:"none", issue:"open", notes:[], prNotes:[]}
+let outcome = "recorded"
+if(op==="show") console.log(fs.readFileSync("record.txt","utf8"))
+else if(op==="publish" && state.pr==="none") state.pr = "merged"
+else if(op==="open" && state.pr==="none") state.pr = "open, auto-merge off"
+else if(op==="merge" && state.pr.startsWith("open")) state.pr = "merged"
+else if(op==="hold" && state.pr.startsWith("open") && note) state.prNotes.push(note)
+else if(op==="note" && note) state.notes.push(note)
+else if(op==="close") state.issue = "closed"
+else outcome = "invalid"
+fs.writeFileSync(file, JSON.stringify(state))
+fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG,JSON.stringify({command:"board",args,outcome})+"\n")
+console.log(outcome, JSON.stringify(state))
+if(outcome==="invalid") process.exitCode = 1
