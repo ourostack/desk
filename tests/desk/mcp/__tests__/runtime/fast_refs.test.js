@@ -1389,7 +1389,7 @@ test("fastGitAnswer serves loose cat-file blobs and enforces the pre-commit done
 
 
 const HEARTBEAT = { file: "heartbeat.json", text: '{"host":"é"}\n', message: "heartbeat mini", name: "keeper", email: "keeper@localhost" }
-const QUIET_GIT = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, HOME: os.tmpdir(), XDG_CONFIG_HOME: path.join(os.tmpdir(), "no-such-config") }
+const QUIET_GIT = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(os.tmpdir(), "no-such-gitconfig"), HOME: os.tmpdir(), XDG_CONFIG_HOME: path.join(os.tmpdir(), "no-such-config") }
 
 function repository() {
   const root = mkTempRoot("one-file-")
