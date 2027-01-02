@@ -1070,7 +1070,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const ownOf = (issue) => {
     const id = refOf(issue)
     const branch = cardName(id)
-    return [...new Set([...fixing(fixes(issue), refs), ...github.pulls.filter((pull) => (pull.state === "OPEN" || justMerged(pull)) && (pull.headRefName === branch || withIssues(pull).includes(id)))])]
+    return [...new Set([...fixing(fixes(issue), refs), ...github.pulls.filter((pull) => (pull.state === "OPEN" || justMerged(pull)) && ((pull.headRefName === branch && pull.closingIssuesReferences.nodes.length === 0) || withIssues(pull).includes(id)))])]
   }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !onCard(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)
@@ -1111,7 +1111,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const place = urgentFirst(orWanted(usual, [id]), byItself ? [id] : [], Date.parse(sinceOf(issue)))
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
-      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), stoppedFixes: own.filter((pull) => pull?.state === "OPEN" && stoppedBy(pull)).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
     })),
     ...await Promise.all(pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !issueFixes.has(refOf(pull).toLowerCase()) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map(async (pull) => {
       const stopped = stoppedBy(pull)
@@ -1120,9 +1120,18 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     })),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
+  const oldest = items.filter((item) => item.standsFor).sort((a, b) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id, "en", { numeric: true }))
+  const representatives = new Map()
   const given = new Set()
-  for (const item of items.toReversed()) {
-    if (!item.standsFor) continue
+  for (const item of oldest) {
+    const fixes = item.stoppedFixes.map((ref) => ref.toLowerCase()).sort()
+    const shared = fixes.find((ref) => representatives.has(ref))
+    if (shared) {
+      item.waits ??= `${shared} fixes it too; ${representatives.get(shared)} has that pull request`
+      item.standsFor = false
+      continue
+    }
+    for (const ref of fixes) representatives.set(ref, item.id)
     const awaited = item.fixedBy.map((ref) => ref.toLowerCase()).filter((ref) => places.has(ref) && !given.has(ref))
     for (const ref of awaited) given.add(ref)
     const [{ group, place }] = [item, ...awaited.map((ref) => places.get(ref))].sort(nearest)

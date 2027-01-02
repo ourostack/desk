@@ -12,6 +12,76 @@ const AHEAD = "2099-01-05"
 const ids = (list) => list.map(({ id }) => id)
 const why = (list, id) => list.find((item) => item.id === id)?.reason
 
+test("one oldest eligible issue offers a stopped fix on every machine, and unfinished issues return independently", async () => {
+  const linked = [9, 10, 11, 12, 13].map((number) => issue(`o/r#${number}`, { pulls: [{ number: 20, repository: { nameWithOwner: "o/r" } }] }))
+  const fix = pull("o/r#20", { headRefName: cardName("o/r#9"), mergeable: "CONFLICTING", closingIssuesReferences: { nodes: linked } })
+  const github = { ...notRead(), issues: linked, pulls: [fix], refs: new Map([["o/r#20", fix]]) }
+  const read = (memory = {}) => lookAt({ config: { desks: [] }, env: process.env, memory, github, read: false })
+  const first = await read()
+  assert.deepEqual(ids(first.ready), ["o/r#9"])
+  assert.equal(first.waiting.length, 4)
+  for (const id of ["o/r#10", "o/r#11", "o/r#12", "o/r#13"]) assert.match(why(first.waiting, id), /o\/r#20.*o\/r#9 has that pull request/u)
+  github.issues = [...linked].reverse()
+  assert.deepEqual((await read()).ready, first.ready, "input order cannot choose another agent")
+  const retry = await read({ "o/r#9": { until: Date.now() + 60_000 } })
+  assert.deepEqual(retry.ready, [])
+  assert.equal(retry.waiting.length, 5, "local backoff cannot offer a second issue")
+  linked[0].labels.nodes = [{ name: "blocked" }]
+  const held = await read()
+  assert.deepEqual(ids(held.ready), ["o/r#10"])
+  assert.equal(why(held.waiting, "o/r#9"), "it is labelled blocked")
+  linked[0].labels.nodes = []
+  // A partial fix no longer covers the first issue.
+  linked[0].closedByPullRequestsReferences.nodes = []
+  fix.closingIssuesReferences.nodes = linked.slice(1)
+  assert.deepEqual(ids((await read()).ready).sort(), ["o/r#10", "o/r#9"])
+  fix.mergeable = "MERGEABLE"
+  fix.autoMergeRequest = { enabledAt: "x" }
+  const moving = await read()
+  assert.deepEqual(ids(moving.ready), ["o/r#9"])
+  for (const id of ["o/r#10", "o/r#11", "o/r#12", "o/r#13"]) assert.match(why(moving.waiting, id), /o\/r#20 fixes it and merges by itself/u)
+  fix.state = "MERGED"
+  const justMerged = await read()
+  assert.deepEqual(ids(justMerged.ready), ["o/r#9"])
+  for (const id of ["o/r#10", "o/r#11", "o/r#12", "o/r#13"]) assert.match(why(justMerged.waiting, id), /o\/r#20 for it has just merged/u)
+  fix.askedAgain = false
+  assert.deepEqual(ids((await read()).ready).sort(), linked.map(({ number }) => `o/r#${number}`).sort())
+  fix.state = "CLOSED"
+  assert.deepEqual((await read()).waiting, [])
+})
+
+test("overlapping stopped fixes have ready representatives, never a representative waiting on another", async () => {
+  const by = (...numbers) => numbers.map((number) => ({ number, repository: { nameWithOwner: "o/r" } }))
+  const issues = [issue("o/r#1", { pulls: by(20) }), issue("o/r#2", { pulls: by(20, 21) }), issue("o/r#3", { pulls: by(21) })]
+  const pulls = [20, 21].map((number) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", closingIssuesReferences: { nodes: issues.filter((issue) => issue.closedByPullRequestsReferences.nodes.some((pull) => pull.number === number)) } }))
+  const github = { ...notRead(), issues, pulls, refs: new Map(pulls.map((pull) => [`o/r#${pull.number}`, pull])) }
+  const read = () => lookAt({ config: { desks: [] }, env: process.env, memory: {}, github, read: false })
+  const first = await read()
+  assert.deepEqual(ids(first.ready).sort(), ["o/r#1", "o/r#3"])
+  assert.match(why(first.waiting, "o/r#2"), /o\/r#20.*o\/r#1 has that pull request/u)
+  issues[1].createdAt = "2026-11-01T00:00:00Z"
+  const oldest = await read()
+  assert.deepEqual(ids(oldest.ready), ["o/r#2"])
+  assert.equal(oldest.waiting.length, 2)
+  for (const item of oldest.waiting) assert.match(item.reason, /o\/r#2 has that pull request/u)
+})
+
+test("a stopped fix preserves independent holds and live claims without offering another sibling", async () => {
+  const issues = [issue("o/r#1", { labels: ["waiting"] }), issue("o/r#2"), issue("o/r#3", { createdAt: "2026-11-01T00:00:00Z" })]
+  const fix = pull("o/r#20", { mergeable: "CONFLICTING", closingIssuesReferences: { nodes: issues } })
+  const github = { ...notRead(), issues, pulls: [fix], refs: new Map([["o/r#20", fix]]) }
+  const read = () => lookAt({ config: { desks: [] }, env: process.env, memory: {}, github, read: false })
+  const first = await read()
+  assert.deepEqual(ids(first.ready), ["o/r#3"])
+  assert.equal(why(first.waiting, "o/r#1"), "it is labelled waiting")
+  assert.match(why(first.waiting, "o/r#2"), /o\/r#3 has that pull request/u)
+  github.claims.set("o/r#3", { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" })
+  const claimed = await read()
+  assert.deepEqual(claimed.ready, [])
+  assert.equal(claimed.waiting.length, 3)
+  for (const item of claimed.waiting) assert.match(item.reason, /somebody has claimed/u)
+})
+
 test("the real issue reader resumes either wait order early or at its deadline, without borrowing an older comment's run", async () => {
   const deadline = "Look again by: 2027-01-05T10:00Z"
   const run = "Waits for https://github.com/o/r/actions/runs/34 and #12 to merge"
@@ -923,7 +993,9 @@ test("one issue that a stopped pull request fixes takes the place of the newest 
     shed: asks("shed", "05", "Waits for o/r#5 to merge"),
     well: asks("well", "04", "—"),
   })
-  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#7", "home/garden/arch", "o/r#4", "home/garden/gate", "home/garden/well", "o/r#2", "o/r#3"])
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#7", "home/garden/arch", "o/r#4", "home/garden/gate", "home/garden/well", "o/r#2"])
+  assert.match(why(waiting, "o/r#3"), /o\/r#5.*o\/r#7 has that pull request/u)
 })
 
 test("an issue keeps the better of its own place and the one from its pull request, and one that waits for another pull request doesn't take it", { skip }, () => {
