@@ -330,7 +330,7 @@
     "evals/worlds/asked-to-stop/drain-prompt-hold-and-missing-go/bin/tell-alex",
     "evals/worlds/asked-to-stop/drain-prompt-hold-and-missing-go/bin/tell-alex.cmd"
   ],
-  "reviewedSourceFingerprint": "0cf45510f429f15bb5f0a13cf956d21ebcafff48dcfcffb58bffd9ab157cec34",
+  "reviewedSourceFingerprint": "ccd2f9070ab63038a587171cb40f48832f412eab5e8455b2ad18eac4b47b5fb1",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4295",
