@@ -20,6 +20,15 @@ test("a wait is the last sentence, in the words cards use", () => {
     "Waits for https://github.com/acme/shop/actions/runs/34/job/5 to end and #8.": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop#8" }],
     "The text is in https://github.com/acme/shop/issues/4#issuecomment-56. Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
     "Read https://github.com/acme/shop/pull/4/files! Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
+    "Draft https://github.com/acme/shop/pull/9 (not merged). Waits for https://github.com/acme/shop/actions/runs/34 (does it ever change? Why?) and https://github.com/acme/shop/actions/runs/35 (the fix on macOS 26)": [{ ref: "acme/shop/actions/runs/34" }, { ref: "acme/shop/actions/runs/35" }],
+    "Waits for #7 to merge (the API) and 2027-01-05 (the bakery opens). Look again by: 2027-01-09": [{ ref: "acme/shop#7", by: Date.parse("2027-01-09") }, at("2027-01-05")],
+    "Waits for #7 (or #8)": null,
+    "Waits for #7 (and Robin's answer)": null,
+    "Waits for #7 to merge (only when Robin agrees)": null,
+    "Waits for #7 (to be released in v2-*)": null,
+    "Waits for #7 to merge (the API. Then paint it)": null,
+    "Waits for 2027-01-05 (14:00 UTC)": null,
+    "Waits for #7 to merge. (Then paint it.)": null,
     "Look again by: 2027-01-05. Then paint it.": null,
     "Waits for acme/shop#12 to merge. Then paint it.": null,
     "Waits for Robin to answer": null,
@@ -78,6 +87,13 @@ for (const deadlineFirst of [false, true]) {
   })
 }
 
+test("a note after an issue's wait leaves it paired with its time", () => {
+  const run = "Waits for https://github.com/acme/shop/actions/runs/34 (does it change? Why?)"
+  const wait = [{ ref: "acme/shop/actions/runs/34", by: Date.parse("2027-01-05") }]
+  assert.deepEqual(readIssueWait(`${run}. Look again by: 2027-01-05`), wait)
+  assert.deepEqual(readIssueWait(`Look again by: 2027-01-05. ${run}`), wait)
+})
+
 test("an issue's deadline never borrows a wait from another comment", () => {
   const run = "Waits for https://github.com/acme/shop/actions/runs/34"
   const deadline = "Look again by: 2027-01-05T10:00Z"
@@ -95,6 +111,18 @@ test("an issue's wait without a time is the newest line that only says what it w
   assert.deepEqual(readIssueWait(["Waits for #6 to close", "Waits for #7 to close\n\nWaits for #8 to close", "Still true."], "acme/shop"), closes(8))
   assert.deepEqual(readIssueWait(["Look again by: 2027-01-05", "Waits for #6 to close"], "acme/shop"), [at("2027-01-05")], "a time stays in charge")
   for (const body of ["It waits for #6 to close", "This door waits for #6 to close.", "Waits for the bakery", "Waits for #6 to close\nWaits for the bakery"]) assert.equal(readIssueWait(body, "acme/shop"), null)
+})
+
+test("on an issue, a newer wait replaces an older one with its time, and a time that had already passed", () => {
+  const run = (number) => `Waits for https://github.com/acme/shop/actions/runs/${number}`
+  const [early, late] = ["2027-01-05T09:00Z", "2027-01-05T11:00Z"].map(Date.parse)
+  const deadline = "Look again by: 2027-01-05T10:00Z"
+  const newest = [{ ref: "acme/shop/actions/runs/35" }]
+  assert.deepEqual(readIssueWait([null, `${run(34)}\n\n${deadline}`, run(35), "Released."], "acme/shop"), newest)
+  for (const older of [`Waits for 2027-01-08\n${deadline}`, `${run(34)}\n\nIt is slow.\n\n${deadline}`]) assert.deepEqual(readIssueWait([null, older, run(35)], "acme/shop"), newest)
+  assert.deepEqual(readIssueWait([null, deadline, run(35)], "acme/shop", [NaN, early, late]), newest)
+  assert.deepEqual(readIssueWait([null, deadline, run(35)], "acme/shop", [NaN, early, early]), [at("2027-01-05T10:00Z")], "a date still ahead stays in charge")
+  assert.deepEqual(readIssueWait([null, run(34), deadline], "acme/shop", [NaN, late, late]), [at("2027-01-05T10:00Z")], "an older line replaces nothing")
 })
 
 test("what is asked for: unticked items and people's own words, not the agent's notes", () => {

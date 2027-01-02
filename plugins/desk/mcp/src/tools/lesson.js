@@ -23,7 +23,7 @@ import { spawnSync } from "node:child_process"
 import { today, slugify } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { readTextSync, updateFileSync } from "../util/update-file.js"
-import { hasUnstagedWork, isGitRepository, keepsUnstagedWork } from "../util/git-stage.js"
+import { hasUnstagedWork, headHoldsStaged, isGitRepository, keepsUnstagedWork } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
@@ -39,6 +39,7 @@ import { addTeamLesson } from "./lesson-team.js"
 import { lead, oneLine, topicOf } from "./lesson-lines.js"
 import { fastForwardStateBranch } from "../runtime/desk-health.js"
 import { SHELF_FILE, SHELF_GUIDE, shelve } from "../runtime/lessons-shelf.js"
+import { asPublished, beforeWrite, matchesPublication, writeEnded } from "../util/newer-text.js"
 
 // Every field lesson_add reads off `input`, kept next to the handler so a
 // field added to its reads is a field added here in the same diff.
@@ -129,20 +130,31 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     const changes = [[shelfFile, "shelf", next.shelf !== currentShelf], [file, "agents", fresh && next.agents !== current]].filter(([, , differs]) => differs)
     const outcome = { replaced: next.replaced }
     // Checked before this call's own write, so a file another session left dirty is never committed as this call's.
-    const git = isGitRepository(path.dirname(file), spawnGit)
+    const dir = path.dirname(file)
+    const git = isGitRepository(dir, spawnGit)
     const names = changes.map(([changed]) => path.basename(changed))
-    const stage = git && names.length > 0 && !keepsUnstagedWork(path.dirname(file), names, spawnGit)
-    // The same lesson again (same words, same day) changes nothing: it is as committed as the files already are.
     const message = `lesson_add: personal ${slugify(topic)}`
-    if (changes.length === 0) return { ...outcome, git, committed: git && !hasUnstagedWork(path.dirname(file), [path.basename(file), SHELF_FILE], spawnGit), commit: undefined, held: [where, shelfWhere], heldNames: [path.basename(file), SHELF_FILE], line, message }
-    for (const [changed, part] of changes) {
-      // Made again from the file as it is now, so a lesson another session records at the same time stays.
-      updateFileSync(changed, (text) => shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part], { mode: 0o666 })
+    // A diverged worktree may still have its last published shelf on disk but not in HEAD. A refused edit is only staged.
+    if (changes.length === 0) {
+      const heldNames = [path.basename(file), SHELF_FILE]
+      const committed = git && headHoldsStaged(dir, heldNames, spawnGit) && (matchesPublication(shelfFile, spawnGit) ?? !hasUnstagedWork(dir, heldNames, spawnGit))
+      return { ...outcome, git, committed, commit: undefined, held: [where, shelfWhere], heldNames, line, message }
     }
-    if (next.shelf !== currentShelf) names.push(...savePlace(place, shelfFile, "lesson", { part: line }))
-    const commit = stage ? stageAndCommitFiles(path.dirname(file), names, message, spawnGit, deskRoot) : undefined
-    const changed = changes.map(([each]) => deskRelativePath(deskRoot, each))
-    return { ...outcome, git, committed: stage && commit === undefined, commit, changed, held: changed, heldNames: names, line, message }
+    const stage = git && (!keepsUnstagedWork(dir, names, spawnGit) ||
+      (names.length === 1 && names[0] === SHELF_FILE && headHoldsStaged(dir, names, spawnGit) && asPublished(shelfFile, spawnGit)))
+    beforeWrite(shelfFile, { spawnGit, rewrite: stage })
+    try {
+      for (const [changed, part] of changes) {
+        // Made again from the file as it is now, so a lesson another session records at the same time stays.
+        updateFileSync(changed, (text) => shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part], { mode: 0o666 })
+      }
+      if (next.shelf !== currentShelf) names.push(...savePlace(place, shelfFile, "lesson", { part: line }))
+      const commit = stage ? stageAndCommitFiles(dir, names, message, spawnGit, deskRoot) : undefined
+      const changed = changes.map(([each]) => deskRelativePath(deskRoot, each))
+      return { ...outcome, git, committed: stage && commit === undefined, commit, changed, held: changed, heldNames: names, line, message }
+    } finally {
+      writeEnded(shelfFile, spawnGit)
+    }
   }
   const written = write()
   const changed = written.changed ?? []

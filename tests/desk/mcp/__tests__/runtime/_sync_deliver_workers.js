@@ -617,11 +617,12 @@ for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync repor
   const upstream = "b".repeat(40)
   const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
   let timeouts = 0
+  let switched = false
   const spawnGit = (cmd, args) => {
     assert.equal(cmd, "git")
     if (args.includes("push")) assert.fail("no push from an interrupted replay")
     if (args.includes("remote") || args.includes("branch.main.remote")) return ok("origin")
-    if (args.includes("symbolic-ref")) return ok("main")
+    if (args.includes("symbolic-ref")) return ok(args.includes("--short") ? "main" : switched && timeouts ? "refs/heads/other" : "refs/heads/main")
     if (args.includes("branch.main.merge")) return ok("refs/heads/main")
     if (args.includes("rev-list")) return ok(args.includes("--count") ? "1\n" : `${local}\n`)
     if (args.includes("rev-parse")) {
@@ -646,6 +647,13 @@ for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync repor
   assert.equal(timeouts, 2)
   assert.deepEqual(reports, [])
   assert.equal(readSyncStatus({ root }).error, `${phase}: git cherry-pick failed (ETIMEDOUT, signal SIGTERM, retried once): fatal: bad object <oid>`)
+  if (phase === "apply") {
+    switched = true
+    timeouts = 0
+    const moved = await runPushWorker({ root, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem: () => assert.fail("no filing") })
+    assert.equal(moved.unpushed, null)
+    assert.equal(readSyncStatus({ root }).blocked_ref, "main refs/remotes/origin/main")
+  }
 })
 
 test("a second timeout anywhere in the same replay leaves the entire batch pending (#3454)", async () => {

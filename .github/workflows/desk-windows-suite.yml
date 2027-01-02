@@ -77,40 +77,52 @@ jobs:
     permissions:
       contents: read
     outputs:
-      code: ${{ steps.scope.outputs.code }}
+      code: ${{ steps.scope.outputs.code || steps.recovered-scope.outputs.code }}
       shards: ${{ steps.shards.outputs.shards }}
       shard-list: ${{ steps.shards.outputs.shard-list }}
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
           persist-credentials: false
       - name: Decide what this change can affect
         id: scope
-        env:
+        if: steps.checkout.outcome == 'success'
+        env: &scope-env
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: |
+        run: &decide-scope |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
-      - name: Count the shards the measured test times need
-        id: shards
-        run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
-      # A copy of the full checkout for a shard whose own checkout stalls (#3966). It is kept here because every shard waits for this job, so the copy is there before a shard can need it. Each step has a limit and may fail: a missing copy matters only to a shard that stalls.
+      # This fresh full checkout is the fallback for scope and the source of the spare for later jobs.
       - name: Check out every branch and tag for the copy
         id: copy-checkout
-        if: steps.scope.outputs.code == 'true'
+        if: steps.checkout.outcome == 'failure' || steps.scope.outputs.code == 'true'
         timeout-minutes: 1
-        continue-on-error: true
+        continue-on-error: ${{ steps.checkout.outcome == 'success' }}
         uses: actions/checkout@v4
         with:
           path: checkout-copy
           fetch-depth: 0
           persist-credentials: false
+      - name: Decide what this change can affect from the recovered checkout
+        id: recovered-scope
+        if: steps.checkout.outcome == 'failure'
+        working-directory: checkout-copy
+        env: *scope-env
+        run: *decide-scope
+      - name: Count the shards the measured test times need
+        id: shards
+        working-directory: ${{ steps.checkout.outcome == 'success' && '.' || 'checkout-copy' }}
+        run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
+      # A missing copy matters only to a shard or verdict whose own checkout stalls (#3966).
       - name: Bundle the copy
         id: copy-bundle
-        if: steps.copy-checkout.outcome == 'success'
+        if: steps.copy-checkout.outcome == 'success' && (steps.scope.outputs.code == 'true' || steps.recovered-scope.outputs.code == 'true')
         timeout-minutes: 1
         continue-on-error: true
         working-directory: checkout-copy
@@ -124,7 +136,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: windows-suite-checkout-copy
+          name: &windows-copy windows-suite-checkout-copy
           path: checkout-copy/checkout.bundle
           if-no-files-found: error
           retention-days: 1
@@ -147,7 +159,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
-        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from .github/scripts/suite-durations.json.
+        # Quick checks groups up to four 210-second test groups per pull request runner. Main and dispatches time one group per machine.
         shard: ${{ fromJSON(inputs.shard-list || needs.scope.outputs.shard-list) }}
     steps:
       - name: Check out repository
@@ -200,9 +212,9 @@ jobs:
         if: ${{ success() && steps.checkout.outcome == 'failure' }}
         timeout-minutes: 1
         shell: bash
-        env:
+        env: &bundle-env
           BUNDLE_DIR: ${{ runner.temp }}/checkout-copy
-        run: |
+        run: &restore-bundle |
           set -euo pipefail
           find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           git init --quiet .
@@ -255,6 +267,7 @@ jobs:
         shell: pwsh
         run: |
           $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $command += ' --pull-request' }
           ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command $command
         env:
           ONLY_FILES: ${{ inputs.only }}
@@ -332,7 +345,10 @@ jobs:
         run: test "$SCOPE_RESULT" = success
 
       - name: Check out the verdict script
+        id: checkout
         if: needs.scope.outputs.code == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -340,6 +356,30 @@ jobs:
           sparse-checkout: |
             .github/scripts
             tests/desk/mcp/__tests__
+
+      - name: Download the kept copy after a stalled checkout
+        id: download-copy
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
+        with: &verdict-copy
+          name: *windows-copy
+          path: ${{ runner.temp }}/checkout-copy
+      - name: Clean a partial copy before retry
+        if: &retry-verdict-copy ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
+        run: rm -rf "$RUNNER_TEMP/checkout-copy"
+      - name: Download the kept copy after a stalled checkout (retry)
+        if: *retry-verdict-copy
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
+        with: *verdict-copy
+      - name: Check out the kept copy
+        if: ${{ success() && steps.checkout.outcome == 'failure' }}
+        timeout-minutes: 1
+        shell: bash
+        env: *bundle-env
+        run: *restore-bundle
 
       - name: Download every standard-user shard's results
         id: download-shard-results
@@ -382,11 +422,24 @@ jobs:
       issues: write
     steps:
       - name: Check out the report script
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
+      # A failed scope may have kept no copy. Reporting that failure must not depend on it.
+      - name: Retry the checkout in a fresh directory
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 1
+        uses: actions/checkout@v4
+        with:
+          path: checkout-retry
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Open, update or close the red-main issue
+        working-directory: ${{ steps.checkout.outcome == 'success' && '.' || 'checkout-retry' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.windows-suite-result.result }}

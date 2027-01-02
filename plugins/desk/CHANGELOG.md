@@ -1,5 +1,115 @@
 # desk plugin — changelog
 
+## 3.2.1681 — 2027-01-02
+
+**An issue stays free while a slow tool starts its worker.** The [drain guide](docs/issue-drains.md#start-a-worker) told a drain that starts workers with a tool, not a command, to claim the issue first. On a busy machine such a tool took over half an hour to answer, and the issue looked taken with nobody on it. Now only the worker claims, as its first step.
+
+**A card's wait may say why it waits.** A step that ends with `Waits for <run> (does it still fail?) and <run> (the fix)` now waits for both runs. Before, one note in brackets made the whole wait unreadable, so `work` gave the card a new agent while the runs were still going.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1680 — 2027-01-01
+
+A drain now checks that a claim is live before it writes that somebody has the work. If the claim has lapsed, its note says when, where the newest version is, what is left and that anyone may take it over after checking for a newer sign. It also takes out an old question to a worker who has stopped. It renews its own claim only while it or a worker it started is doing the work, or while it follows up an answer somebody live owes it.
+
+**Desk keeps other sessions' published work when a stale worktree records a lesson or rewrites a card.** Different lesson topics are combined; conflicting wording for the same topic is left for you to resolve. If an acknowledgement, improvement, frontmatter repair or single-file archive would replace a newer published file, Desk leaves the change locally and reports that it could not publish it.
+
+A drain no longer parks an issue when only part of its work is held. If a draft is only held from merging, a review of its wait starts somebody on its conflicts, or takes off the times and labels that hide the work. A person's stop, a rule, a risk or a stop on pushing still keeps it held. A condition only agents made up is now removed from another agent's note too.
+
+**A model provider's content refusal no longer stops the work.** Desk now tells agents that a refusal isn't a finding that they broke a rule, and that the category it names doesn't decide whether the work is allowed. The agent carries on by another route or with the parts that are left, and hands the work on like any other if it stops. On an issue drain, it also says on the issue what the refusal stopped, without private details of that part. Before, a drain kept its claim and waited for the coordinating agent to decide. Agents still don't resend or reword a refused request to get it past the check.
+
+**A note about a stop keeps the name of whoever asked and the machine it covers.** An agent that had also read the rules for writing in a public repository could leave either one out, and the next agent couldn't tell whose stop it was or where it applied.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1679 — 2027-01-01
+
+**An issue drain no longer holds an issue that no worker started on.** The [drain guide](docs/issue-drains.md#start-a-worker) and each wake now tell a drain to claim an issue and start its worker in one command. If the start fails, the issue is free for somebody else at once. Before, a drain claimed first and let go in a later step, so an issue could look taken for up to 42 minutes with nobody on it. Each start has a name of its own, `<claimAs>-<issue>-<MMDDHHMM>`, which Desk counts as the drain's, and only the worker's own claim says the issue is being built.
+
+[`work`](docs/work.md) now gives every second agent for asked-for work to something whose pull request has stopped, the one left longest first. Before, such work got a turn only when a newer ask had come, so one older ask that was split into dozens of issues could still pass it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1678 — 2027-01-01
+
+When Git times out and Desk has recorded the change for retry, `desk_save` and `task_update` say the commit is queued. Check `desk_status` for waiting files. Desk gives timed-out pushes longer on retry and reports a mismatch only when Git could compare the files.
+
+Saving a task's notes after moving it in a worktree now works even when the branch has commits of its own. Neighboring track files no longer look like files blocking a required folder, and Desk remembers the companion files it published with the move. A file genuinely occupying a required folder, or another writer's later edit, still stops the save without replacing their work.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1677 — 2027-01-01
+
+`drains launch` now tells you when it cannot read a repository and leaves the card status unknown if the Desk fetch fails. An organization launch keeps completed roles in its results, stops before starting more work on a stale copy, and recognizes a push that landed late. If the branch moved again, Desk reports that separately and leaves the new tip unverified.
+
+- **`work` uses less of GitHub's hourly allowance.** Each look read every open issue in full, so a few machines and some `work ready` runs could use up an account's allowance for everybody on it. `serve` and `ready` now list the open issues each time and read in full only those that changed since this machine last did. They also ask about required checks and claims in fewer questions. See [`docs/work.md`](docs/work.md#what-it-asks-github).
+
+An issue drain now opens the pull request for a reviewed change itself. When an app's pull request tool can't sign in, or takes only its own session's branch, the drain uses `gh pr create --head` on what is already pushed. Before, it took that for a refusal and released finished fixes to "an authorized publisher", who was nobody.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1676 — 2027-01-01
+
+A gone worker's issue is offered again even while the merge keeper keeps its branch up to date. Desk counted every push as a sign of life, so a claim with an open pull request could outlive its worker by days. Now only other pushes count. See [issue drains](docs/issue-drains.md).
+
+Moving a task whose `task.md` is a link to another file, or renaming its track, now saves the change Desk makes to that other file in the same commit. Before, the move was committed but the linked file was left changed and uncommitted. If the linked file has unsaved work, isn't tracked by Git or is outside the desk's repository, Desk now says so and moves nothing. If someone else edits it during the move, Desk commits only its own change and their edit stays in the file, uncommitted. If someone else stages or publishes a different version meanwhile, theirs is kept and nothing is committed.
+
+**A merge relay can test several waiting pull requests at once.** A strict relay tested one pull request on the newest base, merged it and started the next, so ten waiting changes took ten test runs to land. With `"testTogether": 10` in its `strict` block, it tests up to ten at the same time, each on top of the ones ahead, and lands each one only when the exact files it would put on the base have passed. One that fails leaves the line and the rest are tested again without it. It is off unless a relay's entry sets it, and machines that share a line need no journal for it. See [testing a line together](docs/relays.md#testing-a-line-together).
+
+[`work`](docs/work.md) no longer leaves asked-for work behind once its pull request has stopped. Newer asks used to go first every time, so a pull request with a conflict or a failed check could wait for as long as new asks came. Among what people asked for, stopped pull requests now go before work nobody has begun, the one left longest first. A new ask waits until each of those has had one turn, and then goes ahead of them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1675 — 2027-01-01
+
+When another session commits your changes just after Desk stages them, `desk_save` now says who committed them. A tidy saves any remaining changes only after checking that the other commit kept your version.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1674 — 2027-01-01
+
+A wait review now tells an issue drain that a note waiting for "the parked owner" is out of date, because a closed session doesn't open again by itself. That wait alone holds nothing unless something newer names somebody. A person's condition, a rule or a risk in the same note still stands.
+
+**Search can find an answer from another machine while your desk is behind.** `desk_search` and `desk_recall` check the last fetch of `origin/main` alongside your local changes. The reply names the versions searched and tells you which copy each match came from.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1673 — 2027-01-01
+
+**When another process holds the index lock, `desk_save` tells you when to save again.** This also works for deletions and for locks taken while the save is in progress. Desk leaves the lock alone and gives you steps to check the files before you retry ([#4121](https://github.com/ourostack/desk/issues/4121)).
+
+- Desk's `work`: an issue's newest `Waits for …` comment now replaces an older one together with its `Look again by:`, and a `Look again by:` that had already passed when the comment was written. A worker used to start as soon as the older wait was over, found nothing to do yet and stopped again.
+
+- **`work` picks up saved branches first in their group.** Link a pushed branch on the issue. If it has commits the default branch lacks and no open pull request, the next agent sees which branch to check before starting from scratch.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1672 — 2027-01-01
+
+Issue drains now act on claims, status updates and releases that GitHub timestamps up to two seconds after the issue update. A later status update no longer repeats a comment or hides another comment with the same timestamp.
+
+On a Mac with many Copilot sessions open, each command an agent ran could keep a whole processor core busy for seconds. Copilot retries in a tight loop until a hook reads its input, and when the Mac is short of pipe memory almost none of that input fits in the pipe. Desk's checks on shell commands and file edits now take their input in the shell before they start Node, so the loop ends sooner. Sessions already open keep the old checks until they restart.
+
+Every review of a wait now tells an issue drain what gives a hold a source. A condition that only agents wrote, such as approval or evidence from a role nobody can name, holds nothing however often it is repeated or linked: the drain drops it where it wrote it. A stop a person made, a reported fault or detection, and anything the drain can't tell still count, even without a link. A hold covers only its own step, so what can only be seen after a merge doesn't hold the merge.
+
+- **`work` keeps a worker's brief off the command line.** The agent reads the full brief from a private file in its work folder before it starts. A command that stops processes by matching a word in their arguments can no longer hit a worker just because that word was in its brief.
+
+Saving no longer asks GitHub twice each time which signed-in account can push to your own desk. Desk uses the account that owns it straight away, and asks only if GitHub refuses, so a lost permission still shows at once. Where several agents share one GitHub account, this leaves more of its hourly allowance for their work.
+
+A wait review now tells an issue drain that an order in another agent's signed comment, such as "keep this branch intact", is no person's stop, and to write facts that can be checked instead. A wait on an issue or pull request ends when it closes, merged or not, and after one that closed without merging the drain looks for what took its place.
+
+- Desk's `work`: an issue that waits only until a time is ready sooner when its own pull request, set to merge by itself, gets a conflict or fails a required check after that. A conflict also ends a wait for that pull request or for a run of its newest commit.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1671 — 2027-01-01
+
+Released work is offered to a drain even when Desk read the issue just before it was unassigned. `gh ouro-pr release` posts the release first and unassigns after it. A poll between the two took whoever was leaving for somebody new and kept the issue out for as long as that release stood. Desk now goes by GitHub's events: once nobody is assigned, only an assignment made after the release keeps the work out, or one in the same second that Desk couldn't put in order. An issue hidden this way before is judged again the next time it's read. See [issue drains](docs/issue-drains.md).
+
+- **More folders of finished work go by themselves.** `work serve` kept a folder when its branch was deleted after the merge and its pull request had got more commits elsewhere, such as from GitHub's "Update branch". It said the commits were on no remote, though GitHub keeps them in the pull request. Now it asks GitHub which pull request has them, fetches that and looks again. Commits that are in no pull request, or that somebody pushed over, still keep the folder.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1670 — 2027-01-01
 
 **Claiming an issue no longer makes shared pickup offer that issue again.** A claim assigns the issue to whoever made it, and Desk took that for news, so the runner started a second session for work somebody already had. Claims, renewals and takeovers are now quiet, whoever makes them, and so is a mention by whoever has the issue at the time, such as their own pull request or follow-up issue. If somebody claims an issue before its pickup has reached a worker, the check before dispatch answers `drains_pickup_claimed` until that claim is released or two hours after it was last renewed. Comments, edits, mentions by others, assignments made by others and releases still come through.

@@ -23,6 +23,7 @@ import * as path from "node:path"
 
 import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { SHELF_FILE } from "../runtime/lessons-shelf.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { stoppable } from "../runtime/spawn-git-sync.js"
@@ -30,7 +31,7 @@ import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-stage.js"
 import { readOnlyEnv } from "./read-only-git.js"
-import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { detailsAndPath, indexMerge, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
 import { gitUnderWay, lineOf, mergingIn, movedMeanwhile, pushedMeanwhile, rememberPublished, rememberSent } from "./pushed-meanwhile.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
@@ -49,11 +50,12 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spa
 function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
     const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? stoppable(spawnGit)("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
+    const interrupted = result.status === null || Boolean(result.error || result.signal)
     return {
-      status: result.status,
+      status: interrupted ? null : result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
       stderr: typeof result.stderr === "string" ? result.stderr : "",
-      timedOut: result.status === null,
+      timedOut: interrupted,
     }
   }
 }
@@ -148,7 +150,7 @@ export function recoverCardPublication({ save, spawnGit }) {
  * A branch that is behind the published commit fast-forwards to it (refused when that would overwrite local changes, ignored files included).
  * Otherwise reports why the branch cannot follow, leaving the index for publishedAnswer to reconcile according to its caller.
  */
-function catchUp(git, target, { root, spawnGit }) {
+function catchUp(git, target, { root, spawnGit, moveBranch }) {
   const read = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
   const head = read.stdout.trim()
   if (read.status !== 0 || head === "") return { state: "behind", reason: "head_unread" }
@@ -156,6 +158,7 @@ function catchUp(git, target, { root, spawnGit }) {
   const ancestor = git(["merge-base", "--is-ancestor", head, target])
   if (ancestor.status !== 0) return { state: "behind", reason: ancestor.status === 1 ? "diverged" : "ancestry_unread" }
   const inWay = lostToCheckout({ root, from: head, to: target, spawnGit, env: {} })
+  if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { state: "behind", reason: "branch_changed" }
   return inWay?.length === 0 && git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
     ? { state: "caught_up" }
     : { state: "behind", reason: "local_changes", ...(inWay?.length ? { paths: inWay } : {}) }
@@ -219,17 +222,25 @@ function movedChanges(git, folders, base, onto, remoteRef, branch) {
   return changes
 }
 
-function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal }, receipt = target) {
-  if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
-    return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
-  const checkout = catchUp(git, target, { root, spawnGit })
+function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal, moveBranch }, receipt = target) {
+  const published = treeLines(spawnGit, root, receipt, relPaths)
+  if (!same(published, wanted))
+    return fail(relPaths, published === null ? "Git returned no readable tree for the published receipt" : "the published receipt does not hold the captured files", published === null ? "git ls-tree failed or timed out" : "the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
+  if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { ok: true, stderr: "", published: true, commit: receipt }
+  const checkout = catchUp(git, target, { root, spawnGit, moveBranch })
   if (checkout.state === "behind" && !keepLocal) {
     const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
     const held = current.stdout.split("\0").filter(Boolean).map((record) => {
       const [meta, file] = detailsAndPath(record)
       return `${meta.split(" ").slice(0, 2).join(" ")}\t${file}`
     }).sort()
-    if (current.status === 0 && JSON.stringify(held) === JSON.stringify(wanted)) git(["reset", "--quiet", "--", ...relPaths])
+    if (current.status === 0 && same(held, wanted)) {
+      if (moveBranch) {
+        const original = treeLines(spawnGit, root, "HEAD", relPaths)
+        const unstage = original && indexMerge(spawnGit, root, wanted, original)
+        if (unstage && readCurrentBranch(spawnGit, root).branch === moveBranch) git(unstage)
+      } else git(["reset", "--quiet", "--", ...relPaths])
+    }
     return { ok: true, stderr: "", published: true, commit: receipt }
   }
   if (checkout.state === "behind") {
@@ -326,7 +337,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, stoppedMove, clas
     ? `${take} save the whole file with desk_save (\`files\`), ${wanted}: it may hold a newer version of a line. The same edit made by hand and saved with \`paths\` is stopped again`
     : target === file && known
     ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
-    : target === file ? `${take} make the change again with track_update or desk_save (\`files\`)`
+    : target === file ? `${take} make the change again with ${path.posix.basename(file) === SHELF_FILE ? "lesson_add" : "track_update"} or desk_save (\`files\`)`
     : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it${own ? `, ${wanted}` : ""}`
   return {
     ...fail(relPaths, what, own ? "the change was committed on this branch with Git" : "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
@@ -377,9 +388,11 @@ function placeAnswer({ top, relPaths, remoteRef, branch, place, files, wanted })
 
 // The file `onto` has at a folder that one of `files` needs.
 function fileInTheWay({ git, onto, files }) {
-  const folders = files.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/")))
-  if (folders.length === 0) return undefined
-  return git(["ls-tree", "-z", "--full-tree", onto, "--", ...new Set(folders)]).stdout.split("\0").find((line) => line.includes(" blob "))?.split("\t")[1]
+  const folders = new Set(files.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))))
+  if (folders.size === 0) return undefined
+  // Listing a folder and its child together can return neighboring files, not just the requested paths.
+  return git(["ls-tree", "-z", "--full-tree", onto, "--", ...folders]).stdout.split("\0").map(detailsAndPath)
+    .find(([meta, file]) => meta.split(" ")[1] === "blob" && folders.has(file))?.[1]
 }
 
 /**
@@ -387,20 +400,21 @@ function fileInTheWay({ git, onto, files }) {
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `staged`, when supplied, is what `stagedEntries` read for the caller: each of those changes must still be in the index.
- * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
+ * A `track.md`, `log.md` or `LESSONS.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it. With `asked`, `branch_note` names other files there that this branch's own commits left different.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
- * With `asked`, every other saved file is kept the same way (`pushedMeanwhile`), and the answer names it and how to finish.
+ * Other single-file writes and saves check the history of each path (`pushedMeanwhile`), including staged deletions.
  * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
  * path to `{ mode, sha }`), or null, and `logs.takeIn(commit)` is told what was published before the checkout follows it.
  * `requireUnchanged` refuses when the default branch has changed any of the paths since `cardBase`, unless `carried(file, commit)` says that what is
  * published here already holds that commit's change to the file.
  * `movedFolders` names the source and destination of a move. Check both trees, including files added or deleted only on the remote.
+ * `linkedBefore` holds the linked cards' original entries, including targets outside the moved folders.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], moveBranch, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -440,25 +454,32 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const joined = new Set()
   const over = new Map()
   const brought = new Map()
+  const checkHistory = (file) => !NEWER_TEXT_FILE.test(file) || path.posix.basename(file) === SHELF_FILE
   const publishedFrom = (commit, made) => {
-    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
+    // A folder move publishes its companions too; their next save must recognize that publication as its own.
+    const files = [...new Set([...full, ...entries.keys()])].filter(checkHistory)
+    if (!logs) rememberPublished({ gitDir, top, files, wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
-  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
+  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
-  const others = asked && !worktreePublication() && !requireUnchanged ? staged.map((change) => change.path).filter((file) => !guarded.includes(file) && !NEWER_TEXT_FILE.test(file)) : []
-  const head = others.length > 0 ? probe(["rev-parse", "--verify", "HEAD"]).stdout.trim() : ""
-  const merging = others.length > 0 ? mergingIn(gitDir) : []
-  const headLines = others.length > 0 ? treeLines(spawnGit, top, head, full) : []
+  const checked = !worktreePublication() && !requireUnchanged && !movedFolders && !logs
+    ? (asked ? staged.map((change) => change.path) : full).filter((file) => !guarded.includes(file) && checkHistory(file))
+    : []
+  const head = checked.length > 0 ? probe(["rev-parse", "--verify", "HEAD"]).stdout.trim() : ""
+  const merging = checked.length > 0 ? mergingIn(gitDir) : []
+  const headLines = checked.length > 0 ? treeLines(spawnGit, top, head, full) : []
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // A move removes the entire source tree. The staged paths alone cannot name everything it would delete.
+  const linkedPaths = new Set(linkedBefore.map(line => detailsAndPath(line)[1]))
   const folders = movedFolders?.map(folder => path.posix.join(prefix, folder))
+  folders?.push(...linkedPaths)
   // Only the source can be removed. A staged deletion can hide a still-occupied destination on disk.
   const beforeMove = folders && treeLines(spawnGit, top, cardBase, [folders[0]])
   if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
-  const knownCards = folders && new Set([...beforeMove, ...wanted])
+  const knownCards = folders && new Set([...beforeMove, ...linkedBefore, ...wanted])
   const stoppedMove = (what, removed) => {
     const branch = `${REMOTE}/${defaultBranch}`
     const again = removed
@@ -475,6 +496,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     if (changed.status === 0 && changed.stdout === "") return null
     const file = changed.stdout.split("\0")[0]
     return stoppedMove(file ? `the checkout changed after the move began: ${file}` : "Git could not check whether the checkout changed after the move began")
+  }
+  const linkedMoveFailure = () => {
+    if (!moveBranch) return null
+    const changed = movedHeadFailure()
+    if (changed) return changed
+    return readCurrentBranch(spawnGit, top).branch === moveBranch ? null
+      : fail(relPaths, `the checkout left ${moveBranch} during the move`, `HEAD no longer identifies the original branch ${moveBranch}`, `git -C ${argument(top)} status`, "nothing was published; keep the staged move and inspect both branches before continuing")
   }
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
@@ -500,7 +528,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const since = () => [...previous.filter((line) => !baseline.includes(line)), ...baseline.filter((line) => !previous.includes(line))]
       const changedThere = requireUnchanged && !same(previous, wanted) && baseline !== null ? since().map((line) => detailsAndPath(line)[1]).find((file) => !carried(file, onto)) : undefined
       if (changedThere !== undefined || (requireUnchanged && baseline === null && !same(previous, wanted)))
-        return { ...fail(relPaths, "the changes remain staged", `the remote files differ from the original checkout${changedThere === undefined ? " or Git returned no readable base tree" : `: ${changedThere}`}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying"), changedThere, onto }
+        return { ...fail(relPaths, "the changes remain staged", changedThere === undefined ? "Git returned no readable base tree" : `the remote files differ from the original checkout: ${changedThere}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and check for differences before retrying"), changedThere, onto }
       if (folders) {
         const headFailure = movedHeadFailure()
         if (headFailure) return headFailure
@@ -510,8 +538,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         const card = /\/(?:merged-)?task\.md$/u
         const missing = beforeMove.map(line => detailsAndPath(line)[1]).find(file => card.test(file) && changes.get(file) && !lineOf(previous, file))
         if (missing) return stoppedMove(`${changes.get(missing)} moved or removed ${missing} on ${REMOTE}/${defaultBranch}`, changes.get(missing))
-        const changed = previous.find(line => card.test(line) && !knownCards.has(line))
+        const changed = previous.find(line => (card.test(line) || linkedPaths.has(detailsAndPath(line)[1])) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
+        // A target can live outside both folders. Only a removal since this checkout took it in counts:
+        // a card created (or recreated) on this branch can still be published.
+        for (const file of linkedPaths) {
+          if (!lineOf(previous, file) && changes.has(file)) return stoppedMove(`${file} was deleted or moved on the default branch`, changes.get(file))
+        }
         // takeNewerText carries regular logs and track notes, but cannot join a deletion or a mode change.
         const files = [...changes.keys()].filter(name => {
           if (!NEWER_TEXT_FILE.test(name)) return true
@@ -522,6 +555,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)
+        if (held === null) return fail(relPaths, "Git returned no readable entries for the cards in HEAD", "git ls-tree failed or timed out", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the check")
         const known = readToolCommits(top)
         const newer = guarded.filter((file) => {
           const now = lineOf(previous, file)
@@ -536,9 +570,14 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           }
         }
       }
+      // Only the lesson writer can join two shelves by topic. A manual save, deletion or replacement still needs the history check.
+      const others = asked ? checked : checked.filter((file) => {
+        if (path.posix.basename(file) !== SHELF_FILE) return true
+        return !/^100(?:644|755) /u.test(lineOf(previous, file)) || !/^100(?:644|755)$/u.test(entries.get(file)?.mode)
+      })
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
-        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked.before, files: others, full })
+        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked?.before ?? [], files: others, full })
         if (found === null) return fail(relPaths, `Git gave no history of these files to compare with ${branch}`, "a Git call failed or was cut off", `git -C ${root} diff ${remoteRef}`, "nothing was published; retry the write")
         const { files, unseen, ownOnly } = found
         const underWay = files.length > 0 && gitUnderWay(gitDir)
@@ -568,7 +607,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           full.push(...found)
         }
         const folders = asked?.folders.map((folder) => path.posix.join(prefix, folder, "."))
-        const taken = takeNewerText({ top, gitDir, entries, full, folders, found, onto, spawnGit })
+        const taken = takeNewerText({ top, gitDir, entries, full, folders, found, onto, spawnGit, manualSave: Boolean(asked) })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
         if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash, stoppedMove: movedFolders && stoppedMove })
         entries = taken.entries
@@ -590,7 +629,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         return fail(relPaths, `Desk could not stage the captured paths for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")
       const tree = indexGit(["write-tree", "--missing-ok"]).stdout.trim()
       if (tree === "") return fail(relPaths, "Desk could not write the tree", "git write-tree failed", `git -C ${root} status`, "nothing was written; retry the write")
-      if (JSON.stringify(treeLines(spawnGit, top, tree, full)) !== JSON.stringify(wanted))
+      const built = treeLines(spawnGit, top, tree, full)
+      if (built === null) return fail(relPaths, "Git returned no readable entries for the new tree", "git ls-tree failed or timed out", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the check")
+      if (!same(built, wanted))
         return fail(relPaths, "the built tree differs from the captured files", "Git did not build the requested paths", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the write")
       // The commit may change only what was asked for: a change anywhere else means the private index was lost or clobbered.
       const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", onto, tree])
@@ -611,14 +652,16 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
       if (lane?.prepareOnly) return { ok: true, stderr: "", commit, published: false }
-      if (lane) return { ...lane.publish(top, commit, folders), ...readers }
+      if (lane) return linkedMoveFailure() ?? { ...lane.publish(top, commit, folders), ...readers }
       let policy
       try {
         policy = publicationPolicy(git, onto)
       } catch (error) {
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
-      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
+      if (checked.length > 0) rememberSent({ gitDir, files: checked, wanted, onto, commit, head, branch: checkout.branch, merging })
+      const stopped = linkedMoveFailure()
+      if (stopped) return stopped
       let target
       let publication
       if (policy !== null) {
@@ -654,11 +697,12 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         // otherwise a rewind during the push would put the discarded commits straight back.
         const lease = folders ? [`--force-with-lease=refs/heads/${defaultBranch}:${onto}`] : []
         const pushed = git(["push", "--quiet", ...lease, REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
-        const landed = pushed.timedOut ? landedOn(git, commit, defaultBranch, fetchedRef) : null
+        const landed = pushed.timedOut || (linkedPaths.size && pushed.status !== 0 && REJECTED.test(pushed.stderr)) ? landedOn(git, commit, defaultBranch, fetchedRef) : null
         if (landed !== null) target = landed
         else if (pushed.status !== 0) {
           if (!pushed.timedOut && REJECTED.test(pushed.stderr)) continue
-          return fail(relPaths, `the remote refused the push to ${defaultBranch}`, pushed.timedOut ? "the push was cut off" : "the remote rejected the commit", `git -C ${root} push ${REMOTE} HEAD:refs/heads/${defaultBranch}`, "the card is still staged, so the next write retries the publication", pushed.timedOut ? "unknown" : "absent")
+          if (pushed.timedOut) return fail(relPaths, `the push to ${defaultBranch} is unconfirmed`, "the push was cut off", `git -C ${root} ls-remote ${REMOTE} refs/heads/${defaultBranch}`, "preserve the staged files and check the remote before retrying", "unknown")
+          return fail(relPaths, `the remote refused the push to ${defaultBranch}`, "the remote rejected the commit", `git -C ${root} push ${REMOTE} HEAD:refs/heads/${defaultBranch}`, "the card is still staged, so the next write retries the publication")
         } else target = commit
       }
       for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch: defaultBranch, publication }) })

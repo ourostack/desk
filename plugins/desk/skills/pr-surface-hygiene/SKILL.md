@@ -121,6 +121,8 @@ Bugs are often found through a real person: a relative who couldn't sign in, an 
 
 An incident or setup report maps someone's machines the same way. Say what was proven and what each machine is for: "a second Mac has its own root SSH, checked with the first one off". Leave out LAN and tailnet addresses, `root@` targets, key and certificate fingerprints, the names of vault and Keychain items, and how an employer manages the Mac. For an example address use `192.0.2.10`. The exact values go on the private card, where the next agent will look for them.
 
+In an issue note about a stop, say who asked, what it covers and what ends it, as [`draining-issues`](../draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping) sets out. Keep the requester's name if the issue already shows it and nobody has asked to withhold it. If the name can't be public, say that a person asked, that their name is withheld and who can confirm the stop. If the stop covers one machine, use its name if it can be public; otherwise use a label that readers can share and use to tell it from the others.
+
 Get it right before the first push. Editing a description leaves the old text in its edit history, a removed commit still opens by its SHA, and a squash can carry commit messages to `main`. If something does get out, reword what is live (for a comment, post the reworded one, repoint links to it and delete the old one), then tell the operator what was visible, for how long and what remains. The `private-details` check in ourostack/.github catches only phone numbers and coordinates, so a pass says nothing about names, whereabouts or machines.
 
 ## Allowed specifics

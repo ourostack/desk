@@ -14,6 +14,9 @@ const mergeDue = marker => Boolean(mergedPull(marker)) && !marker.claim.waiting 
 export const claimDue = marker => carriable(marker) &&
   (mergeDue(marker) || Boolean(marker.claim.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)))
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
+/** A drain claims each start of a worker under a name of its own, `<claimAs>-<issue>-<MMDDHHMM>`, so a worker that turns up late from a failed start is refused. */
+export const ownClaimName = (claimAs, name) => Boolean(claimAs) && typeof name === "string" &&
+  (name === claimAs || (name.startsWith(`${claimAs}-`) && /^\d+-\d{8}(?:-\d+)?$/u.test(name.slice(claimAs.length + 1))))
 const DAY_MS = 24 * 3_600_000
 export const offeredDaily = claim => Boolean(claim?.accepted || claim?.waiting || claim?.merged)
 // A blocked or waiting claim is never news in itself.
@@ -201,7 +204,7 @@ function issueStops(issue, comments, progress, bodySource, peer = false) {
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
 // has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
 // `displaced` has, for each name that lost the issue and hasn't had it since, its claim and the one that took it.
-function standingClaims(claims, comments) {
+function standingClaims(claims, comments, whose = name => name) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
   if (claims.length === 1 && !releases.length) return { claims }
@@ -220,8 +223,8 @@ function standingClaims(claims, comments) {
       }
     } else if (last?.name === event.name) held.push(event)
     else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) {
-      if (last) displaced.set(last.name, { lost: last.comment, taken: event.comment })
-      displaced.delete(event.name)
+      if (last) displaced.set(whose(last.name), { lost: last.comment, taken: event.comment })
+      displaced.delete(whose(event.name))
       held = [event]
       released = undefined
     }
@@ -233,7 +236,7 @@ function standingClaims(claims, comments) {
 export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   comment.user?.login?.toLowerCase() === login.toLowerCase() &&
   /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
-  new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
+  [...comment.body.matchAll(/^<!-- ouro-claim(?:-release)?: ([\w.-]+) -->\s*$/gmu)].some(([, name]) => ownClaimName(claimAs, name))
 
 // A takeover kept in git leaves this on the issue for whoever had it.
 const tookOver = /^For [\w.-]+: [\w.-]+ took this issue over from you\b/u
@@ -287,6 +290,20 @@ export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
   return { ...pause, reason, notes }
 }
 
+const MERGE_KEEPER = "ouro-merge-keeper[bot]"
+export const ACTIVITY_PAGE = 100
+/** When somebody last pushed to a branch, from a page of GitHub's record of its pushes: 0 when nobody did, undefined when the page
+ * can't say. The merge keeper updates branches by itself, so its pushes show nothing about the worker. `gh ouro-pr` counts the same way. */
+export function lastWorkPush(activity) {
+  if (!Array.isArray(activity)) return undefined
+  const push = activity.find(item => item?.activity_type !== "branch_deletion" && item?.actor?.login !== MERGE_KEEPER)
+  if (!push) return activity.length < ACTIVITY_PAGE ? 0 : undefined
+  return Number.isNaN(Date.parse(push.timestamp)) ? undefined : Date.parse(push.timestamp)
+}
+// GitHub commits the keeper's merges for it. A worker who amends one is its committer, and that's work.
+export const byMergeKeeper = ({ author, commit }) => (author?.login === MERGE_KEEPER || commit?.author?.name === MERGE_KEEPER) &&
+  ["GitHub", MERGE_KEEPER].includes(commit?.committer?.name)
+
 /** Who holds the claim now, from the claims in comments and in git. A push keeps a claim alive as a renewal does. */
 export function liveClaim(drain, everyComment, pushedAt, now) {
   const { comments, claims } = claimsIn(drain, everyComment)
@@ -316,7 +333,7 @@ export function isFree(drain, everyComment) {
 /** The claim that took the issue from this drain, while somebody else has it. When both are comments, the issue's own comments tell it. */
 export function lostTo(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
-  const history = standingClaims(claims, comments)
+  const history = standingClaims(claims, comments, name => ownClaimName(drain.claimAs, name) ? drain.claimAs : name)
   const { lost, taken } = (history.claims.length && history.displaced?.get(drain.claimAs)) || {}
   return taken && [lost, taken].some(({ id }) => commitId.test(id)) ? taken : undefined
 }
@@ -325,6 +342,22 @@ export function lostTo(drain, everyComment) {
 export const withinIssueTime = (at, issueTime) => Date.parse(at) - Date.parse(issueTime) <= 2_000
 // A claim commit doesn't move the issue's own time.
 const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && withinIssueTime(at, issue.updated_at))
+
+// The parenthesis closing a Markdown link isn't part of the ref. Pairs inside it are.
+function branchPath(text) {
+  let depth = 0
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] === "(") depth++
+    if (text[at] === ")" && --depth < 0) return text.slice(0, at)
+  }
+  return text
+}
+
+/** Branches named in a handoff, as owner/repo#branch. */
+export const branchesIn = (repo, texts) => texts.flatMap(text => [
+  ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${repo}#${ref}`),
+  ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#>\[]+)/giu)].map(([, where, ref]) => `${where}#${branchPath(ref)}`),
+])
 
 // A peer's claim is neither our own work nor a release. Keep its clock even when GitHub
 // never changes the issue again. A worker's claim wins a race with its own hand-out.
@@ -356,10 +389,7 @@ function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySou
     }
   }
   const due = renewed + (unstarted ? HANDOUT_MS : LAPSE_MS + 1)
-  const branches = texts.flatMap(text => [
-    ...[...text.matchAll(/^(?:Saved )?Branch:[ \t]+`?(?!https?:\/\/)(?:refs\/heads\/)?([^\s`]+)`?/gimu)].map(([, ref]) => `${drain.repo}#${ref}`),
-    ...[...text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s`?#)>]+)/giu)].map(([, where, ref]) => `${where}#${ref}`),
-  ])
+  const branches = branchesIn(drain.repo, texts)
   const pulls = pullsNamed(drain.repo, ...texts.map(text => text.replace(/[ \t]+/gu, " ")))
   const assignment = issue.assignees.length ? { login, claims: history.slice(first).map(item => Date.parse(item.comment.created_at)),
     earlier: claims.filter(item => item.comment.user?.login?.toLowerCase() === login).map(item => Date.parse(item.comment.created_at)).filter(at => at < since) } : undefined
@@ -387,15 +417,15 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
       ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
   }
   const holder = history.claims.at(-1)
-  if (drain.claimAs && holder && holder.name !== drain.claimAs) {
+  if (drain.claimAs && holder && !ownClaimName(drain.claimAs, holder.name)) {
     return { claimed: true, peer: peerClaim(drain, issue, history.claims, claims, everyComment, progressNotes(comments, claims), waits, bodySource) }
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }
-  const standing = history.claims.filter(item => item.name === drain.claimAs && owned(item.comment))
+  const standing = history.claims.filter(item => ownClaimName(drain.claimAs, item.name) && owned(item.comment))
   // A renewal says nothing about the work, so the drain's own marked record comes before it.
-  const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
+  const peers = new Set(claims.filter(item => !ownClaimName(drain.claimAs, item.name)).map(item => item.comment))
   const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
   if (!comment || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
@@ -406,7 +436,7 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   if (!text.endsWith(DRAIN_STATUS_MARKER)) {
     for (const reply of comments) {
       if (owned(reply) && !peers.has(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) &&
-          statusNames(reply.body).every(name => name === drain.claimAs) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+          statusNames(reply.body).every(name => ownClaimName(drain.claimAs, name)) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
     }
   }
   const body = withoutFences(latest.body)

@@ -54,21 +54,32 @@ const passed = (job) => job?.status === "completed" && job.conclusion === "succe
 // The default jobs endpoint can mix attempts. A partial rerun without both verdicts waits for full main CI.
 function attemptJobs(repo, run, api) {
   if (![run.id, run.run_attempt].every((id) => Number.isSafeInteger(id) && id > 0)) return []
+  // A finishing job can add its dependants between pages. Only a changed count warrants a fresh read.
+  for (let read = 0; read < 3; read++) {
+    const jobs = readJobPages(repo, run, api)
+    if (jobs !== null) return jobs
+  }
+  return []
+}
+
+function readJobPages(repo, run, api) {
   // A 100-job page repeatedly timed out on #4778's second attempt. Keep the same 500-job limit.
   const pageSize = 50
   const jobs = []
   const seen = new Set()
   let count
   for (let page = 1; page <= 500 / pageSize; page++) {
-    const result = api(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${pageSize}&page=${page}`)
-    count ??= result.total_count
-    if (!Number.isSafeInteger(count) || count < 1 || count > 500 || count !== result.total_count ||
-        !Array.isArray(result.jobs) || result.jobs.length !== Math.min(pageSize, count - jobs.length)) return []
-    for (const job of result.jobs) {
-      if (!Number.isSafeInteger(job.id) || seen.has(job.id) || job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha) return []
+    const { total_count: total, jobs: batch } = api(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=${pageSize}&page=${page}`)
+    if (!Number.isSafeInteger(total) || total < 1 || total > 500 ||
+        !Array.isArray(batch) || batch.length !== Math.min(pageSize, Math.max(0, total - jobs.length))) return []
+    for (const job of batch) {
+      if (!Number.isSafeInteger(job?.id) || job.id < 1 || seen.has(job.id) || typeof job.name !== "string" || !job.name.trim() ||
+          job.run_id !== run.id || job.run_attempt !== run.run_attempt || job.head_sha !== run.head_sha) return []
       seen.add(job.id)
       jobs.push(job)
     }
+    count ??= total
+    if (count !== total) return blockingJob(jobs, run.event) ? [] : null
     if (jobs.length === count) return jobs
   }
   return []
@@ -102,7 +113,10 @@ function testedMerge(repo, head, api) {
         item.base?.ref !== "main" || item.base.sha !== parent)) return false
   const jobs = attemptJobs(repo, run, api)
   const gate = unique(jobs, "CI gate")
-  if (!passed(gate) || !passed(unique(jobs, WINDOWS_CHECK))) return false
+  const windows = unique(jobs, WINDOWS_CHECK)
+  if (!passed(gate) || !passed(windows) || blockingJob(jobs, run.event)) return false
+  // A docs-only PR passes the required check without testing the code pending release underneath it.
+  if (!Array.isArray(windows.steps) || !passed(unique(windows.steps, "Fail unless every shard reported and every file passed"))) return false
   const prefix = `Tested pull request ${pr.number} on main at merge `
   const markers = gate.steps?.filter((step) => step.name.startsWith(prefix))
   if (markers?.length !== 1 || !passed(markers[0])) return false
@@ -117,7 +131,7 @@ function testedMerge(repo, head, api) {
 const MAC = "Linux / macOS checks"
 const waitingForMac = new Set([MAC, "Linux / CI gate", "Linux / Report main health", "Linux / Start Desk release"])
 // The whole run can still say queued when only one runner is missing (Main tests 53123662488).
-const active = (item) => ["queued", "in_progress"].includes(item?.status) && item.conclusion === null
+const active = (item) => ["requested", "waiting", "pending", "queued", "in_progress"].includes(item?.status) && item.conclusion === null
 const placeholder = (run) => run.event === "push" && run.run_attempt === 1
 function beforeMac(run, jobs) {
   if (run.event !== "push" || run.path !== `.github/workflows/${MAIN_WORKFLOW}` || run.run_attempt < 2 ||
@@ -132,9 +146,16 @@ function beforeMac(run, jobs) {
   return true
 }
 
-function blockingJob(jobs) {
-  return jobs.find((job) => !passed(job) && !active(job) &&
-    !(job.status === "completed" && job.conclusion === "skipped" && job.name !== MAC && job.name !== "macOS checks"))
+function blockingJob(jobs, event) {
+  return jobs.find((job) => {
+    if (passed(job)) return false
+    // A PR is proof only after it finished. Main and dispatched runs can still be in progress.
+    if (active(job)) return event === "pull_request"
+    if (job.status !== "completed" || job.conclusion !== "skipped") return true
+    if (event === "push") return job.name !== "Linux / Windows"
+    if (["Quick checks", "CI gate", WINDOWS_CHECK].includes(job.name) || job.name.startsWith("desk runtime pack (")) return true
+    return event !== "pull_request" && [MAC, "macOS checks", "Windows suite scope"].includes(job.name)
+  })
 }
 
 function checkDispatches(repo, api, jobsFor, lastGreen) {
@@ -157,7 +178,7 @@ function checkDispatches(repo, api, jobsFor, lastGreen) {
     }
     if (!latest || (lastGreen && newest([lastGreen, latest]) === lastGreen) || passed(latest)) continue
     const jobs = active(latest) && jobsFor(latest)
-    if (!jobs?.length || blockingJob(jobs)) return `Failed or unverifiable ${workflow} dispatch on ${latest.head_sha}`
+    if (!jobs?.length || blockingJob(jobs, latest.event)) return `Failed or unverifiable ${workflow} dispatch on ${latest.head_sha}`
   }
   return null
 }
@@ -191,7 +212,7 @@ function checkHistory(repo, api, jobsFor, proof) {
       const detail = `${run.head_sha} (Main tests ${run.id}, attempt ${run.run_attempt})`
       if (!active(run)) return `No passing verdict on ${detail}: ${run.conclusion || run.status}`
       const jobs = jobsFor(run)
-      const failed = blockingJob(jobs)
+      const failed = blockingJob(jobs, run.event)
       if (failed) return `${failed.name} failed or stopped on ${detail}`
       if (!jobs.length || (selected && !beforeMac(run, jobs))) return `Incomplete or superseded checks on ${detail}`
     }
@@ -222,7 +243,7 @@ export function mainVerified(sha, runsFor, jobsFor) {
     for (const run of new Set(selected.values())) {
       if (!active(run) || placeholder(run) || (run !== main && run.event !== "workflow_dispatch")) continue
       const jobs = jobsFor(run)
-      if (!jobs.length || blockingJob(jobs)) return { ok: false, waiting: false, reason: `Failed or unverifiable checks on ${sha} (run ${run.id})` }
+      if (!jobs.length || blockingJob(jobs, run.event)) return { ok: false, waiting: false, reason: `Failed or unverifiable checks on ${sha} (run ${run.id})` }
       if (run === main) mainJobs = jobs
     }
     if (mainJobs && [...selected.values()].every(run => run === main || passed(run)) && beforeMac(main, mainJobs)) {

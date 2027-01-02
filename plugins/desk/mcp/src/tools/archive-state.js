@@ -278,7 +278,9 @@ function admittedRoute(git, paths, expected, message, move, retryStaged = false)
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
 // The lock names this process, so the next writer clears it if Desk is stopped here.
 // `waits` lets a first move wait for a writer that holds the lock briefly. Any other write is told about a held lock at once.
-async function stageLocked(git, before, expected, update, waits) {
+// A move rechecks its branch under the lock even when it didn't have to wait.
+// Answers null when a path in `git.scope` holds neither its `before` entry nor its `expected` one: another writer staged it.
+export async function stageLocked(git, before, expected, update, waits, recheck) {
   const index = readGit(git.root, ["rev-parse", "--path-format=absolute", "--git-path", "index"], git.spawnGit).replace(/\r?\n$/u, "")
   if (!path.isAbsolute(index)) return null
   const lock = `${index}.lock`, prepared = `${index}.desk-${process.pid}`
@@ -298,11 +300,12 @@ async function stageLocked(git, before, expected, update, waits) {
   }
   if (taken !== "locked") throw taken
   try {
-    if (waited) {
-      if (operationAnswer(git.spawnGit, git.root)) return refusal
-      assertGitState(git)
-    }
-    if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
+    if (waited && operationAnswer(git.spawnGit, git.root)) return refusal
+    if (recheck) recheck()
+    else if (waited) assertGitState(git)
+    const current = indexEntries(git.root, git.scope, git.spawnGit)
+    if (recheck && current === null) return { status: 1, stderr: "git ls-files failed while checking the linked cards under the index lock" }
+    if (!indexCovered(current, before, expected)) return null
     if (existsSync(index)) copyIndex(index, prepared)
     const result = update({ ...process.env, GIT_INDEX_FILE: prepared })
     if (result.status === 0 && !result.error && !result.signal) await renameWithRetryAsync(prepared, index)

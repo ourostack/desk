@@ -136,7 +136,7 @@ const NAMED_SAVES = 5
 function waitingSavesNote(saves) {
   const names = saves.slice(0, NAMED_SAVES).map(({ path, since }) => `${path} (since ${since})`).join(", ")
   const more = saves.length > NAMED_SAVES ? ` and ${saves.length - NAMED_SAVES} more` : ""
-  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. They are safe on disk. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. If desk_status still names them in a few minutes, call desk_save with their paths.`
+  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. Do not repeat the write. Check desk_status again in a few minutes.`
 }
 
 function notesFor(payload) {
