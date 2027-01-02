@@ -591,7 +591,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (tidying || Date.now() < nextTidy) return
     tidying = true
     nextTidy = Date.now() + 5 * seconds("github")
-    const child = fork(new URL("./work-folders.js", import.meta.url), ["tidy"], { env, windowsHide: true })
+    const child = fork(new URL("./work-tidy.js", import.meta.url), { env, windowsHide: true })
     child.on("message", log).on("close", () => { tidying = false })
     /* istanbul ignore next -- only when the machine can't start another process */
     child.on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`))
@@ -693,7 +693,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-tidy.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
   const renew = () => {
     for (const name of own) unwatchFile(name)

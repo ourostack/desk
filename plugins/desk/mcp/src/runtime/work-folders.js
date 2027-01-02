@@ -1,4 +1,4 @@
-// Removes the folders of finished work, unless something is only there. `serve` starts this file as a process of its own, so it waits for none of it.
+// Removes the folders of finished work, unless something is only there.
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
 import * as path from "node:path"
@@ -109,7 +109,7 @@ export function usedBy(folder, env) {
 }
 
 /** One pass over this machine's folders, except those of `open` work. What can't be read now stays for the next one. */
-async function tidyFolders({ config, env, open, log }) {
+export async function tidyFolders({ config, env, open, log }) {
   const home = workHome(env)
   const clear = (dir) => {
     // Some tools store folders nobody may write to, such as Go's modules. Files stay as they are: a clone may share them with another one.
@@ -145,9 +145,3 @@ async function tidyFolders({ config, env, open, log }) {
     writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), kept: stays })
   }
 }
-
-if (process.argv[2] === "tidy") process.once("message", async ({ config, open }) => {
-  for (const ended of ["disconnect", "error"]) process.once(ended, () => process.exit())
-  await tidyFolders({ config, env: process.env, open: new Set(open), log: (line) => process.send(line) })
-  process.disconnect()
-})
