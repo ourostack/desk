@@ -496,6 +496,36 @@ test("Windows startup requires a complete runner record, not a valid prefix", { 
   for (const directory of [growing, oversized, changedAfterRead]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
 })
 
+test("Windows startup recognises a runner record whose stat by name has no volume", { skip: process.platform !== "win32" }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-no-volume-"))
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    removeTreeSync(root)
+  })
+  const dead = deadScratch(root, "dead", false)
+  const live = deadScratch(root, "live", false)
+  const livePid = process.pid + 1
+  fs.writeFileSync(path.join(live, ".skill-eval-runner.json"), JSON.stringify({ pid: livePid, start: deadStart, isolated: false }))
+  const { lstatSync } = fs
+  // Some Windows builds report dev 0 by name while an open handle reports the volume.
+  t.mock.method(fs, "lstatSync", (file, options) => {
+    const entry = lstatSync(file, options)
+    if (entry && options?.bigint) entry.dev = 0n
+    return entry
+  })
+  syncBuiltinESMExports()
+  const stopped = []
+  await removeAbandoned(root, {
+    kill: pid => { if (pid !== livePid) throw Object.assign(new Error("gone"), { code: "ESRCH" }) },
+    startOf: () => deadStart,
+    stop: directory => { stopped.push(directory) },
+  })
+  assert.deepEqual(stopped, [dead])
+  assert.equal(fs.existsSync(dead), false)
+  assert.equal(fs.readFileSync(path.join(live, "case", "file.txt"), "utf8"), "x")
+})
+
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })
 
 test("a start clears dead isolated and ordinary scratch and leaves the rest", { skip: process.platform === "win32", timeout: 120000 }, () => {
