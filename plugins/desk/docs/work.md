@@ -55,7 +55,7 @@ These times can be set too, in seconds: `debounceSeconds` (5, from an event to t
 
 GitHub's hourly allowance is shared by everything that uses the same account, so `serve` and `ready` read only what they have to. Each time they list all open issues of the search, but read in full only those that changed since this machine last did, or that it last read a day ago. The rest come from `issues.json` in Desk's state folder, under `work`. It can be deleted at any time: the next look then reads every issue in full once.
 
-Each time a pull request's base branch moves, GitHub checks again whether it has a conflict, and for some seconds it can't tell. `ready`, `serve` and `run` ask again about those pull requests only, every five seconds for up to `undecidedSeconds`. When GitHub still can't tell, `ready` says so, and a pull request that would otherwise merge by itself, or be merged by its maintainers, waits. After half an hour it counts as stopped, so that somebody looks. Since when is kept in `undecided.json`, in the same folder.
+Each time a pull request's base branch moves, GitHub checks again whether it has a conflict, and for some seconds it can't tell. `ready`, `serve` and `run` ask again about those pull requests only, every five seconds for up to `undecidedSeconds`. When GitHub still can't tell, `ready` says so, and a pull request that would otherwise merge by itself, or be merged by its maintainers, waits. After half an hour of looks at most ten minutes apart it counts as stopped, so that somebody looks. Since when is kept in `undecided.json`, in the same folder.
 
 ## What is ready
 

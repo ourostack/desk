@@ -12,7 +12,7 @@ import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { branchesIn } from "./issue-claims.js"
-import { drainsHome, readStates, writeStates } from "./poll-state.js"
+import { drainsHome, readStates, updateStates, writeStates } from "./poll-state.js"
 import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
@@ -25,6 +25,8 @@ const FIRST = ["priority", "fixes-main"]
 const BUSY_MS = 2 * 3_600_000
 // GitHub decides nearly all within half a minute, but has left some undecided for hours. Those need somebody to look.
 const UNDECIDED_MS = 30 * 60_000
+// After this long without a look, GitHub may have decided and begun again.
+const UNSEEN_MS = 10 * 60_000
 
 export const workHome = (env) => path.join(path.dirname(drainsHome({ env })), "work")
 export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
@@ -294,6 +296,8 @@ async function readReviews(pull, env) {
 }
 
 const undecided = (pull) => pull.state === "OPEN" && !pull.mergeQueueEntry && pull.mergeable === "UNKNOWN"
+// Its issue was read before it merged, so that can still look open.
+const justMerged = (pull) => pull?.askedAgain && pull.state === "MERGED"
 const AGAIN = "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{id state mergeable mergeCommit{oid} mergeQueueEntry{state} autoMergeRequest{enabledAt}}}}"
 /**
  * Asks again about the open `pulls` of which GitHub hasn't worked out yet whether they conflict, as after each change to their base, until it has or `seconds` are over.
@@ -303,13 +307,14 @@ async function readUndecided(pulls, env, attempt, { now, seconds = SECONDS.undec
   const open = pulls.filter((pull) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && !pull.askedAgain)
   for (const pull of open) pull.askedAgain = true
   const file = path.join(workHome(env), "undecided.json")
-  const kept = Object.fromEntries(Object.entries(readStates(file)).filter(([, { seen }]) => seen > now - BUSY_MS))
-  const isLong = ({ id }) => now - kept[id]?.since >= UNDECIDED_MS
+  const fresh = (entry) => entry?.seen > now - UNSEEN_MS
+  const isLong = (entry) => fresh(entry) && now - entry.since >= UNDECIDED_MS
+  const kept = readStates(file)
   const until = Date.now() + seconds * 1000
   const first = open.filter(undecided)
   for (let left = first; left.length > 0;) {
     // One that has been undecided for long is asked about along with the others, but not waited for.
-    const waits = !left.every(isLong)
+    const waits = !left.every(({ id }) => isLong(kept[id]))
     if (waits) await sleep(Math.max(0, Math.min(5000, until - Date.now())))
     const answered = await attempt(async () => {
       for (let at = 0; at < left.length; at += 100) {
@@ -325,13 +330,17 @@ async function readUndecided(pulls, env, attempt, { now, seconds = SECONDS.undec
   }
   const both = new Set([...first, ...open.filter(({ id }) => kept[id])])
   if (both.size === 0) return
-  for (const pull of both) {
-    if (undecided(pull)) {
-      kept[pull.id] = { since: kept[pull.id]?.since ?? now, seen: now }
-      pull.undecidedLong = isLong(pull)
-    } else delete kept[pull.id]
-  }
-  await attempt(async () => writeStates(file, kept))
+  // Another process may have written the file meanwhile, so only these change.
+  await attempt(async () => updateStates(file, (states) => {
+    for (const [id, entry] of Object.entries(states)) if (!fresh(entry)) delete states[id]
+    for (const pull of both) {
+      if (undecided(pull)) {
+        states[pull.id] = { since: states[pull.id]?.since ?? now, seen: now }
+        pull.undecidedLong = isLong(states[pull.id])
+      } else delete states[pull.id]
+    }
+    return { write: true }
+  }, { create: true }))
 }
 
 /** Puts what GitHub says of `names` in `refs`, workflow runs too. What couldn't be read stays out. */
@@ -640,6 +649,8 @@ function issueWaits(issue) {
 }
 
 async function judgeIssue(issue, pulls, known) {
+  const merged = pulls.find(justMerged)
+  if (merged) return { waits: `${refOf(merged)} for it has just merged` }
   const stopped = stoppedOf(pulls)
   if (!stopped?.requiredFailure) {
     const unsure = pulls.filter((pull) => pull === undefined || stoppedBy(pull) === undefined).map(unsureOf)
@@ -673,7 +684,7 @@ async function judgeIssue(issue, pulls, known) {
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
 const waitRefs = (issue) => (issueWaits(issue) ?? []).flatMap(({ ref }) => ref ?? [])
-const fixing = (names, refs) => [...names].map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN")
+const fixing = (names, refs) => [...names].map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN" || justMerged(pull))
 
 /** Older comments can still link to work. Read only their text, without adding old claims or waits to the search. */
 async function linkedBranches(issues, env, problems) {
@@ -946,7 +957,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const ownOf = (issue) => {
     const id = refOf(issue)
     const branch = cardName(id)
-    return [...new Set([...fixing(fixes(issue), refs), ...pulls.filter((pull) => pull.headRefName === branch || withIssues(pull).includes(id))])]
+    return [...new Set([...fixing(fixes(issue), refs), ...github.pulls.filter((pull) => (pull.state === "OPEN" || justMerged(pull)) && (pull.headRefName === branch || withIssues(pull).includes(id)))])]
   }
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !github.claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) github.claims.set(ref, claim)

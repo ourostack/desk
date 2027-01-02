@@ -1691,7 +1691,7 @@ test("a pull request GitHub hasn't checked for a conflict is asked about again, 
     own: card("own", { next: "Land it. Waits for o/r#13 to merge" }),
   })
   github({
-    issues: [issue("o/r#1", fixedBy(21)), issue("o/r#2", fixedBy(22))],
+    issues: [issue("o/r#1", fixedBy(21)), issue("o/r#2", fixedBy(22)), issue("o/r#3", fixedBy(26))],
     refs: {
       "o/r#11": pull("o/r#11", { ...auto, ...unknown }),
       "o/r#12": pull("o/r#12", { ...auto, ...unknown }),
@@ -1712,6 +1712,7 @@ test("a pull request GitHub hasn't checked for a conflict is asked about again, 
   assert.equal(why(waiting, "o/r#23"), "it merges by itself")
   assert.equal(why(ready, "o/r#25"), "our pull request is open and nothing will merge it, and GitHub can't tell yet whether it has a conflict")
   assert.ok(![...ids(ready), ...ids(waiting)].includes("o/r#26"), "one that merged meanwhile is nobody's work")
+  assert.equal(why(waiting, "o/r#3"), "o/r#26 for it has just merged", "its issue was read while it was still open")
   const again = asked().split("\n").filter((line) => line.startsWith("asked again: ")).map((line) => line.split(" ").slice(2).sort())
   assert.deepEqual(again[0], [11, 12, 13, 21, 22, 23, 24, 25, 26].map((number) => `o/r#${number}`))
   for (const later of again.slice(1)) assert.deepEqual(later, [12, 13, 22, 24, 25].map((number) => `o/r#${number}`))
@@ -1725,18 +1726,18 @@ test("a pull request GitHub leaves undecided for half an hour needs somebody, un
   github(state)
   const look = (minutes, config = {}) => lookAt({ config: { ...readConfig(oak.config), ...config }, env: oak.env, memory: {}, now: begun + minutes * 60_000 })
   assert.match(why((await look(0)).waiting, "o/r#1"), TELLS)
-  assert.match(why((await look(29)).waiting, "o/r#1"), TELLS)
+  assert.match(why((await look(31)).waiting, "o/r#1"), TELLS, "nobody looked for half an hour, so it may have been decided in between")
+  for (const minutes of [40, 49, 58]) assert.match(why((await look(minutes)).waiting, "o/r#1"), TELLS)
   const before = Date.now()
   // It isn't waited for any more, or every look would take this long.
-  assert.match(why((await look(31, { undecidedSeconds: 60 })).ready, "o/r#1"), /^o\/r#11 for it has waited over half an hour for GitHub to tell/u)
+  assert.match(why((await look(62, { undecidedSeconds: 60 })).ready, "o/r#1"), /^o\/r#11 for it has waited over half an hour for GitHub to tell/u)
   assert.ok(Date.now() - before < 50_000)
   const times = asked().split("asked again: ").length
   github({ ...state, decided: { "o/r#11": { mergeable: "MERGEABLE" } } })
-  assert.match(why((await look(32)).waiting, "o/r#1"), /merges by itself/u)
+  assert.match(why((await look(63)).waiting, "o/r#1"), /merges by itself/u)
   assert.equal(asked().split("asked again: ").length, times + 1)
   github(state)
-  assert.match(why((await look(33)).waiting, "o/r#1"), TELLS, "once decided, the half hour starts again")
-  assert.match(why((await look(33 + 150)).waiting, "o/r#1"), TELLS, "nobody looked for two hours, so it may have been decided in between")
+  assert.match(why((await look(64)).waiting, "o/r#1"), TELLS, "once decided, the half hour starts again")
 })
 
 test("when GitHub refuses to say more about an undecided pull request, ready says so and doesn't call it settled", { skip }, () => {
