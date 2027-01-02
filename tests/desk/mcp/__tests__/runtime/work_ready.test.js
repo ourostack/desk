@@ -1125,13 +1125,31 @@ test("what an asked-for issue or card waits for takes its place all the way down
     mentions: card("mentions", { steps: step("dig, like o/r#3") }),
     paused: card("paused", { status: "paused", steps: step("For o/r#9") }),
   })
-  const { ready } = host("oak", { issues: "org:o" }).ready()
+  const { ready, waiting: later } = host("oak", { issues: "org:o" }).ready()
   const order = ids(ready)
-  // A stopped pull request takes turns with the other asks, which changes nothing about who is among them.
-  assert.equal(order[0], "o/r#34")
-  assert.deepEqual(order.slice(1, 4).sort(), ["o/r#22", "o/r#24", "o/r#25"])
-  assert.deepEqual(order.slice(4, 7), ["o/r#4", "o/r#3", "o/r#7"])
-  assert.deepEqual(order.slice(7).sort(), ["home/garden/mentions", "o/r#10", "o/r#26", "o/r#6"])
+  assert.deepEqual(order.slice(0, 3).sort(), ["o/r#22", "o/r#24", "o/r#25"])
+  assert.deepEqual(order.slice(3, 6), ["o/r#4", "o/r#3", "o/r#7"])
+  assert.deepEqual(order.slice(6).sort(), ["home/garden/mentions", "o/r#10", "o/r#26", "o/r#6"])
+  assert.equal(why(later, "o/r#34"), "it waits for o/r#25")
+})
+
+test("the newest ask frees what it waits for from an older one, and a card about a red main keeps the nearer place another gives it", { skip }, () => {
+  const { host, github, publish } = world()
+  const red = (number) => issue(`o/r#${number}`, { labels: ["fixes-main"] })
+  const issues = [issue("o/r#1", { labels: ["enhancement"] }), red(2), red(3), red(4)]
+  github({ issues, refs: Object.fromEntries(issues.map((node) => [`o/r#${node.number}`, node])) })
+  const asked = (day, ...evidence) => ({ asked: `- [ ] A door (2026-12-${day}T00:00:00Z)`, steps: evidence.map((text, index) => [`s${index}`, "pending", text]) })
+  publish({
+    newer: card("newer", asked("20", "Waits for o/r#1 to close")),
+    // It has the issue and waits for it too, but the newer ask is the one that gave the issue its place.
+    older: card("older", asked("10", "For o/r#1", "Waits for o/r#1 to close")),
+    // The newest needs the oldest, so the oldest goes before the one between them.
+    newest: card("newest", asked("19", "For o/r#2, after task:garden/oldest")),
+    between: card("between", asked("15", "For o/r#3")),
+    oldest: card("oldest", asked("05", "For o/r#4")),
+  })
+  const { ready } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["home/garden/oldest", "home/garden/between", "o/r#1", "home/garden/older"])
 })
 
 test("an asked-for issue passes its place on though a paused card has it too, to the card that has a stopped pull request, and frees nothing its own card has", { skip }, () => {
