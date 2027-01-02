@@ -1,1 +1,0 @@
-**An issue stays free while a slow tool starts its worker.** The [drain guide](docs/issue-drains.md#start-a-worker) told a drain that starts workers with a tool, not a command, to claim the issue first. On a busy machine such a tool took over half an hour to answer, and the issue looked taken with nobody on it. Now only the worker claims, as its first step.
