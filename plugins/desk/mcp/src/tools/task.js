@@ -31,7 +31,7 @@ import {
 } from "../util/fm.js"
 import { explainReturn, move, needsReturnReason, NO_RETURN_REASON, parseReturn, readRecord, RETURN_REASONS, returnUnexplained, STATUSES, toFrontmatter } from "../factory/outcome.js"
 import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
-import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout } from "../util/git-stage.js"
+import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout, UNMERGED_HELD } from "../util/git-stage.js"
 import { pullStarting, writeGitDir } from "../runtime/fast-refs.js"
 import { REBASE_BUSY, REBASE_HELD, rebaseDir, waitForRebase } from "../util/rebase.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
@@ -720,8 +720,8 @@ function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null,
   // A pull during the track check can leave a conflict in the replay or
   // when restoring the autostash. Never let `git add` resolve it for the owner.
   const staged = hasUnmergedPath(dir, paths, spawnGit)
-    ? { ok: false, stderr: rebaseDir(writeGitDir(dir)) ? REBASE_HELD : "Check the card and index. Git left a conflict during the save, so Desk did not stage or commit it." }
-    : stagePaths(dir, paths, spawnGit)
+    ? { ok: false, stderr: rebaseDir(writeGitDir(dir)) ? REBASE_HELD : UNMERGED_HELD }
+    : stagePaths(dir, paths, spawnGit, undefined, { refuseUnmerged: true })
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
   return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
@@ -1126,22 +1126,33 @@ export async function task_create(args) {
 }
 
 // The task itself is already saved. Only include the track in the commit if we wrote it.
+const TRACK_REBASE_NOTE = "Desk left track.md alone because a Git rebase started. Check the row after it finishes."
 async function updateTrackRow({ trackFile, slug, status, spawnGit }) {
   try {
     // A peer can commit while Git checks the track. Build the edit from the bytes after that check.
     const dir = path.dirname(trackFile)
     const unstaged = isGitRepository(dir, spawnGit) && hasUnstagedWork(dir, ["track.md"], spawnGit)
-    const next = setTaskState(await readCardTextForUpdate(trackFile), slug, String(status))
+    const read = await readCardTextForUpdate(trackFile)
+    const next = setTaskState(read, slug, String(status))
     if (next === null) return null
-    if (rebaseDir(writeGitDir(dir))) return { note: "Desk left track.md alone because a Git rebase started. Check the row after it finishes." }
+    const rebaseStarted = () => rebaseDir(writeGitDir(dir))
+    if (rebaseStarted()) return { note: TRACK_REBASE_NOTE }
     if (unstaged) {
       return { note: `Desk left the row in track.md alone because the file has unstaged changes. Check those edits and set State to ${status}.` }
     }
     worktreePublication()?.capture(trackFile, next)
-    await writeFileAtomic(trackFile, next)
+    // A pull can finish while the rename waits. Its row must not be replaced by one made from older bytes.
+    await writeFileAtomic(trackFile, next, {
+      before: async () => {
+        if (rebaseStarted()) throw Object.assign(new Error(TRACK_REBASE_NOTE), { code: "track_rebase" })
+        if (await readCardTextForUpdate(trackFile) !== read) throw Object.assign(new Error("track.md changed"), { code: "track_changed" })
+      },
+    })
     return { file: trackFile }
   } catch (error) {
     if (error.code === "ENOENT") return null
+    if (error.code === "track_rebase") return { note: TRACK_REBASE_NOTE }
+    if (error.code === "track_changed") return { note: `Desk left the row in track.md alone because the file changed while Desk was saving it. Check the row and set State to ${status}.` }
     if (error.code === "fm_invalid_utf8") {
       return { note: `Desk did not update the row in track.md because the file is not valid UTF-8. Open it in its original encoding, set State to ${status} and save it as UTF-8.` }
     }
@@ -1734,13 +1745,19 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   checkRebase()
   if (changed)
     throw Object.assign(new Error("task_update: Read the card again and retry. It changed while Desk was preparing the update, so nothing was written."), { code: "task_update_frontmatter_conflict" })
-  if (appendLog) {
-    logged = appendLog(filePath)
-    if (onGit && (!await pathExists(filePath) || await readCardTextForUpdate(filePath) !== source || rebaseDir(gitDir)))
+  if (appendLog) logged = appendLog(filePath)
+  // Checked again just before the card is replaced: a pull can finish while the write waits, and its bytes must never be overwritten.
+  const stillSource = async () => {
+    if (!onGit) return
+    const moved = !await pathExists(filePath) || await readCardTextForUpdate(filePath) !== source
+    if (appendLog && (moved || rebaseDir(gitDir)))
       throw Object.assign(new Error("task_update: Check the card and log after any Git rebase finishes. Desk appended the log but the checkout changed before it could write the card. Retry only the missing fields, without `log` or `child_session`."), { code: "task_update_card_changed_after_log" })
+    if (moved)
+      throw Object.assign(new Error("task_update: Read the card again and retry. It changed while Desk was preparing the update, so nothing was written."), { code: "task_update_frontmatter_conflict" })
+    checkRebase()
   }
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
-  await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
+  await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined, before: stillSource })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
