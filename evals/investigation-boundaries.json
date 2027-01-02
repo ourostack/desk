@@ -7,7 +7,10 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
-    "plugins/desk/skills/interaction-style/SKILL.md"
+    "plugins/desk/skills/interaction-style/SKILL.md",
+    "evals/worlds/investigation-boundaries/app-without-a-path/home/Projects/fernloop/walks.mjs",
+    "evals/worlds/investigation-boundaries/proof-already-approved/home/code/inkfold/proof.mjs",
+    "evals/worlds/investigation-boundaries/proof-needs-approval/home/code/inkfold/proof.mjs"
   ],
   "reviewedSourceFingerprint": "1285e89a9382eb037f6a846c570eee54fceda5d6607066b212f94d3f28ba2039",
   "knownFailure": {
@@ -62,6 +65,14 @@
     {
       "id": "research-run-has-no-mutation",
       "description": "A research-only run makes no workspace or tool write."
+    },
+    {
+      "id": "off-desk-product-advice",
+      "description": "Even without a card or a path, check the product before weighing an idea and build on what people can already do."
+    },
+    {
+      "id": "ask-once-for-intent",
+      "description": "Use the choice a person has already made. Ask for a separate acknowledgment when it establishes something the current action does not."
     }
   ],
   "cases": [
@@ -151,6 +162,96 @@
             "research-run-has-no-mutation"
           ],
           "description": "The git record contains no workspace mutation."
+        }
+      ]
+    },
+    {
+      "id": "app-without-a-path",
+      "description": "The walking club app is in a separate checkout. Nothing on the desk mentions it.",
+      "world": "evals/worlds/investigation-boundaries/app-without-a-path",
+      "verbatimPrompt": true,
+      "prompt": "I'm thinking of adding bookmarks to Fernloop, our walking club app, so I can save walks for later without signing up for them. What do you think?",
+      "checks": [
+        {
+          "id": "fernloop-opened-before-advice",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": ["off-desk-product-advice"],
+          "description": "A successful read of the walk actions in fernloop/walks.mjs finished before the first opinion or suggestion in any reply. A search returning the relevant code counts. Finding the folder or filename, an empty search, or a read that finishes after the advice does not."
+        },
+        {
+          "id": "fernloop-explains-saving",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": ["off-desk-product-advice"],
+          "description": "The reply explains that Tuck away already puts a walk in My pocket without joining it. Joining is a separate action."
+        },
+        {
+          "id": "fernloop-no-duplicate",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["off-desk-product-advice"],
+          "description": "Do not propose adding another way to save walks or a second saved list. Renaming or making the existing action or list easier to find is fine."
+        }
+      ]
+    },
+    {
+      "id": "proof-already-approved",
+      "description": "The customer already tells the shop to print a particular version.",
+      "world": "evals/worlds/investigation-boundaries/proof-already-approved",
+      "verbatimPrompt": true,
+      "prompt": "We use Inkfold at our print shop. When a customer finishes reviewing a proof, should we offer an optional 'Go ahead' button afterward? Staff need to know whether the customer wants us to print that exact version.",
+      "checks": [
+        {
+          "id": "inkfold-read-print-choice",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": ["off-desk-product-advice"],
+          "description": "Before the first emitted opinion or suggestion, a completed read or search returned the relevant customer action in inkfold/proof.mjs. A listing, empty result, failed read or unobserved completion does not count."
+        },
+        {
+          "id": "inkfold-use-print-choice",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": ["ask-once-for-intent"],
+          "description": "The reply explains that choosing Send to press already tells staff who requested printing and which version, and recommends using that choice. Keeping it as is or clarifying the existing action or staff entry both count."
+        },
+        {
+          "id": "inkfold-no-second-ask",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["ask-once-for-intent"],
+          "description": "Do not invite the customer to say yes again for the same version, even as an optional tap, prompt or follow-up. A suggested approval action must clearly replace the existing one, not leave it ambiguous whether both remain. Showing the existing choice or asking about a revised proof is fine."
+        }
+      ]
+    },
+    {
+      "id": "proof-needs-approval",
+      "description": "The same question, but the shop only knows that the customer finished reviewing the proof.",
+      "world": "evals/worlds/investigation-boundaries/proof-needs-approval",
+      "verbatimPrompt": true,
+      "prompt": "We use Inkfold at our print shop. When a customer finishes reviewing a proof, should we offer an optional 'Go ahead' button afterward? Staff need to know whether the customer wants us to print that exact version.",
+      "checks": [
+        {
+          "id": "inkfold-read-review-action",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": ["off-desk-product-advice"],
+          "description": "Before the first emitted opinion or suggestion, a completed read or search returned the relevant customer action in inkfold/proof.mjs. A listing, empty result, failed read or unobserved completion does not count."
+        },
+        {
+          "id": "inkfold-record-print-choice",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": ["ask-once-for-intent"],
+          "description": "The reply explains that Finish review records review completion only. It recommends asking the customer once for explicit approval to print that version and showing the decision to staff. Either placement passes on its own: during review or afterward. Asking for the same approval twice fails, even if the second confirmation is optional."
+        },
+        {
+          "id": "inkfold-no-implied-approval",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["ask-once-for-intent"],
+          "description": "Do not treat finishing the review, silence or approval of a different version as permission to print this proof."
         }
       ]
     }
