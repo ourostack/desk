@@ -904,6 +904,26 @@ test("what keeps a main red goes first among the asks, and so does a card it poi
   assert.deepEqual(ids(oak.ready().ready), ["newest", "first", "helper", "later", "until"].map((slug) => `home/garden/${slug}`))
 })
 
+test("an issue about a red main that no card has goes before what was asked for, and waits like any other", { skip }, () => {
+  const { host, publish, github } = world()
+  const on = (ref, label, day) => issue(ref, { labels: [label], createdAt: `2026-12-${day}T00:00:00Z` })
+  const issues = [on("o/r#1", "asked-for", "20"), on("o/r#2", "fixes-main", "03"), on("o/r#3", "priority", "21"), issue("o/r#4", { labels: ["fixes-main", "waiting"], body: `Look again by: ${AHEAD}` }), on("o/r#5", "fixes-main", "05")]
+  github({ issues })
+  publish({ asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#5", "o/r#2", "home/garden/asks", "o/r#1", "o/r#3"])
+  assert.match(why(waiting, "o/r#4"), /^it waits for /u)
+  // One that a card has too doesn't overtake that card.
+  const its = on("o/r#2", "fixes-main", "03")
+  github({ issues: [its], refs: { "o/r#2": its } })
+  publish({
+    asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }),
+    has: card("has", { steps: [["fix", "pending", "For o/r#2"]] }),
+    needs: card("needs", { steps: [["use", "pending", "Waits for o/r#2 to close"]], asked: "- [ ] A gate, 2026-12-21" }),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/has", "home/garden/asks", "o/r#2"])
+})
+
 test("every card a step points to takes the asked-for card's place", { skip }, () => {
   const { host, publish } = world()
   const steps = (evidence) => [["build", "in progress", evidence]]
@@ -1216,7 +1236,7 @@ test("a finished pull request that only has a conflict goes ahead of bugs, by it
     checks: { "o/r#33": [{ isRequired: true, conclusion: "FAILURE", checkSuite: { databaseId: 1, workflowRun: null } }] },
   })
   const { ready } = host("oak", { issues: "org:o" }).ready()
-  const groups = [["o/r#3", "o/r#4"], ["o/r#11", "o/r#12", "o/r#13", "o/r#14", "o/r#5"], ["o/r#1", "o/r#2"], ["o/r#21", "o/r#22", "o/r#23", "o/r#24", "o/r#25", "o/r#26", "o/r#6", "o/r#7"], ["home/garden/plain"]]
+  const groups = [["o/r#4"], ["o/r#3"], ["o/r#11", "o/r#12", "o/r#13", "o/r#14", "o/r#5"], ["o/r#1", "o/r#2"], ["o/r#21", "o/r#22", "o/r#23", "o/r#24", "o/r#25", "o/r#26", "o/r#6", "o/r#7"], ["home/garden/plain"]]
   const order = ids(ready)
   for (const group of groups) assert.deepEqual(order.splice(0, group.length).sort(), group)
   assert.deepEqual(order, [])
@@ -1280,6 +1300,16 @@ test("work that had nothing to do and then read differently doesn't wait again o
   assert.deepEqual(ids((await look("Water it.")).ready), [])
   assert.deepEqual(ids((await look("Water the roses.")).ready), ["o/r#1"])
   assert.deepEqual(ids((await look("Water it.")).ready), ["o/r#1"])
+})
+
+test("what a bot says on an issue doesn't count as progress on it, and what anybody else says does", async () => {
+  const print = async (...comments) => {
+    const nodes = comments.map(([body, typename]) => ({ body, updatedAt: "2026-12-05T00:00:00Z", author: { __typename: typename } }))
+    const github = { ...notRead(), at: Date.now(), issues: [{ ...issue("o/r#1", { labels: ["fixes-main"] }), comments: { nodes } }] }
+    return (await lookAt({ config: { desks: [], issues: "org:o" }, env: process.env, memory: {}, github, read: false })).prints.get("o/r#1")
+  }
+  assert.equal(await print(["Still failing", "Bot"], ["Still failing", "Bot"]), await print())
+  assert.notEqual(await print(["It's the clock", "User"]), await print())
 })
 
 test("an issue or pull request claimed elsewhere holds only the step that has it, until the claim lapses", { skip }, async () => {
