@@ -940,7 +940,6 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const rows = WORKED.includes(card.status) ? rowsOf(card).filter((row) => aboutRed(row.names)) : []
     for (const dep of [...(aboutRed(names) ? card.waits_on : []), ...rows.flatMap((row) => row.cards)]) give(neededBy(card, dep), { group: -1, place }, card)
   }
-  for (const [card, place] of first) if (card.status !== "paused") handWaits(card, place)
   for (const [ref, place] of wanted) {
     const having = holders.get(ref) ?? []
     const active = having.filter(({ status }) => status !== "paused")
@@ -949,6 +948,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     for (const next of (pieces.get(ref) ?? []).flatMap(waitRefs)) hand(next, place, ref)
   }
   // Last, because a card about a red main gives the cards it needs only the place it has without that.
+  for (const [card, place] of first) if (card.status !== "paused") handWaits(card, place)
   for (const [card, place] of first) if (nearer(placeOfCard, card, place)) placeOfCard.set(card, place)
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
   const taken = (node) => holders.has(refOf(node).toLowerCase())

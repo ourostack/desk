@@ -1097,7 +1097,7 @@ test("an issue stays with the card that has it when that card's own ask comes ba
     // Both have the ask. One waits for what the other has.
     one: card("one", { steps: steps("For o/r#3", "Waits for o/r#4 to close") }),
     two: card("two", { steps: steps("For o/r#3", "For o/r#4") }),
-    red: card("red", { steps: [["fix", "pending", "For o/r#6"], ["land", "in review", "https://github.com/o/r/pull/32"], ["rest", "pending", "task:garden/needed"]] }),
+    red: card("red", { steps: [["fix", "pending", "For o/r#6"], ["land", "in review", "https://github.com/o/r/pull/32. Waits for o/r#32 to merge"], ["rest", "pending", "task:garden/needed"]] }),
     needed: card("needed", { steps: steps("dig") }),
     outside: card("outside", { steps: steps("For p/q#8") }),
   })
