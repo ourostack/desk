@@ -1,0 +1,1 @@
+If an issue was claimed just before the command timed out, [`work run`](docs/work.md) now gives it back instead of leaving other machines waiting for a worker that never started. If the check or release fails, `serve` tries again after checking that the claim still belongs to that worker.

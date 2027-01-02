@@ -14,11 +14,13 @@ import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-com
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
 import { askedFor } from "../desk/card-text.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
+import { ownerState } from "../factory/loop-worker-state.js"
 import { assertOutsideGitWorkspace, ensureOwnerOnlyDirectory, protectLeafFile, realpathExistingPrefix } from "../factory/os-protect.js"
 import { protectWindowsPaths } from "../factory/windows-acl.js"
-import { readStates, writeStates } from "./poll-state.js"
+import { readOwnProcessStart } from "../readiness/process-start.js"
+import { readStates, updateStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
-import { stopTree } from "./spawn-git-async.js"
+import { spawnGitAsync, stopTree } from "./spawn-git-async.js"
 import { LATER, onlyIn, usedBy } from "./work-folders.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
 import { asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
@@ -193,7 +195,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
     const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
     const agentEnv = pushes ? watchPushes(pushes) : env
-    const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
+    const release = issue && config.claim && await claim({ id, config, worker, folder, env, seat, err })
     if (release && !seat) idle = () => { try { noteWork(env, id, { worker }) } catch { /* the claim then has to lapse first */ } }
     // Read once the seat is ours and a claim that took long is through, so what was published before that counts.
     const before = issue ? null : readCard()
@@ -206,7 +208,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env, undecidedSeconds: config.undecidedSeconds })
       if (judged && !judged.reason) {
         const problem = `there is nothing to do now: ${judged.waits}`
-        const left = release && release("nothing was started")
+        const left = release && await release("nothing was started")
         if (left) throw nothing(`${problem}. Its claim couldn't be released: ${left.why}`, left.fix)
         throw nothing(problem)
       }
@@ -433,7 +435,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     for (const name of names) signals.off(name, told)
     const ms = over - started
     if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
-    if (gives && !kept && !lost) kept = release(`The agent has ended, and everything it committed is pushed. Its folder ${cardName(id)} stays on ${config.host}, and the next worker there goes on from it.`)?.why
+    if (gives && !kept && !lost) kept = (await release(`The agent has ended, and everything it committed is pushed. Its folder ${cardName(id)} stays on ${config.host}, and the next worker there goes on from it.`))?.why
     if (kept) err.write(`${worker} keeps its claim on ${id}: ${kept}\n`)
     if (!left) ended()
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
@@ -453,35 +455,95 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
 
 const standardClaim = (config) => config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
 
-/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Returns what gives it back, with why. */
-function claim({ id, config, worker, folder, env, seat, err }) {
-  const run = (argv, values = {}) => {
-    const [file, ...args] = fill(argv, { issue: id, worker, ...values })
-    const done = spawnSync(file, args, { cwd: folder, env, encoding: "utf8", timeout: 5 * MINUTE, windowsHide: true })
-    if (done.error) throw done.error
-    return { ok: done.status === 0, said: `${done.stdout}${done.stderr}`.trim() }
+// A claim can reach GitHub before the command returns. Keep its name across a restart, independently of the ready queue.
+const claimingFile = (env) => path.join(workHome(env), "claiming.json")
+function noteClaim({ env, worker, id }, owner) {
+  const file = claimingFile(env)
+  updateStates(file, (claims, invalid) => {
+    if (invalid) throw new Error(`couldn't read ${file}`)
+    if (owner) claims[worker] = { id, ...owner }
+    else delete claims[worker]
+    return { write: true }
+  })
+}
+
+async function claimCommand({ id, worker, folder, env }, argv, values) {
+  const [file, ...args] = fill(argv, { issue: id, worker, ...values })
+  // Stop the command's children too: an abandoned helper could otherwise write the claim after we checked.
+  const done = await spawnGitAsync(file, args, { cwd: folder, env, timeout: 5 * MINUTE })
+  if (done.error && !done.signal) return { ok: false, error: done.error, said: done.error.message }
+  const cut = done.error?.code === "ETIMEDOUT" ? "timed out" : done.signal && `was stopped by ${done.signal}`
+  return { ok: done.status === 0, cut, said: `${done.stdout}${done.stderr}`.trim() }
+}
+
+async function releaseClaim(context, why) {
+  const { config, id, worker, err } = context
+  const release = config.release ?? (standardClaim(config) && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "{why}"])
+  if (!release) return { why: "no release command is configured", fix: `release ${worker}'s claim on ${id} and set release in the work config` }
+  const result = await claimCommand(context, release, { why })
+  if (result.said) err?.write(`${result.said}\n`)
+  if (!result.ok) return { why: result.cut || result.said.split("\n")[0] || "the release command failed", fix: `retry the release command for ${id} as ${worker}` }
+}
+
+function publishedClaimKept({ id, config, worker, env }) {
+  const prefix = config.claims ?? (standardClaim(config) ? "refs/ouro-claims/" : undefined)
+  return claimKept(id, { prefix, worker, env })
+}
+
+async function recoverClaim(context, retry = false) {
+  const { config, worker, id, env } = context
+  let ours
+  try {
+    ours = !config.holder || (await holderOf({ holder: fill(config.holder, { issue: id, worker }), env })).who === worker
+    // A name alone doesn't tell us whether the published claim records an intentional wait.
+    if (ours && (!config.holder || config.claims || standardClaim(config))) ours = !await publishedClaimKept(context)
+  } catch (error) {
+    return `couldn't check ${worker}'s claim on ${id}: ${error.message}. \`work serve\` will check again`
   }
-  let done = run(config.claim)
+  if (ours) {
+    const left = await releaseClaim(context, "the claim command was interrupted and no agent started")
+    if (left) return `couldn't release ${worker}'s claim on ${id}: ${left.why}. \`work serve\` will check again`
+  }
+  // A request already at GitHub can still land after the first negative answer.
+  if (ours || retry) noteClaim(context)
+  return ours ? `released ${worker}'s claim on ${id}` : `${id} has no claim to release for ${worker}`
+}
+
+async function retryClaims(config, env, log) {
+  if (!config.claim) return
+  const file = claimingFile(env)
+  const claims = readStates(file, null)
+  if (!claims) throw new Error(`couldn't read ${file}`)
+  for (const [worker, owner] of Object.entries(claims)) {
+    // A later worker may have finished claiming while we were checking an earlier one.
+    if (await ownerState(owner, {}) !== "ended" || readStates(file)[worker]?.pid !== owner.pid) continue
+    const { id } = owner
+    const folder = path.join(workHome(env), cardName(id))
+    log(await recoverClaim({ config, env, id, worker, folder }, true))
+  }
+}
+
+/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Returns what gives it back, with why. */
+async function claim(context) {
+  const { id, config, worker, env, seat, err } = context
+  noteClaim(context, { pid: process.pid, start: await readOwnProcessStart() })
+  let done = await claimCommand(context, config.claim)
   const named = done.said.match(/[\w.-]+-(?:card|alone)-[0-9a-f]{12}-[0-9a-f]{4}(?![\w-])/gu) ?? []
   const ended = seat ? null : endedWorker(env, id)
   const holder = named.find((name) => (seat ? name !== worker && name.includes(cardName(id)) : name === ended))
-  if (!done.ok && holder && config.takeOver) done = run(config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
+  if (!done.ok && !done.cut && !done.error && holder && config.takeOver) done = await claimCommand(context, config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
+  if (done.cut) throw refused(id, `the claim command ${done.cut}: ${await recoverClaim(context)}`, `check who has ${id} with gh ouro-pr status ${id}`)
+  noteClaim(context)
+  if (done.error) throw done.error
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
-  return (why) => {
-    const release = config.release ?? (standardClaim(config) && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "{why}"])
-    if (!release) return { why: "no release command is configured", fix: `release ${worker}'s claim on ${id} and set release in the work config` }
-    let result
-    try { result = run(release, { why }) } catch (error) { result = { ok: false, said: error.message } }
-    err.write(result.said && `${result.said}\n`)
-    if (!result.ok) return { why: result.said.split("\n")[0] || "the release command failed", fix: `retry the release command for ${id} as ${worker}` }
-  }
+  return (why) => releaseClaim(context, why)
 }
 
 /** Why an issue or pull request keeps the claim of its worker, whose agent ended by itself, in words, or null. */
 async function keptClaim({ id, config, worker, folder, env }) {
   try {
-    const kept = await claimKept(id, { prefix: config.claims ?? (standardClaim(config) ? "refs/ouro-claims/" : undefined), worker, env })
+    const kept = await publishedClaimKept({ id, config, worker, env })
     if (kept) return kept
     let used
     for (const end = Date.now() + LINGER_MS; (used = usedBy(folder, env)) && Date.now() < end;) await sleep(1000)
@@ -520,6 +582,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let stepping = false
   let timer
   let tidying = false
+  let recovering
   let nextTidy = 0
 
   const plan = () => {
@@ -565,6 +628,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
 
   const look = async (read) => {
     const begun = Date.now()
+    recovering ??= retryClaims(config, env, log)
+      .catch(error => log(`couldn't check interrupted claims: ${error.message}`))
+      .finally(() => { recovering = null })
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
     nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
