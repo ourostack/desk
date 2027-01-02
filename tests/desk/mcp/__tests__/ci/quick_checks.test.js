@@ -83,5 +83,5 @@ test("the command line passes when nothing changed since the base", () => {
   const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).stdout.trim()
   const result = spawnSync(process.execPath, [path.join(scripts, "quick-checks.mjs"), head], { encoding: "utf8" })
   assert.equal(result.status, 0, result.stdout + result.stderr)
-  assert.match(result.stdout, /No changed test file to run here/u)
+  assert.match(result.stdout, /No test file to run here/u)
 })
