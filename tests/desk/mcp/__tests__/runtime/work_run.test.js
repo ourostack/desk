@@ -582,3 +582,15 @@ test("no agent starts on a card that only waits, and one that was finished leave
   assert.match(slow.work("run", ID, "--", "sh", "-c", `${done}; kill -9 $$`).stdout, /its agent was killed/u)
   assert.equal(refs(), "")
 })
+
+test("run asks again about a pull request GitHub hasn't checked for a conflict before it starts an agent", { skip }, () => {
+  const { host, publish, github } = world()
+  const oak = host("oak", { issues: "org:o", agent: reportBrief })
+  publish({ shed: card("shed", { steps: [["land", "in review", "https://github.com/o/r/pull/11"]] }) })
+  const undecided = pull("o/r#11", { autoMergeRequest: { enabledAt: "x" }, mergeable: "UNKNOWN" })
+  const state = { refs: { "o/r#1": issue("o/r#1", { pulls: [{ number: 11, repository: { nameWithOwner: "o/r" } }] }), "o/r#11": undecided } }
+  github(state)
+  for (const id of [ID, "o/r#1"]) assert.match(oak.work("run", id).stderr, /nothing to do now: .*GitHub can't tell yet whether it has a conflict/u)
+  github({ ...state, decided: { "o/r#11": { mergeable: "CONFLICTING" } } })
+  for (const id of [ID, "o/r#1"]) assert.match(oak.work("run", id).stdout, /o\/r#11 (?:for it )?has a conflict/u)
+})
