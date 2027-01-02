@@ -381,7 +381,9 @@ async function readInto(refs, names, env, attempt, times) {
 
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
 async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
-  const previous = worker ? " parents(first:1){nodes{committedDate message}}" : ""
+  // Before a release comes the claim it gave back, and before the claim of `worker` that release.
+  const before = (more = "") => ` parents(first:1){nodes{committedDate message${more}}}`
+  const previous = before(worker ? before() : "")
   // A card can name work outside the search, so ask for its claim comments too. Windows allows 32,767 characters for a whole command: 150 claims alone are about 22,000.
   const size = card ? 40 : 150
   const parts = Array.from({ length: Math.ceil(refs.length / size) }, (_, at) => refs.slice(at * size, at * size + size))
@@ -538,9 +540,10 @@ async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
   return claims
 }
 
+const claimHolder = (claim) => /^\s*<!-- ouro-claim: (\S+) -->\s*$/mu.exec(claim?.message)?.[1]
 function activeClaim(claim, now) {
   const at = claim && lapses(claim)
-  const holder = /^\s*<!-- ouro-claim: (\S+) -->\s*$/mu.exec(claim?.message)?.[1]
+  const holder = claimHolder(claim)
   return at > now && holder && { holder, at }
 }
 
@@ -861,8 +864,12 @@ function linkCloudWork(issues, pulls) {
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
 function latestClaim(claim, node) {
-  const said = node?.comments?.nodes.findLast(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
-  return said && !(Date.parse(claim?.committedDate) > Date.parse(said.updatedAt)) ? { committedDate: said.updatedAt, message: unfenced(said.body) } : claim
+  const nodes = node?.comments?.nodes ?? []
+  const at = nodes.findLastIndex(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
+  const said = nodes[at]
+  if (!said || Date.parse(claim?.committedDate) > Date.parse(said.updatedAt)) return claim
+  const message = unfenced(said.body)
+  return { committedDate: said.updatedAt, message, before: message.includes("<!-- ouro-claim-release:") ? latestClaim(claim, { comments: { nodes: nodes.slice(0, at) } }) : undefined }
 }
 /** `claims` and those our account wrote as comments on `nodes`, the later of the two for each. Anybody can write a comment, so others' don't count. */
 function withSaid(claims, nodes) {
@@ -875,16 +882,20 @@ function withSaid(claims, nodes) {
   }
   return all
 }
+/** When a claim that waits is looked at again, or nothing when it doesn't wait. */
+const claimWaits = (message) => (/^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message) ? [...message.matchAll(/^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\dZ)\s*$/gmu)].map(([, time]) => time) : [])
 /** When a claim lapses. One that says it waits until a time is kept for two hours after that, as `gh ouro-pr claim` counts it. */
-const lapses = ({ committedDate, message }) => {
-  const waits = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message)
-  const times = waits ? [...message.matchAll(/^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\dZ)\s*$/gmu)].map(([, time]) => time) : []
-  return Math.max(...[committedDate, ...times].map((time) => Date.parse(time) || 0)) + BUSY_MS
+const lapses = ({ committedDate, message }) => Math.max(...[committedDate, ...claimWaits(message)].map((time) => Date.parse(time) || 0)) + BUSY_MS
+/** Why the claim on `ref` stays as it is though the agent of `worker` ended, in words, or null. */
+export async function claimKept(ref, { prefix, worker, env }) {
+  const claim = (await readCardClaims([ref], prefix, env, (ask) => ask())).get(ref)
+  if (claimHolder(claim) !== worker) return "GitHub doesn't show it as this worker's claim"
+  return claimWaits(claim.message).length > 0 ? "it says what it waits for" : null
 }
 
 function activity(claims, now, ended) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
-  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || `${claim}`.includes(`ouro-claim: ${ended.get(id)} `)
+  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || ["", "-release"].some((how) => `${claim}`.includes(`ouro-claim${how}: ${ended.get(id)} `))
   // Its last push or comment.
   const touched = (node) => Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...saidByPeople(node).map(({ updatedAt }) => updatedAt)].filter(Boolean).map(Date.parse))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
@@ -892,9 +903,12 @@ function activity(claims, now, ended) {
     const at = touched(node) + BUSY_MS
     return at > now && !ours(claims.get(refOf(node))?.message, refOf(node)) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
-  // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, and the seat tells about it.
+  // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, unless it came after the claim was given back, and the seat tells about it.
   const pushedByOurs = (id, pull) => {
-    const { committedDate, message = "" } = claims.get(id) ?? {}
+    const last = claims.get(id)
+    const released = last?.message.includes("ouro-claim-release:")
+    const { committedDate, message = "" } = (released ? last.before ?? last.parents?.nodes[0] : last) ?? {}
+    if (released && touched(pull) > Date.parse(last.committedDate)) return false
     const sinceClaim = touched(pull) - Date.parse(committedDate)
     return message.includes("ouro-claim:") && ours(message, id) && sinceClaim >= 0 && sinceClaim < BUSY_MS
   }
