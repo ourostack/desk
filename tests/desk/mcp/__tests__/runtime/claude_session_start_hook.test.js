@@ -375,6 +375,21 @@ test("a missing session id, a read-only child and unavailable state never distur
   }
 })
 
+test("Claude starts without a selected agent get worker setup advice, never an override", () => {
+  const { env } = scratch()
+  const start = (source, agent_type) => {
+    const result = spawnSync(process.execPath, [hook], {
+      env, cwd: ROOT, encoding: "utf8", timeout: 10_000,
+      input: JSON.stringify({ hook_event_name: "SessionStart", source, agent_type }),
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout).systemMessage
+  }
+  assert.match(start("startup"), /claude --agent desk:worker.*"agent": "desk:worker"/u)
+  for (const agent of ["desk:worker", "desk:observer", "team:worker"]) assert.equal(start("startup", agent), undefined)
+  assert.equal(start("resume"), undefined)
+})
+
 test("the hook prints the SessionStart envelope: the startup line first, then the foundation, then the one RFC line", () => {
   const { env } = scratch()
   const result = runNode([foundationPath], env)

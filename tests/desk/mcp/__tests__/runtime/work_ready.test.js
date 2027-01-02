@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { drainsHome, readStates, writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
-import { asksOf, cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { asksOf, cardName, judgeAgain, lookAt, noteFile, notRead, noteStarts, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, reportBrief, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -510,6 +510,27 @@ test("an issue that a step filed elsewhere and waits for stays ready", { skip },
   assert.match(why(waiting, "home/garden/a"), /waits for o\/r#4/u)
 })
 
+test("a wait before the next action leaves the issue ready and holds the card until both runs finish", { skip }, () => {
+  const { host, github, publish } = world()
+  const oak = host("oak", { issues: "org:o" })
+  const runs = "Waits for https://github.com/o/r/actions/runs/1 and Waits for https://github.com/o/r/actions/runs/2"
+  publish({
+    start: card("start", { steps: [["test", "pending", "Waits for o/r#4 to close. Then test it."]] }),
+    middle: card("middle", { steps: [["ship", "blocked", "Built. Waits for o/r#5 to merge. Check the release."]] }),
+    both: card("both", { steps: [["check", "merged", runs]] }),
+    prose: card("prose", { next: "Row 21 waits for group 18. Paint it." }),
+  })
+  const state = { issues: [issue("o/r#4")], refs: { "o/r#4": issue("o/r#4"), "o/r#5": pull("o/r#5") } }
+  github({ ...state, runs: { 1: "completed", 2: "queued" } })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/prose", "o/r#4"])
+  assert.match(why(waiting, "home/garden/start"), /o\/r#4/u)
+  assert.match(why(waiting, "home/garden/middle"), /o\/r#5/u)
+  assert.match(why(waiting, "home/garden/both"), /runs\/2/u)
+  github({ ...state, refs: { ...state.refs, "o/r#5": pull("o/r#5", { state: "MERGED" }) }, runs: { 1: "completed", 2: "completed" } })
+  assert.deepEqual(ids(oak.ready().ready).sort(), ["home/garden/both", "home/garden/middle", "home/garden/prose", "o/r#4"])
+})
+
 test("a card goes on when its date has come, its card is done or what it names is over or doesn't exist, and waits for what can't be read", { skip }, () => {
   const { host, publish, github } = world()
   const merged = pull("o/r#1", { state: "MERGED", mergeCommit: { oid: "b".repeat(40) } })
@@ -605,6 +626,40 @@ test("an issue labelled waiting needs no time: it waits for what it names, and i
   assert.equal(why(waiting, "o/r#4"), "it is labelled waiting")
 })
 
+test("a pull request without an issue, labelled waiting, waits for what it names before its conflict is anyone's work", { skip }, async () => {
+  const { host, publish, github } = world()
+  const head = "a".repeat(40)
+  const red = redPull("o/r#23")
+  const conflict = (number, body, { label = "waiting", ...extra } = {}) => pull(`o/r#${number}`, { headRefName: `topic-${number}`, mergeable: "CONFLICTING", labels: { nodes: [{ name: label }] }, comments: { nodes: [{ body, updatedAt: "2026-12-02T12:00:00Z", author: { __typename: "User" } }] }, ...extra })
+  const merges = { autoMergeRequest: { enabledAt: "x" } }
+  const time = `Look again by: ${AHEAD}`
+  const pulls = [
+    conflict(1, `o/r#11 replaces this.\n\nWaits for o/r#11 to merge. ${time}`), conflict(2, "Waits for o/r#12 to merge"), conflict(3, "Waits for o/r#13 to merge"), conflict(4, "Waits for the bakery"),
+    conflict(5, "Waits for o/r#11 to merge", { label: "later" }), conflict(6, time), conflict(7, time, merges), conflict(8, "Waits for o/r#11 to merge", merges),
+    conflict(9, "Waits for o/r#12 to merge", { labels: { nodes: [{ name: "blocked" }, { name: "waiting" }] } }),
+    conflict(21, "Waits for o/r#21 to merge", merges), conflict(22, "Waits for https://github.com/o/r/actions/runs/5", { ...merges, headRefOid: head }),
+    conflict(23, "Waits for o/r#23 to merge", { ...merges, mergeable: "MERGEABLE", commits: red.commits }),
+  ]
+  const refs = { "o/r#11": pull("o/r#11", merges), "o/r#12": pull("o/r#12", { state: "MERGED" }), "o/r#13": pull("o/r#13", { state: "CLOSED" }) }
+  github({ issues: [], pulls, refs: { ...refs, "o/r#1": pulls[0], "o/r#2": pulls[1] }, runs: { 5: { status: "in_progress", head_sha: head } }, checks: { "o/r#23": [{ isRequired: true, conclusion: "FAILURE", completedAt: "2026-12-02T13:00:00Z" }] } })
+  publish({ shed: card("shed") })
+  const oak = host("oak", { issues: "org:o" })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).filter((id) => id.startsWith("o/r")).sort(), ["o/r#2", "o/r#3", "o/r#4", "o/r#5", "o/r#7", "o/r#9", "o/r#21", "o/r#22", "o/r#23"].sort())
+  assert.match(why(waiting, "o/r#1"), /^it waits for o\/r#11/u)
+  assert.match(why(waiting, "o/r#6"), /^it waits for 2099-01-05/u)
+  for (const number of [2, 4, 5, 7, 9, 21]) assert.equal(why(ready, `o/r#${number}`), "our pull request has a conflict")
+  assert.match(why(ready, "o/r#22"), /^our pull request has a conflict/u)
+  assert.equal(why(ready, "o/r#23"), "our pull request failed a check")
+  assert.match(why(ready, "o/r#3"), /o\/r#13, closed without merging/u)
+  const again = (number) => judgeAgain({ issue: `o/r#${number}`, branch: "mine", env: oak.env })
+  assert.match((await again(1)).waits, /^it waits for o\/r#11/u, "a wait written since the list was read holds it too")
+  assert.equal(await again(2), null)
+  github({ issues: [issue("o/r#20", { labels: ["waiting"], comments: ["Waits for o/r#11 to merge"] })], pulls: [pulls[7]], refs })
+  const { at } = await lookAt({ config: readConfig(oak.config), env: oak.env, memory: {} })
+  assert.equal(at, Infinity, "without a time, nothing asks for another look before the usual one")
+})
+
 test("an issue whose own pull request failed a required check is ready while that commit's run goes on, and still waits for anything else", { skip }, async () => {
   const { host, publish, github } = world()
   const [head, older] = ["a".repeat(40), "b".repeat(40)]
@@ -658,6 +713,35 @@ test("a wait that is only a time ends when the issue's own pull request, set to 
   for (const number of [1, 13]) assert.equal(why(mine, `o/r#${number}`), "o/r#51 for it has a conflict")
   for (const number of [5, 7, 11, 12]) assert.equal(why(mine, `o/r#${number}`), `o/r#${number + 50} for it failed a check`)
   for (const [number, said] of [[1, "has a conflict"], [5, "failed a check"]]) assert.equal((await judgeAgain({ issue: `o/r#${number}`, branch: "mine", env: oak.env })).reason, `o/r#${number + 50} for it ${said}`)
+})
+
+test("a wait ends when the merge queue dropped the issue's own pull request since its last commit, over a conflict or a failed required check", { skip }, async () => {
+  const { host, publish, github } = world()
+  const at = (hour) => `2026-12-02T${hour}:00:00Z`
+  const time = `Look again by: ${AHEAD}`
+  const waits = (number, body) => issue(`o/r#${number}`, { labels: ["waiting"], comments: [{ body, updatedAt: at(12) }], pulls: [{ number: number + 50, repository: { nameWithOwner: "o/r" } }] })
+  const dropped = (number, { queued = "11", state = "SUCCESS", ...extra } = {}) => pull(`o/r#${number}`, { queued: { nodes: queued ? [{ createdAt: at(queued) }] : [] }, commits: { nodes: [{ commit: { committedDate: at(10), statusCheckRollup: { state, id: `o/r#${number}` } } }] }, ...extra })
+  const conflict = { mergeable: "CONFLICTING" }
+  const red = { state: "FAILURE" }
+  // The queue tests a commit of its own, so these stay green themselves.
+  const left = (time, reason = "failed_checks") => ({ unqueued: { nodes: [{ createdAt: `2026-12-02T${time.padEnd(5, ":00")}:00Z`, reason }] } })
+  const issues = [waits(1, time), waits(2, "Waits for o/r#52 to merge"), waits(3, time), waits(4, time), waits(5, time), waits(6, time), waits(7, time), waits(8, time), waits(9, time), waits(10, time), waits(11, time)]
+  const pulls = [
+    dropped(51, conflict), dropped(52, conflict), dropped(53, red), dropped(54, red), dropped(55, { ...conflict, isDraft: true }),
+    dropped(56, { ...conflict, queued: null }), dropped(57, { ...conflict, queued: "09" }), dropped(58, { ...red, queued: null }),
+    dropped(59, left("13")), dropped(60, left("11:30")), dropped(61, left("13", "manual")),
+  ]
+  const failedAt = (hour) => [{ isRequired: true, conclusion: "FAILURE", completedAt: at(hour) }]
+  github({
+    issues, checks: { "o/r#53": failedAt("13"), "o/r#54": failedAt("11"), "o/r#58": failedAt("13") },
+    refs: Object.fromEntries([issues[0], issues[2], issues[8], ...pulls].map((node) => [`o/r#${node.number}`, node])),
+  })
+  publish({ shed: card("shed") })
+  const oak = host("oak", { issues: "org:o" })
+  const mine = oak.ready().ready.filter(({ id }) => id.startsWith("o/r"))
+  assert.deepEqual(ids(mine).sort(), ["o/r#1", "o/r#2", "o/r#3", "o/r#9"])
+  for (const [number, said] of [[1, "has a conflict"], [2, "has a conflict"], [3, "failed a check"], [9, "failed a check in the merge queue"]]) assert.equal(why(mine, `o/r#${number}`), `o/r#${number + 50} for it ${said}`)
+  for (const [number, said] of [[1, "has a conflict"], [3, "failed a check"], [9, "failed a check in the merge queue"]]) assert.equal((await judgeAgain({ issue: `o/r#${number}`, branch: "mine", env: oak.env })).reason, `o/r#${number + 50} for it ${said}`)
 })
 
 test("a conflict in an issue's own pull request, set to merge, ends a wait for it or for a run of its newest commit", { skip }, async () => {
@@ -790,6 +874,37 @@ test("among the asks, work whose pull request stopped takes turns with the rest,
   assert.deepEqual(turns(), ["o/r#3", "newest", "later", "one", "old", "two"], "being cut off again and again counts as its turn, and doesn't put it behind every other ask")
 })
 
+test("an issue another machine's agent has had since GitHub was read waits until it has been read again", { skip }, async () => {
+  const { host, publish, github, sit } = world()
+  publish({ shed: card("shed", { steps: [["a", "pending", "—"]] }) })
+  github({ issues: [issue("o/r#1"), issue("o/r#2"), issue("o/r#3"), issue("o/r#4")] })
+  const oak = host("oak", { issues: "org:o" })
+  const all = ["home/garden/shed", "o/r#1", "o/r#2", "o/r#3", "o/r#4"]
+  const known = notRead()
+  const look = async (read) => {
+    const { ready, waiting } = await lookAt({ config: readConfig(oak.config), env: oak.env, memory: {}, github: known, read })
+    return { ready: ids(ready).sort(), why: why(waiting, "o/r#1") }
+  }
+  // This one's agent is there when GitHub is read, and may still change something after that.
+  const before = sit("o/r#1", "elm")
+  assert.deepEqual((await look(true)).ready, all.filter((id) => id !== "o/r#1"))
+  before()
+  const after = ["home/garden/shed", "o/r#2"].map((id) => sit(id, "elm"))
+  // An agent of this machine's own is judged when it ends.
+  after.push(sit("o/r#3", "oak", { pid: process.pid }))
+  await look(false)
+  after[0]()
+  after[1]()
+  after[2]()
+  // No look came while this one's agent was there, and then it was cut off.
+  sit("o/r#4", "elm", { unfinished: true })
+  const { ready, why: said } = await look(false)
+  assert.deepEqual(ready, ["home/garden/shed", "o/r#3"], "a card is read at every look, so it needn't wait")
+  assert.match(said, /another machine's agent has had it since GitHub was last read/u)
+  assert.deepEqual((await look(true)).ready, all)
+  assert.deepEqual((await look(false)).ready, all)
+})
+
 test("one issue that a stopped pull request fixes takes the place of the newest asked-for card that waits for it", { skip }, () => {
   const { host, publish, github } = world()
   const fixedBy = (ref, number, extra) => issue(ref, { pulls: [{ number, repository: { nameWithOwner: "o/r" } }], ...extra })
@@ -842,6 +957,26 @@ test("what keeps a main red goes first among the asks, and so does a card it poi
   assert.deepEqual(ids(oak.ready().ready).slice(0, 4), ["home/garden/first", "home/garden/helper", "home/garden/newest", "home/garden/later"])
   github({ issues: [issue("o/r#4")] })
   assert.deepEqual(ids(oak.ready().ready), ["newest", "first", "helper", "later", "until"].map((slug) => `home/garden/${slug}`))
+})
+
+test("an issue about a red main that no card has goes before what was asked for, and waits like any other", { skip }, () => {
+  const { host, publish, github } = world()
+  const on = (ref, label, day) => issue(ref, { labels: [label], createdAt: `2026-12-${day}T00:00:00Z` })
+  const issues = [on("o/r#1", "asked-for", "20"), on("o/r#2", "fixes-main", "03"), on("o/r#3", "priority", "21"), issue("o/r#4", { labels: ["fixes-main", "waiting"], body: `Look again by: ${AHEAD}` }), on("o/r#5", "fixes-main", "05")]
+  github({ issues })
+  publish({ asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#5", "o/r#2", "home/garden/asks", "o/r#1", "o/r#3"])
+  assert.match(why(waiting, "o/r#4"), /^it waits for /u)
+  // One that a card has too doesn't overtake that card.
+  const its = on("o/r#2", "fixes-main", "03")
+  github({ issues: [its], refs: { "o/r#2": its } })
+  publish({
+    asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }),
+    has: card("has", { steps: [["fix", "pending", "For o/r#2"]] }),
+    needs: card("needs", { steps: [["use", "pending", "Waits for o/r#2 to close"]], asked: "- [ ] A gate, 2026-12-21" }),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/has", "home/garden/asks", "o/r#2"])
 })
 
 test("every card a step points to takes the asked-for card's place", { skip }, () => {
@@ -920,7 +1055,7 @@ test("an issue a step names is free while that step waits for the pull request t
   for (const number of [2, 3, 4, 5, 6]) assert.match(why(waiting, `o/r#${number}`), /the card .* has it/u)
 })
 
-test("an issue an asked-for card waits for stays free though another card mentions it, but not one the card has itself, nor a pull request", { skip }, () => {
+test("an issue or pull request an asked-for card waits for stays free though another card mentions it", { skip }, () => {
   const { host, publish, github } = world()
   const issues = [issue("o/r#1"), issue("o/r#2")]
   const stopped = pull("o/r#3", { mergeable: "CONFLICTING" })
@@ -932,8 +1067,131 @@ test("an issue an asked-for card waits for stays free though another card mentio
     mentions: card("mentions", { steps: steps("dig, like o/r#1 and o/r#2, in https://github.com/o/r/pull/3") }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready), ["o/r#1", "home/garden/both", "home/garden/mentions"])
+  assert.deepEqual(ids(ready), ["o/r#3", "o/r#1", "home/garden/both", "home/garden/mentions"])
   assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
+})
+
+test("even paused, a card keeps its branch and reviews, not a mention, a prerequisite or a finished step", { skip }, () => {
+  const stopped = (number, extra) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", ...extra })
+  const pulls = [stopped(11), stopped(12), stopped(13, { headRefName: cardName("home/garden/paused") }), redPull("o/r#14"), stopped(15), stopped(16), stopped(17)]
+  const { host, publish, github } = world({
+    pulls,
+    refs: Object.fromEntries([...pulls, stopped(18)].map((node) => [node.id, node])),
+    checks: { "o/r#14": [{ isRequired: true, conclusion: "FAILURE", checkSuite: { databaseId: 1, workflowRun: null } }] },
+    claims: { "o/r#17": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: elm -->" } },
+  })
+  publish({
+    paused: card("paused", { status: "paused", steps: [
+      ["review", "in review", "#11 is up. Waits for o/r#11 to merge", "—", "—"],
+      ["compare", "blocked", "Check against o/r#12 and o/r#17"],
+      ["stack", "in review", "[Review](https://www.github.com/o/r/pull/18): on top of o/r#14. Waits for O/r#14 to merge"],
+      ["done", "delivered", "o/r#15"],
+    ] }).replace("track: garden", "track: garden\nrepos:\n  - name: O/r"),
+    later: card("later", { status: "paused", next: "Compare with https://github.com/o/r/pull/16." }),
+  })
+  const { ready, waiting, problems } = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" }).ready()
+  assert.equal(problems, undefined)
+  assert.deepEqual(ids(ready).sort(), ["o/r#12", "o/r#14", "o/r#15", "o/r#16"])
+  assert.match(why(ready, "o/r#14"), /failed a check/u)
+  assert.deepEqual(ids(waiting).sort(), ["home/garden/later", "home/garden/paused", "o/r#17"])
+  assert.match(why(waiting, "o/r#17"), /claimed/u)
+  github({ down: true })
+  const offline = host("elm").ready()
+  assert.equal(offline.problems, undefined)
+  assert.deepEqual(ids(offline.waiting).sort(), ["home/garden/later", "home/garden/paused"])
+})
+
+test("an issue stands for a stopped prerequisite but never gives a card's own pull request a second agent", { skip }, async () => {
+  const repository = { nameWithOwner: "o/r" }
+  const issues = [1, 2, 3, 4].map((number) => issue(`o/r#${number}`, { pulls: [{ number: number + 10, repository }] }))
+  const pulls = issues.map((fixed) => pull(`o/r#${fixed.number + 10}`, {
+    mergeable: "CONFLICTING", closingIssuesReferences: { nodes: [fixed] },
+    ...(fixed.number === 1 && { headRefName: cardName("o/r#1") }),
+    ...(fixed.number === 3 && { headRefName: cardName("home/garden/branch") }),
+  }))
+  const refs = Object.fromEntries([...issues, ...pulls].map((node) => [`o/r#${node.number}`, node]))
+  // The fourth pull request doesn't match the search. GitHub only returned it on the issue.
+  pulls.pop()
+  refs["o/r#14"].viewerDidAuthor = true
+  const { host, publish, github } = world({ pulls, issues, refs })
+  publish({
+    waits: card("waits", { steps: [["try", "pending", "Check o/r#1 after o/r#11. Waits for o/r#11 to merge"]] }),
+    paused: card("paused", { status: "paused", steps: [["land", "in review", "https://github.com/o/r/pull/12: check"]] }),
+    branch: card("branch", { status: "paused", next: "Finish the gate." }),
+    active: card("active", { steps: [["land", "in review", "o/r#14"]] }),
+  })
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/active", "o/r#1"])
+  assert.match(why(ready, "o/r#1"), /o\/r#11.*conflict/u)
+  for (const n of [2, 3, 4]) assert.match(why(waiting, `o/r#${n}`), /a card has o\/r#1/u)
+  // GitHub knows the first fix only by its branch. A second fix for the paused review is free unless either is claimed.
+  pulls[0].closingIssuesReferences.nodes = []
+  issues[0].closedByPullRequestsReferences.nodes = []
+  publish({ waits: card("waits", { status: "paused", steps: [["try", "pending", "Check o/r#1 after o/r#11. Waits for O/r#11 to merge"]] }) })
+  issues[1].closedByPullRequestsReferences.nodes.push({ number: 15, repository })
+  refs["o/r#15"] = pull("o/r#15", { mergeable: "CONFLICTING", closingIssuesReferences: { nodes: [issue("o/r#2")] } })
+  pulls.push(refs["o/r#15"])
+  github({ pulls, issues, refs, claims: { "o/r#12": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: elm -->" } } })
+  assert.match(why(oak.ready().waiting, "o/r#2"), /claimed o\/r#12/u)
+  github({ pulls, issues, refs })
+  const next = oak.ready()
+  assert.match(why(next.ready, "o/r#1"), /o\/r#11.*conflict/u)
+  const reason = why(next.ready, "o/r#2")
+  assert.match(reason, /o\/r#15.*conflict/u)
+  assert.equal((await judgeAgain({ issue: "o/r#2", branch: cardName("o/r#2"), selectedPull: "o/r#15", env: oak.env })).reason, reason)
+  refs["o/r#12"].mergeable = "UNKNOWN"
+  github({ pulls, issues, refs, decided: { "o/r#12": { state: "MERGED" } } })
+  assert.match((await judgeAgain({ issue: "o/r#2", branch: cardName("o/r#2"), selectedPull: "o/r#15", env: oak.env })).waits, /just merged/u)
+})
+
+test("a claim the mentioning card found behind a page of comments still protects the pull request", { skip }, () => {
+  const claim = { body: "<!-- ouro-claim: elm -->", viewerDidAuthor: true, updatedAt: new Date().toISOString() }
+  const replies = Array(30).fill({ body: "Checking.", author: { __typename: "Bot" } })
+  const stopped = pull("o/r#11", { mergeable: "CONFLICTING", comments: { nodes: replies, pageInfo: { hasPreviousPage: true } } })
+  const { host, publish } = world({
+    pulls: [stopped],
+    refs: Object.fromEntries(["o/r#11", "O/r#11"].map((ref) => [ref, { ...stopped, comments: { nodes: [claim, ...replies] } }])),
+    reviews: Object.fromEntries(["o/r#11", "O/r#11"].map((ref) => [ref, { comments: [claim, ...replies] }])),
+  })
+  const oak = host("oak", { issues: "org:o" })
+  publish({ mentioned: card("mentioned", { next: "Compare with O/r#11." }) })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ready, [])
+  assert.match(why(waiting, "o/r#11"), /claimed/u)
+  assert.match(why(waiting, "home/garden/mentioned"), /elm's claim/u)
+  publish({ mentioned: card("mentioned", { status: "paused", next: "Compare with o/r#11." }) })
+  assert.match(why(oak.ready().waiting, "o/r#11"), /claimed/u)
+})
+
+test("an issue can be the only link to a stopped prerequisite, including when the pull search misses it", { skip }, async () => {
+  const repository = { nameWithOwner: "o/r" }
+  const fix = (number) => ({ number, repository })
+  const stopped = (number) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", viewerDidAuthor: true })
+  const refs = { "o/r#11": stopped(11), "o/r#12": stopped(12), "o/r#18": stopped(18) }
+  const issues = [issue("o/r#6", { pulls: [fix(11)] })]
+  const { host, publish, github } = world({ issues, refs })
+  publish({ stack: card("stack", { status: "paused", steps: [["ship", "in review", "o/r#18 on o/r#11 for o/r#6. Waits for O/r#11 to merge"]] }) })
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  assert.deepEqual(ids(oak.ready().ready), ["o/r#6"])
+  const pulls = [refs["o/r#11"]]
+  github({ issues, refs, pulls })
+  assert.deepEqual(ids(oak.ready().ready), ["o/r#6"])
+  github({ issues, refs, pulls, claims: { "o/r#6": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: elm -->" } } })
+  assert.deepEqual(oak.ready().ready, [])
+  refs["o/r#6"] = issue("o/r#6", { pulls: [fix(11), fix(12)], labels: ["waiting"], body: "Waits for #11 to merge and #12 to merge" })
+  github({ refs })
+  const recheck = await judgeAgain({ issue: "o/r#6", selectedPull: "o/r#12", branch: cardName("o/r#6"), env: oak.env })
+  assert.match(recheck.reason, /o\/r#12 for it has a conflict/u)
+  refs["o/r#11"].autoMergeRequest = { enabledAt: "x" }
+  refs["o/r#6"].body += " and #23 to close"
+  refs["o/r#23"] = issue("o/r#23")
+  github({ refs })
+  const again = () => judgeAgain({ issue: "o/r#6", selectedPull: "o/r#12", branch: cardName("o/r#6"), env: oak.env })
+  assert.match((await again()).waits, /o\/r#23/u)
+  refs["o/r#6"].closedByPullRequestsReferences.nodes.pop()
+  github({ refs })
+  assert.match((await again()).waits, /selected pull request/u)
 })
 
 test("asks of the same date take turns on all machines, and a newer one still goes first", { skip }, () => {
@@ -1033,7 +1291,7 @@ test("a finished pull request that only has a conflict goes ahead of bugs, by it
     checks: { "o/r#33": [{ isRequired: true, conclusion: "FAILURE", checkSuite: { databaseId: 1, workflowRun: null } }] },
   })
   const { ready } = host("oak", { issues: "org:o" }).ready()
-  const groups = [["o/r#3", "o/r#4"], ["o/r#11", "o/r#12", "o/r#13", "o/r#14", "o/r#5"], ["o/r#1", "o/r#2"], ["o/r#21", "o/r#22", "o/r#23", "o/r#24", "o/r#25", "o/r#26", "o/r#6", "o/r#7"], ["home/garden/plain"]]
+  const groups = [["o/r#4"], ["o/r#3"], ["o/r#11", "o/r#12", "o/r#13", "o/r#14", "o/r#5"], ["o/r#1", "o/r#2"], ["o/r#21", "o/r#22", "o/r#23", "o/r#24", "o/r#25", "o/r#26", "o/r#6", "o/r#7"], ["home/garden/plain"]]
   const order = ids(ready)
   for (const group of groups) assert.deepEqual(order.splice(0, group.length).sort(), group)
   assert.deepEqual(order, [])
@@ -1097,6 +1355,16 @@ test("work that had nothing to do and then read differently doesn't wait again o
   assert.deepEqual(ids((await look("Water it.")).ready), [])
   assert.deepEqual(ids((await look("Water the roses.")).ready), ["o/r#1"])
   assert.deepEqual(ids((await look("Water it.")).ready), ["o/r#1"])
+})
+
+test("what a bot says on an issue doesn't count as progress on it, and what anybody else says does", async () => {
+  const print = async (...comments) => {
+    const nodes = comments.map(([body, typename]) => ({ body, updatedAt: "2026-12-05T00:00:00Z", author: { __typename: typename } }))
+    const github = { ...notRead(), at: Date.now(), issues: [{ ...issue("o/r#1", { labels: ["fixes-main"] }), comments: { nodes } }] }
+    return (await lookAt({ config: { desks: [], issues: "org:o" }, env: process.env, memory: {}, github, read: false })).prints.get("o/r#1")
+  }
+  assert.equal(await print(["Still failing", "Bot"], ["Still failing", "Bot"]), await print())
+  assert.notEqual(await print(["It's the clock", "User"]), await print())
 })
 
 test("an issue or pull request claimed elsewhere holds only the step that has it, until the claim lapses", { skip }, async () => {
@@ -1621,6 +1889,35 @@ test("only work whose last worker got no further goes behind the others", { skip
   }
   assert.equal(after({}), "home/garden/newest", "its worker changed something")
   assert.equal(after({ fails: 1, same: 1, until: ended }), "home/garden/older")
+})
+
+test("ready shows the oldest issue with the turn's label where its turn comes", { skip }, () => {
+  const { host, github, publish } = world()
+  publish({ kept: card("kept", { status: "done" }) })
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const asks = [1, 2, 3, 4].map((number) => issue(`o/r#${number}`, { labels: ["asked-for"], createdAt: at(`2${number}`) }))
+  const ideas = [issue("o/r#11", { labels: ["idea"], createdAt: at("11") }), issue("o/r#12", { labels: ["idea", "priority"], createdAt: at("12") })]
+  github({ issues: [...asks, ...ideas] })
+  const order = (oak) => ids(oak.ready().ready).map((id) => id.slice(4))
+  assert.deepEqual(order(host("elm", { issues: "org:o" })), ["4", "3", "2", "1", "12", "11"], "without the setting the label changes nothing")
+  const oak = host("oak", { issues: "org:o", turn: { label: "idea", every: 3 } })
+  assert.equal(readConfig(host("yew", { turn: { label: "idea" } }).config).turn.every, 20)
+  assert.deepEqual(order(oak), ["4", "3", "11", "2", "1", "12"])
+  const started = (starts) => noteStarts(oak.env, () => starts)
+  started(1)
+  assert.deepEqual(order(oak), ["4", "11", "3", "2", "1", "12"])
+  started(7)
+  assert.deepEqual(order(oak), ["11", "4", "3", "2", "1", "12"], "a turn nobody could use stays due")
+  const memory = (states) => writeStates(path.join(workHome(oak.env), "serve.json"), states)
+  const tried = (day) => Date.parse(at(day))
+  memory({ "o/r#11": { ended: tried("13"), fails: 1, same: 1, until: tried("13") } })
+  assert.deepEqual(order(oak), ["12", "4", "3", "2", "1", "11"], "an idea whose last worker got no further lets the next one go")
+  memory({ "o/r#11": { fails: 1, until: tried("13") } })
+  assert.deepEqual(order(oak), ["12", "4", "3", "2", "1", "11"], "one that was refused can't keep the others from their turn")
+  memory({ "o/r#11": { fails: 1, until: tried("14") }, "o/r#12": { fails: 1, until: tried("13") } })
+  assert.equal(order(oak)[0], "12", "the one refused longest ago is tried first")
+  github({ issues: [...asks, ...ideas.slice(0, 1), issue("o/r#13", { labels: ["idea"], createdAt: at("15") })] })
+  assert.equal(order(oak)[0], "11", "one filed after the refusal doesn't pass it")
 })
 
 test("a desk another process has just cloned is used as it is", { skip }, () => {

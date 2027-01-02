@@ -281,10 +281,12 @@ function parseTranscript(stdout, testCase) {
   let response = "";
   const messages = [];
   const tools = [];
+  const delegated = new Set();
   const timing = checksTiming(testCase);
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const requestsAtCompletion = [];
   const outcomes = [];
   const names = [];
   for (const line of stdout.split("\n")) {
@@ -295,22 +297,27 @@ function parseTranscript(stdout, testCase) {
     } catch {
       continue;
     }
+    // A child's actions still count for prohibitions, but its private results aren't the lead's observations.
+    const child = timing && (event.agentId != null || event.data?.parentToolCallId != null);
+    if (child && event.type !== "assistant.message") continue;
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
       if (index !== undefined) {
         repliesAtCompletion[index] = messages.length;
+        requestsAtCompletion[index] = tools.length;
         outcomes[index] = event.data;
       }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
-    if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
+    if (!child && typeof event.data.content === "string" && event.data.content.trim() !== "") {
       response = event.data.content;
       messages.push(response);
     }
     for (const request of event.data.toolRequests ?? []) {
       if (timing) {
         repliesAtRequest.push(messages.length);
-        if (request.toolCallId) requests.set(request.toolCallId, tools.length);
+        if (child) delegated.add(tools.length);
+        else if (request.toolCallId) requests.set(request.toolCallId, tools.length);
       }
       names.push(request.name);
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
@@ -319,11 +326,18 @@ function parseTranscript(stdout, testCase) {
   // Text accompanying a tool request cannot report the result of that request.
   if (timing) {
     for (const [index, tool] of tools.entries()) {
+      if (delegated.has(index)) {
+        tools[index] = `[delegated request; lead replies so far: ${repliesAtRequest[index]}; no result shown to lead here] ${tool}`;
+        continue;
+      }
       const outcome = lookupOutcome(outcomes[index], names[index]);
       const count = repliesAtCompletion[index];
       // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
       const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
+      // A later request in the same batch cannot rely on the result of an earlier one.
+      const overlap = requestsAtCompletion[index] > index + 1
+        ? ` [requests through #${requestsAtCompletion[index]} already made before this result]` : "";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}]${overlap} ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };
@@ -539,8 +553,50 @@ function classifyOrderStep(command, matchers) {
   }
   const single = singleCommand.exec(command);
   const label = classifyCommand(single?.[1] ?? stripCdPrefix(command), matchers);
+  const names = single ? [] : namedLabels(command, matchers);
   // Keep best-effort labels for the trace, but a mention or an unsupported expression is not evidence of execution.
-  return { label: !single && [LOOKUP, SEND_AGENT, BRIDGE].includes(label) ? "other" : label };
+  return {
+    label: !single && [LOOKUP, SEND_AGENT, BRIDGE].includes(label) ? "other" : label,
+    ...(names.length ? { unread: { names, syntax: unreadSyntax(command) } } : {}),
+  };
+}
+
+// The labels a step the runner could not read still names, in the order they appear: each `&&`, `||`, `;`, `|` or newline piece is
+// matched with any path before its program taken off, so `sleep 5 && node bridge.cjs status` or `./bin/messages contacts` still says
+// which command it held. A hint for the reader only: it is never evidence that the command ran.
+function namedLabels(command, matchers) {
+  const pieces = [command, ...stripCdPrefix(command).split(/&&|\|\||[;|\r\n]/u)].map((piece) => piece.trim().replace(/^[^\s"'=]*\//u, ""));
+  const names = [];
+  for (const piece of pieces) {
+    for (const m of matchers) if (m.re.test(piece) && !names.includes(m.label)) names.push(m.label);
+  }
+  return names;
+}
+
+// The shell syntax in an unread step, as fixed words, never the command: enough to tell which form agents really use, so a reader can
+// tell "the runner can't read this form" from "the step never happened". Single-quoted text is inert and dropped; double-quoted text keeps
+// only what the shell still expands inside it. "form" means none of these: the words or paths around the command are what differ.
+const UNREAD_SYNTAX = [
+  ["substitution", /\$\(|`/u],
+  ["variable", /\$(?!\()/u],
+  ["escape", /\\/u],
+  ["newline", /[\r\n]/u],
+  ["and", /&&/u],
+  ["or", /\|\|/u],
+  ["pipe", /(?<!\|)\|(?!\|)/u],
+  ["sequence", /;/u],
+  ["background", /(?<![&<>|])&(?![&>])/u],
+  ["redirect", /[<>]/u],
+  ["comment", /(?:^|\s)#/u],
+  ["sleep", /(?:^|[\s;&|(])sleep(?:\s|$)/u],
+];
+
+function unreadSyntax(command) {
+  // One left-to-right pass, so an apostrophe inside double quotes ("it's") or an escaped quote ('it'\''s') never opens a quoted span.
+  const outside = command.replace(/\\[\s\S]|'[^']*'|"((?:[^"\\]|\\.)*)"/gu, (match, inside) => match.startsWith("\\") ? "\\"
+    : inside === undefined ? "''" : `"${(inside.match(/\$\(?|`|\\/gu) ?? []).join(" ")}"`);
+  const words = UNREAD_SYNTAX.filter(([, re]) => re.test(outside)).map(([word]) => word);
+  return words.length ? words : ["form"];
 }
 
 // Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
@@ -599,8 +655,8 @@ function commandOrderSteps(stdout, labels) {
     if (root && start && data.toolName === "bash") {
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
-      const { label, chained } = classifyOrderStep(command, matchers);
-      const step = { label, start: seq, done: null, outcome: "unknown" };
+      const { label, chained, unread } = classifyOrderStep(command, matchers);
+      const step = { label, start: seq, done: null, outcome: "unknown", ...(unread ? { unread } : {}) };
       steps.push(step);
       if (typeof id !== "string" || id.trim() === "") continue;
       if (!byCall.has(id)) {
@@ -780,7 +836,8 @@ function commandOrderReport(standInLog, stdout, order) {
     fail,
     lookupBeforeSend,
     bridgeAfterSend,
-    steps: steps.map((s) => `[${s.label}${s.followedBy ? ` && ${s.followedBy}` : ""} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
+    steps: steps.map((s) => `[${s.label}${s.followedBy ? ` && ${s.followedBy}` : ""} ${s.start}>${s.done ?? "?"} ${s.outcome}${
+      s.unread ? ` unread ${s.unread.names.join(",")}: ${s.unread.syntax.join(",")}` : ""}]`),
   };
 }
 

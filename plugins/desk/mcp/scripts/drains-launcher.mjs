@@ -615,7 +615,8 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   const group = argv[lead], action = argv[lead + 1]
   // The runner's two minutes include release lookup. Keep at least half for polling and returning the wakes.
   const started = Date.now()
-  const lookup = group === "poll" ? (args, timeout) => git(args, Math.min(timeout, Math.max(1, started + 60_000 - Date.now()))) : git
+  const timed = group === "poll" || (group === "relays" && action === "poll")
+  const lookup = timed ? (args, timeout) => git(args, Math.min(timeout, Math.max(1, started + 60_000 - Date.now()))) : git
   const cache = env.AGENCY_PLUGIN_CACHE ?? path.join(home, ".local", "agency", "plugins", "cache")
   const lastGood = path.join(dir, "last-good-script")
   const complain = (code, text) => {
@@ -669,10 +670,8 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const schedulePoll = poll && group === "schedule"
   const childEnv = { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) }
-  if (group === "poll") {
-    childEnv.DESK_DRAINS_POLL_STARTED_AT = String(started)
-    childEnv.DESK_DRAINS_RUNNER = runner
-  }
+  if (timed) childEnv.DESK_DRAINS_POLL_STARTED_AT = String(started)
+  if (group === "poll") childEnv.DESK_DRAINS_RUNNER = runner
   if (schedulePoll) childEnv.DESK_SCHEDULE_RUNNER = runner
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: childEnv })
   if (poll) {

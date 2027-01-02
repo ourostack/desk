@@ -244,7 +244,8 @@ test("the required Windows check judges the shards' results with the same steps 
   assert.equal(verdict.if, "${{ always() && !inputs.judged-by-caller }}", "main and a dispatch still get the called suite's verdict")
   assert.equal(called.on.workflow_call.inputs["judged-by-caller"].default, false)
   const judged = "!cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped'"
-  const expected = verdict.steps.slice(1).map((step) => {
+  // The checkout and shard verdict are shared; each workflow restores the copy kept by its own producer.
+  const expected = [verdict.steps[1], ...verdict.steps.slice(-4)].map((step) => {
     const extra = step.if.replace("needs.scope.outputs.code == 'true'", "")
     const copy = { ...step, if: `\${{ ${judged}${extra} }}` }
     if (copy.run) copy.run = copy.run.replace("${{ needs.scope.outputs.shards }}", "${{ needs.quick-checks.outputs.windows-shards }}").replace('"$ONLY_FILES"', '""')
@@ -255,7 +256,7 @@ test("the required Windows check judges the shards' results with the same steps 
   const [checkout, ...rest] = expected
   const at = caller.steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"))
   assert.equal(at, 1)
-  assert.deepEqual(caller.steps[at], { ...checkout, id: "checkout", "timeout-minutes": 1, "continue-on-error": true })
+  assert.deepEqual(caller.steps[at], checkout)
   assert.deepEqual(caller.steps.slice(-rest.length), rest)
   assert.equal(caller["continue-on-error"], undefined)
   assert.equal(caller.permissions.contents, "read")

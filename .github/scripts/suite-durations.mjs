@@ -8,7 +8,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
 import { latestAttempts } from "./windows-suite-verdict.mjs"
-import { assignShards, defaultTablePath, SHARD_TARGET_SECONDS, shardOutputs, shardsNeeded } from "./suite-shards.mjs"
+import { assignShards, defaultTablePath, runsInParts, SHARD_TARGET_SECONDS, shardOutputs, shardsNeeded } from "./suite-shards.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const defaultTests = path.resolve(here, "..", "..", "tests", "desk", "mcp", "__tests__")
@@ -67,12 +67,24 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
   const samples = new Map()
   const inputs = findResults(folders)
   if (inputs.length === 0) throw new Error("no results.json or timings.json found under the given folders")
-  const limit = inputs.some((input) => path.basename(input) === "results.json") ? WINDOWS_FILE_SECONDS : SHARD_TARGET_SECONDS
+  const windows = inputs.some((input) => path.basename(input) === "results.json")
+  // A long coverage file runs in parts, so its weight has no limit.
+  const limitOf = (file) => (windows ? WINDOWS_FILE_SECONDS : runsInParts(file) ? Infinity : SHARD_TARGET_SECONDS)
+  const runs = new Map()
   for (const input of inputs) {
     const { results, file_seconds } = JSON.parse(fs.readFileSync(input, "utf8"))
-    for (const [file, seconds] of results ? results.filter((r) => !r.timedOut).map((r) => [r.file, r.ms / 1000]) : Object.entries(file_seconds)) {
-      samples.set(file, [...(samples.get(file) ?? []), seconds])
+    if (results) {
+      for (const r of results.filter((r) => !r.timedOut)) samples.set(r.file, [...(samples.get(r.file) ?? []), r.ms / 1000])
+      continue
     }
+    // The shards of one run each time their own part of a long file; together they are one sample.
+    const run = path.dirname(path.dirname(input))
+    const totals = runs.get(run) ?? new Map()
+    runs.set(run, totals)
+    for (const [file, seconds] of Object.entries(file_seconds)) totals.set(file, (totals.get(file) ?? 0) + seconds)
+  }
+  for (const totals of runs.values()) {
+    for (const [file, seconds] of totals) samples.set(file, [...(samples.get(file) ?? []), seconds])
   }
   const files = {}
   const overLimit = {}
@@ -82,8 +94,8 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
     const seen = samples.get(file)
     if (seen) measured?.add(file)
     const seconds = seen ? Math.round(median(seen) * 10) / 10 : previous.overLimit?.[file] ?? previous.files[file]
-    files[file] = Math.min(seconds, limit)
-    if (seconds > limit) overLimit[file] = seconds
+    files[file] = Math.min(seconds, limitOf(file))
+    if (seconds > limitOf(file)) overLimit[file] = seconds
   }
   if (Object.keys(files).length === 0) throw new Error(`none of the measured files exist under ${root}; pass the folder their names are relative to as --tests-root`)
   return {
@@ -126,7 +138,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const f of unlisted) console.log(`::${args.includes("--strict") ? "error" : "warning"}::${f}: not in the duration table, so it gets the default weight`)
     process.exit(invalid.length + (args.includes("--strict") ? unlisted.length : 0) > 0 ? 1 : 0)
   } else if (command === "shards") {
-    console.log(shardOutputs(suiteFiles(testsRoot), previous))
+    console.log(shardOutputs(suiteFiles(testsRoot), previous, { windowsPullRequest: process.env.GITHUB_EVENT_NAME === "pull_request" }))
   } else {
     console.log("usage: suite-durations.mjs refresh <folder>... | check [--strict] | shards")
     process.exit(2)

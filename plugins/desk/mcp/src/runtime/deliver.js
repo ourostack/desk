@@ -1632,6 +1632,10 @@ function failure(result, reason) {
 // A Crew checkout must not compare one history and then install or publish another.
 export function crewHistoryHeld(root, git) {
   if (!isCrewWorkspace(root)) return false
+  return historyRewritten(git)
+}
+
+export function historyRewritten(git) {
   const replacements = git(["replace", "--list"])
   if (replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== "") return true
   // Git applies legacy grafts even with GIT_NO_REPLACE_OBJECTS, and their
@@ -1710,31 +1714,49 @@ export function holdsUpstream({ root, spawnGit }) {
 // Updating HEAD locks both the symbolic ref and its referent. Git rejects
 // symref-verify HEAD alongside an update of its branch as two writes to HEAD.
 // Check the exact branch *after* prepare and keep both locks through checkout.
-function recoverUnderHeadLock({ root, local, backup, tracking, head, target, install }) {
+export function updateUnderHeadLock({ root, local, backup, tracking, head, target, install, reflog, timeoutMs = CHECKOUT_TIMEOUT_MS }) {
   return new Promise(resolve => {
-    const child = spawn("git", ["-C", root, "update-ref", "--stdin", "-m", "desk: recover Crew checkout"], {
-      windowsHide: true, env: { ...gitEnv(), ...local }, stdio: ["pipe", "pipe", "ignore"], timeout: CHECKOUT_TIMEOUT_MS,
+    const child = spawn("git", ["-C", root, "update-ref", "--stdin", "-m", reflog], {
+      windowsHide: true, env: { ...gitEnv(), ...local }, stdio: ["pipe", "pipe", "ignore"],
     })
     let reply = ""
     let committing = false
     let failed = false
+    let installing
+    // Bound Git's replies separately. The checkout has its own timeout and
+    // must not lose the ref lock in the middle of writing files.
+    const stop = () => child.kill()
+    let timer = setTimeout(stop, timeoutMs)
     child.on("error", () => { failed = true })
     child.stdin.on("error", () => { failed = true })
     child.stdout.on("error", () => { failed = true; child.stdin.destroy() })
     child.stdout.setEncoding("utf8")
-    child.stdout.on("data", chunk => {
-      reply = (reply + chunk).replaceAll("\r\n", "\n")
-      if (reply !== "start: ok\nprepare: ok\n") return
+    const finish = async () => {
+      clearTimeout(timer)
       try {
-        committing = !failed && install()
+        committing = !failed && await install(() => !failed && !child.killed && child.exitCode === null && child.signalCode === null)
       } catch {
         failed = true
       } finally {
+        timer = setTimeout(stop, timeoutMs)
         child.stdin.end(committing ? "commit\n" : "abort\n")
       }
+    }
+    child.stdout.on("data", chunk => {
+      reply = (reply + chunk).replaceAll("\r\n", "\n")
+      if (reply === "start: ok\nprepare: ok\n") installing = finish()
     })
-    child.on("close", code => resolve(!failed && committing && code === 0 && reply === "start: ok\nprepare: ok\ncommit: ok\n"))
-    child.stdin.write(`start\noption no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\nupdate HEAD ${target} ${head}\nprepare\n`)
+    child.on("close", async code => {
+      await installing
+      clearTimeout(timer)
+      resolve(!failed && committing && code === 0 && reply === "start: ok\nprepare: ok\ncommit: ok\n")
+    })
+    // A boot update installs original objects. Keep the two commits from
+    // acquiring replacement views between the history check and checkout.
+    const verify = backup
+      ? `option no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\n`
+      : `option no-deref\nverify refs/replace/${head}\noption no-deref\nverify refs/replace/${target}\n`
+    child.stdin.write(`start\n${verify}update HEAD ${target} ${head}\nprepare\n`)
   })
 }
 
@@ -1815,7 +1837,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     async function recover() {
       let installed
       try {
-        const committed = await recoverUnderHeadLock({ root, local, backup, tracking, head, target, install() {
+        const committed = await updateUnderHeadLock({ root, local, backup, tracking, head, target, reflog: "desk: recover Crew checkout", install() {
           const branch = git(["symbolic-ref", "--quiet", ref], undefined, local)
           if (branch.status !== 1 || branch.error || branch.signal || branch.stderr || !matches(["symbolic-ref", "--no-recurse", "HEAD"], ref) ||
               !current() || !saved() || (!snapshot && !clean(head))) return false

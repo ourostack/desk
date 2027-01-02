@@ -1,15 +1,15 @@
 // Runs the Desk unit test files one process each, with a per-file time limit, and writes a JSON result.
 // A file that hangs is killed (whole process tree) and recorded as a timeout instead of stalling the shard.
-// Usage: node run-suite-files.mjs --shard 1/6 --out <results.json> [--timeout-ms 1600000] [--only <file regex>] [--repeat <n>] [--tests-root <folder>] [--durations <table.json>]
+// Usage: node run-suite-files.mjs --shard 1/6 --out <results.json> [--pull-request] [--timeout-ms 1600000] [--only <file regex>] [--repeat <n>] [--tests-root <folder>] [--durations <table.json>]
 // --repeat runs each file n times in a row (for measuring how often a file fails); the file's result is its first failing run, or its last run, with every run's outcome in `runs`.
-// --out is rewritten as each file starts and finishes (complete: false, with the running file) and last with complete: true, so a cancelled shard still reports what finished.
+// --out is rewritten as each file starts and finishes (complete: false, with all running files) and last with complete: true, so a cancelled shard still reports what finished.
 // Exit code: 1 when any file failed, timed out or reported a failed test, so a job that runs this script is red whenever the suite is. 0 only when every file passed.
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
-import { assignShards, loadDurations } from "./suite-shards.mjs"
+import { assignShards, loadDurations, windowsPullRequestJobs } from "./suite-shards.mjs"
 import { driftedFiles } from "./suite-durations.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
@@ -323,13 +323,17 @@ async function main() {
   // --only <regex> narrows the run to matching files (relative to the tests folder, forward slashes) for quick investigation runs.
   const only = String(arg("--only", "") ?? "")
   const durations = loadDurations(arg("--durations", undefined))
-  const plan = assignShards(suiteFiles(testsRoot, only), total, durations)
-  const mine = (plan[index - 1]?.files ?? []).map((file) => path.join(testsRoot, ...file.split("/")))
-  console.log(`shard ${index}/${total}: ${mine.length} files, predicted ${Math.round(plan[index - 1].seconds / 60)} min; all shards predicted (min): ${plan.map((s) => Math.round(s.seconds / 60)).join(" ")}`)
-  const unlisted = plan.flatMap((s) => s.files).filter((file) => !(file in durations.files))
+  const files = suiteFiles(testsRoot, only)
+  const plan = args.includes("--pull-request") ? windowsPullRequestJobs(files, durations) : assignShards(files, total, durations).map(group => [group])
+  const groups = plan[index - 1]
+  if (plan.length !== total || !groups) throw new Error(`shard ${index}/${total} does not match the plan for ${plan.length} jobs`)
+  const expectedFiles = groups.flatMap(group => group.files)
+  const minutes = job => Math.round(Math.max(...job.map(group => group.seconds)) / 60)
+  console.log(`shard ${index}/${total}: ${expectedFiles.length} files, predicted ${minutes(groups)} min; all shards predicted (min): ${plan.map(minutes).join(" ")}`)
+  const unlisted = files.filter((file) => !(file in durations.files))
   if (unlisted.length > 0) console.log(`::warning::${unlisted.length} test files are not in suite-durations.json and use the default weight of ${durations.defaultSeconds}s; refresh the table: ${unlisted.slice(0, 5).join(", ")}`)
 
-  // The results file is replaced atomically as files start and finish, so a shard the job cancels (or a runner that dies) still uploads every finished file and names the one that was running. `complete: true` is written only after the last file.
+  // One writer replaces the results atomically across groups. Only the last write marks the shard complete.
   const writeResults = (body) => {
     const staged = `${out}.${process.pid}.tmp`
     fs.writeFileSync(staged, JSON.stringify({ shard: `${index}/${total}`, platform: process.platform, aclProbe, ...body }, null, 1))
@@ -349,14 +353,16 @@ async function main() {
     }
   }
 
-  const relativeTo = (file) => path.relative(testsRoot, file).split(path.sep).join("/")
-  const runFile = (file) => runChild({
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+  // The isolation preload reuses a parent test's home unless we let each process create its own.
+  if (groups.length > 1) delete env.DESK_TEST_RUN_DIR
+  const runFile = (relativeFile) => runChild({
     command: process.execPath,
-    args: ["--import", pathToFileURL(isolatedEnv).href, "--test", "--test-reporter=tap", file],
+    args: ["--import", pathToFileURL(isolatedEnv).href, "--test", "--test-reporter=tap", path.join(testsRoot, relativeFile)],
     cwd: mcpRoot,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+    env,
     timeoutMs,
-    relativeFile: relativeTo(file),
+    relativeFile,
   })
 
   // How long Windows PowerShell and Desk's own ACL provider take here, because every protected write starts one.
@@ -379,16 +385,21 @@ async function main() {
 
   const repeat = Math.max(1, Number(arg("--repeat", "1")) || 1)
   const results = []
-  const expectedFiles = mine.map((file) => path.relative(testsRoot, file).split(path.sep).join("/"))
-  for (const file of mine) {
-    const relative = path.relative(testsRoot, file).split(path.sep).join("/")
-    writeProgress({ complete: false, expectedFiles, running: { file: relative, startedAt: new Date().toISOString() }, results })
-    console.log(`start   ${relative} (${results.length + 1} of ${mine.length})`)
+  const active = new Map()
+  const progress = () => {
+    const runningFiles = [...active.values()]
+    writeProgress({ complete: false, expectedFiles, running: runningFiles[0], runningFiles, results })
+  }
+  const runOne = async (file) => {
+    active.set(file, { file, startedAt: new Date().toISOString() })
+    progress()
+    console.log(`start   ${file} (${results.length + active.size} of ${expectedFiles.length})`)
     const runs = []
     for (let i = 0; i < repeat; i += 1) runs.push(await runFile(file))
     const result = { ...(runs.find(failedRun) ?? runs.at(-1)), ...(repeat > 1 ? { runs: runs.map(({ exitCode, timedOut, ms, fail, failedTests }) => ({ exitCode, timedOut, ms, fail, failedTests })) } : {}) }
     results.push(result)
-    writeProgress({ complete: false, expectedFiles, results })
+    active.delete(file)
+    progress()
     if (repeat > 1) console.log(`        ${result.file}: ${runs.filter((r) => !failedRun(r)).length} of ${repeat} runs passed`)
     console.log(`${result.timedOut ? "TIMEOUT" : result.exitCode === 0 ? "ok     " : "FAIL   "} ${result.file} pass=${result.pass} fail=${result.fail} ${result.ms}ms`)
     // The failure itself goes in the log too: a full rerun replaces the run's artifacts, and with them the earlier attempt's results.json.
@@ -397,6 +408,9 @@ async function main() {
       console.log(`        abrupt exit (code=${result.exitCode}${result.signal ? ` signal=${result.signal}` : ""}): ${result.outputTail.replace(/\s+/gu, " ").slice(-600)}`)
     }
   }
+  await Promise.all(groups.map(async group => {
+    for (const file of group.files) await runOne(file)
+  }))
   writeResults({ complete: true, expectedFiles, results })
   const drifted = driftedFiles(results, durations)
   if (drifted.length > 0) console.log(`::warning::${drifted.length} files took far longer or shorter than their weight in suite-durations.json, so the shards no longer finish together; refresh the table: ${drifted.slice(0, 5).map((d) => `${d.file} ${Math.round(d.actual)}s vs ${Math.round(d.weight)}s`).join(", ")}`)

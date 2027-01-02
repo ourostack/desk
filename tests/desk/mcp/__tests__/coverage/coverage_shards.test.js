@@ -16,7 +16,7 @@ import {
   parseCoverageArguments,
   runCoverageCommand,
 } from "../../../../../tools/desk-build/coverage/runner.js"
-import { loadDurations, SHARD_TARGET_SECONDS, shardsNeeded, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
+import { assignShards, inParts, loadDurations, PART_TARGET_SECONDS, runsInParts, SHARD_TARGET_SECONDS, shardsNeeded, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const { load } = createRequire(import.meta.url)("js-yaml")
@@ -299,7 +299,7 @@ test("a helper-only change fails its real shard for a write beside the runner's 
 
 test("CI starts as many coverage shards as the measured test times need, and no one file fills a shard", () => {
   const weights = loadDurations(path.join(realRepoRoot, "tools", "desk-build", "config", "coverage-shards.json"))
-  const files = collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } })
+  const files = inParts(collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } }), weights)
   const total = shardsNeeded(files, weights)
   const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8" })
   assert.equal(counted.status, 0, counted.stderr)
@@ -311,9 +311,56 @@ test("CI starts as many coverage shards as the measured test times need, and no 
   assert.equal(count.if, undefined, "a skipped count would leave the matrix without a list")
   assert.equal(quick.outputs["shard-list"], "${{ steps.shards.outputs.shard-list }}")
   assert.equal(jobs["desk-mcp-coverage-shards"].strategy.matrix.shard, "${{ fromJSON(needs.quick-checks.outputs.shard-list) }}")
-  const seconds = (file) => weightOf(file, weights)
-  const heaviest = files.reduce((worst, file) => (seconds(file) > seconds(worst) ? file : worst))
-  assert.ok(seconds(heaviest) <= SHARD_TARGET_SECONDS, `${heaviest} takes ${seconds(heaviest)} s, above the ${SHARD_TARGET_SECONDS} s a shard may take: split it`)
+  for (const file of files) {
+    const limit = runsInParts(file) ? PART_TARGET_SECONDS : SHARD_TARGET_SECONDS
+    assert.ok(weightOf(file, weights) <= limit, `${file} takes ${weightOf(file, weights)} s, above its limit of ${limit} s`)
+  }
+})
+
+test("a long file is planned in parts that never share a shard with more than the target, however much it grows", () => {
+  const table = { defaultSeconds: 10, files: { "a.test.js": 105, "b.test.js": 106, "c.test.js": 900, "d.cjs": 200 } }
+  const names = inParts(["a.test.js", "b.test.js", "c.test.js", "d.cjs", "new.test.js"], table)
+  assert.deepEqual(names.filter((name) => !name.startsWith("c.")), ["a.test.js", "b.test.js#1of2", "b.test.js#2of2", "d.cjs", "new.test.js"])
+  assert.equal(names.filter((name) => name.startsWith("c.test.js#")).length, 9)
+  for (const shard of assignShards(names, shardsNeeded(names, table), table)) assert.ok(shard.seconds <= SHARD_TARGET_SECONDS)
+})
+
+test("a file in parts runs each top-level test once across its shards, and the merge needs every part", (t) => {
+  const weights = { defaultSeconds: 1, files: { [testFiles[0]]: 210 } }
+  const fixture = fixtureRepo(t, { weights })
+  write(fixture.repoRoot, testFiles[0], [
+    'import test, { after, describe, it } from "node:test"',
+    'import { test as named } from "node:test"',
+    'after(() => console.log("hook ran"))',
+    'for (const n of [1, 2]) test(`looped ${n}`, async (t) => { await t.test(`inner ${n}`, () => {}) })',
+    'named("named", () => {})',
+    'describe("suite", () => { it("first", () => {}); it("second", () => {}) })',
+    "",
+  ].join("\n"))
+  const passed = [1, 2].map((index) => {
+    const output = path.join(fixture.root, "shards", `desk-coverage-shard-${index}-attempt-1`)
+    const { result, output: io } = run(fixture, ["--shard", `${index}/2`, "--output", output], {
+      producer: ({ args, options }) => spawnProducer(args, options),
+    })
+    assert.equal(result, 0, io.stderr)
+    assert.match(io.stdout, /hook ran/u)
+    const manifest = JSON.parse(readFileSync(path.join(output, "shard.json"), "utf8"))
+    assert.ok(manifest.test_files.includes(`${testFiles[0]}#${index}of2`))
+    return [...io.stdout.matchAll(/^\s*ok \d+ - (.+)$/gmu)].map((match) => match[1]).filter((name) => !name.endsWith(".test.js"))
+  })
+  assert.deepEqual(passed.flat().sort(), ["first", "inner 1", "inner 2", "looped 1", "looped 2", "named", "second", "suite"])
+  assert.ok(passed.every((names) => names.length > 0))
+
+  const planned = assignShards(inParts(testFiles, weights), 2, weights)
+  const missing = makeRoot(t, "desk-coverage-missing-part-")
+  for (const [i, shard] of planned.entries()) {
+    const directory = path.join(missing, `desk-coverage-shard-${i + 1}-attempt-1`)
+    write(directory, "shard.json", JSON.stringify({ schema_version: 1, index: i + 1, total: 2, status: 0, seconds: 1, required_files: [sourceFile], test_files: shard.files.filter((name) => !name.endsWith("#2of2")) }))
+    write(directory, "raw/coverage-1.json", "{}")
+  }
+  const merged = run(fixture, ["--merge", missing], { producer: reportProducer({ total: metrics() }) })
+  assert.equal(merged.result, 1)
+  assert.match(merged.output.stderr, /a\.test\.js#2of2/u)
 })
 
 test("a shard runs only its own files, serially, and records raw coverage, timings and a manifest for the merge", (t) => {
