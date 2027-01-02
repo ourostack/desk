@@ -113,10 +113,10 @@ test("every job that checks out the repository recovers from a stalled checkout 
 test("a coverage shard whose checkout stalls still leaves its watchdog time to report", () => {
   const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
   const spent = job.steps.slice(0, 6).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
-  assert.ok(job["timeout-minutes"] - spent >= 10, "leave nine minutes for the watchdog and one for setup and reporting")
+  assert.ok(job["timeout-minutes"] - spent >= 15, "leave fourteen minutes for the watchdog and one for setup and reporting")
   const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
   assert.equal(runs.length, 1)
-  assert.match(runs[0].run, /sleep 540\b/u)
+  assert.match(runs[0].run, /sleep 840\b/u)
   assert.equal(runs[0].if, undefined, "a failed recovery must stop the shard")
   assert.equal(runs[0]["continue-on-error"], undefined)
 })

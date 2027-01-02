@@ -311,8 +311,8 @@ test("CI starts as many coverage shards as the measured test times need, and no 
   }
   for (const share of ["false", ""]) assert.deepEqual(machines(share), every.map((shard) => [shard]), "a timing run times one file at a time")
   const shared = machines("true")
-  assert.equal(shared.length, Math.ceil(total / 4))
-  assert.ok(shared.every((machine) => machine.length <= 4))
+  assert.equal(shared.length, Math.ceil(total / 2))
+  assert.ok(shared.every((machine) => machine.length <= 2))
   assert.deepEqual(shared.flat().sort((a, b) => a - b), every, "every shard runs once")
   const { jobs } = load(readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8"))
   const quick = jobs["quick-checks"]
@@ -976,7 +976,7 @@ case "$5" in $STUCK/*) sleep 60 ;; $RED/*) exit 3 ;; esac
   const machine = (name, env) => {
     const temp = path.join(root, name)
     mkdirSync(temp)
-    const result = spawnSync("bash", ["-e", "-c", script.replace("sleep 540", "sleep 2").replace("sleep 10\n", "sleep 1\n")], {
+    const result = spawnSync("bash", ["-e", "-c", script.replace("sleep 840", "sleep 2").replace("sleep 10\n", "sleep 1\n")], {
       encoding: "utf8", timeout: 30000,
       env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_EVENT_NAME: "push", GITHUB_RUN_ATTEMPT: "2", GITHUB_WORKSPACE: "/ws", RUNNER_TEMP: temp, SHARDS: "1 13 25", TOTAL: "30", STUCK: "none", RED: "none", ...env },
     })

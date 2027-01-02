@@ -65,9 +65,9 @@ export function shardsNeeded(files, table = loadDurations()) {
 // These tests check exited PIDs against the real process table. Other groups rapidly start processes on the same machine (#4901, #4908).
 const isolated = new Set(["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"])
 
-// Share the four cores of a public runner up to four groups each. A timing run on main gives each group its own, so the tables measure one file at a time (main-turn.mjs).
-function shareMachines(groups, alone = () => false) {
-  const width = Math.ceil(groups.length / 4)
+// Share the four cores of a public runner: up to four Windows groups, or two coverage shards. A timing run on main gives each group its own, so the tables measure one file at a time (main-turn.mjs).
+function shareMachines(groups, perMachine, alone = () => false) {
+  const width = Math.ceil(groups.length / perMachine)
   const jobs = Array.from({ length: width }, () => [])
   groups.forEach((group, i) => {
     if (alone(group)) jobs.push([group])
@@ -77,13 +77,16 @@ function shareMachines(groups, alone = () => false) {
 }
 
 export const windowsSharedJobs = (files, table) =>
-  shareMachines(assignShards(files, shardsNeeded(files, table), table), group => group.files.some(file => isolated.has(file)))
+  shareMachines(assignShards(files, shardsNeeded(files, table), table), 4, group => group.files.some(file => isolated.has(file)))
 
-// The coverage shards each machine runs side by side, as the step outputs the coverage matrix is built from: every shard once, as "1 13 25". Without `share` each has its own machine.
+// With four on a machine the shards took 1.3 to 1.5 times their planned time, one passed its limit, and a test with a one-second limit failed twice in nine runs (docs/ci.md).
+export const SHARDS_PER_MACHINE = 2
+
+// The coverage shards each machine runs side by side, as the step outputs the coverage matrix is built from: every shard once, as "1 25". Without `share` each has its own machine.
 // No shard has one to itself. The three Windows files above check for processes that had just ended; on Linux they run beside other shards until one is seen to fail for it.
 export function coverageMachines(files, table, { share = false } = {}) {
   const shards = Array.from({ length: shardsNeeded(files, table) }, (_, i) => i + 1)
-  const machines = share ? shareMachines(shards) : shards.map(shard => [shard])
+  const machines = share ? shareMachines(shards, SHARDS_PER_MACHINE) : shards.map(shard => [shard])
   return `shards=${shards.length}\nmachine-list=${JSON.stringify(machines.map(machine => machine.join(" ")))}`
 }
 
