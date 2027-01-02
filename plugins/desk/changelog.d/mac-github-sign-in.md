@@ -1,1 +1,0 @@
-When GitHub CLI reports an invalid token, Desk now distinguishes a token it couldn't read from one GitHub refused. If the Mac's login keychain doesn't answer, startup names the affected Mac and points agents to the existing report and an authorized way to publish from another machine.

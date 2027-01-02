@@ -1,1 +1,0 @@
-Desk now reminds an agent about a folder it set aside to delete later, as it does for worktrees and branches. Record it on the card as `folder:<machine>:<absolute path>`; the same folder on two machines is two reminders.

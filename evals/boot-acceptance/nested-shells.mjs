@@ -86,7 +86,10 @@ function changeSubstitutions(text, change, quotes = true) {
   const copy = (end) => { out += text.slice(index, end); index = end }
   while (index < text.length) {
     const char = text[index]
-    if (char === "\\") copy(index + 2)
+    if (quotes && !double && char === "#" && (index === 0 || /[\s;&|()]/u.test(text[index - 1]))) {
+      const end = text.indexOf("\n", index)
+      index = end === -1 ? text.length : end
+    } else if (char === "\\") copy(index + 2)
     else if (char === "'" && quotes && !double) {
       const close = text.indexOf("'", index + 1)
       copy(close === -1 ? text.length : close + 1)
@@ -184,13 +187,23 @@ export function cmdToShell(command) {
 }
 
 /** `command` with every script it hands to PowerShell or `cmd` in place of the call. A script of several commands becomes a group. */
-export function unfoldNested(command, depth = 0) {
+export function unfoldNested(command, cwd, depth = 0) {
   if (depth > 5) return command
-  const inner = (script) => unfoldNested(script, depth + 1)
+  let directory = cwd
+  const inner = (script) => unfoldNested(script, directory, depth + 1)
   const text = changeSubstitutions(String(command), inner)
   const vars = new Map()
   const heredocs = []
-  const edits = []
+  const edits = new Map()
+  const stack = []
+  const wordAt = (index) => {
+    const word = readWord(text, index, vars)
+    if (word.value.includes("\uE000PWD\uE001")) {
+      word.value = word.value.replaceAll("\uE000PWD\uE001", () => directory)
+      edits.set(index, { ...word, by: text.slice(index, word.end).replace(/\$(?:PWD\b|\{PWD\})/gu, () => directory) })
+    }
+    return word
+  }
   let words = []
   const finish = () => {
     const values = words.map((word) => word.value)
@@ -205,11 +218,28 @@ export function unfoldNested(command, depth = 0) {
         if (/\$(?![\w{])|`/u.test(set)) vars.delete(variable)
         else vars.set(variable, set)
       }
+    } else if (program === "pushd" || program === "cd" || program === "popd") {
+      // Translate the location stack once, so Git, writes and clones all see the same cd commands.
+      if (program === "pushd") {
+        stack.push(directory)
+        edits.set(words[at].start, { ...words[at], by: "cd" })
+      }
+      if (program === "popd") {
+        if (stack.length) {
+          directory = stack.pop()
+          edits.set(words[at].start, { ...words[at], by: `cd "${directory}"` })
+        }
+      } else if (args[0] !== undefined) {
+        const dir = asBash(args[0])
+        directory = /^(?:[a-z]:[\\/]|\/|~|\$HOME)/iu.test(dir) ? dir : `${directory}/${dir}`
+      }
+    } else if (/^(?:.*\/)?git$/iu.test(program) && !program.endsWith("git")) {
+      edits.set(words[at].start, { ...words[at], by: "git" })
     } else if (name !== undefined) {
       const script = name === "cmd" ? cmdScript(args) : powerShellScript(args)
       if (script !== null) {
         const shell = inner(name === "cmd" ? cmdToShell(script) : powerShellToShell(script)).trim()
-        words.slice(at).forEach(({ start, end }, index) => edits.push({ start, end, by: index > 0 ? "" : /[;&|()\n]/u.test(shell) ? `( ${shell} )` : shell }))
+        words.slice(at).forEach(({ start, end }, index) => edits.set(start, { start, end, by: index > 0 ? "" : /[;&|()\n]/u.test(shell) ? `( ${shell} )` : shell }))
       }
     } else if (SHELL.test(program)) {
       const flag = args.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(word))
@@ -217,7 +247,7 @@ export function unfoldNested(command, depth = 0) {
       if (script !== undefined) {
         const before = asBash(script.value)
         const after = inner(before)
-        if (after !== before) edits.push({ start: script.start, end: script.end, by: `'${after.replaceAll("'", "'\\''")}'` })
+        if (after !== before) edits.set(script.start, { start: script.start, end: script.end, by: `'${after.replaceAll("'", "'\\''")}'` })
       }
     }
     words = []
@@ -226,7 +256,7 @@ export function unfoldNested(command, depth = 0) {
   while (index < text.length) {
     const near = text.slice(index, index + 3)
     const separator = SEPARATOR.exec(near)
-    if (/^(?:[ \t\r]|\\\r?\n)/u.test(near)) index += near[0] === "\\" ? near.indexOf("\n") + 1 : 1
+    if (/^(?:[^\S\n]|\\\r?\n)/u.test(near)) index += near[0] === "\\" ? near.indexOf("\n") + 1 : 1
     else if (separator !== null) {
       finish()
       index += separator[0].length
@@ -239,16 +269,16 @@ export function unfoldNested(command, depth = 0) {
       if (words.at(-1)?.end === index && /^\d+$/u.test(words.at(-1).value)) words.pop()
       index += /^(?:>>|>\||<<<|[<>]&|[<>])/u.exec(near)[0].length
       while (/[ \t]/u.test(text[index] ?? "")) index += 1
-      index = readWord(text, index, vars).end
+      index = wordAt(index).end
     } else {
-      words.push(readWord(text, index, vars))
+      words.push(wordAt(index))
       index = words.at(-1).end
     }
   }
   finish()
   let out = ""
   let from = 0
-  for (const { start, end, by } of edits) {
+  for (const { start, end, by } of [...edits.values()].sort((a, b) => a.start - b.start)) {
     out += text.slice(from, start) + by
     from = end
   }

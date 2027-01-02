@@ -8,10 +8,10 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayBlocked, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { replayDiagnostic, scrubPublicGitText } from "../runtime/argv-safe-reason.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
-import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
+import { alsoHeldBackWords, heldBackFiles, recentOldCopies } from "../runtime/checkout-words.js"
 import { hookRefusedFix } from "../runtime/pr-publication.js"
 import { rootStatus } from "../runtime/status-root.js"
 import { savesStillWaiting } from "../runtime/waiting-saves.js"
@@ -48,8 +48,11 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
-  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
-  const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
+  const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
+  // Only the files still in the way get named.
+  const stuckOn = await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal })
+  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded: { ...recorded, checkout: stuckOn }, counts })
+  const stale = checkoutWarning ? { checkout: stuckOn, checkout_warning: checkoutWarning } : {}
   const oldCopies = recentOldCopies(recorded?.old_copies)
   const settled = oldCopies.length ? { old_copies: oldCopies } : {}
   const overdue = await overdueSaveAsync({ root: deskRoot, env, signal, blocked: recorded?.blocked ? recorded.reason : null })
@@ -72,7 +75,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
       unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
-      ...(recorded.reason === "replay_failed" ? {
+      ...(replayBlocked(recorded) ? {
         ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: scrubPublicGitText(recorded.error) }
           : replayDiagnostic(recorded.error) ? { error: replayDiagnostic(recorded.error) } : {}),
@@ -87,16 +90,16 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...sloBreaches,
       ...settled,
       // Named from the first sync, not after the hour a stale checkout waits: settling only the block would leave it stuck.
-      ...(alsoHeldBackWords(recorded.checkout) ? { checkout: recorded.checkout } : {}),
+      ...(alsoHeldBackWords(stuckOn) ? { checkout: stuckOn } : {}),
       ...stale,
+      ...(checkoutWarning || alsoHeldBackWords(stuckOn) ? { ahead: null, behind: null, ...counts } : {}),
       ...lastPull,
       ...oldest,
     }
   }
-  const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
   // A merge receipt can arrive before the worker knows which saves it skipped.
   const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
-  const heldBack = !delivery && counts?.behind > 0 ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) : null
+  const heldBack = !delivery && counts?.behind > 0 && heldBackFiles(stuckOn) ? stuckOn : null
   return {
     blocked: false,
     ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
@@ -108,7 +111,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
     ...settled,
-    ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
+    ...stale,
     ...lastPull,
     ...oldest,
   }

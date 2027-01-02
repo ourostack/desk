@@ -242,10 +242,11 @@ async function countGit(run) {
   return lines
 }
 
-const PULL_PROCESSES = 2
+// One of the three asks which files the update adds, so that none of them replaces an ignored file (#4284).
+const PULL_PROCESSES = 3
 const SAVE_PROCESSES = 14
 
-test("a pull the background fetch prepared starts at most two git processes, and a save a bounded number", { skip: process.platform === "win32" ? "POSIX paths" : false }, async () => {
+test("a pull the background fetch prepared starts at most three git processes, and a save a bounded number", { skip: process.platform === "win32" ? "POSIX paths" : false }, async () => {
   const { origin, root } = await bigRepo({ slowPostCommit: false })
   await pull(root)
   await remoteChange(origin, "docs/d0/new.md", "from the remote\n")

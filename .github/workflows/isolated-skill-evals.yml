@@ -1,8 +1,9 @@
 name: Isolated skill evals (hosted)
-run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})"
+run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '' || inputs.runner_commit != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})"
 
 # Manually started, main only. Runs skill-eval suites under --isolated on GitHub's Linux runners, or its Macs for a suite that needs one, so the suites stop
-# queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout.
+# queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout. With
+# `runner_commit`, only the runner comes from another checkout, and only of a commit that is already on main.
 # The wording under test comes from the ref named at dispatch, in a second checkout: no code from it runs outside the
 # isolation walls (the subject and the confined evidence gatherer are inside; the one privileged touch of its files is
 # `npm ci --ignore-scripts` on a fixture, which runs no fixture script and is handed an environment with the login
@@ -40,7 +41,7 @@ on:
         options: [candidate, main]
         default: candidate
       allow_stale_sources:
-        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases)."
+        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases). Always on for plugins_from main with suites_from candidate, unless second_ref is set."
         type: boolean
         default: false
       subject_model:
@@ -59,7 +60,7 @@ on:
         description: "How many times to run each suite."
         default: "1"
       case_timeout_seconds:
-        description: "Per-case limit. A case over it is a failure, not a result."
+        description: "Per-case limit in seconds, for the agent and again for the judge. A case over it is a failure, not a result. `runner` leaves both limits to the runner."
         default: "1200"
       suite_timeout_seconds:
         description: "Per-suite limit. Must cover every case run one at a time (cases x per-case time)."
@@ -84,6 +85,10 @@ on:
         description: "Optional: the public key from `node scripts/eval-transcripts.cjs key <file>`. Uploads each round's transcripts, encrypted so only the private key opens them."
         required: false
         default: ""
+      runner_commit:
+        description: "Optional: run the cases with the runner from this commit (full or short SHA), which must already be on main. Writes no receipt."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -100,6 +105,7 @@ jobs:
     outputs:
       commit: ${{ steps.wording.outputs.commit }}
       second_commit: ${{ steps.secondwording.outputs.commit }}
+      runner_commit: ${{ steps.resolverunner.outputs.commit }}
       machines: ${{ steps.machines.outputs.machines }}
     steps:
       - name: Check out the runner (this checkout = main)
@@ -117,6 +123,31 @@ jobs:
         env:
           TRANSCRIPTS_KEY: ${{ inputs.transcripts_key }}
         run: node scripts/eval-transcripts.cjs check
+
+      # The runner is started by the step that holds the Copilot login, so only code already on main may be one. `--one-attempt` marks the
+      # oldest runner that also leaves the result files the run step reads.
+      - name: Resolve the runner commit
+        id: resolverunner
+        if: inputs.runner_commit != ''
+        env:
+          RUNNER_COMMIT: ${{ inputs.runner_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu -o pipefail
+          if ! full="$(node scripts/eval-ref.cjs --on-main "$RUNNER_COMMIT")"; then
+            echo "::error title=Runner refused::runner_commit has to be a commit that is already on main (the line above says why). No model was used and no case ran."
+            exit 1
+          fi
+          printf 'commit=%s\n' "$full" >> "$GITHUB_OUTPUT"
+          echo "Runner commit: $full, which is on main."
+
+      - name: Check out the named runner
+        if: inputs.runner_commit != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolverunner.outputs.commit }}
+          path: eval-runner
+          persist-credentials: false
 
       # `actions/checkout` resolves a full SHA or a branch/tag name, but not an abbreviated (short) SHA (ourostack/desk#3460,
       # run 51983002544). Expand a short SHA to its full one here, through the runner's checkout, so the ref input works as its
@@ -156,6 +187,7 @@ jobs:
 
       - name: Preview every suite
         env:
+          RUNNER_COMMIT: ${{ steps.resolverunner.outputs.commit }}
           SECOND_REF: ${{ inputs.second_ref }}
           ONE_ATTEMPT: ${{ inputs.one_attempt }}
           ALLOW_STALE: ${{ inputs.allow_stale_sources }}
@@ -171,6 +203,18 @@ jobs:
           SUITE_TIMEOUT: ${{ inputs.suite_timeout_seconds }}
         run: |
           set -u -o pipefail
+          runner=scripts/skill-evals.cjs
+          if [ -n "${RUNNER_COMMIT:-}" ]; then
+            runner=eval-runner/scripts/skill-evals.cjs
+            if ! grep -q -e '"--one-attempt"' eval-runner/scripts/skill-evals-run.cjs; then
+              echo "::error title=Runner too old::The runner at $RUNNER_COMMIT has no --one-attempt, so this workflow can't read its results. Name a later commit. No model was used and no case ran."
+              exit 1
+            fi
+            if ! grep -Fq 'no plugin would load for suite(s):' eval-runner/scripts/skill-evals-run.cjs; then
+              echo "::error title=Runner too old::The runner at $RUNNER_COMMIT can't refuse an empty plugin set before spending a round. Leave runner_commit empty or name a later commit with the plugin preflight. No model was used and no case ran."
+              exit 1
+            fi
+          fi
           trees="wording-under-test"
           if [ -n "${SECOND_REF:-}" ]; then
             trees="wording-under-test second-wording-under-test"
@@ -181,6 +225,8 @@ jobs:
           fi
           # The run refuses changed sources. Where each case has one try, that would end the series after others had used theirs.
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          # A change's suites are normally reviewed against its own skills, so main's wouldn't match them and nothing would be measured.
+          if [ -z "${SECOND_REF:-}" ] && [ "$PLUGINS_FROM" = main ] && [ "$SUITES_FROM" = candidate ]; then ALLOW_STALE=true; fi
           refuse_stale=false
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${ALLOW_STALE:-false}" != true ]; then refuse_stale=true; fi
           # With main's suites, the run checks every suite's sources against each version's plugins, not only the named ones shown here.
@@ -190,12 +236,17 @@ jobs:
           fi
           stopped=0
           for tree in $trees; do
-            opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
+            echo "Version: $tree (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
+            opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY")
+            [ "$CASE_TIMEOUT" = runner ] || opts+=(--timeout-seconds "$CASE_TIMEOUT")
+            opts+=(--suite-timeout-seconds "$SUITE_TIMEOUT")
             [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$PWD/$tree")
-            [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$PWD/$tree")
+            plugins_root="$PWD"
+            [ "$PLUGINS_FROM" = "candidate" ] && plugins_root="$PWD/$tree"
+            opts+=(--plugins-root "$plugins_root")
             [ -n "$CASES" ] && opts+=(--case "$CASES")
             for suite in $SUITES; do
-              if ! preview="$(node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --dry-run)"; then
+              if ! preview="$(node "$runner" run "$suite" "${opts[@]}" --dry-run)"; then
                 stopped=1; echo "::error title=Suite can't start::$suite can't start from $tree (the line above says why). No model was used and no case ran."
               elif [ "$refuse_stale" = true ] && [[ "$preview" == *"review changed sources before running"* ]]; then
                 stopped=1; echo "::error title=Changed sources::$suite in $tree has sources that changed since its last review, so the run would refuse it. Set allow_stale_sources to run it anyway. No model was used and no case ran."
@@ -275,6 +326,14 @@ jobs:
           path: second-wording-under-test
           persist-credentials: false
 
+      - name: Check out the named runner
+        if: inputs.runner_commit != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preview.outputs.runner_commit }}
+          path: eval-runner
+          persist-credentials: false
+
       - name: Install the Copilot CLI
         run: |
           npm install -g @github/copilot@1.0.130-9
@@ -295,6 +354,7 @@ jobs:
           SECOND_REF: ${{ inputs.second_ref }}
           COMMIT: ${{ needs.preview.outputs.commit }}
           SECOND_COMMIT: ${{ needs.preview.outputs.second_commit }}
+          RUNNER_COMMIT: ${{ needs.preview.outputs.runner_commit }}
           ONE_ATTEMPT: ${{ inputs.one_attempt }}
           SUITES: ${{ matrix.suites }}
           CASES: ${{ inputs.cases }}
@@ -318,31 +378,62 @@ jobs:
             exit 1
           fi
           for pair in "CONCURRENCY:$CONCURRENCY" "ROUNDS:$ROUNDS" "CASE_TIMEOUT:$CASE_TIMEOUT" "SUITE_TIMEOUT:$SUITE_TIMEOUT"; do
+            [ "$pair" = CASE_TIMEOUT:runner ] && continue
             case "${pair#*:}" in (*[!0-9]*|'') echo "::error::${pair%%:*} must be a whole number"; exit 1;; esac
           done
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          # A change's suites are normally reviewed against its own skills, so main's wouldn't match them and nothing would be measured.
+          if [ -z "${SECOND_REF:-}" ] && [ "$PLUGINS_FROM" = main ] && [ "$SUITES_FROM" = candidate ]; then ALLOW_STALE=true; fi
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
             echo "::error title=Already ran::one_attempt gives each case one try, and this is a re-run, so its cases may already have had it. No round started. Start a new run if the old one shouldn't count."
             exit 1
           fi
+          runner=scripts/skill-evals.cjs
+          [ -n "${RUNNER_COMMIT:-}" ] && runner=eval-runner/scripts/skill-evals.cjs
           second="$PWD/wording-under-test"
           # The runner's arguments for the version checked out at $1. Two versions differ only in the folder they come from.
           options_for() {
-            opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
+            opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY")
+            [ "$CASE_TIMEOUT" = runner ] || opts+=(--timeout-seconds "$CASE_TIMEOUT")
+            opts+=(--suite-timeout-seconds "$SUITE_TIMEOUT")
             [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$1")
-            [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$1")
+            plugins_root="$PWD"
+            [ "$PLUGINS_FROM" = "candidate" ] && plugins_root="$1"
+            opts+=(--plugins-root "$plugins_root")
             # A partial run of chosen cases, so a single case can run hosted without hand-cutting a suite file. It writes no receipt.
             [ -n "${CASES:-}" ] && opts+=(--case "$CASES")
             [ "$PRINT_REPLIES" = "true" ] && opts+=(--print-replies)
             [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
             [ "${ONE_ATTEMPT:-false}" = true ] && opts+=(--one-attempt)
-            [ -n "${SECOND_REF:-}" ] && opts+=(--no-receipt)
+            { [ -n "${SECOND_REF:-}" ] || [ -n "${RUNNER_COMMIT:-}" ]; } && opts+=(--no-receipt)
             return 0
           }
+          # The runner's output, shown and kept in $output. An earlier runner may print a model's words as they came, and GitHub obeys a line that
+          # starts with :: (after any kind of space) or holds ##[, so every one is broken up here, wherever it stands.
+          to_log() (
+            set -o pipefail
+            [ -n "${RUNNER_COMMIT:-}" ] || { tee "$output"; exit; }
+            perl -pe 'BEGIN { $| = 1 } s/\r(?!\n)/\\r/g; s/##\[/## [/g; s/:(?=:)/: /g' | tee "$output"
+          )
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
           [ -n "${SECOND_REF:-}" ] && echo "Two versions take turns: A is $REF (${COMMIT:-}), B is $SECOND_REF (${SECOND_COMMIT:-}). A goes first in odd rounds, B in even."
-          echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit ${CASE_TIMEOUT}s, per-suite ${SUITE_TIMEOUT}s."
-          # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
+          [ -n "${RUNNER_COMMIT:-}" ] && echo "Runner: $RUNNER_COMMIT, from runner_commit. This run writes no receipt."
+          case_limit="${CASE_TIMEOUT}s"
+          if [ "$CASE_TIMEOUT" = runner ]; then
+            own_limit() { sed -nE "s/^const $1TimeoutSeconds = ([0-9]+);\$/\1/p" "${runner%/*}/skill-evals-run.cjs"; }
+            case_limit="the runner's own ($(own_limit subject)s for the agent, $(own_limit judge)s for the judge)"
+          fi
+          echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit $case_limit, per-suite ${SUITE_TIMEOUT}s."
+          # Goes into the receipt, so a settledMiss can name the one run it covers. Only a run that tries each suite once gets a link. Without
+          # one the runner keeps no receipt with an unlisted miss, because the last of several rounds would hide what an earlier one missed.
+          run_url=""
+          # shellcheck disable=SC2086
+          repeated="$(for suite in $SUITES; do basename "$suite" .json; done | sort | uniq -d)"
+          if [ "$ROUNDS" = 1 ] && [ -z "$repeated" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+            run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          fi
+          # A receipt is written only by a full-suite run that judged every case and whose plugins and suite are one commit; mark now so we
+          # print just this run's.
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
           failed=0
           failed_rounds=0
@@ -377,7 +468,7 @@ jobs:
                 [ "${KEEPS_TRANSCRIPTS:-false}" = true ] && echo "Transcripts: ${keep##*/}.sealed"
                 # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
                 output="$RUNNER_TEMP/round-output"
-                DESK_EVAL_HOSTED_ROUND=1 node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | tee "$output"
+                DESK_EVAL_HOSTED_ROUND=1 DESK_EVAL_RUN_URL="$run_url" node "$runner" run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | to_log
                 status=("${PIPESTATUS[@]}")
                 if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-pass" ]; then
                   echo "round $round — $label: every case's checks passed"
@@ -430,7 +521,8 @@ jobs:
           # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that
           # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file. A receipt a passing round
           # wrote still prints; if its own suite had a failed or setup-stopped round it doesn't qualify, so say so for that suite alone and
-          # keep the commit wording for a suite that passed every round.
+          # keep the commit wording for a suite that passed every round. A receipt that names unlisted misses can still count once those cases
+          # are measured and listed, so say that and don't verify it yet: verify is bound to refuse it.
           wrote=0
           verify_failed=0
           for root in "$PWD" "$second"; do
@@ -440,14 +532,19 @@ jobs:
               [ -n "$receipt" ] || continue
               wrote=1
               # The receipt is named for its suite (evals/receipts/<name>.json ↔ evals/<name>.json), so disqualify only a failed suite's.
+              pending=0
               case "$failed_suites" in
                 *" $(basename "$receipt" .json) "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
                 *) note="commit it to the run's branch at evals/receipts/" ;;
               esac
+              if grep -q '^    "unlistedMisses": \[' "$receipt"; then
+                pending=1
+                note="it doesn't qualify yet — keep it: once each case in unlistedMisses is measured and listed, commit it to the run's branch at evals/receipts/ (\"A miss nobody had listed\" in evals/README.md)"
+              fi
               echo "::group::receipt written this run: ${receipt#"$PWD"/} — $note"
               cat "$receipt"
               echo
-              if [ "$VERIFY_RECEIPTS" = "true" ]; then
+              if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$pending" = 0 ]; then
                 if node scripts/skill-evals.cjs verify "$receipt" "$root"; then
                   echo "verified against ${root#"$PWD"}"
                 else
@@ -459,19 +556,19 @@ jobs:
             done < <(find "$dir" -name '*.json' -newer "$marker" 2>/dev/null)
           done
           if [ "$wrote" = 0 ]; then
-            echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
+            echo "No receipt was written (a receipt needs a full-suite run that judged every case, whose plugins and suite are one commit with a matching fingerprint)."
             # A same-commit run with verify_receipts on is meant to certify the branch; if its cases passed yet it wrote no receipt,
             # nothing can be verified, so that is a red. A comparison (mixed trees) or a stale run never writes one — don't red those.
-            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ] && [ -z "${CASES:-}" ] && [ -z "${SECOND_REF:-}" ]; then
+            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ] && [ -z "${CASES:-}" ] && [ -z "${SECOND_REF:-}" ] && [ -z "${RUNNER_COMMIT:-}" ]; then
               echo "::error title=No receipt to verify::verify_receipts was requested and the runs passed, but no receipt was written — nothing can certify this branch."
               verify_failed=1
             fi
           fi
           # A suite that produced no result (validation or setup stopped it), or a receipt that failed to verify, is a red too: the job
           # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
-          # A comparison (mixed trees or two versions) or a stale run can't certify anything: its scores are the result, and a red would email the person
+          # A comparison (mixed trees or two versions), a stale run or a named runner can't certify anything: its scores are the result, and a red would email the person
           # whose account started it. Only fully judged failures can end green with a warning.
-          if [ "$failed" = 1 ] && [ "$setup_failed" = 0 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ] || [ -n "${SECOND_REF:-}" ]; }; then
+          if [ "$failed" = 1 ] && [ "$setup_failed" = 0 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ] || [ -n "${SECOND_REF:-}" ] || [ -n "${RUNNER_COMMIT:-}" ]; }; then
             echo "::warning title=Trial: cases failed::$failed_rounds suite round(s) had a failed case. This run can't write a receipt, so it ends green; read the scores in the log."
             failed=0
           fi

@@ -298,7 +298,7 @@ test("desk_status does not say ready while admission is still running", async (t
   const first = compactStatus({ status: "admitting", state: "admitting", admission: { summary: "Desk is starting: the handshake is complete and admission is running in the background.", blockers: [], starting: true, phase: "loading_runtime", phase_since: since } })
   assert.equal(first.state, "admitting")
   assert.equal(first.summary, "Desk is still starting (loading Desk, 3 s so far). Call desk_status again in about 10 s.")
-  assert.equal(first.fix, "desk_status and desk_skill answer at once. Every other Desk tool waits up to 10 s for startup: task reads and updates and exact-word search (desk_search) need only the desk's files, so they run as soon as startup finishes, and meaning-based search (desk_recall) can take longer to catch up. If startup is still running after 10 s, the call is refused with code admitting; retry it then.")
+  assert.equal(first.fix, "desk_status and desk_skill answer at once. Every other Desk tool waits up to 45 s for startup: task reads and updates and exact-word search (desk_search) need only the desk's files, so they run as soon as startup finishes, and meaning-based search (desk_recall) can take longer to catch up. If startup is still running after 45 s, the call is refused with code admitting; retry it then.")
   assert.ok(!("detail_pending" in first), "only a ready desk is called ready")
   // Each step is named in plain words, or not at all.
   const step = (phase, extra = {}) => compactStatus({ status: "admitting", admission: { starting: true, phase, ...extra } }).summary
@@ -360,8 +360,8 @@ test("startup recovery replaces retry advice after a minute in the same step", (
   })
   assert.match(proxied(true).summary, /90 s so far.*Desk is restarting itself now/u)
   assert.match(proxied(true).fix, /^Send any refused call again now.*nothing for you to restart.*A refused call saved nothing/u)
-  assert.match(proxied(false).fix, /retry it then/u, "a replacement waits longer before it is replaced")
-  assert.deepEqual([0, 1, 2, 3, 4, 40].map((stalls) => replaceAfterMs(stalls) / 60000), [1, 2, 4, 8, 8, 8])
+  assert.match(proxied(false).fix, /retry it then.*keeps this server running/u, "a step that is only slow is left to finish")
+  assert.deepEqual([0, 1, 2, 3, 4, 40].map((stalls) => replaceAfterMs(stalls) / 60000), [10, 20, 30, 30, 30, 30])
   assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
   assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
 })

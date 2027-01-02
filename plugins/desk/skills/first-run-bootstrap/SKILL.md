@@ -13,11 +13,11 @@ Choose exactly one entrance from current workspace evidence. Entrance A owns fre
 
 ### Entrance A — new to Desk
 
-Use this entrance when no desk is bound: the startup hook says so, or `desk_status` reports setup mode. Also use it to rebind when `desk_status` reports `degraded:root_unavailable` and the operator agrees to bind a different desk instead of restoring the one at the configured path. If `desk_status` names a different `onboarding_skill` — an overlay that owns its workspace, such as a crew's `crew:join-crew` — follow that path instead; it owns discovery and binding for that workspace. Desk stays running in setup mode throughout; never end onboarding by leaving Desk unavailable. Look first, then ask once with what you found.
+Use this entrance when no desk is bound: the startup hook says so, or `desk_status` reports setup mode. Also use it when `desk_status` reports `degraded:root_unavailable` and the operator wants to find or create a desk instead of restoring the one at the configured path. If `desk_status` names a different `onboarding_skill` — an overlay that owns its workspace, such as a crew's `crew:join-crew` — follow that path instead; it owns discovery and binding for that workspace. Desk stays running in setup mode throughout; never end onboarding by leaving Desk unavailable. Look first, then ask once with what you found.
 
 #### A1. Look for a desk that already exists, locally
 
-Many operators already have a desk clone that simply is not bound. A desk has `_meta/` plus `_archive/` (solo) or `desks/` (crew). Check the paths `desk_status` (with `{ detail: true }`: `root.tried`) already tried, then scan the usual places without writing anything. This works in both bash and zsh; a glob loop does not, because zsh aborts on a pattern that matches nothing:
+Many operators already have a desk clone that simply is not bound. A desk has `_meta/` plus `_archive/` (solo) or `desks/` (crew). Check the paths `desk_status` (with `{ detail: true }`: `paths_tried` or `root.tried`) already tried, then scan the usual places without writing anything. This works in both bash and zsh; a glob loop does not, because zsh aborts on a pattern that matches nothing:
 
 ```bash
 find ~ ~/code ~/Projects ~/src ~/dev ~/repos ~/github -maxdepth 2 -type d -name _meta 2>/dev/null | while read -r m; do d=$(dirname "$m"); { [ -d "$d/_archive" ] || [ -d "$d/desks" ]; } && echo "$d $(git -C "$d" remote get-url origin 2>/dev/null)"; done | sort -u
@@ -56,8 +56,8 @@ If nothing was found, lead with creating a fresh desk. Never offer "continue wit
 
 Make the binding survive new sessions and plugin updates:
 
-- **Claude Code:** write `{"schema_version": 1, "desk": {"root": "<absolute desk path>"}}` to the `binding_path` that `desk_status` with `{ detail: true }` reports (`$CLAUDE_PLUGIN_DATA/desk.activation.json`). Opening the desk folder itself as the project also binds it.
-- **Copilot and other hosts:** a desk at `~/desk` (or `~/worker-workspace`) needs nothing set; Desk finds it, and opening the desk folder as the session's folder also binds it. Set `DESK`, user-wide, only for a desk somewhere else. A Crew workspace clone that a session starts in outranks `DESK`, so a user-wide value never pulls a member's team session into the personal desk.
+- **Claude Code:** write `{"schema_version": 1, "desk": {"root": "<absolute desk path>"}}` to the `binding_path` that `desk_status` with `{ detail: true }` reports (`$CLAUDE_PLUGIN_DATA/desk.activation.json`). If the operator chose to replace an unavailable saved binding, use the reported `root.activation_config` and preserve its other settings. Opening the desk folder itself as the project also binds it.
+- **Copilot and other hosts:** a desk at `~/desk` (or `~/worker-workspace`) needs nothing set if no explicit binding overrides it. If `DESK` was set or the chosen desk is elsewhere, use the chosen folder's absolute path for `DESK` in the environment that launches the host, even if a relative value happens to work here. Change it only after the operator chooses. A Crew workspace clone that a session starts in outranks `DESK`, so a user-wide value never pulls a member's team session into the personal desk.
 
 MCP servers resolve the desk when a session starts, so ask the operator to start a new session. In it, `desk_status` must report the chosen root and its source, and `desk:session-start` runs normally. Check the browser as well, because browser access is part of the default install: `browser_context` and `browser_command` are listed, and a `fresh` browser running `["goto","https://example.com"]` shows the title "Example Domain"; close it afterwards. The first open on a machine can take a minute while Desk installs `playwright-core`. Every failure is a plain sentence that says what to do. Apply the fix and retry once. If it still fails, or `example.com` is unreachable, record the browser as not verified, with the error, in the first-run report and the completion evidence, and continue; never block onboarding on it. Desk's browser runs in the background; for pages that need the operator's own sign-ins, open it with `browser: "mine"`. Declare and activate the reviewed Desk plugin chain supplied by the selected runtime or overlay, verify the selected roots, confirm admitted MCPs and startup foundations are available, and route to the first real job.
 
@@ -77,7 +77,7 @@ Entrance B must never route into Entrance A choices or initialize over the exist
 
 ### Converged endpoint
 
-Both entrances end at one Desk, one active plugin chain, admitted MCPs (the Desk server and the `desk-web` browser), startup foundations present, and the operator ready to resume or start the first real job from the same durable workspace. Later healthy sessions resume through ordinary `session-start` flow instead of replaying onboarding.
+Both entrances end at one Desk, one active plugin chain, an admitted Desk MCP server with its browser tools, startup foundations present, and the operator ready to resume or start the first real job from the same durable workspace. Later healthy sessions resume through ordinary `session-start` flow instead of replaying onboarding.
 
 The factory's contribution question is not part of onboarding: nothing asks it at an endpoint or at session start. When the operator asks to contribute, follow "Factory consent" in `desk:session-start`'s `details.md`.
 
@@ -85,7 +85,7 @@ The public RFC stays optional and on demand. Use it when the operator wants desi
 
 ## Completion evidence
 
-Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including `desk-web`) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
+Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including the browser tools) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
 
 ## Cross-references
 

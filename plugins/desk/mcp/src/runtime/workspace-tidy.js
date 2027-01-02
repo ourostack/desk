@@ -26,6 +26,8 @@ export const tidyGit = (cwd, args, options) => readInspectionGit(cwd, ["-c", "co
 const gitDefault = tidyGit
 // Nobody waits for the detached repair, so this only has to end a listing that hangs. It bounds the whole inventory and each later `git worktree` call, which grow slower with every worktree.
 const REPAIR_LIST_TIMEOUT_MS = 5 * 60_000
+// Safety checks also run in the background; a slow check must finish, but a hung one must stop.
+const REPAIR_CHECK_TIMEOUT_MS = 5 * 60_000
 
 // A task card's leading front matter block, read with one bounded read of at
 // most MAX_BYTES from the start of the file, however large the card is. A
@@ -446,6 +448,7 @@ export async function revokeWorkspaceRelease(resource) {
 
 export async function repairWorkspace({ deskRoot: boundRoot, git: runGit = gitDefault, processStart = readProcessStart, signal = process.kill, onDisposition = async () => {}, ...inspection }) {
   const git = (cwd, args, options) => runGit(cwd, args, args[0] === "worktree" ? { ...options, timeoutMs: REPAIR_LIST_TIMEOUT_MS } : options)
+  const checkGit = (cwd, args, options) => git(cwd, args, { ...options, timeoutMs: REPAIR_CHECK_TIMEOUT_MS })
   // Resolved once: the inventory's card keys and each receipt's task lookup
   // use the same real path, whichever spelling bound the desk.
   const deskRoot = await canonicalDeskRoot(boundRoot)
@@ -458,7 +461,7 @@ export async function repairWorkspace({ deskRoot: boundRoot, git: runGit = gitDe
   for (const item of inventory.worktrees) {
     let resource = item.path
     try {
-      const options = { deskRoot, git, processStart, signal }
+      const options = { deskRoot, git: checkGit, processStart, signal }
       const first = await candidate(item, inventory, options)
       // Re-read registration, receipt, identity, status and writer evidence at
       // the deletion boundary. No force, reset, prune or writer termination.

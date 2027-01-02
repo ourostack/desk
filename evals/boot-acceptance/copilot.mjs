@@ -42,11 +42,12 @@ const compareVersions = (a, b) => {
  */
 export function findCopilotBinary({ env = process.env, home = os.homedir(), exists = existsSync, list = (dir) => readdirSync(dir), platform = process.platform } = {}) {
   if (env.DESK_HARNESS_COPILOT_BIN) return exists(env.DESK_HARNESS_COPILOT_BIN) ? env.DESK_HARNESS_COPILOT_BIN : null
-  const root = path.join(home, ".copilot-cli")
+  const { join } = platform === "win32" ? path.win32 : path.posix
+  const root = join(home, ".copilot-cli")
   const program = platform === "win32" ? "copilot.exe" : "copilot"
   try {
-    const versions = list(root).filter((name) => VERSION_DIR.test(name) && exists(path.join(root, name, program))).sort(compareVersions)
-    if (versions.length > 0) return path.join(root, versions.at(-1), program)
+    const versions = list(root).filter((name) => VERSION_DIR.test(name) && exists(join(root, name, program))).sort(compareVersions)
+    if (versions.length > 0) return join(root, versions.at(-1), program)
   } catch {
     // No versioned install: fall back to PATH.
   }

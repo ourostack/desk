@@ -307,7 +307,8 @@ test("Claude observer agent is exposed beside worker and is never the default", 
     source: "agents/observer.md",
     activationSurface: "plugin-agent",
   })
-  assert.equal(loadJson("plugins", "desk", "settings.json").agent, "desk:worker")
+  const defaults = readText("SETUP.md").split("### 3. Set the host defaults")[1].split("```json")[1].split("```")[0]
+  assert.equal(JSON.parse(defaults).agent, "desk:worker")
 })
 
 test("Claude activation metadata records Agent View and background-session disposition", () => {
@@ -450,7 +451,7 @@ test("Claude SessionStart injects the full Desk foundation once without scanning
   assert.equal(countOccurrences(startup, foundation), 1)
   for (const phrase of [
     "Within the human's intent",
-    "the agent owns execution",
+    "own execution, verification and recovery",
     "Never be silently confused",
   ]) {
     assert.equal(countOccurrences(startup, phrase), 1)

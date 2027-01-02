@@ -220,7 +220,11 @@ export function fakeGh(bare, { create = { code: 0 }, merge, view, repos = TOOLIN
       const tree = squashTree(pr.headRefName)
       if (tree === null) return { code: 1, stdout: "", stderr: "Pull request is not mergeable" }
       const who = { GIT_AUTHOR_NAME: "GitHub", GIT_AUTHOR_EMAIL: "noreply@github.com", GIT_COMMITTER_NAME: "GitHub", GIT_COMMITTER_EMAIL: "noreply@github.com" }
-      const commit = inBare(["commit-tree", tree, "-p", "main", "-m", `${pr.title ?? pr.headRefName} (#${pr.url.split("/").pop()})`], who).stdout.trim()
+      // As GitHub lands it: a rebase keeps the branch commit's own message, and only a merge commit keeps that commit too.
+      const given = (flag) => args[args.indexOf(flag) + 1]
+      const message = args[3] === "--rebase" ? inBare(["show", "--no-patch", "--format=%B", `refs/heads/${pr.headRefName}`]).stdout.trim() : `${given("--subject")}\n\n${given("--body")}`
+      const parents = ["-p", "main", ...(args[3] === "--merge" ? ["-p", `refs/heads/${pr.headRefName}`] : [])]
+      const commit = inBare(["commit-tree", tree, ...parents, "-m", message], who).stdout.trim()
       inBare(["update-ref", "refs/heads/main", commit])
       pr.open = false
       pr.merged = true

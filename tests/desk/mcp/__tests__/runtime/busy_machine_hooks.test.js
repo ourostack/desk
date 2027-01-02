@@ -9,8 +9,10 @@ import { setTimeout as pause } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
 import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
+import toolsLate from "../../../../../plugins/desk/mcp/src/runtime/tools-late.cjs"
 
 const { SHARED_COMPUTER_RULE } = sharedComputer
+const { TOOLS_LATE } = toolsLate
 
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../plugins/desk")
 const { setNote, takeNote } = createRequire(import.meta.url)(path.join(PLUGIN, "hooks/lib/turn-end-note.cjs"))
@@ -97,6 +99,7 @@ for (const host of ["copilot", "claude"]) {
     assert.ok(result.ms < 13500, `answered after ${result.ms} ms`)
     assert.match(contextOf(result), /skills\/using-desk\/SKILL\.md before anything else.*Call desk_status/u)
     assert.ok(contextOf(result).includes(SHARED_COMPUTER_RULE), "word for word the rule in lib/shared-computer.cjs")
+    assert.ok(contextOf(result).includes(TOOLS_LATE), "word for word the line in tools-late.cjs")
     await until(() => existsSync(path.join(home, "late")), "Node finished knowing its answer isn't read")
     await until(() => readdirSync(runs).length === 0, "the run's files are gone")
   })
@@ -109,6 +112,7 @@ test("a session start gives the foundation when only that is ready", { skip }, (
   const { home, run } = machine(t, STALLED)
   const context = JSON.parse(run("copilot", "sessionStart", { sessionId: SESSION, cwd: home }).stdout).additionalContext
   assert.match(context, /^Desk's startup was still running/u)
+  assert.ok(context.includes(TOOLS_LATE))
   assert.match(context, /worker\.agent\.md/u)
   assert.ok(context.length > 3000, "carries the foundation itself")
   assert.ok(context.includes(SHARED_COMPUTER_RULE))
@@ -118,6 +122,7 @@ test("a resumed Claude session learns which Desk tools changed when the rest of 
   const { home, run } = machine(t, STALLED)
   const context = JSON.parse(run("claude", "SessionStart", { session_id: SESSION, source: "resume", cwd: home }).stdout).hookSpecificOutput.additionalContext
   assert.match(context, /^Before using a Desk tool you loaded earlier.*\n\nDesk's startup was still running/u)
+  assert.ok(context.includes(TOOLS_LATE))
   assert.ok(context.length > 3000, "carries the foundation too")
   assert.ok(context.includes(SHARED_COMPUTER_RULE))
 })
@@ -181,4 +186,19 @@ test("a check that finishes late leaves no note about a turn before the last pro
   assert.equal(takeNote(env, SESSION), null)
   setNote(env, SESSION, "next", { endedAt: later + 1000 })
   assert.equal(takeNote(env, SESSION), "next")
+})
+
+test("a note told once in a session is left again when the hook that handed it over was cut off", (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), "cut-note-"))
+  t.after(() => removeTree(home))
+  const env = { HOME: home }
+  const lib = path.join(PLUGIN, "hooks/lib/turn-end-note.cjs")
+  const hand = (how) => spawnSync(process.execPath, ["-e", `process.stdout.write(String(require(${JSON.stringify(lib)}).takeNote(${JSON.stringify(env)}, ${JSON.stringify(SESSION)}, { hold: true }))); ${how}`], { encoding: "utf8" }).stdout
+  const at = Date.now() + 60_000
+  setNote(env, SESSION, "said once", { once: "cause", endedAt: at })
+  assert.equal(hand('process.kill(process.pid, "SIGKILL")'), "said once")
+  setNote(env, SESSION, "said once", { once: "cause", endedAt: at + 1 })
+  assert.equal(hand(""), "said once")
+  setNote(env, SESSION, "said once", { once: "cause", endedAt: at + 2 })
+  assert.equal(hand(""), "null")
 })

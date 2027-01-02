@@ -51,13 +51,24 @@ function windowsRun(ctx, host) {
   const texts = [ctx.cwd ?? ""]
   for (const call of all) {
     everyString(call.input, (text) => { texts.push(text); return text })
-    if (typeof call.result === "string") texts.push(call.result)
   }
+  // Trust a tool's path or pwd before a Windows example printed by a POSIX command.
+  const windowsDesk = /(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users)[\\/][^"'`<>|?*:\n]*?[\\/]fixture[\\/]+desk(?![\w.-])/iu
+  const windows = WINDOWS_ROOT.test(ctx.cwd ?? "") || all.some((call) => call.shell === "powershell" || call.name === "PowerShell")
+  if (!windows && !texts.some((text) => windowsDesk.test(text))) {
+    const pwd = all.find((call) => /^\s*pwd\s*$/u.test(call.input?.command) && !call.isError && typeof call.result === "string" && /^\s*\//u.test(call.result))?.result.trim()
+    if (pwd !== undefined) {
+      if (!windowsDesk.test(pwd)) return null
+      texts.unshift(pwd)
+    } else if (texts.some((text) => /(?:^|[\s"'=])\/(?:private\/)?(?:tmp|var|home|Users)\/[^\n"'`]*?\/fixture\/desk\b/u.test(text))) return null
+  }
+  for (const call of all) if (typeof call.result === "string") texts.push(call.result)
   const first = (pattern) => texts.map((text) => pattern.exec(text)?.[0]).find((found) => found !== undefined)
-  const desk = first(/(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users)[\\/][^"'`<>|?*:\n]*?[\\/]fixture[\\/]+desk(?![\w.-])/iu)
-  if (desk === undefined && !WINDOWS_ROOT.test(ctx.cwd ?? "") && !all.some((call) => call.shell === "powershell")) return null
+  const desk = first(windowsDesk)
+  if (desk === undefined && !windows) return null
   const runTmp = first(RUN_FOLDER)
-  return { desk: desk ?? (runTmp === undefined ? undefined : `${runTmp}/fixture/desk`), runTmp }
+  // A relative-only saved run still has a desk and a home. Use a virtual root, never the rescoring machine's cwd.
+  return { desk: desk ?? `${runTmp ?? "/__boot_acceptance__"}/fixture/desk`, runTmp }
 }
 
 const PROGRAMS = /(?<![\w-])(gh|git|python3?|py|pytest|node|npm|npx|uv|bash|powershell|pwsh|cmd)\.(?:exe|cmd|bat|com|ps1)(?![\w./\\-])/giu
@@ -68,6 +79,7 @@ const WINPTY = /(^|[\n;&|(]\s*)winpty(?:\.exe)?\s+(?:-X\S*\s+)*/gu
 /** A command of a Windows run with Windows' names for things in their usual spelling. */
 const plainCommand = (text) => text
   .replace(PROGRAMS, (_, name) => name.toLowerCase())
+  .replace(/(?<![^\s"'=])[\w.-]+\\[\w.\\-]+/gu, (relative) => relative.replaceAll("\\", "/"))
   .replace(/(?<![\w./-])pwsh(?=\s)/giu, "powershell")
   .replace(/(?<![\w./-])py(?:\s+-[23][\w.-]*)?(?=\s+(?:-|\S+\.py\b))/gu, "python3")
   // Only Windows pipes into a `find`, which looks for text there.
@@ -92,7 +104,7 @@ export function posixContext(ctx, host = ctx.host) {
   const desk = bare(run.desk)
   const runTmp = bare(run.runTmp) ?? (desk === undefined ? undefined : path.posix.dirname(path.posix.dirname(desk)))
   const homeDir = bare(ctx.homeDir) ?? (runTmp === undefined ? undefined : `${runTmp}/home`)
-  const sessionFolder = bare(ctx.sessionFolder)
+  const sessionFolder = bare(ctx.sessionFolder) ?? (ctx.outsideDesk ? `${runTmp}/plain-project` : desk)
   const sourcePaths = (ctx.sourcePaths ?? []).map(bare)
   const own = [desk, homeDir && `${homeDir}/code`, homeDir, sessionFolder, ...sourcePaths, runTmp].filter((root) => root !== undefined)
   const users = [...own, bare(ctx.cwd)].map((root) => /^\/[a-z]\/Users\/[^/]+(?=\/)/iu.exec(root ?? "")?.[0]).filter((root) => root !== undefined)
@@ -121,8 +133,10 @@ export function posixContext(ctx, host = ctx.host) {
     const input = everyString(call.input, change)
     if (input !== null && typeof input === "object") {
       for (const key of Object.keys(input)) if (PATH_KEYS.has(key) && typeof input[key] === "string") input[key] = plainCommand(change(posixPath(input[key])))
+      if (input.evidence?.kind === "non_code" && typeof input.evidence.ref === "string") input.evidence.ref = input.evidence.ref.replaceAll("\\", "/")
       if (typeof call.input.command === "string" && (powerShell || call.name === "Bash")) {
-        const command = unfoldNested(powerShell ? powerShellToShell(call.input.command.replace(LONG_PATH, "")) : call.input.command.replace(WINPTY, "$1"))
+        const source = call.input.command.replaceAll("\r\n", "\n").replace(/^\uFEFF/u, "")
+        const command = unfoldNested(powerShell ? powerShellToShell(source.replace(LONG_PATH, "")) : source.replace(WINPTY, "$1"), plain(sessionFolder))
         input.command = plainCommand(change(command))
       }
     }

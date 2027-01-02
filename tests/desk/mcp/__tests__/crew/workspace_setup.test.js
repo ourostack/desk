@@ -6,11 +6,13 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
+import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, teamRepo, toBare } from "./_fixtures.js"
-import { crewStatus, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
+import { crewStatus, joinWorkspace, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
+import { newInitiative } from "../../../../../plugins/desk/mcp/src/crew/initiative.js"
 import { checkMeetings } from "../../../../../plugins/desk/mcp/src/crew/meetings.js"
 import { crewWorkspace, readCrewRoster } from "../../../../../plugins/desk/mcp/src/desk/crew-roster.js"
 
@@ -19,6 +21,203 @@ const TOOLING = { repo: "acme/team-tooling", path: "plugins/team", plugin: "team
 const startCit = (repo, extra = {}) => ({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, tooling: TOOLING, wait: noWait, now: NOW, ...extra })
 
 const bytes = (bare, file) => spawnSync("git", ["--git-dir", bare, "show", `main:${file}`]).stdout
+
+test("an unrelated desks folder is not a crew and start leaves it alone", async () => {
+  const repo = await teamRepo({ "desks/chairs.md": "Furniture\n" })
+  const before = git(repo.clone, ["rev-parse", "HEAD"])
+  for (const result of [
+    await crewStatus({ repo: repo.clone }),
+    await joinWorkspace({ repo: repo.clone, identity: "member", alias: "member", apply: true }),
+    newInitiative({ repo: repo.clone, slug: "example" }),
+  ]) {
+    assert.equal(result.state, "not_crew")
+    assert.match(result.message, /another repository.*team.*rename desks.*commit.*crew:start-crew.*desks already exists/u)
+  }
+  for (const apply of [false, true]) {
+    const result = await startWorkspace(startCit(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /another repository.*team.*rename desks.*commit.*crew:start-crew.*desks already exists/u)
+    assert.match(result.message, /Nothing was written/u)
+  }
+  assert.equal(await fs.readFile(path.join(repo.clone, "desks/chairs.md"), "utf8"), "Furniture\n")
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("start refuses a desks file or case variant without touching it", async () => {
+  for (const name of ["desks", "Desks"]) {
+    const repo = await teamRepo({ [name]: "Furniture\n" })
+    const result = await startWorkspace(startCit(repo, { apply: true }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, new RegExp(name, "u"))
+    assert.equal(await fs.readFile(path.join(repo.clone, name), "utf8"), "Furniture\n")
+    assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  }
+})
+
+test("a committed desks link is never followed, even to a desk template or with symlink checkout disabled", async () => {
+  for (const target of ["furniture", "missing"]) {
+    const repo = await teamRepo({ "furniture/_template/AGENTS.md": "# {{alias}}\n" })
+    const source = path.join(repo.base, "link-target")
+    await fs.writeFile(source, target)
+    const blob = git(repo.clone, ["hash-object", "-w", source])
+    git(repo.clone, ["update-index", "--add", "--cacheinfo", `120000,${blob},desks`])
+    git(repo.clone, ["commit", "-m", "Add link"])
+    git(repo.clone, ["checkout-index", "desks"])
+    const before = git(repo.clone, ["rev-parse", "HEAD"])
+    assert.equal((await crewStatus({ repo: repo.clone })).state, "not_crew")
+    const result = await startWorkspace(startCit(repo, { apply: true }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /rename desks.*commit.*crew:start-crew/u)
+    const link = path.join(repo.clone, "desks")
+    assert.equal((await fs.lstat(link)).isSymbolicLink() ? await fs.readlink(link) : await fs.readFile(link, "utf8"), target)
+    assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+    assert.equal(git(repo.clone, ["ls-files", "--stage", "desks"]), `120000 ${blob} 0\tdesks`)
+    assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  }
+})
+
+test("start names a tracked Desks folder even if it is outside the checkout", async () => {
+  const repo = await teamRepo({ "Desks/chairs.md": "Furniture\n" })
+  git(repo.clone, ["update-index", "--skip-worktree", "Desks/chairs.md"])
+  await fs.unlink(path.join(repo.clone, "Desks/chairs.md"))
+  await fs.rmdir(path.join(repo.clone, "Desks"))
+  for (const apply of [false, true]) {
+    const result = await startWorkspace(startCit(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /rename Desks.*commit.*crew:start-crew/u)
+  }
+  assert.deepEqual(mainFiles(repo.bare), ["Desks/chairs.md"])
+})
+
+test("start refuses when Git cannot check for a hidden desks path", async () => {
+  const repo = await teamRepo({ "README.md": "Team\n" })
+  const spawnGit = (cmd, args, options) => args.includes("ls-files") ? { status: 1, stderr: "index unavailable" } : repo.spawnGit(cmd, args, options)
+  const result = await startWorkspace(startCit(repo, { apply: true, spawnGit }))
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /Check the Git index.*status again.*desks.*Nothing was written/u)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("a sparse clone of a real crew never recommends renaming the team's desks", async () => {
+  const repo = await teamRepo({
+    "_meta/crew.json": "{}",
+    "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+    "desks/pat/notes.md": "Notes\n",
+  })
+  git(repo.clone, ["sparse-checkout", "set", "--cone", "desks/pat"])
+  for (const result of [
+    await crewStatus({ repo: repo.clone }),
+    await startWorkspace(startCit(repo, { apply: true })),
+    await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" }),
+  ]) {
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /git sparse-checkout disable.*status again before starting or joining.*_meta\//u)
+    assert.doesNotMatch(result.message, /rename/u)
+  }
+  git(repo.clone, ["sparse-checkout", "disable"])
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+  assert.equal((await crewStatus({ repo: repo.clone, identity: "example" })).member.alias, "pat")
+})
+
+test("a returning member of a legacy crew does not need the template in a sparse checkout", async () => {
+  const repo = await teamRepo({
+    "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+    "desks/pat/notes.md": "Notes\n",
+  })
+  git(repo.clone, ["sparse-checkout", "set", "--cone", "_meta", "desks/pat"])
+  const status = await crewStatus({ repo: repo.clone, identity: "example" })
+  assert.equal(status.state, "crew", status.message)
+  assert.equal(status.template, false)
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+  const joined = await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" })
+  assert.equal(joined.state, "member", joined.message)
+  assert.equal(joined.alias, "pat")
+  const newcomer = await joinWorkspace({ repo: repo.clone, identity: "new", alias: "new" })
+  assert.equal(newcomer.state, "refused")
+  assert.match(newcomer.message, /sparse-checkout disable.*desks\/_template\/AGENTS.md/u)
+})
+
+test("a sparse checkout that hides the only evidence of a legacy crew needs a full checkout before start", async () => {
+  const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n", "desks/_template/notes.md": "Notes\n" })
+  git(repo.clone, ["sparse-checkout", "set", "--no-cone", "/*", "!/desks/_template/AGENTS.md"])
+  const result = await startWorkspace(startCit(repo))
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /sparse-checkout disable.*before starting.*desks\/_template\/AGENTS.md/u)
+  assert.doesNotMatch(result.message, /rename/u)
+})
+
+test("a hidden furniture note cannot identify a crew", async () => {
+  const repo = await teamRepo({ "desks/_template/notes.md": "Furniture\n" })
+  git(repo.clone, ["sparse-checkout", "set", "--cone", "guides"])
+  const result = await crewStatus({ repo: repo.clone })
+  assert.equal(result.state, "not_crew", result.message)
+  assert.match(result.message, /rename desks/u)
+})
+
+test("a roster checked out as link text does not invite a duplicate join", async () => {
+  const repo = await teamRepo({
+    "_meta/crew.json": "{}",
+    "_meta/desks.md": "people.md",
+    "_meta/people.md": "| alias | identity |\n|---|---|\n| pat | example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+  }, { cloneConfig: { "core.symlinks": "false" } })
+  const blob = git(repo.clone, ["rev-parse", "HEAD:_meta/desks.md"])
+  git(repo.clone, ["update-index", "--cacheinfo", `120000,${blob},_meta/desks.md`])
+  git(repo.clone, ["commit", "-qm", "Link the roster"])
+  const result = await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" })
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /restore _meta\/desks\.md as a regular file/u)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("a legacy crew with an empty roster remains a crew", async () => {
+  const repo = await teamRepo({ "_meta/desks.md": "| alias | identity |\n|---|---|\n", "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+  assert.equal((await joinWorkspace({ repo: repo.clone, identity: "member", alias: "member" })).state, "plan")
+})
+
+test("a declaration still identifies a crew when its desks folder is missing", async () => {
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "_meta/desks.md": "| alias | identity |\n|---|---|\n" })
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+})
+
+test("a routing registry beside desks is not called a crew or moved", async () => {
+  const registry = "# Routing\n\n| desk | path |\n|---|---|\n| chairs | desks/chairs |\n"
+  const repo = await teamRepo({ "_meta/desks.md": registry, "desks/chairs.md": "Furniture\n" })
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "not_crew")
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /rename desks.*commit.*crew:start-crew/u)
+  assert.equal(await fs.readFile(path.join(repo.clone, "_meta/desks.md"), "utf8"), registry)
+  assert.equal(await fs.readFile(path.join(repo.clone, "desks/chairs.md"), "utf8"), "Furniture\n")
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("an unusable metadata directory stops setup before writing", async () => {
+  const repo = await teamRepo({ "_meta": "Not a folder\n" })
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /Check _meta.*status again.*Nothing was written/u)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("start stops if an unrelated desks folder arrives from the default branch", async () => {
+  const repo = await teamRepo({ "README.md": "Team\n" })
+  await pushFromElsewhere(repo, { "desks/chairs.md": "Furniture\n" })
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "rebuild")
+  assert.match(result.message, /rename desks.*commit.*crew:start-crew/u)
+  assert.deepEqual(branches(repo.bare), ["main"])
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  assert.equal(onMain(repo.bare, "desks/chairs.md"), "Furniture\n")
+  assert.equal(onMain(repo.bare, "_meta/crew.json"), null)
+})
 
 test("start on an existing team repository: the plan lists what it adds and the folders outside Crew's shape, and writes nothing", async () => {
   const repo = await teamRepo(CIT_SHAPED)
@@ -171,6 +370,98 @@ test("start on a local repository with no origin: committed, and the push is lef
   assert.equal(git(dir, ["status", "--porcelain"]), "")
   assert.match(await fs.readFile(path.join(dir, "README.md"), "utf8"), new RegExp(`^# ${path.basename(dir)}\\n`, "u"))
   assert.equal((await crewStatus({ repo: dir })).state, "crew")
+})
+
+test("start refuses an ignored root AGENTS.md before writing, on the plan and on repeated applies", async () => {
+  for (const name of ["AGENTS.md", "Agents.md"]) {
+    const dir = await mkTempRoot("crew-start-ignored-")
+    spawnSync("git", ["init", "-q", "-b", "main", dir])
+    git(dir, ["config", "user.email", "m@example.com"])
+    git(dir, ["config", "user.name", "M"])
+    await fs.writeFile(path.join(dir, ".gitignore"), `/${name}\n`)
+    git(dir, ["add", ".gitignore"])
+    git(dir, ["commit", "-qm", "initial"])
+    const original = Buffer.from([0x50, 0x00, 0xff, 0x0d, 0x0a])
+    await fs.writeFile(path.join(dir, name), original)
+    const before = await fs.readdir(dir)
+    const head = git(dir, ["rev-parse", "HEAD"])
+    for (const apply of [false, true, true]) {
+      const result = await startWorkspace({ repo: dir, apply, now: NOW })
+      assert.equal(result.state, "refused", result.message)
+      assert.ok(result.message.includes(`${name} is ignored by Git`), result.message)
+      assert.match(result.message, /Change the ignore rules.*Nothing was written/u)
+      assert.deepEqual(await fs.readFile(path.join(dir, name)), original)
+      assert.deepEqual(await fs.readdir(dir), before)
+      assert.equal(git(dir, ["status", "--porcelain"]), "")
+      assert.equal(git(dir, ["rev-parse", "HEAD"]), head)
+    }
+  }
+})
+
+test("start respects Git's tracked and absent root AGENTS.md ignore state", async () => {
+  const dir = await mkTempRoot("crew-start-tracked-ignored-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  git(dir, ["config", "user.email", "m@example.com"])
+  git(dir, ["config", "user.name", "M"])
+  await fs.writeFile(path.join(dir, ".gitignore"), "/AGENTS.md\n")
+  await fs.writeFile(path.join(dir, "AGENTS.md"), "Shared instructions\n")
+  git(dir, ["add", ".gitignore"])
+  git(dir, ["add", "-f", "AGENTS.md"])
+  git(dir, ["commit", "-qm", "initial"])
+  const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
+  assert.equal(result.state, "committed", result.message)
+  assert.match(await fs.readFile(path.join(dir, "AGENTS.md"), "utf8"), /^Shared instructions\n\n## Crew workspace\n/u)
+
+  const absent = await mkTempRoot("crew-start-absent-ignored-")
+  spawnSync("git", ["init", "-q", "-b", "main", absent])
+  await fs.writeFile(path.join(absent, ".gitignore"), "/AGENTS.md\n")
+  const refused = await startWorkspace({ repo: absent, apply: true, now: NOW })
+  assert.equal(refused.state, "refused", refused.message)
+  assert.match(refused.message, /AGENTS\.md is ignored by Git/u)
+  await assert.rejects(fs.access(path.join(absent, "AGENTS.md")), { code: "ENOENT" })
+})
+
+test("start refuses when Git cannot check whether AGENTS.md is ignored", async () => {
+  const dir = await mkTempRoot("crew-start-ignore-error-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  for (const [stderr, expected] of [["fatal: cannot read ignore rules\n", "fatal: cannot read ignore rules"], ["", "git check-ignore failed"]]) {
+    const spawnGit = (cmd, args, options) => args.includes("check-ignore")
+      ? { status: 2, stdout: "", stderr }
+      : spawnSync(cmd, args, options)
+    const result = await startWorkspace({ repo: dir, apply: true, spawnGit, now: NOW })
+    assert.equal(result.state, "refused")
+    assert.ok(result.message.includes(`Could not check whether AGENTS.md is ignored by Git (${expected})`), result.message)
+    assert.deepEqual(await fs.readdir(dir), [".git"])
+  }
+})
+
+test("start rechecks for an ignored AGENTS.md immediately before writing", async () => {
+  const dir = await mkTempRoot("crew-start-ignore-appeared-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  git(dir, ["config", "user.email", "m@example.com"])
+  git(dir, ["config", "user.name", "M"])
+  await fs.writeFile(path.join(dir, "README.md"), "# Team\n")
+  git(dir, ["add", "README.md"])
+  git(dir, ["commit", "-qm", "initial"])
+  const original = Buffer.from("Personal instructions\n")
+  let checks = 0
+  const spawnGit = (cmd, args, options) => {
+    if (args.includes("check-ignore") && ++checks === 2) {
+      writeFileSync(path.join(dir, ".git", "info", "exclude"), "/AGENTS.md\n")
+      writeFileSync(path.join(dir, "AGENTS.md"), original)
+    }
+    return spawnSync(cmd, args, options)
+  }
+  const head = git(dir, ["rev-parse", "HEAD"])
+  const result = await startWorkspace({ repo: dir, apply: true, spawnGit, now: NOW })
+  assert.equal(checks, 2)
+  assert.equal(result.state, "failed")
+  assert.equal(result.stage, "rebuild")
+  assert.match(result.reason, /AGENTS\.md is ignored by Git/u)
+  assert.deepEqual(await fs.readFile(path.join(dir, "AGENTS.md")), original)
+  assert.deepEqual((await fs.readdir(dir)).sort(), [".git", "AGENTS.md", "README.md"])
+  assert.equal(git(dir, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(dir, ["status", "--porcelain"]), "")
 })
 
 test("start refuses what it cannot honor before writing anything, and never overwrites a file", async () => {

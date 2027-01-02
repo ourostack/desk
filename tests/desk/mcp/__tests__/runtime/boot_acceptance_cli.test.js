@@ -70,10 +70,10 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
     const tools = path.join(temp, "tools")
     mkdirSync(tools)
     writeFileSync(path.join(tools, "gh.exe"), "")
-    const refused = run({ PATH: `${env.PATH};${tools}` })
+    const refused = run({ PATH: `${env.PATH};${tools}` }, ["--out-dir", "refused"])
     assert.equal(refused.status, 1, `${refused.stdout}\n${refused.stderr}`)
     assert.ok(refused.stderr.includes(path.join(tools, "gh.exe")), refused.stderr)
-    assert.deepEqual(summaries(out), [path.join("say-hi", "run-1", "summary.json")])
+    assert.deepEqual(readdirSync(path.join(temp, "refused")), [])
   }
 })
 

@@ -4,7 +4,7 @@
 
 import { isTaskSegment } from "./binding.js"
 import { LIMITS, PATTERNS, validPluginSource } from "./schema.js"
-import { shellEffects } from "./shell-git.js"
+import { isGitBash, shellEffects } from "./shell-git.js"
 
 export function comparePrRefs(a, b) {
   if (a.repo === b.repo) return a.number - b.number
@@ -192,13 +192,17 @@ export function deskSavePaths(input) {
 }
 
 /** What one shell command does that binds a session: `commits` as `{ cwd, paths }` once per directory (the paths its `git add` and `git commit` name, in that directory), and the absolute files it `writes`. The command is tokenized once and dropped. */
-export function shellBinding({ command, cwd, home, dialect }) {
-  const effects = shellEffects({ command, cwd, home, dialect })
+export function shellBinding({ command, cwd, home, dialect = "bash", platform = process.platform }) {
+  const effects = shellEffects({ command, cwd, home, dialect, platform })
+  const gitBash = isGitBash(dialect, platform)
+  // Compare drive folders as Windows does, without changing the names sent to the binder.
+  const key = (dir) => gitBash && /^[A-Za-z]:\\/u.test(dir) ? dir.toLowerCase().replace(/\\$/u, "") : dir
   const operands = [...effects.adds, ...effects.commits]
   const commits = []
   for (const { cwd: directory } of effects.commits) {
-    if (commits.some((commit) => commit.cwd === directory)) continue
-    commits.push({ cwd: directory, paths: [...new Set(operands.filter((entry) => entry.cwd === directory).flatMap((entry) => entry.paths))] })
+    const folder = key(directory)
+    if (commits.some((commit) => key(commit.cwd) === folder)) continue
+    commits.push({ cwd: directory, paths: [...new Set(operands.filter((entry) => key(entry.cwd) === folder).flatMap((entry) => entry.paths))] })
   }
   return { commits, writes: effects.writes }
 }

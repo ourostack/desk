@@ -53,8 +53,15 @@ function sharedComputerRule() {
   try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
 }
 
-function contextJson(additionalContext) {
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+function toolsLate() {
+  try { return `${require("../mcp/src/runtime/tools-late.cjs").TOOLS_LATE} `; } catch { return ""; }
+}
+
+function contextJson(additionalContext, input) {
+  const systemMessage = input?.source === "startup" && !input.agent_type
+    ? 'Desk is loaded without a selected agent. Start with claude --agent desk:worker or set "agent": "desk:worker" in your Claude user settings.'
+    : undefined;
+  return JSON.stringify({ systemMessage, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
 }
 
 // How to keep Desk's own saves from being pushed, or that they already are kept (mcp/src/runtime/push-hold.js).
@@ -75,13 +82,13 @@ async function toolUpdateSection(input) {
   try { return await require("./lib/claude-tool-updates.cjs").toolUpdates(pluginRoot, input); } catch { return ""; }
 }
 
-function emit(additionalContext) {
+function emit(additionalContext, input) {
   // A host that closes its end of the pipe early would raise an uncaught EPIPE and fail the hook; the hook has nothing left to do then.
   process.stdout.on("error", () => {});
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
-  process.stdout.write(`${contextJson(additionalContext)}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  process.stdout.write(`${contextJson(additionalContext, input)}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 // Claude Code saves a hook's additionalContext to a file and shows the agent only a 2 KB preview once it passes 10,000 characters, and the foundation alone is most of that budget; so the hook carries only the head of the boot (its status, what needs the operator, the notes) and the rest comes with the first Desk tool reply.
@@ -102,12 +109,13 @@ async function bootSection() {
     const key = boot.bootKey({ folder: process.env.CLAUDE_PROJECT_DIR });
     if (key === null) return "";
     const { paths } = boot.startBoot({ key, folder, env: process.env, fresh: true });
-    if (paths === null) return "";
+    if (paths === null) return boot.BOOT_WARNING;
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, require("./lib/staged-answer.cjs").readyWithin(BOOT_WAIT_UNTIL_MS) - performance.now()) });
     if (result.boot !== null) {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
       return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
+    if (result.reason === "ended") return boot.CHECK_BOOT_LINE;
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";
@@ -137,7 +145,7 @@ async function bootSection() {
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // When the rest is late, the agent gets this much (session-start.sh).
-    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
+    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${toolsLate()}${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
     soFar("");
     // Read the input first: the work below can hold up this process for longer than the read waits.
     const input = await sessionInput();
@@ -156,7 +164,7 @@ async function bootSection() {
     const closing = `\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`;
     const whole = `${opening}${foundation}${closing}`;
     // Past this length Claude Code shows only the first 2 KB, which would hide the foundation and everything after it. Pointing to the foundation keeps the rest in view.
-    emit(whole.length <= SHOWN_WHOLE_CHARS ? whole : `${opening}Read ${foundationPath} before anything else. It is Desk's foundation, left out here to keep this text short enough to show.${closing}`);
+    emit(whole.length <= SHOWN_WHOLE_CHARS ? whole : `${opening}Read ${foundationPath} before anything else. It is Desk's foundation, left out here to keep this text short enough to show.${closing}`, input);
   } catch {
     // Nothing may fail a session start.
   } finally {

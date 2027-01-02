@@ -4,7 +4,7 @@ import { promises as fs, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readSyncStatus, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, removeWorktree, replay, runner, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { applyStep, readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
@@ -96,10 +96,13 @@ for (const pinned of [true, false]) test(`a file monitor cannot block replay pat
     if (replayBatch(args)) assert.doesNotMatch(result.stderr, /monitor unavailable/u)
     return result
   }
-  const sync = () => runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
-  assert.deepEqual(await sync(), { result: "blocked", reason: "replay_failed", unpushed: 2 })
-  assert.equal(timeouts, pinned ? 2 : 1)
-  assert.equal(reports[0], `replay_failed: Run git diff-tree --root -r <oid> to check the paths for live readers. git diff-tree failed (ETIMEDOUT, signal SIGTERM${pinned ? ", retried once" : ""})`)
+  const sync = () => runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [0], findNewerScript: () => null, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(await sync(), { result: "blocked", reason: pinned ? "deadline" : "replay_failed", unpushed: 2 })
+  // Only pinned objects are safe to try again: twice in each replay, and again after the worker's one delay (#4489).
+  assert.equal(timeouts, pinned ? 4 : 1)
+  const detail = `to check the paths for live readers. git diff-tree failed (ETIMEDOUT, signal SIGTERM${pinned ? ", retried once" : ""})`
+  assert.equal(readSyncStatus({ root: desk }).error, `Run git diff-tree --root -r ${archive} ${detail}`)
+  assert.deepEqual(reports, pinned ? [] : [`replay_failed: Run git diff-tree --root -r <oid> ${detail}`])
   assert.equal(bare(origin, ["rev-parse", "main"]), tip)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
 
@@ -107,10 +110,32 @@ for (const pinned of [true, false]) test(`a file monitor cannot block replay pat
   interrupt = false
   git(desk, ["config", "core.fsmonitor", "echo monitor unavailable >&2; exit 1"])
   assert.deepEqual(await sync(), { result: "blocked", reason: "conflict", unpushed: 1 })
-  assert.equal(reports.length, 1)
+  assert.equal(reports.length, pinned ? 0 : 1)
   assert.deepEqual(undeliveredCommits({ root: desk }), [archive])
   assert.equal(bare(origin, ["show", "main:reports/source/input.txt"]), "in use\n")
   assert.equal(bare(origin, ["show", "main:tasks/other.md"]), "saved\n")
+})
+
+for (const [step, interrupt, reason] of [
+  ["diff-tree", replayBatch, "replay_failed"],
+  ["show", args => args.includes("--format=%B"), "deadline"],
+]) test(`an interrupted archive check names git ${step} and leaves both saves pending`, async () => {
+  const { origin, desk } = await mkArchiveWithReader()
+  const tip = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  let attempts = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (step === "diff-tree" && args.includes("replace")) return { status: 128, stderr: "cannot list replacements" }
+    if (!interrupt(args)) return spawnSync(cmd, args, opts)
+    attempts++
+    return { status: null, error: { code: "ETIMEDOUT" } }
+  }
+  const result = deliver({ root: desk, spawnGit })
+  assert.equal(result.reason, reason)
+  assert.equal(attempts, step === "diff-tree" ? 1 : 2)
+  assert.match(result.error, new RegExp(`^git ${step} failed .*ETIMEDOUT`, "u"))
+  assert.equal(bare(origin, ["rev-parse", "main"]), tip)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
 })
 
 test("a transient path lookup failure still protects a live reader and delivers the ordinary save (#3464)", async () => {
@@ -156,7 +181,7 @@ test("missing or incomplete archive paths stop replay before a pick or push (#34
       return spawnSync(cmd, args, opts)
     }
     const result = deliver({ root: desk, spawnGit })
-    assert.equal(result.reason, "replay_failed")
+    assert.equal(result.reason, failure.error ? "deadline" : "replay_failed")
     assert.equal(reads, 2)
     assert.match(result.error, expected)
     assert.match(result.error, /git diff-tree.*retried once/u)

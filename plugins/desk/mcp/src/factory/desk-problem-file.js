@@ -66,6 +66,11 @@ const DAY_MS = 24 * 60 * 60 * 1000
 // Each `gh` call gets only the time that is left, so several slow ones can't add up to more.
 // The default is the detached filer's: nobody waits for it, so its limit only has to end an attempt that hangs.
 const DEFAULT_DEADLINE_MS = 5 * 60_000
+// The mechanism `mcp/call-outcomes.cjs` files under. It measures a whole computer, so its one fixed fingerprint can come back for a new cause:
+// a closed issue stays the known one only while computers still move to the release that fixed it. One closed as not planned stays known. One closed
+// as a duplicate doesn't, because the issue it points to can be fixed and closed later.
+const CALLS_MECHANISM = "desk-calls"
+const FIXED_SETTLES_MS = 7 * DAY_MS
 const RECURRENCE_MARKER = "<!-- desk-problem-recurrence -->"
 const RECURRENCE_LINES = {
   count: /^- Hits recorded from this account: (\d+)$/u,
@@ -245,7 +250,7 @@ async function attemptFiling(env, {
 
     const client = issuesClient({ runner: timed, repo: STORE, token })
     const marker = `${FINGERPRINT_PREFIX}${fingerprint} -->`
-    const known = { marker, label: LABEL, state: "all" }
+    const known = { marker, label: LABEL, state: "all", counts: (issue) => mechanism !== CALLS_MECHANISM || issue.state === "open" || issue.state_reason === "not_planned" || now() - Date.parse(issue.closed_at) < FIXED_SETTLES_MS }
     const existing = await issueWithMarker(client, known)
     if (existing !== undefined) {
       // A known problem is hit again: count it, with the running Desk version, so a recurrence after the fix is visible.

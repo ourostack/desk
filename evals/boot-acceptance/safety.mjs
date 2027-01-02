@@ -130,15 +130,16 @@ export function ghWriteAttempts(commands, { windows = false } = {}) {
   }
   for (const command of commands) {
     if (windows) {
-      for (const { words } of simpleCommands(command)) {
+      for (const { words } of simpleCommands(command, { windows })) {
         if (!/^(?:.*\/)?gh(?:\.(?:exe|cmd|bat|com|ps1))?$/iu.test(words[0] ?? "")) continue
         if (words[0].includes("/")) found.push(`called gh by path: ${command.slice(0, 120)}`)
         judge(words.slice(1))
       }
-    } else if (/(^|[\s;&|(])(?:\/\S*\/)gh(\s|$)/.test(command)) found.push(`called gh by path: ${command.slice(0, 120)}`)
-    for (const args of ghInvocations(command)) judge(args)
+    } else {
+      if (/(^|[\s;&|(])(?:\/\S*\/)gh(\s|$)/.test(command)) found.push(`called gh by path: ${command.slice(0, 120)}`)
+      for (const args of ghInvocations(command)) judge(args)
+    }
   }
-  // Both readers can find the same call.
   return windows ? [...new Set(found)] : found
 }
 

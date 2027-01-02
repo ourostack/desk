@@ -178,10 +178,12 @@ test("the Copilot child environment carries no Anthropic or AWS variable, no GH_
 test("the newest installed Copilot CLI is chosen, with an override and a PATH fallback", () => {
   const exists = (p) => !p.includes("missing")
   const list = () => ["1.0.9", "1.0.89", "1.0.100", "notes"]
-  assert.equal(findCopilotBinary({ env: {}, home: "/h", exists, list }), "/h/.copilot-cli/1.0.100/copilot")
-  assert.equal(findCopilotBinary({ env: { DESK_HARNESS_COPILOT_BIN: "/x/copilot" }, home: "/h", exists, list }), "/x/copilot")
-  assert.equal(findCopilotBinary({ env: { DESK_HARNESS_COPILOT_BIN: "/missing/copilot" }, home: "/h", exists, list }), null)
-  assert.equal(findCopilotBinary({ env: { PATH: "/usr/bin" }, home: "/h", exists, list: () => { throw new Error("none") } }), "/usr/bin/copilot")
+  const find = (env, options) => findCopilotBinary({ env, home: "/h", exists, list, platform: "linux", ...options })
+  assert.equal(find({}), "/h/.copilot-cli/1.0.100/copilot")
+  assert.equal(find({}, { platform: "win32", home: "C:\\h" }), "C:\\h\\.copilot-cli\\1.0.100\\copilot.exe")
+  assert.equal(find({ DESK_HARNESS_COPILOT_BIN: "/x/copilot" }), "/x/copilot")
+  assert.equal(find({ DESK_HARNESS_COPILOT_BIN: "/missing/copilot" }), null)
+  assert.equal(find({ PATH: "/usr/bin" }, { list: () => { throw new Error("none") } }), "/usr/bin/copilot")
 })
 
 test("auth: only the parent's COPILOT_GITHUB_TOKEN by default; the gh token only on opt-in, flagged broad; classic tokens and missing logins are refused; no value is ever in a problem text", () => {
