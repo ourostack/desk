@@ -1,1 +1,0 @@
-With [`work`](docs/work.md) on two machines, fewer workers are opened only to be refused at once. Just before it opens one, `serve` looks again at what the other machines' agents have. An issue or pull request one of them has had since GitHub was last read waits until GitHub has been read again, because what that agent did there isn't known yet.
