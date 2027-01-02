@@ -210,3 +210,40 @@ test("#4966: a lock that can't be given back stays this Desk's, and is given bac
   unlockIndex(index)
   assert.deepEqual(readdirSync(path.dirname(index)), [])
 })
+
+test("#4966: what a stopped Desk with this number left never makes this Desk's lock look ended", windowsOnly, async () => {
+  const desk = await behind()
+  const index = indexOf(desk)
+  // Stopped right after it took the lock, so its claim is still a second name of it. Somebody then removes the lock.
+  const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs"
+    import { syncBuiltinESMExports } from "node:module"
+    Object.defineProperty(process, "pid", { value: ${process.pid} })
+    const link = fs.linkSync
+    fs.linkSync = (from, to) => { link(from, to); process.exit(79) }
+    syncBuiltinESMExports()
+    const { lockIndex } = await import(${JSON.stringify(LOCK)})
+    lockIndex(${JSON.stringify(index)}, "archiving in this checkout")
+  `], { encoding: "utf8", windowsHide: true })
+  assert.equal(stopped.status, 79, stopped.stderr)
+  const [old] = lockFiles(desk).filter(name => name.includes("holder"))
+  rmSync(lockOf(desk))
+  assert.ok(existsSync(`${index}.desk-${process.pid}-claim`))
+  assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  const now = lockFiles(desk).filter(name => name.includes("holder"))
+  assert.equal(now.length, 1)
+  assert.notEqual(now[0], old)
+  clearDeadLock(gitIn(desk), index)
+  assert.equal(existsSync(lockOf(desk)), true)
+  unlockIndex(index)
+  assert.deepEqual(lockFiles(desk), [])
+})
+
+test("#4966: clearing a stopped Desk's lock removes the file beside it, twice in a row too", windowsOnly, async () => {
+  const desk = await behind()
+  for (let again = 0; again < 2; again += 1) {
+    stopSync(desk, "before", process.ppid)
+    clearDeadLock(gitIn(desk), indexOf(desk))
+    assert.deepEqual(lockFiles(desk).filter(name => name.includes("holder") || name === "index.lock"), [])
+  }
+})

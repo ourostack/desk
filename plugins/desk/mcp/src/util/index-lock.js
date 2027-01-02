@@ -36,7 +36,7 @@ export function deskLock(index) {
 // Windows gives a process's number to another one within milliseconds of its end, so there a running process with the number in a lock doesn't have to
 // be the Desk that made it (#4966). So on Windows that Desk also keeps a file beside the lock open, in a way that lets nobody else open it, and Windows
 // closes it the moment the Desk ends. Once somebody can read that file, the Desk has ended, whoever has its number. The file's name has the lock's own
-// ID on the disk and when it was made, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
+// ID on the disk, which no later file gets, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
 // Only the number decides where there is no such file: for an older Desk's lock, for one its Desk leaves in place (`releaseHolder`), on a network disk, which can close a running Desk's file, and on a
 // disk without hard links or file IDs, where the file couldn't be named before the lock is there, and when the file couldn't be made or written.
 const WINDOWS = process.platform === "win32"
@@ -47,8 +47,9 @@ const holders = new Map()
 
 /* istanbul ignore next -- coverage is measured on Linux */
 function holderFile(index, lock) {
-  const { ino, birthtimeNs } = lstatSync(lock, { bigint: true })
-  return ino === 0n ? null : `${index}${HOLDER}${ino}-${birthtimeNs}`
+  const { ino } = lstatSync(lock, { bigint: true })
+  // 0 and all ones are what a disk says that has no ID to give.
+  return ino === 0n || BigInt.asUintN(64, ino + 1n) === 0n ? null : `${index}${HOLDER}${ino}`
 }
 
 /* istanbul ignore next -- coverage is measured on Linux */
@@ -111,6 +112,9 @@ export function lockIndex(index, doing, more = "") {
   if (WINDOWS && existsSync(`${index}.lock`)) return "held"
   try {
     const text = `Desk process ${process.pid} is ${doing}. Its prepared index is index.desk-${process.pid}.\n${more}`
+    // Writing over one that a stopped Desk with this number left would keep its ID, and with it the name of that Desk's file.
+    /* istanbul ignore next -- coverage is measured on Linux */
+    if (WINDOWS) removeWithRetry(claim, { force: true })
     writeFileSync(claim, text)
     holder = openHolder(index, claim, text)
     try {
@@ -244,7 +248,7 @@ const numberIsReused = held => WINDOWS && processIsAlive(held.pid)
 /* istanbul ignore next -- coverage is measured on Linux */
 function removeLeftovers(index, taken, reused, removePrepared) {
   if (!reused) removePrepared()
-  // Another Desk can only have made its own by now, and that has another name.
+  // A running Desk's own has another name, and is open.
   if (WINDOWS) try { rmSync(holderFile(index, taken), { force: true }) } catch { /* The next Desk to take the lock removes it. */ }
 }
 
