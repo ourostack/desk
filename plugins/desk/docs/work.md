@@ -96,7 +96,7 @@ The day is when it was last seen. Write the line only when that was in the past 
 
 Anybody can write on a public issue, so the line counts only when an owner, member or collaborator of the repository wrote the issue or comment it's in. For somebody else's issue, put it in a comment. `work` reads the newest 30 comments. Whoever gets the issue checks the line first. If it isn't true, they take it off and say so.
 
-A card goes there too while a step it can do now names such an issue, and the issue itself then gets no agent of its own. What a step that names one waits for goes there as well.
+A card goes there too while a step it can do now names such an issue, and the issue itself isn't offered then, unless a card that was asked for waits for it: then it comes later, in that card's place. What a step that names one waits for goes there as well.
 
 A step with `task:<track>/<slug>` in its evidence is in that card's hands: it waits until that card is finished, and so does every step that depends on it. The card's other steps go on. A `blocked` step with nothing but that link is ready once the other card is finished, cancelled or gone, because somebody has to settle it. A card with `depends_on` or `blocked_by` in its frontmatter waits as a whole.
 
