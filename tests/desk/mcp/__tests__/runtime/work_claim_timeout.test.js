@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert"
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 import { readOwnProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { issue, localGarden, read, until, world } from "./_work_helpers.js"
@@ -9,13 +10,18 @@ import { issue, localGarden, read, until, world } from "./_work_helpers.js"
 const id = "robin/garden#7"
 
 function interrupted(mode) {
-  const { dir, desk, host } = world()
+  const { dir, desk, host, bin } = world({ refs: { [id]: issue(id) } })
   const file = (name) => path.join(dir, name)
   // Shorten only the five-minute command limit. The stand-in really hangs until stopped.
   writeFileSync(file("limit.cjs"), `
     const cp = require("node:child_process"), sync = cp.spawnSync, later = setTimeout
     const limit = ms => ms === 300000 ? 3000 : ms
     cp.spawnSync = (cmd, args, opts) => sync(cmd, args, { ...opts, timeout: limit(opts?.timeout) })
+    // Windows cannot run the fixture's shebang. Always run that stand-in, never the machine's gh.
+    const key = require("node:util").promisify.custom, exec = cp.execFile[key]
+    cp.execFile[key] = (cmd, args, ...rest) => cmd === "gh"
+      ? exec(process.execPath, [${JSON.stringify(path.join(bin, "gh"))}, ...args], ...rest)
+      : exec(cmd, args, ...rest)
     require("node:module").syncBuiltinESMExports()
     global.setTimeout = (fn, ms, ...args) => later(fn, limit(ms), ...args)
   `)
@@ -40,7 +46,7 @@ function interrupted(mode) {
   const command = (what) => [process.execPath, file("claim.cjs"), what, "{issue}", "{worker}"]
   const machine = host("oak", { desks: [], claim: command("claim"), holder: command("status"), release: command("release"), room: [process.execPath, "-e", "process.exit(1)"] })
   localGarden(machine, desk)
-  machine.env.NODE_OPTIONS = `${machine.env.NODE_OPTIONS ?? ""} --require "${file("limit.cjs")}"`
+  machine.env.NODE_OPTIONS = `${machine.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(file("limit.cjs")).href}`
   const run = () => machine.work("run", id, "--", process.execPath, "-e", "console.log('agent ran')")
   return { machine, at: file, run, calls: () => read(file("calls")) }
 }
@@ -115,19 +121,25 @@ test("an interrupted claim takeover checks the published claim before the standa
 test("an interrupted claim respects a published wait even when the holder command confirms the worker", { skip: process.platform === "win32" }, () => {
   const { dir, host, github, desk } = world()
   const claim = [process.execPath, "-e", `
-    const fs = require("node:fs"), [file, worker, wait] = process.argv.slice(1)
+    const fs = require("node:fs"), [file, worker, wait, where] = process.argv.slice(1)
     const data = JSON.parse(fs.readFileSync(file))
-    data.claims = { "${id}": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: " + worker + " -->" + wait } }
+    const message = "<!-- ouro-claim: " + worker + " -->" + wait
+    const now = new Date().toISOString()
+    if (where === "comment") data.refs["${id}"].comments.nodes = [{ viewerDidAuthor: true, updatedAt: now, body: message }]
+    else data.claims = { "${id}": { committedDate: now, message } }
     fs.writeFileSync(file, JSON.stringify(data))
     process.kill(process.pid, "SIGTERM")
   `, path.join(dir, "github.json"), "{worker}"]
   const holder = [process.execPath, "-e", "console.log('claimed {worker} since 2027-01-01T00:00:00Z')"]
-  for (const wait of ["", "\nWaiting for a release\nLook again by: 2099-01-01T00:00Z"]) {
+  const waiting = "\nWaiting for a release\nLook again by: 2099-01-01T00:00Z"
+  for (const [name, where, wait] of [["oak", "ref", ""], ["ash", "ref", waiting], ["elm", "comment", waiting]]) {
     github({ refs: { [id]: issue(id) } })
-    const machine = host(wait ? "oak" : "ash", { desks: [], holder, claims: "refs/ouro-claims/", claim: [...claim, wait], release: ["echo", "gave back {worker}"] })
+    const claims = where === "ref" ? "refs/ouro-claims/" : undefined
+    const machine = host(name, { desks: [], holder, claims, claim: [...claim, wait, where], release: ["echo", "gave back {worker}"] })
     localGarden(machine, desk)
     const result = machine.work("run", id)
     assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /stopped by SIGTERM/u)
     assert.equal(result.stderr.includes("gave back"), !wait, result.stderr)
   }
 })
@@ -138,7 +150,12 @@ test("serve retries a late claim after PID reuse without touching a live start",
   const worker = calls().split("\n")[0].split(" ")[2]
   assert.ok(result.stderr.includes("no claim to release"), result.stderr)
   const file = path.join(workHome(machine.env), "claiming.json")
-  const pending = JSON.parse(read(file))
+  const first = machine.start("serve")
+  t.after(async () => { if (first.child.exitCode === null && first.child.signalCode === null) first.child.kill("SIGTERM"); await first.ended })
+  await until(() => first.text.includes("no claim to release"), { say: () => first.text })
+  first.child.kill("SIGTERM")
+  await first.ended
+  const pending = { damaged: null, unknown: { id, pid: process.pid, start: null }, ...JSON.parse(read(file)) }
   const live = "oak-alone-0123456789ab-0123"
   pending[live] = { id: "robin/garden#8", pid: process.pid, start: await readOwnProcessStart() }
   pending[worker] = { ...pending[worker], pid: process.pid, start: "previous process" }
@@ -147,8 +164,11 @@ test("serve retries a late claim after PID reuse without touching a live start",
   const serve = machine.start("serve")
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
   await until(() => serve.text.includes(`released ${worker}`), { say: () => serve.text })
+  assert.match(serve.text, /couldn't read the interrupted claim for damaged/u)
+  assert.ok(serve.text.includes(`couldn't tell whether unknown is still claiming ${id}`), serve.text)
   assert.equal(read(at("owner")), "")
-  assert.deepEqual(JSON.parse(read(file)), { [live]: pending[live] })
+  delete pending[worker]
+  assert.deepEqual(JSON.parse(read(file)), pending)
   assert.ok(!calls().includes(live))
 })
 

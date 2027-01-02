@@ -887,8 +887,10 @@ const claimWaits = (message) => (/^(?:blocked(?: by)?|blocker|waiting (?:on|for)
 /** When a claim lapses. One that says it waits until a time is kept for two hours after that, as `gh ouro-pr claim` counts it. */
 const lapses = ({ committedDate, message }) => Math.max(...[committedDate, ...claimWaits(message)].map((time) => Date.parse(time) || 0)) + BUSY_MS
 /** Why the claim on `ref` stays as it is though the agent of `worker` ended, in words, or null. */
-export async function claimKept(ref, { prefix, worker, env }) {
+export async function claimKept(ref, { prefix, worker, env, confirmed }) {
   const claim = (await readCardClaims([ref], prefix, env, (ask) => ask())).get(ref)
+  // A custom holder can confirm a claim kept outside GitHub, but cannot override a published wait or successor.
+  if (!claim && confirmed) return null
   if (claimHolder(claim) !== worker) return "GitHub doesn't show it as this worker's claim"
   return claimWaits(claim.message).length > 0 ? "it says what it waits for" : null
 }
