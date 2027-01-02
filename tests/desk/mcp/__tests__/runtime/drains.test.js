@@ -3205,10 +3205,31 @@ test("a held issue that the waiting-label check asks about is brought up for a l
   }
 })
 
+test("an undelivered look is dropped once somebody claims the issue or its label is off, but an old claim doesn't stop it", async () => {
+  for (const change of ["old claim", "new claim", "label off"]) {
+    const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 2 }
+    const comments = [by("MEMBER", claimPost(69, "gone-worker", T(0))), { ...statusComment(70, T(1)), created_at: T(1), body: `Waiting for optional hardware.\n${DRAIN_STATUS_MARKER}` }]
+    const w = await world([row], { comments: { 7: comments }, drain: owner })
+    w.api.get = async () => ({ body: row })
+    await w.poll()
+    comments.push({ id: 71, user: { login: "ouro-merge-keeper[bot]", type: "Bot" }, author_association: "NONE", created_at: T(5), updated_at: T(5), body: "**Time to look.**\n\n<!-- waiting-label: no time -->" })
+    Object.assign(row, { updated_at: T(5), comments: comments.length })
+    const first = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: ["node", "drains.js"] })
+    assert.match(first.wakes[0].message, /Look now at #7/u, change)
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
+    if (change === "new claim") comments.push(by("MEMBER", claimPost(72, "next-worker", T(6))))
+    else comments.push({ id: 72, user: { login: "casey", type: "User" }, author_association: "MEMBER", body: "Is the replay still needed?", created_at: T(6), updated_at: T(6) })
+    if (change === "label off") row.labels = []
+    Object.assign(row, { updated_at: T(6), comments: comments.length })
+    const message = (await w.poll(NOW + 1_200_000)).wakes.map(wake => wake.message).join(" ")
+    assert.equal(/Look now at/u.test(message), change === "old claim", change)
+  }
+})
+
 test("a look is asked for only on a held issue that nobody has and that may be published, and only for the check's own comment", async () => {
   const held = { number: 7, title: "Index", updatedAt: T(1), why: "comment 71 by ouro-merge-keeper[bot]", pickupHeld: "on hold", look: 71 }
   assert.match(wakeMessage(DRAIN.repo, [held, { ...held, number: 8 }]), /Look now at #7, #8: .*come back to them\./u)
-  for (const event of [{ ...held, look: undefined }, { ...held, pickupHeld: "claimed" }, { ...held, pickupHeld: undefined }, { ...held, localOnly: true }]) assert.doesNotMatch(wakeMessage(DRAIN.repo, [event]), /Look now at/u)
+  for (const event of [{ ...held, look: undefined }, { ...held, pickupHeld: "claimed" }, { ...held, pickupHeld: "assigned" }, { ...held, pickupHeld: "claim not verified" }, { ...held, pickupHeld: undefined }, { ...held, localOnly: true }]) assert.doesNotMatch(wakeMessage(DRAIN.repo, [event]), /Look now at/u)
   for (const [login, body] of [["other[bot]", "News.\n<!-- waiting-label: no time -->"], ["ouro-merge-keeper[bot]", "It wrote `<!-- waiting-label: no time -->` before."]]) {
     const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 1 }
     const comments = [{ ...statusComment(70, T(1)), created_at: T(1), body: `Waiting for optional hardware.\n${DRAIN_STATUS_MARKER}` }]

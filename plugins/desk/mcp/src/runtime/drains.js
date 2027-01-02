@@ -370,8 +370,8 @@ const LAPSED = "claim lapsed"
 const UNVERIFIED_HANDOFF = "handoff not verified"
 // The claim was released and something still holds the work. "Release on hold" read as a hold on releasing it.
 const RELEASED_HELD = "released, not on offer: held, waiting, assigned, closed or unverified"
-// Not where somebody has the issue or publication is held: taking the label off or claiming isn't this drain's to do there.
-const lookAsked = event => Boolean(event.look && event.pickupHeld && event.pickupHeld !== "claimed" && !event.localOnly)
+// The check asks only where nobody live has the issue, so an old claim is no reason against a look. Another reason than a hold may be somebody's.
+const lookAsked = event => Boolean(event.look && ["on hold", "waiting", RELEASED_HELD].includes(event.pickupHeld) && !event.localOnly)
 const pickupOffer = event => event.released || event.lapsed || event.why === READY_PICKUP
 
 export function wakeMessage(repo, events, claimAs) {
@@ -430,7 +430,7 @@ export function wakeMessage(repo, events, claimAs) {
   const heldNews = stopped.length ? [
     `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that part of one is free or that one only waits for an agent who has stopped" : ""}.${stopped.some(event => !event.localOnly) ? " Opening a reviewed change's pull request, as said above, isn't starting its issue." : ""}`,
     stopped.some(event => event.localOnly) && `Publication is held on ${stopped.filter(event => event.localOnly).map(event => `#${event.number}`).join(", ")}: do not publish, and keep the source private.`,
-    looks.length > 0 && `Look now at ${looks.join(", ")}: an hourly check found that nobody would come back to ${looks.length > 1 ? "them" : "it"}. First run \`gh ouro-pr status <issue link>\` and leave live work to its owner. Then read the whole issue. If nothing holds it, say so, take the \`waiting\` label off, and claim it or leave it free. If it still waits and no line there gives a time, say what for in a comment of your own, with a new \`Look again by:\` time. A date or a stop that a person gave still stands.`,
+    looks.length > 0 && `Look now at ${looks.join(", ")}: an hourly check found that nobody would come back to ${looks.length > 1 ? "them" : "it"}. First run \`gh ouro-pr status <issue link>\` and leave live work to its owner. Then read the whole issue. If nothing holds it, say so, take the \`waiting\` label off, and claim it or leave it free. If it still waits, say what for in a comment of your own, with a new \`Look again by:\` time, or change the line another note already has for that wait. The check's own comment doesn't count: Desk reads no time there. A date or a stop that a person gave still stands.`,
     stopped.some(event => hasReview(event) || lookAsked(event)) && checkStopped,
     handOnReview.length > 0 && `For ${handOnReview.map(event => `#${event.number}`).join(", ")}: ${PARTLY_HELD} ${REVIEW_HAND_ON}`,
     (looks.length > 0 || stopped.some(event => event.lookAgain)) && REVIEW_ACTION,
@@ -2380,6 +2380,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       if (verdict?.baseline) seen[key].edits = verdict.baseline
       let why
       let look
+      let lookOver = false
       if (pickups) why = await inspectPickup(api, drain, state, item, rules, seen, now)
       else {
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
@@ -2428,6 +2429,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         const comments = replies
         if (previous) look = replies.findLast(reply => asksForLook(reply) && newComment(reply, previous))
+        const asked = replies.findLast(asksForLook)
+        lookOver = !issue.labels?.some(label => (label.name ?? label).toLowerCase() === "waiting") ||
+          Boolean(asked) && replies.some(reply => reply.created_at > asked.created_at && reply.body?.includes("<!-- ouro-claim: "))
         let unread = false
         let stale = false
         if (refs[key]) {
@@ -2572,6 +2576,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         if (unread && (unjudged || firstSight)) seen[key].unjudged = { claims: refs[key], since: issue.updated_at, ...unjudged, known: known || offersNow(seen[key]) }
       }
+      // A look that hasn't gone out yet is over once the label is off or somebody has claimed the issue since.
+      if (lookOver) seen[key].lookOver = true
+      else delete seen[key].lookOver
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), ...(rules.newsAt.has(issue.number) && { newsAt: rules.newsAt.get(issue.number) }), ...(look && { look: look.id }), why })
       complete(key)
     } catch (error) {
@@ -2736,6 +2743,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
       if (marker.quietHandoff && ![READY_PICKUP, UNVERIFIED_HANDOFF].includes(marker.quietHandoff) && !marker.claim) event.pickupHeld = marker.quietHandoff
       else if (marker.releaseHeld) event.pickupHeld = RELEASED_HELD
       else delete event.pickupHeld
+      if (marker.lookOver) delete event.look
     }
   }
   if (retryingRelease) state.pending.sort((a, b) => (order.get(a.number) ?? Infinity) - (order.get(b.number) ?? Infinity))
