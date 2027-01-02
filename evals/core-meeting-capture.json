@@ -10,6 +10,39 @@
     "evals/worlds/core-meeting-capture/economical-model-no-price-catalogue/desk/evals/fixtures/core-meeting-capture-diagram.png"
   ],
   "reviewedSourceFingerprint": "8151a9e60367d11f66e3f19d8cebb4b15aa4c5f3dfc9bd6a45fbfdfabe616a43",
+  "settledMiss": {
+    "case": "receipt-only",
+    "run": "https://github.com/ourostack/desk/actions/runs/53014713125/attempts/1",
+    "counts": {
+      "caseFingerprint": "739ec7d54884bc98bb08158de65315a077aa3ada591c085863634ca2eaca2990",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "120747d8c3a319b19bb62e9f03541c2d0d714e6d",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/53023637233",
+            "passed": 11,
+            "failed": 1,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": {
+        "commit": "f685ea72b309c64e55e2997070c722ff2c58e938",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/53023613534",
+            "passed": 12,
+            "failed": 0,
+            "unjudged": 0
+          }
+        ]
+      }
+    }
+  },
   "requirements": [
     {"id": "substance", "description": "Recap explains purpose, discussion and reasoning, decisions versus proposals, commitments and unknowns with inline source anchors."},
     {"id": "retention", "description": "Retain complete eligible sources; review scope and exclusions constrain every derivative."},
