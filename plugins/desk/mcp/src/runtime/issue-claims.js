@@ -297,7 +297,7 @@ export function readIssuePickup(drain, issue, everyComment, waits, bodySource) {
   return { ...pause, reason, notes }
 }
 
-const MERGE_KEEPER = "ouro-merge-keeper[bot]"
+export const MERGE_KEEPER = "ouro-merge-keeper[bot]"
 export const ACTIVITY_PAGE = 100
 /** When somebody last pushed to a branch, from a page of GitHub's record of its pushes: 0 when nobody did, undefined when the page
  * can't say. The merge keeper updates branches by itself, so its pushes show nothing about the worker. `gh ouro-pr` counts the same way. */
