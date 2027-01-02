@@ -128,13 +128,14 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
     const commit = git(["rev-parse", tracked]).stdout.trim()
     const kept = cardChanges.get(dir) ?? { commit, at: new Map() }
     if (kept.commit !== commit) {
-      const log = git(["-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=%x00%ct", `${kept.commit}..${commit}`], { allowFailure: true })
-      // Without that history, such as after it was rewritten, each card is read again.
-      if (log.status !== 0) kept.at.clear()
-      let at
-      for (const line of log.stdout.split("\n")) {
-        if (line.startsWith("\0")) at = Number(line.slice(1)) * 1000
-        else for (const [one, before] of kept.at) if (line.startsWith(`${one}/`)) kept.at.set(one, Math.max(before, at))
+      // After the history was rewritten, each card is read again.
+      if (git(["merge-base", "--is-ancestor", kept.commit, commit], { allowFailure: true }).status !== 0) kept.at.clear()
+      else {
+        let at
+        for (const line of git(["-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=%x00%ct", `${kept.commit}..${commit}`]).stdout.split("\n")) {
+          if (line.startsWith("\0")) at = Number(line.slice(1)) * 1000
+          else for (const [one, before] of kept.at) if (line.startsWith(`${one}/`)) kept.at.set(one, Math.max(before, at))
+        }
       }
       kept.commit = commit
     }

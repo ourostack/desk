@@ -820,7 +820,7 @@ test("among the asks, work whose pull request stopped takes turns with the rest,
 })
 
 test("an ask whose wait is over takes turns with the asks nobody has begun, the one that changed longest ago on any machine first", { skip }, async () => {
-  const { host, publish, github } = world()
+  const { host, publish, github, git } = world()
   const at = (day) => `2026-12-${day}T00:00:00Z`
   const ask = (slug, day, ...steps) => ({ [slug]: card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps }) })
   const fresh = ["build", "pending", "—"]
@@ -847,6 +847,8 @@ test("an ask whose wait is over takes turns with the asks nobody has begun, the 
   assert.deepEqual(await look({ "home/garden/over": { ended: Date.parse(at("13")) } }), ["red", "o/r#3", "newest", "dated", "both", "over", "newer"], "its last agent here published nothing")
   publish({ "garden/over/lög.md": "Looked." }, at("14"))
   assert.deepEqual(await look(), ["red", "o/r#3", "newest", "dated", "both", "over", "newer"], "an agent on another machine looked")
+  git("update-ref", "refs/heads/main", "main~1")
+  assert.deepEqual(await look(), ["red", "over", "newest", "o/r#3", "both", "dated", "newer"], "the published history was rewritten without that look")
 })
 
 test("an issue another machine's agent has had since GitHub was read waits until it has been read again", { skip }, async () => {
