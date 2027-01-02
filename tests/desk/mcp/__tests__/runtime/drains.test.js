@@ -2230,21 +2230,28 @@ test("new issues are read first on every poll of a long inventory, and the saved
   const stalled = await run()
   assert.equal(stalled.errors[0].code, "drains_poll_timeout")
   const arrival = { ...issue(200, "2026-11-13T07:03:00Z", "Opened during the inventory"), state: "open", comments: 0 }
+  const answered = { ...rows[149], updated_at: "2026-11-13T07:02:00Z", comments: 1 }
   w.issues.push(arrival)
-  w.delta = async () => ({ issues: [arrival] })
+  w.delta = async () => ({ issues: [arrival, answered, { number: 201, pull_request: {}, updated_at: "2026-11-13T07:04:00Z" }] })
+  w.comments = async () => { throw new Error("GitHub answered HTTP 502") }
   const told = await run()
   assert.equal(told.errors[0].code, "drains_poll_timeout")
   assert.deepEqual(told.wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])), [[200, "new issue"]])
+  // The issue left for later holds the cursor back, so the next read still finds it.
+  w.comments = async () => [{ ...statusComment(7, "2026-11-13T07:02:00Z", "reviewer"), created_at: "2026-11-13T07:02:00Z" }]
+  const retried = await run()
+  assert.equal(retried.errors[0].code, "drains_poll_timeout")
+  assert.deepEqual(retried.wakes.flatMap(wake => wake.events.map(event => event.number)), [150])
   assert.match(drainReport(w.paths, [DRAIN], readDrainStates(w.paths.state), Date.now()).status.join(" "), /inventory resumes at page 2 .*new and changed issues read through 2026-11-13T07:03:00Z/u)
   w.delta = async () => ({ notModified: true })
   finish = true
   const done = await run()
   assert.deepEqual(done.errors, [])
   assert.deepEqual(done.wakes, [])
-  assert.deepEqual(pages, [1, 2, 2, 2])
+  assert.deepEqual(pages, [1, 2, 2, 2, 2])
   const since = w.deltaCalls.map(([, from]) => from)
   // However old the cursor, the first read starts where the listing began: the pages hold everything before that.
-  assert.deepEqual(since, ["2026-11-13T06:58:00Z", "2026-11-13T07:01:00Z"])
+  assert.deepEqual(since, ["2026-11-13T06:58:00Z", "2026-11-13T06:58:00Z", "2026-11-13T07:01:00Z"])
   assert.equal(w.state().cursor, arrival.updated_at)
   assert.equal(w.state().refresh, undefined)
 })

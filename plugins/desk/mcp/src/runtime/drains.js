@@ -1062,19 +1062,15 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   // Page one lists the latest changes first. A listing resumed on a later page reads new and changed issues first, so a listing
   // that takes many polls can't keep them waiting. The pages get what's left.
   // The pages hold every change from before the listing began, so the first read starts there however old the cursor is.
-  const began = isoSeconds(refresh.started)
-  const from = refresh.cursor ?? (state.cursor > began ? state.cursor : began)
-  if (resumed && api.changedIssues && state.cursor) {
+  const from = refresh.cursor ?? isoSeconds(refresh.started)
+  if (resumed && api.changedIssues) {
     checkReserve(api, now)
     const changed = await api.changedIssues(drain.repo, isoSeconds(Date.parse(from) - DELTA_SLACK_MS))
     const issues = changed.notModified ? [] : changed.issues.filter(issue => !issue.pull_request)
     const before = deferred.length
     await recordPage(issues)
-    // Saved with the page, so a poll that runs out of time later still moves on. Anything left keeps it from passing that issue.
-    const left = new Set(deferred.slice(before).map(item => item.number))
-    let through = issues.reduce((latest, issue) => issue.updated_at > latest ? issue.updated_at : latest, from)
-    for (const issue of issues) if (left.has(issue.number) && issue.updated_at < through) through = issue.updated_at
-    refresh.cursor = through
+    // Saved with the page, so a poll that runs out of time later still moves on. An issue left for later holds it back.
+    refresh.cursor = deferred.length > before ? from : [from, ...issues.map(issue => issue.updated_at)].sort().at(-1)
   }
   for (;;) {
     if (api.openIssuePage) checkReserve(api, now)
