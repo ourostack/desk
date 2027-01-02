@@ -1,0 +1,48 @@
+name: Released browser comparison 4584
+on:
+  push:
+    paths:
+      - .github/workflows/verify-browser-4584.yml
+      - .github/scripts/verify-browser-4584.mjs
+permissions:
+  contents: read
+jobs:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - 7c058e898321ef82c4eab26cea6dc27fe5c8d483
+          - c437ce16299b310e66bacf0e185d0b75263b5daa
+        host: [claude, copilot]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: observer
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.0
+      - name: Correct the disposable runner's Edge sandbox
+        run: |
+          test -f /opt/microsoft/msedge/msedge-sandbox
+          sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
+          sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+          stat -c '%U %a' /opt/microsoft/msedge/msedge-sandbox
+      - name: Install exact released copy
+        run: |
+          git clone --quiet --single-branch --branch release https://github.com/ourostack/desk.git candidate
+          git -C candidate checkout --quiet --detach "${{ matrix.revision }}"
+          git -C candidate rev-parse HEAD
+          node -p "require('./candidate/plugins/desk/.claude-plugin/plugin.json').version"
+      - name: Observe browser and actual idle restart
+        run: node observer/.github/scripts/verify-browser-4584.mjs candidate browser "${{ matrix.host }}" | tee browser.jsonl
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: browser-${{ matrix.host }}-${{ matrix.revision }}
+          path: browser.jsonl
