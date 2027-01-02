@@ -32,22 +32,26 @@ export function nextStepText(content) {
 
 const sectionOf = (content, heading) => new RegExp(String.raw`^##[ \t]+${heading}[ \t]*$([\s\S]*?)(?=^##?[ \t]|$(?![\s\S]))`, "imu").exec(withoutFences(content))?.[1] ?? ""
 
-const DATED = /\b(\d{4}-\d\d-\d\d|\d{1,2} [A-Z][a-z]{2,8} \d{4})(?:,? ?T?(\d{1,2}:\d\d)(?::\d\d(?:\.\d+)?)?(?: ?([ap]m))?(?: ?(Z|UTC)\b)?)?/gu
+const DATED = /\b(\d{4}-\d\d-\d\d|\d{1,2} [A-Z][a-z]{2,8} \d{4})(?:,? ?T?(\d{1,2}:\d\d)(?::\d\d(?:\.\d+)?)?(?: ?([AaPp][Mm]))?(?: ?(Z|UTC)\b)?)?/gu
 /** The first date in `line` that isn't ahead, in milliseconds, or 0. People write their own time, so that's how one without a Z is read. */
 const dateIn = (line, now) => [...line.matchAll(DATED)].map(([, day, time = "00:00", half = "", zone = ""]) => Date.parse(`${day} ${time} ${half} ${zone && "UTC"}`)).find((at) => at <= now) ?? 0
+
+/** The lines under `## Asked for`, each with when it was asked: its own date, or that of the last dated line above it that isn't an item. `open` is true for an unticked item. */
+export function askedLines(content, now = Date.now()) {
+  let above = 0
+  return sectionOf(content, "Asked for").split("\n").map((line) => {
+    const item = /^\s*[-*+] \[(.)\]/u.exec(line)
+    const own = dateIn(line, now)
+    if (!item) above = own || above
+    return { line, open: item?.[1] === " ", own, at: own || above }
+  })
+}
 
 /** What people asked for: `open` are the unticked items under `## Asked for`, `quotes` their quoted words there and under `## Outcome`.
  * `on` is when the newest open item was asked, in milliseconds, or 0: its own date, or that of the last dated line above it, such as `- **28 December 2026, 7:38pm, Robin:** "..."`. */
 export function askedFor(content, now = Date.now()) {
   const asked = sectionOf(content, "Asked for")
   const found = (text, line) => [...text.matchAll(line)].map((match) => match[1].trim())
-  let above = 0
-  let on = 0
-  for (const line of asked.split("\n")) {
-    const item = /^\s*[-*+] \[(.)\]/u.exec(line)
-    const at = dateIn(line, now)
-    if (!item) above = at || above
-    else if (item[1] === " ") on = Math.max(on, at || above)
-  }
+  const on = Math.max(0, ...askedLines(content, now).filter(({ open }) => open).map(({ at }) => at))
   return { on, open: found(asked, /^\s*[-*+] \[ \][ \t]*(.*)$/gmu), quotes: found(`${sectionOf(content, "Outcome")}\n${asked}`, /^\s*>[ \t]*(.+)$/gmu) }
 }

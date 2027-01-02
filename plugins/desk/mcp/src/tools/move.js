@@ -51,13 +51,13 @@ import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName, redactTitle } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
-import { askedAgainStep, asksOf } from "./task-body.js"
+import { askedAgainStep, askedJustNow, asksOf } from "./task-body.js"
 import { nextStepText } from "../desk/card-text.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
 import { checkoutOf, logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
-import { linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
+import { askedLine, linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
 import { stageLocked } from "./archive-state.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
@@ -113,6 +113,12 @@ export function taskMoveRequested(input) {
   return given(input, TASK_UPDATE_MOVE_FIELDS)
 }
 
+/** `asked` as given, or undefined when `content` has it from a first try of the same call. */
+function newAsk(asked, content) {
+  const item = askedLine(asked)
+  return item === undefined || askedJustNow(content, item, objectInput(asked, { tool: "task_update", field: "asked" }).at != null) ? undefined : asked
+}
+
 const WORDS_CHARS = 3000
 // What every card has, so a fold needn't say it stays behind.
 const ORDINARY_FIELDS = ["schema_version", "title", "status", "created", "updated", "track", "flow"]
@@ -163,9 +169,8 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`, notAdded.told, rest.log,
   ].filter(Boolean).join("\n\n")
   // The person's words in this call stand for the ask, so the folded card's own are only used without them. Sent again, neither is added twice.
-  const asked = rest.asked === undefined ? undefined : objectInput(rest.asked, { tool: "task_update", field: "asked" })
-  const askedThere = told && typeof asked?.words === "string" && keeper.card.content.includes(asked.words.trim().replace(/\s*\r?\n\s*/gu, " "))
-  const carriedAsks = asked !== undefined ? [] : asksOf(card, redactTitle(String(card.data.title ?? slug))).map(hide).filter((line) => !keeper.card.content.includes(line))
+  const asked = newAsk(rest.asked, keeper.card.content)
+  const carriedAsks = rest.asked !== undefined ? [] : asksOf(card, redactTitle(String(card.data.title ?? slug))).map(hide).filter((line) => !keeper.card.content.includes(line))
   const oldNext = nextStepText(keeper.card.content)
   const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
@@ -175,7 +180,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
     ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
-    ...(asked !== undefined && !askedThere && { asked }),
+    ...(asked !== undefined && { asked }),
     ...(nextStep !== oldNext && { next_step: nextStep }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
@@ -240,6 +245,14 @@ export async function moveTaskWith(update, args) {
       if (error.code !== "task_update_merge_interrupted" && !error.mergeOnly) error.message = `task_update: Send the same call again once this is put right: ${intoTask} has the work, but ${hide(slug)} is still a card of its own. ${hide(error.message)}`
       throw error
     }
+  }
+  // A finished card takes no work along, but what a person asks in this call is still for the card that stays.
+  if (intoTask !== undefined && !carried && rest.asked !== undefined) {
+    const { asked: _asked, ...own } = input
+    const asked = newAsk(rest.asked, planned.keeper.card.content)
+    const kept = asked && hide(await update({ ...args, input: { track: toTrack, slug: intoTask, asked, ...(rest.content_home !== undefined && { content_home: rest.content_home }) } }))
+    if (kept?.commit?.status) return { ...kept, next: `${kept.next} Then send the same call again: ${hide(slug)} is still a card of its own.` }
+    return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }) }
   }
   if (Object.keys(rest).length === 0) return moveTask(move)
   // A namesake can already occupy another archive location at either end of the move.

@@ -307,6 +307,7 @@ for (const [name, made, asked, expected] of [
   ["the words in the call", { initiated_by: "operator" }, { words: "It's banging again.", who: "Rosa", at: "2027-01-02T01:48+01:00" }, /^- \[ \] \*\*2027-01-02 00:48 UTC, Rosa:\*\* "It's banging again\."$/u],
   ["the person's quoted words", { body: "## Outcome\n\n> It's banging again.\n" }, undefined, /^- \[ \] \*\*\d{4}-\d\d-\d\d \d\d:\d\d UTC:\*\* "It's banging again\."$/u],
   ["an open item with its own date", { body: '## Asked for\n\n- [ ] **2026-12-30 10:00 UTC, Rosa:** "Quiet, please."\n' }, undefined, /^- \[ \] \*\*2026-12-30 10:00 UTC, Rosa:\*\* "Quiet, please\."$/u],
+  ["an open item with the date above it", { body: '## Asked for\n\n**2026-12-30 10:00 UTC, Rosa:**\n- [ ] quiet nights\n' }, undefined, /^- \[ \] \*\*2026-12-30 10:00 UTC:\*\* quiet nights$/u],
   ["the title of a card the person started", { initiated_by: "operator", body: "It bangs." }, undefined, /UTC:\*\* Stop the boiler banging at night$/u],
   ["nothing of a card an agent started", { initiated_by: "agent", body: "It bangs." }, undefined, null],
 ]) {
@@ -323,6 +324,17 @@ for (const [name, made, asked, expected] of [
     const asks = ASKS((await readFront(path.join(here, "house/noise/task.md"))).content)
     assert.equal(asks.length, expected === null ? 0 : 1)
     if (expected !== null) assert.match(asks[0], expected)
+  })
+}
+
+for (const [name, status, extra] of [["a finished card", "done", {}], ["a card the call cancels", "processing", { status: "cancelled" }], ["an open card", "processing", {}]]) {
+  test(`an ask sent with the fold of ${name} goes on the card that stays, also when its words were asked there before`, async () => {
+    const here = await desk()
+    await card(here, "house/noise", { title: "Boiler is quiet", body: '## Asked for\n\n- [x] **2026-01-01 10:00 UTC, Rosa:** "Is it fixed?"\n- [ ] **2026-01-02 10:00 UTC, Rosa:** "Is it fixed?"\n' })
+    await card(here, "house/twin", { title: "Quiet boiler", status })
+    await TOOL_IMPLS.task_update({ deskRoot: here, input: { track: "house", slug: "twin", into_task: "noise", asked: { words: "Is it fixed?", who: "Rosa" }, ...extra } })
+    assert.equal(ASKS((await readFront(path.join(here, "house/noise/task.md"))).content).length, 2)
+    assert.equal(await exists(path.join(here, "house/twin")), false)
   })
 }
 

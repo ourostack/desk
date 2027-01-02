@@ -124,6 +124,8 @@ test("an ask's time is written so that it is read back as the same moment, whate
   const read = (ask, now) => askedFor(`## Asked for\n\n${askedItem(ask, now)}\n`, Date.parse("2027-01-03T00:00Z")).on
   assert.equal(read({ words: "like on 2026-12-01", at: "2027-01-02T01:48:30+01:00" }), Date.parse("2027-01-02T00:48Z"))
   assert.equal(read({ words: "x", who: "Robin", at: "28 December 2026, 7:38pm" }), new Date(2026, 11, 28, 19, 38).getTime())
+  assert.equal(read({ words: "x", at: "28 December 2026, 7:38 PM" }), new Date(2026, 11, 28, 19, 38).getTime())
+  assert.equal(read({ words: "x", at: "2026-12-28 19:38 -08:00" }), Date.parse("2026-12-29T03:38Z"))
   assert.equal(read({ words: "x" }, new Date("2027-01-02T00:48:59Z")), Date.parse("2027-01-02T00:48Z"))
 })
 
@@ -136,7 +138,7 @@ test("task_update puts an ask beside the log, and says when it can't move the ca
   const card = await fs.readFile(path.join(root, "t/gate/task.md"), "utf8")
   assert.match(card, /"a gate"\n- \[ \] \*\*\d{4}-\d\d-\d\d \d\d:\d\d UTC, Robin:\*\* "Where is my gate\?"/u)
   assert.match(await fs.readFile(path.join(root, "t/gate/log.md"), "utf8"), /Robin asked again/u)
-  assert.match((await task_update({ deskRoot: root, input: { ...target, asked: { words: "x", at: "a while ago" } } })).asked_note, /can't read when/u)
+  assert.match((await task_update({ deskRoot: root, input: { ...target, asked: { words: "as on 2026-01-01", at: "a while ago" } } })).asked_note, /can't read when/u)
   assert.match((await task_update({ deskRoot: root, input: { ...target, status: "cancelled", asked: { words: "x" } } })).asked_note, /is cancelled/u)
   await assert.rejects(task_update({ deskRoot: root, input: { ...target, asked: { who: "Robin" } } }), /asked\.words/u)
 })

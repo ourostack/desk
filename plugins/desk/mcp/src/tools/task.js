@@ -55,7 +55,7 @@ import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { askAboutLog, cardName, clearReturnedFolder, prepareArchiveState, takeInOldFolder, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
-import { appendAsked, appendProgressNote, askedItem, askedOn, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendAsked, appendProgressNote, askedItem, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection, saysWhen } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -596,7 +596,7 @@ const STEP_INPUT = { tool: "task_update", field: "step", effect: "no step was ch
 const ASKED_INPUT = { tool: "task_update", field: "asked", effect: "nothing was changed", example: '{"words": "Can it also open the side door?", "who": "Robin", "at": "2027-01-02T00:48Z"}' }
 
 // `asked` as its line for `## Asked for`, with the person's words in quotes.
-function askedLine(given) {
+export function askedLine(given) {
   const asked = objectInput(given, ASKED_INPUT)
   if (asked === undefined) return undefined
   const words = requiredText(asked.words, "asked.words").trim()
@@ -1759,7 +1759,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (returnNote !== undefined) result.return_note = returnNote
   if (asks.length > 0) result.asked = asks
   const askedNotes = [
-    askedNow !== undefined && askedOn(askedNow) === 0 && "Desk can't read when this was asked, or it is still ahead, so it doesn't move the card up. Put the date in that line right, such as 2027-01-02 00:48 UTC.",
+    askedNow !== undefined && !saysWhen(askedNow) && "Desk can't read when this was asked, or it is still ahead, so the card may get the wrong place in line. Put the date in that line right, such as 2027-01-02 00:48 UTC.",
     asks.length > 0 && TERMINAL_STATUSES.has(merged.status) && `This card is ${merged.status}, so nobody picks the new ask up. If work is left, set its status to processing.`,
   ].filter(Boolean)
   if (askedNotes.length > 0) result.asked_note = askedNotes.join(" ")
