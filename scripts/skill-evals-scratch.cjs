@@ -91,6 +91,23 @@ function ownedScratch(directory, folder, file) {
   }
 }
 
+async function readOwnedRecord(directory, keep) {
+  const recordPath = path.join(directory, marker);
+  for (let attempt = 0; ; attempt += 1) {
+    const folder = fs.lstatSync(directory);
+    const file = fs.lstatSync(recordPath);
+    if (!folder.isDirectory() || !file.isFile() || !ownedScratch(directory, folder, file)) return null;
+    if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
+    try {
+      return { folder, record: JSON.parse(fs.readFileSync(recordPath, "utf8")) };
+    } catch (error) {
+      // A Windows sharing violation can end as soon as the other reader closes its handle. Recheck ownership before each retry.
+      if (process.platform !== "win32" || error.code !== "EBUSY" || attempt >= 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+}
+
 // Only complete, owned records are eligible. An unreadable identity or a permission refusal is not evidence of death.
 async function removeAbandoned(root, { stop, removeIsolated, keep = null, startOf = processStart, kill = process.kill } = {}) {
   let entries;
@@ -100,11 +117,9 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
     const directory = path.join(root, entry.name);
     if (removeEmptied(directory)) continue;
     try {
-      const folder = fs.lstatSync(directory);
-      const file = fs.lstatSync(path.join(directory, marker));
-      if (!folder.isDirectory() || !file.isFile() || !ownedScratch(directory, folder, file)) continue;
-      if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) continue;
-      const record = JSON.parse(fs.readFileSync(path.join(directory, marker), "utf8"));
+      const owned = await readOwnedRecord(directory, keep);
+      if (owned === null) continue;
+      const { folder, record } = owned;
       if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || !validStart(record.start) || typeof record.isolated !== "boolean") continue;
       let dead = false;
       try {

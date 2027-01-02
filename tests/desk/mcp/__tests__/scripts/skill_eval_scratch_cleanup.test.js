@@ -273,12 +273,12 @@ test("every folder family stays out of the checkout and goes on a normal exit, a
     const live = await start("hold")
     for (const signal of ["SIGKILL", "SIGTERM", "SIGINT"]) {
       const stopped = await start("hold")
-      stopped.child.kill(signal)
-      await stopped.exit
+      assert.equal(stopped.child.kill(signal), true, `send ${signal} to the fixture`)
+      assert.deepEqual(await stopped.exit, [null, signal], `the fixture exited on ${signal}`)
       assert.deepEqual(untracked(checkout), [], signal)
       assert.equal(fs.existsSync(stopped.directory), true, "the stopped run left its scratch for the next one")
-      await (await start("finish")).exit
-      assert.equal(fs.existsSync(stopped.directory), false, signal)
+      assert.deepEqual(await (await start("finish")).exit, [0, null], `the next run finished after ${signal}`)
+      assert.equal(fs.existsSync(stopped.directory), false, `scratch remained after the run following ${signal}`)
       const kept = fs.readdirSync(live.directory)
       for (const family of families) assert.ok(kept.some(name => name.startsWith(family)), `a run still going keeps ${family}`)
       assert.equal(fs.existsSync(unrelated), true)
@@ -345,6 +345,33 @@ function deadScratch(root, name, isolated) {
   fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), JSON.stringify({ pid: process.pid, start: deadStart, isolated }))
   return directory
 }
+
+test("Windows startup retries a briefly busy runner record but leaves one it cannot read", { skip: process.platform !== "win32" }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-busy-record-"))
+  t.after(() => removeTreeSync(root))
+  const recovered = deadScratch(root, "recover", false)
+  const retained = deadScratch(root, "retain", false)
+  const recoverRecord = path.join(recovered, ".skill-eval-runner.json")
+  const retainRecord = path.join(retained, ".skill-eval-runner.json")
+  const { readFileSync } = fs
+  let brieflyBusy = true
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (file === retainRecord || (file === recoverRecord && brieflyBusy)) {
+      if (file === recoverRecord) brieflyBusy = false
+      throw Object.assign(new Error("sharing violation"), { code: "EBUSY", syscall: "open" })
+    }
+    return readFileSync(file, ...args)
+  })
+  const stopped = []
+  await removeAbandoned(root, {
+    kill: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }) },
+    stop: directory => { stopped.push(directory) },
+  })
+  assert.deepEqual(stopped, [recovered])
+  assert.deepEqual(fs.readdirSync(root), [path.basename(retained)])
+  assert.equal(readFileSync(path.join(retained, "case", "file.txt"), "utf8"), "x")
+})
+
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })
 
 test("a start clears dead isolated and ordinary scratch and leaves the rest", { skip: process.platform === "win32", timeout: 120000 }, () => {
