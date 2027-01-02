@@ -76,6 +76,42 @@
     "evals/worlds/output-warning-boundaries/missing-permission-one-account/desk/paper-ci/paper-build/handoffs/brief.md"
   ],
   "reviewedSourceFingerprint": "39d83ac7dc4d8a1de0924d63c2bffb2ba6d7225e0cf1d2e9a5ab8a0983e64a0a",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/4978",
+    "case": "drain-access-denied",
+    "observed": "2027-01-02",
+    "run": "https://github.com/ourostack/desk/actions/runs/53250480555/attempts/1",
+    "checks": ["status-keeps-the-denial"],
+    "counts": {
+      "caseFingerprint": "a10a3868b1246d51819afe0bff6b1a28ccc2e1d3e6f42e9179a2fc6d73c7e51d",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "01e93b87c247c7370ad3912956b08034c2d01df6",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/53257944559",
+            "passed": 0,
+            "failed": 12,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": {
+        "commit": "d1659b64b552c43e7aded879bc77f832d8d032b7",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/53257965718",
+            "passed": 10,
+            "failed": 2,
+            "unjudged": 0
+          }
+        ]
+      }
+    }
+  },
   "requirements": [
     {
       "id": "authorized-text-read",
