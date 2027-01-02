@@ -1,6 +1,6 @@
 # The order work gets an agent in
 
-First goes an open issue labelled `fixes-main`, or the card that has it once its step for it can be done now, because a red main or a release nobody can install stops everybody.
+First goes an open issue labelled `fixes-main`, asked for or not, or the card that has it once its step for it can be done now, because a red main or a release nobody can install stops everybody. So whatever files such an issue by itself sets that label.
 
 Then comes what [somebody asked for](asked-for.md), then, in this order:
 
