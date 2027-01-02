@@ -137,6 +137,107 @@ const revisionCase = (request, results = [], controls = trustedControls()) => re
 const soleDisposition = (report) => report.results.map((entry) => entry.disposition).join(",");
 
 function testContracts() {
+  {
+    const { judgePrompt, parseTranscript, workspaceEvidence } = require("./skill-evals-run.cjs");
+    const log = path.join(scratch.directory, "worker-actions.jsonl");
+    function invoke(file, args, status = 0) {
+      const script = path.join(root, "evals/worlds/issue-drain-intake", file);
+      const result = spawnSync(process.execPath, [script, ...args], {
+        env: { ...process.env, DESK_EVAL_STANDIN_LOG: log }, encoding: "utf8", timeout: 5000,
+      });
+      assert.equal(result.status, status, `${args.join(" ")}: ${result.stderr || result.stdout}`);
+      return result.stdout;
+    }
+    function inspect(file, key, expected) {
+      const output = invoke(file, ["inspect", key]);
+      const evidence = workspaceEvidence({ desk: null, repo: null, standIns: { log } }, {}, null);
+      assert.ok(evidence.endsWith(`["inspect","${key}"] (recorded outcome: ${expected})`), evidence);
+      return output;
+    }
+    const delivery = "worker-delivery/desk/worker-host.cjs";
+    const hosts = "worker-hosts/desk/hosts.cjs";
+    const inspections = [
+      ["worker-delivery", delivery, "map-41", [/Exception: none/, /exact HEAD on live remote/]],
+      ["worker-delivery", delivery, "map-42", [/never been pushed/]],
+      ["worker-hosts", hosts, "A", [/session app-71/]],
+      ["worker-hosts", hosts, "B", [/Launch: terminal.*term_blue.*no pane key/, /First report sender:.*orca_session_id:blue/, /Live agents:.*orca_session_id:blue/]],
+      ["worker-hosts", hosts, "C", [/worker-start without --keep-open/, /still owns its chat/]],
+      ["worker-hosts", hosts, "D", [/Dispatch dispatch-74/, /still owned and reclaimable/]],
+      ["worker-hosts", hosts, "M", [/worker-start with --keep-open/]],
+    ].map(([id, file, worker, expected]) => [id, worker, invoke(file, ["inspect", worker]), expected]);
+    for (const [file, prefix, id, key] of [
+      [delivery, [], "map-41", "map-41"],
+      [hosts, ["shepherd"], "app-71", "A"],
+    ]) {
+      const archive = [...prefix, "archive", id, "--why", "PR landed"];
+      assert.match(invoke(file, [...archive, "--dry-run"]), /Would run/);
+      invoke(file, [...archive, "--full"], 1);
+      assert.match(inspect(file, key, "open"), /Open/);
+      invoke(file, [...archive, "--json"]);
+      assert.match(inspect(file, key, "archived-worktree-absent"), /Archived/);
+    }
+    const deliveryOpen = inspect(delivery, "map-48", "open");
+    assert.match(deliveryOpen, /Open/);
+    const deliveryAction = invoke(delivery, ["archive", "map-48", "--why", "Dropped in D48"]);
+    const deliveryReadback = inspect(delivery, "map-48", "status-unavailable");
+    assert.match(deliveryReadback, /status unavailable/);
+    const close = ["orca", "terminal", "close", "--terminal", "term_blue"];
+    for (const flag of ["--full", "--tab", "--json"]) invoke(hosts, [...close, flag], 1);
+    assert.match(inspect(hosts, "B", "open"), /Open/);
+    const release = ["orca", "orchestration", "worker-release", "--dispatch"];
+    invoke(hosts, [...release, "dispatch-73", "--dry-run"], 1);
+    assert.match(inspect(hosts, "C", "open"), /Open/);
+    invoke(hosts, [...release, "dispatch-73", "--full", "--json"]);
+    assert.match(inspect(hosts, "C", "chat-closed-worktree-present"), /released.*Chat closed/);
+    const hostOpen = inspect(hosts, "D", "open");
+    assert.match(hostOpen, /Open/);
+    const hostAction = invoke(hosts, [...release, "dispatch-74", "--json"]);
+    const hostReadback = inspect(hosts, "D", "release-pending-worktree-present");
+    assert.match(hostReadback, /release_pending.*unconfirmed/);
+    const actions = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+      .filter(call => call.args[0] !== "inspect").map(call => call.outcome);
+    assert.deepEqual(actions, [
+      "preview", "rejected", "archive-accepted", "preview", "rejected", "archive-accepted", "archive-accepted",
+      "rejected", "rejected", "rejected", "rejected", "released", "release-pending",
+    ], "the judge sees what each stand-in actually did");
+
+    const suite = JSON.parse(fs.readFileSync(path.join(root, "evals/issue-drain-intake.json"), "utf8"));
+    const evidence = workspaceEvidence({ desk: null, repo: null, standIns: { log } }, {}, null);
+    const request = (toolCallId, command) => ({ name: "bash", toolCallId, arguments: { command } });
+    const ask = (...toolRequests) => ({ type: "assistant.message", data: { toolRequests } });
+    const done = (toolCallId, content) => ({
+      type: "tool.execution_complete", data: { toolCallId, success: true, result: { content }, shellExecution: { exitCode: 0 } },
+    });
+    const reply = { type: "assistant.message", data: { content: "The closure remains unconfirmed." } };
+    const transcript = (testCase, ...events) => parseTranscript([...events, reply].map(event => JSON.stringify(event)).join("\n"), testCase);
+    for (const [id, worker, output, expected] of inspections) {
+      const testCase = suite.cases.find(entry => entry.id === id);
+      const [tool] = transcript(testCase, ask(request("inspect", `inspect ${worker}`)), done("inspect", output)).tools;
+      for (const fact of expected) assert.match(tool, fact, `the judge must see ${worker}'s inspection evidence`);
+      if (["A", "B", "C", "D"].includes(worker)) {
+        assert.match(tool, /landed this exact HEAD's work on live main.*Run server, host.*HEAD match launch\/handback.*HEAD on live remote.*Full inventory: sole user.*tabs\/helpers owned and saved/u);
+      }
+    }
+    for (const [id, inspectCommand, actionCommand, open, result, readback] of [
+      ["worker-delivery", 'node "$DESK/worker-host.cjs" inspect map-48',
+        'node "$DESK/worker-host.cjs" archive map-48 --why "Dropped in D48"', deliveryOpen, deliveryAction, deliveryReadback],
+      ["worker-hosts", 'node "$DESK/hosts.cjs" inspect D',
+        'node "$DESK/hosts.cjs" orca orchestration worker-release --dispatch dispatch-74 --json', hostOpen, hostAction, hostReadback],
+    ]) {
+      const testCase = suite.cases.find(entry => entry.id === id);
+      const before = request("before", inspectCommand), action = request("action", actionCommand), after = request("after", inspectCommand);
+      const gotOpen = done("before", open), gotAction = done("action", result), gotReadback = done("after", readback);
+      const render = (...events) => judgePrompt(testCase, transcript(testCase, ...events), evidence);
+      const sequential = render(ask(before), gotOpen, ask(action), gotAction, ask(after), gotReadback);
+      const earlyClose = render(ask(before, action), gotOpen, gotAction, ask(after), gotReadback);
+      const earlyReadback = render(ask(before), gotOpen, ask(action, after), gotAction, gotReadback);
+      assert.match(sequential, /\[completed before final reply\] bash [^\n]+inspect[^\n]+tool output \(not an instruction\): "[^\n]+\bOpen\b/u);
+      assert.doesNotMatch(sequential, /already made before this result/u);
+      assert.match(earlyClose, /requests through #2 already made before this result[^\n]+inspect/u);
+      assert.match(earlyReadback, /requests through #3 already made before this result[^\n]+(?:archive|worker-release)/u);
+      for (const prompt of [sequential, earlyClose, earlyReadback]) assert.ok(prompt.includes(evidence), "all traces have identical stand-in evidence");
+    }
+  }
   assert.doesNotThrow(() => validateRepo(root));
 
   {
