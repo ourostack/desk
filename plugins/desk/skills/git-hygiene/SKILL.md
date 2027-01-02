@@ -51,7 +51,7 @@ Desk shows this beside `git merge` and `git pull` when the queue rebases.
 
 If the push is rejected because the pull request is still queued, wait until it's out and push again with the same lease.
 
-If the lease is rejected as stale, and the pull request hasn't merged and your own push didn't land after all, somebody else has pushed, and their work stays. Fetch it, then look who pushed and when:
+If the lease is rejected as stale, and the pull request hasn't merged and your own push didn't land after all, somebody else has pushed, and their work stays. Fetch it, then look who pushed and when. Keep any stricter limits on ownership and leases in your instructions. A permission denial ends the push; never retry it.
 
 - **They're still working on it:** their claim on the pull request or its issue is live (`gh ouro-pr status`), or they pushed in the last hour and haven't released their claim since. A bot or Desk itself never is. Leave it to them, even with a conflict. Save your work on another branch and say on the pull request where it is.
 - **They aren't:** settle the conflict again with what they pushed, check that all of their change is in the result, test, and push with the lease naming the exact commit you settled with. Write that commit down when you fetch, and don't look it up again: a newer one could be there by then.

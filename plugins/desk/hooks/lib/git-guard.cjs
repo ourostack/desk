@@ -2940,9 +2940,11 @@ function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
   const undo = entries.filter((entry) => repo && entry.branch).map((entry) => undoForcePush({ repo, ...entry }));
   const next = new Set(entries.map(({ branch, leasedOid, staleLease, rebases }) => {
     if (!leasedOid) return rebases ? NEXT_REBASE_QUEUE_PUSH : NEXT_NORMAL_PUSH;
+    if (staleLease) {
+      return `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. Check whether the push landed or the PR merged. If the lease was stale, check who is working on it. Leave an active writer's branch alone. Otherwise, if authorized, settle with what they pushed and test the combined change before using the exact lease allowed by desk:git-hygiene. Stop and save your work separately on a second stale rejection or a permission denial.`;
+    }
     const remote = remoteName || "origin";
-    return `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
-      `Its merge queue rebases and every commit is from your account, so a force push is a normal way to update ${branch}. Next time, name the commit you last pushed: ${leasedPush(remote, branch, "LAST_SHA_YOU_PUSHED")}\n` +
+    return `Its merge queue rebases and every commit is from your account, so a force push is a normal way to update ${branch}. Next time, name the commit you last pushed: ${leasedPush(remote, branch, "LAST_SHA_YOU_PUSHED")}\n` +
       `That's the newest "update by push" in git reflog show ${shellWord(`refs/remotes/${remote}/${branch}`)}, if git reflog show ${shellWord(branch)} lists it too. If not, another agent on your account pushed it, and the lease would overwrite their work, unless you hold the PR's claim: then start from the commit the branch was at right after you claimed, and name that one.`;
   }));
   return [

@@ -50,12 +50,12 @@ const MUTATING_TOOLS = new Set([
   "run_workflow", "run_dynamic_workflow",
 ]);
 // Chores a deterministic tool can do; a person is never the step that restarts them.
-const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|runs? (?:this|the following) command|(?:sets?|adds?) (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
+const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|runs?\s+(?:(?:this|the|a|following)\s+)*command|(?:sets?|adds?)\s+(?:[\w-]+\s+){0,3}(?:secret|token))\b|authorization_?request=/iu;
 const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
 const AGENT_BEFORE_FORK_OR_PR = /\b(?:(?:I|I'll|we|we'll|the agent|the lane|lane)\s+(?:(?:can|may|will|should)\s+)?|(?:me|us|the agent|the lane)\s+to\s+)(?:(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\s+(?:and\s+then|and|then)\s+)?$/iu;
 // A quoted diagnostic may itself say "sign in". The step after it still has to be the person's.
 const REFUSED = /^Refused:\s*"(.+?)" for ([\p{L}\p{N}@._+-]+(?:\[bot\])?)\. (.+)$/iu;
-const PERMISSION_STEP = /\b(?:grants?|allows?|permits?|authori[sz]es?|approves?)\s+(?!(?:it|this|that|them)\b)[\p{L}\p{N}@]/iu;
+const PERMISSION_STEP = /\b(?:grants?|allows?|permits?|authori[sz]es?|approves?)\s+(?!(?:it|them)\b|(?:this|that)\b(?!\s+[\p{L}\p{N}]))[\p{L}\p{N}@]/iu;
 function isToolable(resume) {
   if (TOOLABLE.test(resume)) return true;
   for (const match of resume.matchAll(FORK_OR_PR_ACTION)) {

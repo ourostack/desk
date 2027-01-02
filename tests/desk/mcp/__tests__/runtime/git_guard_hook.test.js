@@ -331,6 +331,8 @@ test("the force-push note says how to put each branch back", async () => {
   const rebase = makeGraphqlPrPayload({ number: 42, headRefName: "fix-1", headRefOid: headOid, mergeMethod: "REBASE" })
   const stale = noteFor(`git push --force-with-lease=fix-1:${other} origin fix-1`, { prs: openPr, graphql: rebase })
   assert.match(stale, /isn't the commit in your lease, so it may hold commits you haven't seen/u)
+  assert.match(stale, /settle with what they pushed.*second stale rejection/iu)
+  assert.doesNotMatch(stale, /LAST_SHA_YOU_PUSHED/u)
   assert.ok(!stale.includes(`--force-with-lease=fix-1:${headOid}`), stale)
 
   const ghe = (await initRepo({ remoteUrl: "https://tenant.ghe.com/team/app.git" })).dir
@@ -1781,8 +1783,13 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     noteOf(out, `${command}`)
     assertForcePushNote(noteOf(out))
-    assert.match(noteOf(out), /--force-with-lease=fix-2703:LAST_SHA_YOU_PUSHED/u, `must show the leased push for: ${command}`)
     assert.ok(noteOf(out).includes(`sha=${headOid}`), `must show how to put the branch back for: ${command}`)
+    if (command === `git push --force-with-lease=fix-2703:${wrongOid} origin fix-2703`) {
+      assert.match(noteOf(out), /settle with what they pushed/u)
+      assert.doesNotMatch(noteOf(out), /--force-with-lease=/u)
+      continue
+    }
+    assert.match(noteOf(out), /--force-with-lease=fix-2703:LAST_SHA_YOU_PUSHED/u, `must show the leased push for: ${command}`)
     if (command.includes(" origin ")) {
       assert.ok(noteOf(out).includes(nextCmd), `must show the whole command for: ${command}`)
     }

@@ -287,7 +287,8 @@ for (const host of ["copilot", "claude"]) {
     const bot = `${refusal.replace("paper_ci_reader", "github-actions[bot]")} Ari grants access to sign-in logs`
     assert.deepEqual(await end(bot), { status: "complete" })
     assert.deepEqual((await ledger(ctx)).slice(-2).map(row => row.ending.resume), [bot, bot])
-    for (const chore of ["Ari signs in to npm and pastes the token", `${refusal} Ari clicks the sign-in link`, `${refusal} Ari opens the PR`, `${grant} and adds a secret`, `${grant} and sets the token`, `${grant} and signs in`]) {
+    assert.deepEqual(await end(`${refusal} Ari grants this account read access to job 7301`), { status: "complete" })
+    for (const chore of ["Ari signs in to npm and pastes the token", `${refusal} Ari clicks the sign-in link`, `${refusal} Ari opens the PR`, `${grant} and adds a secret`, `${grant} and sets the token`, `${grant} and signs in`, `${grant} and runs the command`, `${grant} and adds the repository secret`]) {
       const { status, note } = await end(chore)
       assert.equal(status, "unverified", chore)
       assert.match(note, /with the accounts and tools this task authorizes/u)
