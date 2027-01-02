@@ -889,6 +889,65 @@ for (const outcome of ["before", "after", "expired"]) {
   })
 }
 
+test("a synchronous failed launch preserves the successful preparation", { skip: process.platform !== "linux" }, async t => {
+  const { context, workspace, keep } = await hookFixture(t)
+  const preparation = JSON.stringify({ type: "assistant.message", data: { content: "Ready.", toolRequests: [{ name: "view", arguments: { path: "notes.md" } }] } })
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", preparation]
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = command => command
+  context.isolated.evidence = () => ""
+  const lines = []
+  context.log = line => lines.push(line)
+  const scenario = { id: "too-long", earlierPrompts: ["Prepare."], prompt: "a".repeat(131072), verbatimPrompt: true }
+  await assert.rejects(runCaseIn(scenario, context, workspace), /subject process could not start: .*E2BIG/u)
+  const [name] = readdirSync(keep)
+  assert.ok(name.endsWith(".raw"))
+  assert.equal(readdirSync(keep).length, 1)
+  const meta = JSON.parse(readFileSync(path.join(keep, name, "run.json")))
+  assert.equal(readFileSync(path.join(keep, name, "turn-1.stdout.jsonl"), "utf8"), preparation)
+  assert.deepEqual(meta.subjectTurnTimings.map(turn => turn.outcome), ["ok", "launch-failed"])
+  assert.equal(meta.subjectDurationMs, null)
+  assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), false)
+})
+
+for (const delay of ["parent", "inherited pipe", "late launcher", "late answer"]) {
+  test(`isolated deadlines follow the subject, not a delayed ${delay}`, { skip: process.platform === "win32" }, async t => {
+    const { context, workspace, keep } = await hookFixture(t)
+    const marker = path.join(workspace.directory, "started")
+    const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
+    const lateLaunch = delay === "late launcher"
+    const late = lateLaunch || delay === "late answer"
+    const script = delay === "inherited pipe" ? "sleep 1.2 &" : delay === "late answer" ? "sleep 1.2;" : ""
+    context.command = ["/bin/sh", "-c", `touch "$1"; ${script} printf "%s" "$2"`, "subject", marker, reply]
+    context.options.timeoutSeconds = 1
+    context.deadline = Date.now() + 10000
+    context.isolated.environment = () => ({})
+    context.isolated.confined = command => {
+      if (delay !== "inherited pipe") setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500))
+      return lateLaunch ? ["/bin/sh", "-c", 'sleep 1.2; exec "$@"', "launcher", ...command] : command
+    }
+    t.mock.method(isolation, "killAsSubject", process.kill)
+    context.isolated.evidence = () => { throw new Error("stop before judging") }
+    const lines = []
+    context.log = line => lines.push(line)
+    await assert.rejects(runCaseIn({ id: "deadline", prompt: "Answer." }, context, workspace), late ? /timed out/u : /stop before judging/u)
+    const raw = path.join(keep, readdirSync(keep).find(name => name.endsWith(".raw")))
+    const meta = JSON.parse(readFileSync(path.join(raw, "run.json")))
+    assert.equal(existsSync(marker), !lateLaunch)
+    assert.equal(meta.subjectStarted, !lateLaunch)
+    assert.equal(meta.subjectTurnTimings[0].outcome, late ? "timed-out" : "ok")
+    assert.equal(readFileSync(path.join(raw, "stdout.jsonl"), "utf8"), lateLaunch ? "" : reply)
+    if (lateLaunch) {
+      assert.equal(meta.subjectDurationMs, null)
+      assert.equal(meta.subjectLauncher.timedOut, true)
+      assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), false)
+    } else {
+      assert.equal(meta.subjectDurationMs >= 1000, late)
+    }
+  })
+}
+
 test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
   // A subject that exits 0 with an empty transcript: the attempt's evidence is gathered and its trace and verify lines are emitted, then

@@ -1,6 +1,7 @@
 import { after, before, mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
+import { PassThrough } from "node:stream"
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
@@ -23,10 +24,13 @@ const answers = {
   judge: JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }),
 }
 function answering(text) {
-  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
   // Before any timer, even one already due after a stall.
   process.nextTick(() => {
-    child.stdout.emit("data", `${text}\n`)
+    child.emit("spawn")
+    child.stdout.end(`${text}\n`)
+    child.stderr.end()
+    child.emit("exit", 0)
     child.emit("close", 0)
   })
   return child
@@ -101,6 +105,7 @@ test("a busy computer never stops, queues or caps a run", { skip }, async t => {
   const { error, output } = await run(t, "nothing", { args: [] })
   assert.equal(error, null)
   assert.match(output, /2\/2 check\(s\) passed across 2 case\(s\)/u)
+  assert.equal(output.match(/SUBJECT TIME /gu)?.length, 2)
 })
 
 test("a judge that times out on a busy computer leaves the case unjudged and keeps the advice", { skip }, async t => {

@@ -77,8 +77,13 @@ before(async () => {
   mock.method(childProcess, "spawn", (program, args, options) => {
     const { mode, trace } = active
     const { env } = options
-    if (program === "/usr/bin/sandbox-exec") assert.equal(args[2], "copilot")
-    else assert.equal(program, mode === "unversioned" ? "unversioned" : "copilot")
+    const sandbox = program === "/usr/bin/sandbox-exec"
+    if (sandbox) {
+      assert.equal(args[2], process.execPath)
+      assert.equal(args[4], "subject")
+      assert.equal(args[6], "copilot")
+      if (mode === "launcher-error") return spawn(process.execPath, ["-e", "process.exit(7)"], options)
+    } else assert.equal(program, mode === "unversioned" ? "unversioned" : "copilot")
     if (args.includes("--version")) {
       assert.deepEqual(args, ["--no-auto-update", "--version"])
       assert.equal(env.COPILOT_SEA_EXTRACT_ONLY, "1")
@@ -96,7 +101,9 @@ before(async () => {
       const entry = path.join(cache, "pkg", "test", "1", "index.js")
       trace.subjects.push({ program, args, env, entry: fs.existsSync(entry) ? fs.statSync(entry) : null })
     }
-    const child = spawn(process.execPath, [fake, mode, ...args], options)
+    const child = sandbox
+      ? spawn(process.execPath, [...args.slice(3, 6), process.execPath, fake, mode, ...args.slice(7)], options)
+      : spawn(process.execPath, [fake, mode, ...args], options)
     if (args.includes("--version")) trace.extractor = child
     return child
   })
@@ -259,15 +266,33 @@ test("a missing answer stays unjudged beside a failed Mac cache check", async t 
   assert.deepEqual(row.results[1], { id: "sign-in", listed: false, checks: null })
 })
 
-test("a subject that exits before answering produces no behavior verdict", async t => {
-  const { run, trace } = exercise(t, "subject-error", "darwin")
-  await assert.rejects(run, reason => {
-    assert.match(reason.message, /this case was not judged\): case one: the subject process exited 7: interrupted/u)
-    assert.doesNotMatch(reason.message, /Fix the behavior|knownFailure/u)
-    return true
+for (const mode of ["launcher-error", "subject-error"]) {
+  test(`macOS read-only package: ${mode} leaves no verdict and only a started subject is timed`, async t => {
+    const keep = await mkTempRoot("eval-launch-")
+    const lines = []
+    t.mock.method(console, "log", line => lines.push(line))
+    const { run, trace } = exercise(t, mode, "darwin", keep)
+    const started = mode === "subject-error"
+    await assert.rejects(run, reason => {
+      assert.match(reason.message, started ? /this case was not judged\): case one: the subject process exited 7: interrupted/u : /the subject process could not start/u)
+      assert.doesNotMatch(reason.message, /Fix the behavior|knownFailure/u)
+      return true
+    })
+    assert.equal(trace.judges, 0)
+    assert.equal(trace.subjects.length, started ? 2 : 0)
+    assert.equal(lines.filter(line => line.includes("SUBJECT TIME ")).length, started ? 2 : 0)
+    const attempts = fs.readdirSync(keep).filter(name => name.endsWith(".raw"))
+    assert.equal(attempts.length, 2)
+    for (const attempt of attempts) {
+      const meta = JSON.parse(fs.readFileSync(path.join(keep, attempt, "run.json")))
+      assert.equal(meta.subjectLauncher.exitCode, 7)
+      assert.equal(meta.subjectStarted, started)
+      assert.equal(meta.subjectExitCode, started ? 7 : null)
+      assert.equal(meta.subjectDurationMs !== null, started)
+      assert.equal(meta.subjectTurnTimings[0].outcome, started ? "exit-7" : "launch-failed")
+    }
   })
-  assert.equal(trace.judges, 0)
-})
+}
 
 for (const [mode, marker] of [
   ["mixed", null],

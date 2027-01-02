@@ -132,7 +132,7 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, input, detached = process.platform !== "win32", onSpawn, forwardOutput = false }) {
+function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, input }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -150,13 +150,21 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       return;
     }
     let endedMs;
-    const child = spawn(command[0], [...command.slice(1), ...args], {
-      cwd,
-      env,
-      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      windowsHide: true,
-      detached,
-    });
+    let child;
+    try {
+      child = spawn(command[0], [...command.slice(1), ...args], {
+        cwd,
+        env,
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      // OS failures such as E2BIG can be synchronous, before there is a child to emit an error.
+      if (typeof error.errno !== "number") throw error;
+      resolve({ code: null, stdout, stderr: error.message, timedOut, busy, started, durationMs: null });
+      return;
+    }
     if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
     const finish = (code) => {
       if (settled) return;
@@ -167,21 +175,16 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       resolve({ code, stdout, stderr, timedOut, busy, started, durationMs: started ? (endedMs ?? Date.now()) - startedMs : null });
     };
     const timeLeft = deadline === undefined ? timeoutSeconds * 1000 : deadline - Date.now();
-    const timer = deadline === undefined && timeoutSeconds === undefined ? null : setTimeout(() => {
+    const timer = setTimeout(() => {
       timedOut = true;
       hardKill = killProcessTree(child, { kill });
       busy = busyNumbers();
     }, Math.max(1, timeLeft));
-    if (!forwardOutput) {
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-    }
-    child.stdout.on("data", (chunk) => { if (forwardOutput) process.stdout.write(chunk); else stdout += chunk; });
-    child.stderr.on("data", (chunk) => { if (forwardOutput) process.stderr.write(chunk); else stderr += chunk; });
-    child.on("spawn", () => { started = true; onSpawn?.(); });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    child.on("spawn", () => { started = true; });
     child.on("error", (error) => {
       stderr = `${stderr}${error.message}`;
-      if (forwardOutput) process.stderr.write(error.message);
       finish(null);
     });
     // A detached grandchild (for example a live preview server) can inherit stdio and keep `close` waiting after the
@@ -201,40 +204,50 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
   });
 }
 
-// This supervisor runs inside the existing walls, after their launcher has finished.
-function measuredSubject(tag, command) {
-  // The walls pass only standard streams. Keep timing out of the transcript, even for an empty or interrupted subject.
+// A launcher starting doesn't mean the subject started. Observe it inside the launcher, on the same process group.
+function measuredSubject({ tag, deadline }, command) {
+  // The walls pass only standard streams. Keep timing out of the transcript and don't wait for inherited pipes to drain.
   const receipt = (data) => process.stderr.write(`${tag}${data}\n`);
-  // The outer runner owns the deadline and kills the shared process group; do not detach the subject from it.
-  runProcess(command, [], {
-    detached: false,
-    forwardOutput: true,
-    onSpawn: () => receipt(`start ${Date.now()}`),
-  }).then((run) => {
-    if (run.started) receipt(`end ${run.durationMs} ${run.code}`);
-    process.exitCode = run.code ?? 125;
+  const start = Date.now();
+  if (start >= deadline) {
+    receipt("expired");
+    process.exitCode = 125;
+    return;
+  }
+  const child = spawn(command[0], command.slice(1), { stdio: ["ignore", "inherit", "inherit"] });
+  child.on("spawn", () => receipt(`start ${start}`));
+  child.on("error", error => {
+    process.stderr.write(error.message);
+    process.exitCode = 125;
+  });
+  child.on("exit", code => {
+    receipt(`end ${Date.now()} ${code}`);
+    process.exitCode = code ?? 125;
   });
 }
 
-function measuredSubjectRun(launcher, tag) {
-  let start, durationMs, code = null;
-  const stderr = launcher.stderr.replace(new RegExp(`${tag}(?:start (\\d+)|end (\\d+) (\\d+|null))\\n`, "gu"), (_, at, elapsed, status) => {
+function measuredSubjectRun(launcher, { tag, deadline }) {
+  let start, end, code = null, expired = false;
+  const stderr = launcher.stderr.replace(new RegExp(`${tag}(?:start (\\d+)|end (\\d+) (\\d+|null)|expired)\\n`, "gu"), (_, at, finished, status) => {
     if (at !== undefined) start = Number(at);
-    else {
-      durationMs = Number(elapsed);
+    else if (finished !== undefined) {
+      end = Number(finished);
       code = status === "null" ? null : Number(status);
-    }
+    } else expired = true;
     return "";
   });
   const started = start !== undefined;
+  // A busy parent can observe exit after the deadline, even when the answer was already complete inside the walls.
+  const timedOut = end === undefined ? launcher.timedOut || expired : end >= deadline;
   return {
     ...launcher,
     stdout: started ? launcher.stdout : "",
     stderr,
-    launcher: { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut, durationMs: launcher.durationMs },
+    launcher: { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut || expired, durationMs: launcher.durationMs },
     code: started ? code : null,
+    timedOut,
     started,
-    durationMs: started ? durationMs ?? Math.max(0, Date.now() - start) : null,
+    durationMs: started ? Math.max(0, (end ?? Date.now()) - start) : null,
   };
 }
 
@@ -2526,17 +2539,17 @@ async function prepareSubjectRuntime(context, testCase) {
   runtime.shared = protectRuntime(runtime);
 }
 
-function runtimeCommand(command, env, runtime) {
-  if (!runtime) return command;
+function runtimeLauncher(env, runtime) {
+  if (!runtime) return [];
   env.COPILOT_HOME = path.join(env.HOME, ".copilot");
   env.XDG_CACHE_HOME = path.join(env.HOME, ".cache");
   env.COPILOT_CACHE_HOME = path.join(env.XDG_CACHE_HOME, "copilot");
   env.COPILOT_PKG_CACHE_HOME = runtime.shared ? runtime.directory : env.COPILOT_CACHE_HOME;
   delete env.COPILOT_EVENTS_LOG_DIRECTORY;
   delete env.COPILOT_PROCESS_LOG_FILE;
-  if (!runtime.shared || process.platform !== "darwin") return command;
+  if (!runtime.shared || process.platform !== "darwin") return [];
   const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(runtime.directory)}))`;
-  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
+  return ["/usr/bin/sandbox-exec", "-p", profile];
 }
 
 // The reply of a subject that finished, or null when it crashed, timed out or said nothing.
@@ -2586,14 +2599,16 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const prepareTurn = (turn) => {
     const turnEnv = { ...env, ...turn.variables };
     const subjectCommand = [...command, ...turn.args];
-    if (context.isolated === null) {
-      const program = runtimeCommand(subjectCommand, turnEnv, context.runtime);
-      return { env: turnEnv, run: () => runProcess(program, [], { cwd, env: turnEnv, deadline }) };
+    const launcher = context.isolated === null ? runtimeLauncher(turnEnv, context.runtime) : null;
+    if (launcher?.length === 0) {
+      return { env: turnEnv, run: () => runProcess(subjectCommand, [], { cwd, env: turnEnv, deadline }) };
     }
-    const tag = `desk-subject-${crypto.randomUUID()}:`;
-    const supervised = [process.execPath, path.join(context.template.directory, "readable", "skill-evals-run.cjs"), "subject", tag, ...subjectCommand];
-    const program = context.isolated.confined(supervised, workspace.directory, turnEnv, previewPort);
-    return { env: turnEnv, run: async () => measuredSubjectRun(await runProcess(program, [], { cwd, deadline, kill: isolation.killAsSubject }), tag) };
+    const timing = { tag: `desk-subject-${crypto.randomUUID()}:`, deadline };
+    const script = context.isolated ? path.join(context.template.directory, "readable", "skill-evals-run.cjs") : __filename;
+    const supervised = [process.execPath, script, "subject", JSON.stringify(timing), ...subjectCommand];
+    const program = context.isolated ? context.isolated.confined(supervised, workspace.directory, turnEnv, previewPort) : [...launcher, ...supervised];
+    const settings = context.isolated ? { cwd, deadline, kill: isolation.killAsSubject } : { cwd, deadline, env: turnEnv };
+    return { env: turnEnv, run: async () => measuredSubjectRun(await runProcess(program, [], settings), timing) };
   };
   let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
@@ -3133,7 +3148,7 @@ module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subj
 // These entry points run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
   const readers = { hooks: (request) => hookEvents(request, __dirname), boot: bootResult };
-  if (process.argv[2] === "subject") measuredSubject(process.argv[3], process.argv.slice(4));
+  if (process.argv[2] === "subject") measuredSubject(JSON.parse(process.argv[3]), process.argv.slice(4));
   else if (Object.hasOwn(readers, process.argv[2])) {
     let request = "";
     process.stdin.setEncoding("utf8");
