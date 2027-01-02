@@ -1,29 +1,33 @@
-// #4966: the process number in a stopped Desk's lock can belong to another program by the time anyone looks. Windows gives numbers out again within
-// milliseconds. Each case forces that: the lock a real stopped sync left gets the number of a process that started after it.
+// #4966: Windows can give the process number in a stopped Desk's lock to another program before anyone looks at the lock. Each case forces that: the
+// Desk that is stopped runs under the number of a process that is running all along, so its lock names a live process from its first moment.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, linkSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { killAndWait } from "../_kill_and_wait.js"
 import { commit, git, mkShared } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { deskLock, holderIsAlive, lockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
+import { clearDeadLock, deskLock, lockIndex, unlockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 
-const MODULE = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url).href
+const windowsOnly = { skip: process.platform !== "win32" && "only Windows gives a number out again this soon" }
+const DELIVER = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url).href
+const LOCK = new URL("../../../../../plugins/desk/mcp/src/util/index-lock.js", import.meta.url).href
 const indexOf = desk => path.join(desk, ".git", "index")
 const lockOf = desk => `${indexOf(desk)}.lock`
+const lockFiles = desk => readdirSync(path.join(desk, ".git")).filter(name => name.startsWith("index."))
+const gitIn = desk => args => spawnSync("git", ["-C", desk, ...args], { encoding: "utf8" })
 
-// A sync that ends just before or just after Git writes the files.
-function stopSync(desk, at) {
-  return spawnSync(process.execPath, ["--input-type=module", "-e", `
+// A sync under the number `pid` that ends just before or just after Git writes the files.
+function stopSync(desk, at, pid) {
+  const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { spawnSync } from "node:child_process"
-    import { catchUpBehind } from ${JSON.stringify(MODULE)}
+    Object.defineProperty(process, "pid", { value: ${pid} })
+    const { catchUpBehind } = await import(${JSON.stringify(DELIVER)})
     catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
       const writes = args.includes("read-tree") && args.includes("-u")
       if (writes && ${JSON.stringify(at)} === "before") process.exit(79)
@@ -32,83 +36,84 @@ function stopSync(desk, at) {
       return result
     } })
   `], { cwd: desk, encoding: "utf8", timeout: 60_000, windowsHide: true })
+  assert.equal(stopped.status, 79, stopped.stderr)
+  assert.equal(deskLock(indexOf(desk)).pid, pid)
 }
 
-// Linux and macOS say when a process started only to about a second.
-async function laterProcess(t) {
-  await sleep(1_300)
-  const later = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true })
-  t.after(() => killAndWait(later))
-  await once(later, "spawn")
-  return later.pid
-}
-
-/** A desk whose sync was stopped, and the process that now has that sync's number. */
-async function stoppedThenReused(t, at) {
+async function behind() {
   process.env.XDG_STATE_HOME = await mkTempRoot("desk-reused-pid-state-")
   const { desk, elsewhere } = await mkShared()
   await commit(elsewhere, "z.txt", "two\n", "incoming")
   git(elsewhere, ["push", "-q"])
   git(desk, ["fetch", "-q"])
-  const stopped = stopSync(desk, at)
-  assert.equal(stopped.status, 79, stopped.stderr)
-  const left = deskLock(indexOf(desk))
-  const pid = await laterProcess(t)
-  writeFileSync(lockOf(desk), left.text.replaceAll(String(left.pid), String(pid)))
-  utimesSync(lockOf(desk), left.at / 1000, left.at / 1000)
-  if (existsSync(left.prepared)) renameSync(left.prepared, `${indexOf(desk)}.desk-${pid}`)
-  assert.equal(deskLock(indexOf(desk)).pid, pid)
-  return { desk, pid }
+  return desk
 }
 
-const leftovers = desk => git(desk, ["status", "--porcelain"]) + (existsSync(lockOf(desk)) ? "index.lock" : "")
-
-for (const at of ["before", "after"]) {
-  test(`#4966: the next sync catches up although another program has the stopped one's number (${at} the files were written)`, async t => {
-    const { desk } = await stoppedThenReused(t, at)
-    assert.deepEqual(catchUpBehind({ root: desk }).state, "caught_up")
+for (const at of ["before", "after"]) for (const [whose, pid] of [["another program", process.ppid], ["this very Desk", process.pid]]) {
+  test(`#4966: the next sync catches up when ${whose} has the stopped one's number (${at} the files were written)`, windowsOnly, async () => {
+    const desk = await behind()
+    stopSync(desk, at, pid)
+    // #4972: a second sync that is to be stopped too gets as far as the first, and doesn't give up at its lock.
+    stopSync(desk, at, pid)
+    assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
     assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
-    assert.equal(leftovers(desk), "")
-  })
-
-  // #4972 is this one: the second sync gave up before it reached the step it was to be stopped at, and exited 0.
-  test(`#4966: a second sync gets as far as the first although another program has that one's number (${at})`, async t => {
-    const { desk } = await stoppedThenReused(t, at)
-    const again = stopSync(desk, at)
-    assert.equal(again.status, 79, again.stderr)
+    assert.equal(git(desk, ["status", "--porcelain"]), "")
+    assert.deepEqual(lockFiles(desk), [])
   })
 }
 
-test("#4966: a save goes through although another program has the stopped sync's number", async t => {
-  const { desk } = await stoppedThenReused(t, "after")
+test("#4966: a save goes through when another program has the stopped sync's number", windowsOnly, async () => {
+  const desk = await behind()
+  stopSync(desk, "after", process.ppid)
   const saved = await desk_save({ deskRoot: desk, input: { message: "save", files: [{ path: "saved.md", content: "saved\n" }] }, schedulePush: () => {} })
   assert.equal(saved.status, "committed", JSON.stringify(saved))
   assert.equal(existsSync(lockOf(desk)), false)
 })
 
-test("#4966: a running Desk's lock is its own even if the clock was put back since it started", async t => {
-  const index = path.join(await mkTempRoot("desk-lock-clock-"), "index")
-  const late = performance.timeOrigin - 3_600_000
-  const clock = t.mock.method(Date, "now", () => late)
-  assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
-  clock.mock.restore()
-  assert.ok(lstatSync(`${index}.lock`).mtimeMs >= performance.timeOrigin)
-  assert.equal(holderIsAlive(deskLock(index)), true)
-  rmSync(`${index}.lock`)
+test("#4966: a lock stays while the Desk that made it runs, and goes once it has ended", async t => {
+  const desk = await behind()
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", `
+    const { lockIndex } = await import(${JSON.stringify(LOCK)})
+    console.log(lockIndex(${JSON.stringify(indexOf(desk))}, "archiving in this checkout"))
+    setInterval(() => {}, 1000)
+  `], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true })
+  t.after(() => killAndWait(holder))
+  assert.equal(String((await once(holder.stdout, "data"))[0]).trim(), "locked")
+  const text = readFileSync(lockOf(desk), "utf8")
+  for (let look = 0; look < 3; look += 1) {
+    clearDeadLock(gitIn(desk), indexOf(desk))
+    assert.equal(catchUpBehind({ root: desk }).state, "behind")
+    assert.equal(readFileSync(lockOf(desk), "utf8"), text)
+  }
+  await killAndWait(holder)
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual(lockFiles(desk), [])
 })
 
-test("#4966: a lock counts as held when nobody can say when its process started, and a waiting save asks only once", () => {
-  const held = { pid: process.ppid, text: "a lock of this test", at: Date.now() }
-  let asked = 0
-  const answer = started => () => { asked += 1; return started }
-  assert.equal(holderIsAlive(held, answer(null)), true)
-  assert.equal(holderIsAlive(held, answer(held.at + 1)), true, "the answer is kept for a moment")
-  assert.equal(asked, 1)
-  const later = { ...held, at: held.at + 1 }
-  assert.equal(holderIsAlive(later, answer(later.at)), true)
-  assert.equal(asked, 2, "another lock is asked about again")
-  const old = { ...held, at: held.at + 2 }
-  assert.equal(holderIsAlive(old, answer(old.at + 1)), false)
-  assert.equal(holderIsAlive(old, answer(null)), false, "a lock older than its process stays one")
-  assert.equal(asked, 3)
+test("#4966: an older Desk's lock, which has nothing beside it, stays while a process with its number runs", async () => {
+  const desk = await behind()
+  const text = `Desk process ${process.ppid} is archiving in this checkout. Its prepared index is index.desk-${process.ppid}.\n`
+  writeFileSync(lockOf(desk), text)
+  clearDeadLock(gitIn(desk), indexOf(desk))
+  assert.equal(readFileSync(lockOf(desk), "utf8"), text)
+})
+
+test("#4966: taking and giving back the lock leaves nothing behind, and a lock in the way leaves only itself", async () => {
+  const index = path.join(await mkTempRoot("desk-lock-"), "index")
+  const files = () => readdirSync(path.dirname(index)).sort()
+  for (let again = 0; again < 2; again += 1) {
+    assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+    assert.equal(lockIndex(index, "archiving in this checkout"), "held")
+    clearDeadLock(() => assert.fail("no Git is asked about our own lock"), index)
+    assert.equal(existsSync(`${index}.lock`), true)
+    unlockIndex(index)
+    assert.deepEqual(files(), [])
+  }
+  // A Desk killed right after it took the lock leaves its claim as a second name of it. The next one with that number doesn't write in the lock.
+  writeFileSync(`${index}.lock`, "theirs\n")
+  linkSync(`${index}.lock`, `${index}.desk-${process.pid}-claim`)
+  assert.equal(lockIndex(index, "archiving in this checkout"), "held")
+  assert.equal(readFileSync(`${index}.lock`, "utf8"), "theirs\n")
+  assert.deepEqual(files(), ["index.lock"])
+  rmSync(`${index}.lock`)
 })
