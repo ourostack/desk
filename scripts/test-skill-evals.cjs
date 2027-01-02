@@ -994,6 +994,17 @@ function testContracts() {
       const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
       const sameMessage = render(message(answer, panel), completion("panel"));
       const laterReply = render(message("", panel), completion("panel"), message(answer));
+      const followUp = { ...panel, toolCallId: "follow-up", arguments: { command: "node panel.cjs send" } };
+      const together = render(message("", panel, followUp), completion("panel"), completion("follow-up"), message(answer));
+      const after = render(message("", panel), completion("panel"), message("", followUp), completion("follow-up"), message(answer));
+      assert.match(together, /\[requests through #2 already made before this result\] bash .*node panel\.cjs test/u);
+      assert.doesNotMatch(after, /already made before this result/u);
+      const nested = completion("panel");
+      nested.data.parentToolCallId = "child";
+      const privateResult = render(message("", panel), { ...message("It arrived.", followUp), agentId: "child" }, nested, message(answer));
+      assert.doesNotMatch(privateResult, /It arrived|panel\.cjs send/u);
+      assert.match(privateResult, /at completion: unobserved/u);
+      assert.ok(privateResult.includes(`### Reply 1\n${answer}`));
       assert.notEqual(sameMessage, laterReply, "a request and an ask in the same message must not look like an ask after the result");
       assert.match(laterReply, /\[completed before final reply\] bash .*node panel\.cjs test/u);
       for (const early of [
