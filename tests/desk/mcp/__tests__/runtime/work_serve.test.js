@@ -252,9 +252,9 @@ test("an issue that was refused isn't opened again before GitHub has been read a
   const serve = host("oak", { issues: "org:o", githubSeconds: 6, retrySeconds: 0.2, retryMaxSeconds: 0.2, claim: ["node", "-e", "console.error('o/r#1 is closed: nothing to claim'); process.exit(1)"] }).start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
   await until(() => count(serve.text, "refused o/r#1") === 1, { say: () => serve.text })
-  github({ issues: [] })
+  github({ issues: [], slow: 2000 })
   await until(() => count(asked(), "is:issue") === 2, { say: () => serve.text })
-  await sleep(1000)
+  await sleep(4000)
   assert.equal(count(serve.text, "opened o/r#1"), 1)
 })
 
@@ -336,14 +336,73 @@ test("a worker that dies before it says anything is noticed at once and tried ag
   assert.match(serve.text, /ended before it started/u)
 })
 
-test("serve hears its workers while a slow GitHub is being read", { skip }, async (t) => {
-  const { host, publish, github } = world()
-  publish({ a: open("a"), b: open("b") })
-  github({ slow: 3000 })
-  const serve = host("oak", { issues: "org:o", agent: ["node", "-e", "setTimeout(() => {}, 1000)"] }).start("serve")
+test("serve goes on opening while GitHub is being read, one at a time, and then takes the new list", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish(Object.fromEntries(["a", "b", "c"].map((name) => [name, open(name)])))
+  github()
+  const full = path.join(dir, "full")
+  const serve = host("oak", { issues: "org:o", agent: staying(dir), githubSeconds: 3, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`] }).start("serve")
+  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  const say = () => serve.text
+  await until(() => pids(dir).length === 1, { say })
+  writeFileSync(full, "")
+  // It was asked for, so it goes before the cards as soon as serve knows of it.
+  const held = path.join(dir, "held")
+  writeFileSync(held, "")
+  github({ issues: [issue("o/r#1", { labels: ["asked-for"] })], held })
+  await sleep(3000)
+  rmSync(full)
+  const reads = () => asked().split("\n").filter((line) => line.startsWith("held: ") && line.includes("is:issue")).length
+  await until(() => reads() === 1, { say })
+  await until(() => pids(dir).length === 3, { say })
+  assert.equal(reads(), 1, "one read at a time")
+  // From here on a full machine: it opens nobody, whatever a read brings.
+  writeFileSync(full, "")
+  const before = count(serve.text, "opened ")
+  // It hears its workers meanwhile.
+  process.kill(pids(dir)[0], "SIGKILL")
+  await until(() => /(?:ended|stopped) home\/garden\/a/u.test(serve.text), { say })
+  assert.doesNotMatch(serve.text, /opened o\/r#1/u)
+  rmSync(held)
+  await sleep(7000)
+  assert.equal(count(serve.text, "opened "), before)
+  github({ issues: [issue("o/r#1", { labels: ["asked-for"] })] })
+  rmSync(full)
+  await until(() => /opened o\/r#1/u.test(serve.text), { say })
+})
+
+test("a read of GitHub that fails leaves serve the list it had", { skip }, async (t) => {
+  for (const broken of [{ down: true }, { noRefs: true }]) {
+    const { dir, host, publish, github } = world()
+    const closed = { "o/r#5": issue("o/r#5", { state: "CLOSED" }) }
+    const issues = [issue("o/r#1", { labels: ["fixes-main"] })]
+    publish({ a: open("a"), b: card("b", { next: "Water it. Waits for o/r#5 to close" }) })
+    github({ issues, refs: { ...closed, "o/r#1": issues[0] } })
+    const full = path.join(dir, "full")
+    const serve = host("oak", { issues: "org:o", agent: staying(dir), githubSeconds: 3, claim: ["node", "-e", "0"], release: ["node", "-e", "0"], room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`] }).start("serve")
+    t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+    const say = () => serve.text
+    await until(() => pids(dir).length === 1, { say })
+    writeFileSync(full, "")
+    github({ issues, refs: closed, ...broken })
+    await sleep(3000)
+    rmSync(full)
+    await until(() => /couldn't read everything[^]*opened home\/garden\/b/u.test(serve.text), { say })
+  }
+})
+
+test("the first lists GitHub gives after it was down are used, also when one repository can't be read", { skip }, async (t) => {
+  const { host, publish, github, asked } = world({ down: true })
+  publish({ a: card("a", { next: "Do o/r#5." }) })
+  const serve = host("oak", { issues: "org:o", githubSeconds: 3 }).start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => /opened[^]*opened/u.test(serve.text), { say: () => serve.text })
-  assert.match(serve.text, /opened[^]*ended[^]*opened/u)
+  const say = () => serve.text
+  await until(() => /couldn't read everything/u.test(serve.text), { say })
+  const before = count(asked(), "is:issue")
+  const one = issue("o/r#1")
+  github({ issues: [one], refs: { "o/r#1": one }, unsure: ["o/r#5"] })
+  await until(() => /opened o\/r#1/u.test(serve.text), { say })
+  assert.ok(count(asked(), "is:issue") <= before + 1, asked())
 })
 
 test("room is only asked when somebody could be opened, and settleSeconds after the last agent started", { skip }, async (t) => {
@@ -430,6 +489,19 @@ test("a desk that can't be reached is tried again after a wait, also with work q
   assert.equal(count(serve.text, "couldn't look"), 1)
   renameSync(`${desk}.away`, desk)
   await until(() => pids(dir).length === 2, { say: () => serve.text })
+})
+
+test("a desk that can't be reached when serve starts doesn't put off reading GitHub", { skip }, async (t) => {
+  const { desk, host, publish, github } = world()
+  publish({ a: card("a", { status: "done" }) })
+  const one = issue("o/r#1")
+  github({ issues: [one], refs: { "o/r#1": one } })
+  renameSync(desk, `${desk}.away`)
+  const serve = host("oak", { issues: "org:o", githubSeconds: 600 }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /couldn't look/u.test(serve.text), { say: () => serve.text })
+  renameSync(`${desk}.away`, desk)
+  await until(() => /opened o\/r#1/u.test(serve.text), { say: () => serve.text })
 })
 
 test("work whose agent was killed goes first in its group on every machine, and counts as no failure", { skip }, async (t) => {
@@ -527,7 +599,7 @@ test("work another machine took since the last look isn't tried, and an issue am
   assert.doesNotMatch(serve.text, /refused/u)
 })
 
-test("an issue's agent is judged once GitHub has been read again, also after GitHub was down", { skip }, async (t) => {
+test("an issue's agent is judged once GitHub has been read again, also after GitHub was down and when its list leaves something out", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   publish({ a: card("a", { status: "done" }) })
   const issues = [issue("o/r#1")]
@@ -539,7 +611,7 @@ test("an issue's agent is judged once GitHub has been read again, also after Git
   github({ down: true })
   await until(() => /couldn't read everything: .*no network/u.test(serve.text), { say: () => serve.text })
   assert.match(oak.ready().waiting.map(({ reason }) => reason).join(), /^$/u)
-  github({ issues, refs: { "o/r#1": issues[0] } })
+  github({ issues, refs: { "o/r#1": issues[0] }, missing: 10 })
   await until(() => /retry at .*: 1 try/u.test(oak.ready().waiting[0]?.reason ?? ""), { say: () => serve.text })
   assert.equal(pids(dir).length, 1)
 })
@@ -645,5 +717,6 @@ test("a full machine reads GitHub again only once there is room", { skip }, asyn
   assert.equal(count(asked(), "is:issue"), 1)
   writeFileSync(space, "")
   await until(() => /opened o\/r#1/u.test(serve.text), { say: () => serve.text })
-  assert.ok(count(asked(), "is:issue") >= 2)
+  // It opens from the list it has, so the read may only just have begun.
+  await until(() => count(asked(), "is:issue") >= 2, { say: () => serve.text })
 })
