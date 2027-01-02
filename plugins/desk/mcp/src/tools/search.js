@@ -6,6 +6,7 @@
 import { lstatSync, readFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { toDeskPath } from "../util/paths.js"
 import { describeDesk } from "../util/desk-owner.js"
 import { searchRouter } from "../search/files-router.js"
@@ -14,7 +15,7 @@ import { fastGitAnswer, gitDirs } from "../runtime/fast-refs.js"
 import { runGitRead } from "../runtime/git-read-worker.js"
 import { answerWithin, searchFiles } from "../search/read-files.js"
 import { readEnv } from "../search/fetched.js"
-import { readableFile } from "../indexer/discover.js"
+import { readableFile, taskTrack } from "../indexer/discover.js"
 import { fileRevision } from "../util/revision.js"
 import { objectInput } from "../util/object-input.js"
 import {
@@ -188,11 +189,25 @@ export function buildFtsQuery(query) {
 }
 
 // Use the whole section, not the cropped snippet. Two desks' local BM25 ranges say nothing about each other.
-export function termCoverage(text, terms) {
+function termCoverage(text, terms) {
   const words = ` ${text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}\p{Co}]+/gu, " ")} `
   let count = 0
   for (const term of terms) if (words.includes(` ${term.replace(/_+/gu, " ").trim()} `)) count++
   return count
+}
+
+// A folder match needs a snippet even if the body never mentions its name.
+export function matchingSection(chunks, terms, byName) {
+  let best, most = 0
+  for (const chunk of chunks) {
+    const count = termCoverage(chunk.text, terms)
+    if (count > most || (byName && !best)) {
+      best = chunk
+      most = count
+      if (most === terms.size) break
+    }
+  }
+  return best
 }
 
 // ---------------------------------------------------------------------------
@@ -667,11 +682,21 @@ async function acrossDesks(context, desks, kind, input) {
   const withinMs = answerWithin(statusContext?.waitedMs)
   // The other desks are read on their own thread at the same time. Once this desk can answer, they may not hold it up.
   const stop = new AbortController()
-  const reading = others.length ? searchFiles(others, { ...request, kind, now: opts?.now }, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, {
-    // Desks searched without this one get all the time they need, unless a long wait for Desk to start has used it up: sent again, the call has its full time.
-    withinMs: current || statusContext?.waitedMs > LONG_WAIT_MS ? context.othersWithinMs ?? withinMs : undefined,
+  const readSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+  // Desks searched without this one get all the time they need, unless a long wait for Desk to start has used it up.
+  const budget = current || statusContext?.waitedMs > LONG_WAIT_MS ? context.othersWithinMs ?? withinMs : undefined
+  const reading = others.length ? searchFiles(others, { ...request, kind, now: opts?.now }, readSignal, {
+    withinMs: budget,
   }) : null
   reading?.catch(() => {})
+  // A slow desk can prevent later desks from starting. Give a quick scan a head start, then look
+  // for the named card independently, without moving the answer deadline.
+  const slug = kind === "lexical" && String(input.query).trim()
+  const cards = reading && budget !== undefined && slug && !/[\s/\\]/u.test(slug)
+    ? delay(Math.min(1000, budget / 2), null, { signal: readSignal }).then(() =>
+      searchFiles(others, { ...request, kind: "task", now: opts?.now }, readSignal, { withinMs: Math.max(0, withinMs - (Date.now() - started)) }))
+    : null
+  cards?.catch(() => {})
   if (current) {
     const router = queryRouter ?? searchRouter(search)
     try {
@@ -688,23 +713,34 @@ async function acrossDesks(context, desks, kind, input) {
   }
   const late = []
   if (reading) {
-    for (const { late: tooLate, ...page } of await reading) {
-      if (tooLate) late.push(page.desk)
+    for (const [index, { late: tooLate, ...page }] of (await reading).entries()) {
+      if (tooLate) late.push(index)
       if (page.reason) skipped.push(page)
       else answers.push(page)
     }
   }
-  const reply = { ...answers[0]?.result }
-  if (answers.length === 1) {
+  const partial = []
+  if (cards && late.length) {
+    const pages = await cards
+    for (const index of late) {
+      const page = pages[index]
+      if (page.target && (page.result.results.length || page.changes?.results.length)) partial.push(page)
+    }
+  } else if (cards) stop.abort()
+  const reply = { ...(answers[0] ?? partial[0])?.result }
+  if (answers.length === 1 && !partial.length) {
     const [only] = answers
     reply.desk_searched = only.target.current ? describeDesk(deskRoot) : { root: only.target.path, name: only.target.name }
   }
   if (answers.length === 1 && !reply.results) return reply
-  const results = answers.flatMap(({ target, result, changes }) => {
-    const hits = (page, source) => page.results.map((hit, rank) => ({ hit: { ...hit, desk: target.name, ...(source && { source }) }, rank }))
+  const results = [...answers, ...partial].flatMap(({ target, result, changes }) => {
+    const hits = (page, source) => page.results.map((hit, rank) => ({
+      hit: { ...hit, desk: target.name, ...(source && { source }) }, rank,
+      exact: Boolean(slug && taskTrack(hit.path, slug, target.person)),
+    }))
     return changes ? [...hits(result, "origin/main"), ...hits(changes, "local")] : hits(result, target.fetchedFailed && "local")
   })
-  if (answers.length > 1 || answers[0]?.changes) {
+  if (answers.length > 1 || answers[0]?.changes || partial.length) {
     // Equal dates use SQLite's binary path order here too, so changing the limit cannot reorder a tie.
     if (timeline) results.sort(({ hit: a }, { hit: b }) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
     else {
@@ -715,7 +751,7 @@ async function acrossDesks(context, desks, kind, input) {
         const matched = hit.matched_terms ?? termCoverage(hit.snippet, terms)
         hit.score = (matched + 1 / (rank + 1)) / (terms.size + 1)
       }
-      results.sort(({ hit: a }, { hit: b }) => b.score - a.score || a.path.localeCompare(b.path))
+      results.sort((a, b) => b.exact - a.exact || b.hit.score - a.hit.score || a.hit.path.localeCompare(b.hit.path))
       if (recall && reply.search_mode !== "exact_words") reply.search_mode = "meaning_and_exact_words"
     }
   }
@@ -723,7 +759,8 @@ async function acrossDesks(context, desks, kind, input) {
   if (recall && files.length) {
     reply.note = [reply.note, `Exact words only: ${files.map(({ target }) => target.name).join(", ")}.`].filter(Boolean).join(" ")
   }
-  if (late.length) reply.note = [reply.note, `Not read in time: ${late.join(", ")}; see skipped_desks.`].filter(Boolean).join(" ")
+  if (late.length) reply.note = [reply.note, `Not read in time: ${late.map(i => others[i].name).join(", ")}; see skipped_desks.`].filter(Boolean).join(" ")
+  if (partial.length) reply.note += ` Only exact task folder matches are included from ${partial.map(page => page.target.name).join(", ")}.`
   const page = results.slice(0, clampLimit(input.limit)).map(row => row.hit)
   if (page.some(hit => hit.task_log)) {
     reply.note = [reply.note, "Before asking again, read the archived task's log with desk_search (desks: [hit.desk], path: hit.task_log). Check the owner's dated words, scope and later changes; a card's status is not their answer."].filter(Boolean).join(" ")
@@ -732,7 +769,7 @@ async function acrossDesks(context, desks, kind, input) {
     reply.note = [reply.note, "For hits with task_hold, check the hold recorded at cancellation before relying on an earlier approval. Read pause_at_cancellation with desk_search (desks: [hit.desk], path: hit.task_hold)."].filter(Boolean).join(" ")
   }
   const searched = answers.map(({ target }) => target)
-  const freshness = await deskFreshness(searched, before, signal, reply.note)
+  const freshness = await deskFreshness([...searched, ...partial.map(page => page.target)], before, signal, reply.note)
   if (!recall && others.length) reply.latency_ms = Date.now() - started
   return {
     ...reply, results: page,
@@ -742,7 +779,7 @@ async function acrossDesks(context, desks, kind, input) {
 }
 
 // Shared result contract for the engine's index and a fresh in-memory FTS corpus; `db` is either one.
-export async function indexedSearch({ deskRoot, input, opts, db }) {
+export async function indexedSearch({ deskRoot, input, opts, db, contextOnly, person }) {
   const t0 = Date.now()
   const query = String(input?.query ?? "").trim()
   if (!query) {
@@ -766,42 +803,69 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
 
   const where = filter.sql + scopeFilter.sql
   const params = [...filter.params, ...scopeFilter.params]
+  // The card's name is its folder, not necessarily a word in its body. A local copy used only for context
+  // must not bring back a card that was removed on the fetched branch.
+  const exact = []
+  const byName = input.kind === "lexical" || input.kind === "task"
+  if (byName) {
+    const narrowed = buildDocsFilter({ ...filters, track: undefined })
+    const named = db.prepare(`
+      SELECT d.id, d.path AS doc_path, d.kind, d.status, d.updated_at, d.is_archived
+      FROM docs d WHERE d.kind = 'task' AND (d.task_slug = ? OR d.task_slug IS NULL) ${scopeFilter.sql} ${narrowed.sql}
+      ORDER BY d.path`)
+    // Find the card's own matching section even if other documents exhaust the global BM25 shortlist.
+    const passages = db.prepare("SELECT text FROM chunks WHERE doc_id = ? ORDER BY chunk_index")
+    for (const row of named.iterate(query, ...narrowed.params)) {
+      const track = taskTrack(row.doc_path, query, person)
+      if (!track || contextOnly?.has(row.doc_path) || !passesFilter({ ...row, track }, filters)) continue
+      const section = matchingSection(passages.iterate(row.id), distinctTerms, true)
+      exact.push({ ...row, track, task_slug: query, text: section?.text })
+      if (exact.length === limit) break
+    }
+  }
   const coverageFirst = input.coverageFirst
   // Retain the established single-desk scorer. Multi-desk requests rank every matching section before
   // discarding any document. Only a batch and the best page seen so far need to stay in memory.
-  const batches = coverageFirst
+  const batches = input.kind === "task" ? [] : coverageFirst
     ? orderedMatches(db, matchExpr, where, params)
     : [{ batch: gatherFtsCandidates(db, matchExpr, where, params, limit * 4) }]
   const featuredTrack = await readFeaturedTrack(deskRoot)
   const pinPrefixes = computePinPrefixes(db, featuredTrack)
+  function searchHit(row, owners, bm25, matched) {
+    const enriched = enrichSearchRow({ row, owners, now })
+    const { score, breakdown } = combineScore({
+      bm25,
+      recency: recencyDecay(row.updated_at, now),
+      state: stateBias(enriched.stateStatus),
+      pin: isPinned(row.doc_path, pinPrefixes),
+      semanticAvailable: false,
+    })
+    return {
+      path: row.doc_path,
+      kind: row.kind,
+      track: row.track,
+      task_slug: row.task_slug,
+      status: enriched.status,
+      updated_at: row.updated_at,
+      ...enriched.extra,
+      snippet: makeSnippet(row.text, terms),
+      matched_terms: matched,
+      score: score * enriched.multiplier,
+      score_breakdown: breakdown,
+    }
+  }
+  const owners = loadTaskContext(db, exact)
+  const cards = exact.map(row => searchHit(row, owners, 0, distinctTerms.size))
   const compare = (a, b) => (coverageFirst && b.matched_terms - a.matched_terms) || b.score - a.score || a.path.localeCompare(b.path)
   let results = []
   for (const batch of batches) {
     const { rows, owners, bm25 } = scoreBatch(db, batch)
     const bestByDoc = new Map(results.map(hit => [hit.path, hit]))
     for (const [id, row] of rows) {
+      // The name lookup already applied the actual track, including when the index stored "_archive".
+      if (byName && taskTrack(row.doc_path, query, person)) continue
       if (!passesFilter(row, filters)) continue
-      const enriched = enrichSearchRow({ row, owners, now })
-      const { score: baseScore, breakdown } = combineScore({
-        bm25: bm25.get(id),
-        recency: recencyDecay(row.updated_at, now),
-        state: stateBias(enriched.stateStatus),
-        pin: isPinned(row.doc_path, pinPrefixes),
-        semanticAvailable: false,
-      })
-      const hit = {
-        path: row.doc_path,
-        kind: row.kind,
-        track: row.track,
-        task_slug: row.task_slug,
-        status: enriched.status,
-        updated_at: row.updated_at,
-        ...enriched.extra,
-        snippet: makeSnippet(row.text, terms),
-        matched_terms: termCoverage(row.text, distinctTerms),
-        score: baseScore * enriched.multiplier,
-        score_breakdown: breakdown,
-      }
+      const hit = searchHit(row, owners, bm25.get(id), termCoverage(row.text, distinctTerms))
       const existing = bestByDoc.get(hit.path)
       if (!existing || compare(hit, existing) < 0) bestByDoc.set(hit.path, hit)
     }
@@ -810,7 +874,7 @@ export async function indexedSearch({ deskRoot, input, opts, db }) {
 
   return {
     query,
-    results,
+    results: [...cards, ...results].slice(0, limit),
     search_mode: "lexical",
     latency_ms: Date.now() - t0,
   }
