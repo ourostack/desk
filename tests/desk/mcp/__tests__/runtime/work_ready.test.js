@@ -979,6 +979,84 @@ test("an issue about a red main that no card has goes before what was asked for,
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/has", "home/garden/asks", "o/r#2"])
 })
 
+const hurt = (ref, line, extra) => issue(ref, { authorAssociation: "MEMBER", body: `It went wrong.\n\n${line}`, labels: ["docs"], ...extra })
+
+test("an issue that says who it hurt goes between a red main and the asks: what can't be undone first, then the newest day", { skip }, () => {
+  const { host, publish, github } = world()
+  const says = (line, authorAssociation) => ({ body: line, authorAssociation })
+  github({ issues: [
+    hurt("o/r#1", "Hurt: 2026-12-02, somebody got a text twice"),
+    hurt("o/r#2", "**Hurt:** 2026-12-04, somebody got a wrong number"),
+    hurt("o/r#3", "Hurt: 2026-11-30, can't be undone: a file lost its end, in a try"),
+    issue("o/r#4", { labels: ["fixes-main"] }),
+    issue("o/r#5", { labels: ["asked-for"], authorAssociation: "MEMBER" }),
+    // A stranger's issue counts once somebody of ours says it in a comment.
+    hurt("o/r#6", "It broke.", { authorAssociation: "NONE", comments: [says("Hurt: 2026-12-03, the person who wrote this", "COLLABORATOR")] }),
+    // None of these does: a stranger's line, one in a sentence, an example, no such day, a day to come, and one that waits.
+    hurt("o/r#10", "Hurt: 2026-12-05, me", { authorAssociation: "NONE", comments: [says("Hurt: 2026-12-05, me too", "CONTRIBUTOR")] }),
+    hurt("o/r#11", "Write Hurt: 2026-12-05, and who"),
+    hurt("o/r#12", "```\nHurt: 2026-12-05, somebody\n```"),
+    hurt("o/r#13", "Hurt: 2026-13-45, somebody"),
+    hurt("o/r#14", `Hurt: ${AHEAD.slice(0, 10)}, somebody`),
+    hurt("o/r#15", `Hurt: 2026-12-05, somebody\n\nLook again by: ${AHEAD}`, { labels: ["waiting"] }),
+  ] })
+  publish({ asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).slice(0, 7), ["o/r#4", "o/r#3", "o/r#2", "o/r#6", "o/r#1", "home/garden/asks", "o/r#5"])
+  assert.deepEqual(ids(ready).slice(7).sort(), ["o/r#10", "o/r#11", "o/r#12", "o/r#13", "o/r#14"])
+  assert.deepEqual(ids(waiting), ["o/r#15"])
+})
+
+test("a card takes the place of a hurting issue its step is about, and so does what that step waits for", { skip }, () => {
+  const { host, publish, github } = world()
+  const issues = [hurt("o/r#1", "Hurt: 2026-12-02, somebody"), hurt("o/r#2", "Hurt: 2026-12-03, somebody"), hurt("o/r#3", "Hurt: 2026-12-04, somebody"), issue("o/r#7", { labels: ["docs"] }), issue("o/r#8", { labels: ["docs"] })]
+  github({ issues, refs: Object.fromEntries(issues.map((one) => [`o/r#${one.number}`, one])) })
+  publish({
+    asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }),
+    has: card("has", { steps: [["fix", "pending", "For o/r#1"], ["other", "pending", "Waits for o/r#8 to close"]] }),
+    held: card("held", { steps: [["fix", "in progress", "For o/r#2. Waits for o/r#7 to close"]] }),
+    later: card("later", { steps: [["dig", "pending", "—"], ["fix", "in progress", `For o/r#3. Waits for ${AHEAD}`]] }),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#7", "home/garden/has", "home/garden/asks", "o/r#8", "home/garden/later"])
+  // When a more urgent step waits for an issue that a card has, the card goes there and not the issue. One that can't go on itself leaves its issues free, each in its own place.
+  const old = hurt("o/r#9", "Hurt: 2026-11-29, somebody")
+  github({ issues: [...issues, old], refs: Object.fromEntries([...issues, old].map((one) => [`o/r#${one.number}`, one])) })
+  publish({
+    asks: card("asks", { steps: [["dig", "pending", "—"], ["use", "pending", "Waits for o/r#9 to close"]], asked: "- [ ] A door, 2026-12-22" }),
+    has: card("has", { steps: [["fix", "pending", "For o/r#1"]] }),
+    held: card("held", { steps: [["fix", "in progress", "For o/r#2. Waits for o/r#1 to close"]] }),
+    later: card("later", { steps: [["fix", "in progress", "For o/r#3. Waits for o/r#7 to close"]] }),
+    stuck: card("stuck", { steps: [["fix", "pending", "For o/r#7 and o/r#9"]] }).replace("track: garden", "track: garden\ndepends_on: [garden/later]"),
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#7", "home/garden/has", "o/r#9", "home/garden/asks", "o/r#8"])
+  assert.match(why(waiting, "o/r#1"), /the card .* has it/u)
+})
+
+test("what a step about a hurting issue waits for passes that place on, and what the card's other steps wait for doesn't", { skip }, () => {
+  const { host, publish, github } = world()
+  const issues = [hurt("o/r#1", "Hurt: 2026-12-02, somebody"), issue("o/r#2", { labels: ["waiting"], body: "Waits for #3 to close" }), issue("o/r#3", { labels: ["docs"] }), issue("o/r#4", { labels: ["docs"] })]
+  github({ issues, refs: Object.fromEntries(issues.map((one) => [`o/r#${one.number}`, one])) })
+  publish({
+    asks: card("asks", { steps: [["dig", "pending", "—"]], asked: "- [ ] A door, 2026-12-22" }),
+    held: card("held", { steps: [["fix", "in progress", "For o/r#1. Waits for o/r#2 to close"], ["use", "in progress", "Waits for o/r#4 to close"]] }),
+  })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#3", "home/garden/asks", "o/r#4"])
+})
+
+test("a card that has an issue labelled priority takes that issue's place", { skip }, () => {
+  const { host, publish, github } = world()
+  const on = (number, day) => issue(`o/r#${number}`, { labels: ["priority"], createdAt: `2026-12-${day}T00:00:00Z` })
+  const issues = [on(1, "05"), on(2, "04"), on(3, "03"), issue("o/r#4"), on(5, "02")]
+  github({ issues, refs: { "o/r#2": issues[1], "o/r#5": issues[4] } })
+  const fix = { steps: [["old", "pending", "For o/r#5"], ["fix", "pending", "For o/r#2"]] }
+  publish({ has: card("has", fix) })
+  const oak = host("oak", { issues: "org:o" })
+  assert.deepEqual(ids(oak.ready().ready), ["o/r#1", "home/garden/has", "o/r#3", "o/r#4"])
+  publish({ has: card("has", { ...fix, asked: "- [ ] A door, 2026-12-01" }) })
+  assert.deepEqual(ids(oak.ready().ready), ["home/garden/has", "o/r#1", "o/r#3", "o/r#4"])
+})
+
 test("every card a step points to takes the asked-for card's place", { skip }, () => {
   const { host, publish } = world()
   const steps = (evidence) => [["build", "in progress", evidence]]
