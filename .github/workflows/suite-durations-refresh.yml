@@ -2,15 +2,15 @@ name: Refresh shard durations
 
 # Keeps the weights that balance the Windows shards (.github/scripts/suite-durations.json) and the Linux coverage shards
 # (tools/desk-build/config/coverage-shards.json) current without a person remembering.
-# Daily (and on demand) it takes the median per-file time of each suite's last four full main runs
+# Every six hours (and on demand) it takes the median per-file time of each suite's last four full main runs
 # (.github/scripts/refresh-suite-durations.mjs). A material change, including crossing a file limit, pushes the suite-durations-refresh
 # branch, opens or updates its one pull request and turns on auto-merge (squash). Over-budget files also get a separate issue.
 # The pull request's own runs start held for approval (it is opened with the workflow token), so the workflow approves them; auto-merge then merges the
-# pull request when the required checks are green. Checks from a workflow_dispatch on the branch do not count toward the merge. A quiet day opens no pull request.
+# pull request when the required checks are green. Checks from a workflow_dispatch on the branch do not count toward the merge. A quiet refresh opens no pull request.
 
 on:
   schedule:
-    - cron: "41 6 * * *"
+    - cron: "41 */6 * * *"
   workflow_dispatch:
 
 permissions: {}
