@@ -238,7 +238,7 @@ test("start on an existing team repository: the plan lists what it adds and the 
   ])
   assert.deepEqual(plan.outside, ["context/", "guides/", "team/"])
   assert.equal(plan.declaration.shared_writes, undefined)
-  assert.equal(plan.message, "Plan only: nothing was written. Starting a dual-repo crew adds 8 files and appends a section to AGENTS.md. These top-level folders are outside Crew's shape, and nothing in them is moved: context/, guides/, team/. Move their content into the shape with the team afterwards. Run again with --apply to make the change.")
+  assert.equal(plan.message, "Plan only: nothing was written. Starting a dual-repo crew adds 8 files and appends a section to AGENTS.md. These top-level folders are outside Crew's shape, and nothing in them is moved: context/, guides/, team/. Move their content into the shape with the team afterwards. This preview checks only this clone; GitHub may have newer files. Run the same command with --apply to update this clone before checking what is missing.")
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
 })
@@ -357,6 +357,22 @@ test("start on an empty GitHub repository: the first commit is pushed, since the
   assert.match(result.message, /first commit was pushed straight to main/u)
   assert.match(onMain(repo.bare, "README.md"), /^# Placeholder Crew\n/u)
   assert.ok(mainFiles(repo.bare).includes("_shared/landscape/README.md"))
+})
+
+test("one start applies in an unborn clone after GitHub gains a README", async () => {
+  const repo = await teamRepo()
+  await pushFromElsewhere(repo, { "README.md": "# The team's README\n" })
+  const plan = await startWorkspace(startCit(repo))
+  assert.equal(plan.state, "plan", plan.message)
+  assert.match(plan.message, /preview checks only this clone; GitHub may have newer files/u)
+  assert.equal(await fs.stat(path.join(repo.clone, "README.md")).catch(() => null), null)
+  assert.equal(spawnSync("git", ["-C", repo.clone, "rev-parse", "--verify", "HEAD"]).status, 128)
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "published", result.message)
+  assert.equal(onMain(repo.bare, "README.md"), "# The team's README\n")
+  assert.ok(!result.changes.some((change) => change.path === "README.md"))
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
 
 test("start on a local repository with no origin: committed, and the push is left to the agent", async () => {
@@ -679,5 +695,10 @@ test("a monorepo with several plugins: start names none of them unless told whic
   // A named monorepo plugin must be there.
   const absent = await teamRepo({ "README.md": "# Mono\n" })
   const named = await startWorkspace({ repo: absent.clone, spawnGit: absent.spawnGit, now: NOW, tooling: { path: "plugins/team", plugin: "team" } })
-  assert.match(named.message, /Add the plugin there first, or correct --tooling-path: plugins\/team\/ in this repository has no plugin\.json or \.claude-plugin\/plugin\.json/u)
+  assert.match(named.message, /--apply.*preview checks only this clone.*plugins\/team\/ in this clone has no plugin\.json/u)
+  assert.doesNotMatch(named.message, /Add the plugin/u)
+  await pushFromElsewhere(absent, { "plugins/team/plugin.json": "{\"name\":\"team\"}\n" })
+  const updated = await startWorkspace({ repo: absent.clone, spawnGit: absent.spawnGit, gh: fakeGh(absent.bare).gh, wait: noWait, now: NOW, apply: true, tooling: { path: "plugins/team", plugin: "team" } })
+  assert.equal(updated.state, "published", updated.message)
+  assert.equal(onMain(absent.bare, "plugins/team/plugin.json"), "{\"name\":\"team\"}\n")
 })
