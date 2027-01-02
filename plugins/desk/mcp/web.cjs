@@ -1226,6 +1226,8 @@ function command(s, id, args, turn) {
   }
   var name = commandName(args, cliSwitches(s));
   if (name === "open-app") return openApp(s, id, dir, turn);
+  // browser_command's description offers --full, which this CLI spells --full-page.
+  if (name === "screenshot") args = args.map(function (arg) { return arg === "--full" ? "--full-page" : arg; });
   noteReach(record.notes, name, args, turn);
   var restart;
   if (name === "open") {

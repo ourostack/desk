@@ -1,0 +1,1 @@
+`browser_command` now takes `["screenshot","--full"]` in a `fresh` browser too. Its description names that option, but a fresh browser refused it with `Unknown option: --full`, so a whole-page screenshot took a second try.
