@@ -2429,9 +2429,6 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         const comments = replies
         if (previous) look = replies.findLast(reply => asksForLook(reply) && newComment(reply, previous))
-        const asked = replies.findLast(asksForLook)
-        lookOver = !issue.labels?.some(label => (label.name ?? label).toLowerCase() === "waiting") ||
-          Boolean(asked) && replies.some(reply => reply.created_at > asked.created_at && reply.body?.includes("<!-- ouro-claim: "))
         let unread = false
         let stale = false
         if (refs[key]) {
@@ -2448,6 +2445,10 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           // While GitHub refuses the list, a claim can turn up in a read made for another reason.
           if (before && state.seeded && !unread && (before.unjudged || judged.replies.some(reply => reply.isNew))) item.baseline = false
         }
+        const asked = replies.findLast(asksForLook)
+        const lastClaim = asked && replies.filter(reply => reply.created_at > asked.created_at && /<!-- ouro-claim(?:-release)?: /u.test(reply.body ?? ""))
+          .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1)
+        lookOver = !issue.labels?.some(label => (label.name ?? label).toLowerCase() === "waiting") || Boolean(lastClaim?.body.includes("<!-- ouro-claim: "))
         const progressNotes = drainProgress(self, replies)
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
           ? trustedIssueNotes(self, replies) : undefined

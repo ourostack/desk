@@ -4273,6 +4273,28 @@ async function gitWorld(issues, commits, comments = {}, drain = owner) {
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   return w
 }
+
+for (const [name, later, looks] of [
+  ["a claim kept in git", [claimPost(3, "next-worker", T(6))], false],
+  ["a claim kept in git and released again", [claimPost(3, "next-worker", T(6)), releasePost(4, "next-worker", T(7))], true],
+]) test(`an undelivered look after ${name} is ${looks ? "kept" : "dropped"}`, async () => {
+  const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 1 }
+  const comments = [{ ...statusComment(70, T(1)), created_at: T(1), body: `Waiting for optional hardware.\n${DRAIN_STATUS_MARKER}` }]
+  const commits = { 7: [claimPost(1, "gone-worker", T(0))] }
+  const w = await gitWorld([row], commits, { 7: comments })
+  w.listChanges()
+  await w.poll()
+  comments.push({ id: 71, user: { login: "ouro-merge-keeper[bot]", type: "Bot" }, author_association: "NONE", created_at: T(5), updated_at: T(5), body: "**Time to look.**\n\n<!-- waiting-label: no time -->" })
+  Object.assign(row, { updated_at: T(5), comments: 2 })
+  const first = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: ["node", "drains.js"] })
+  assert.match(first.wakes[0].message, /Look now at #7/u)
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
+  commits[7].push(...later)
+  comments.push({ id: 72, user: { login: "casey", type: "User" }, author_association: "MEMBER", body: "Is the replay still needed?", created_at: T(8), updated_at: T(8) })
+  Object.assign(row, { updated_at: T(8), comments: 3 })
+  const message = (await w.poll(NOW + 1_200_000)).wakes.map(wake => wake.message).join(" ")
+  assert.equal(/Look now at/u.test(message), looks)
+})
 const claimedIssue = (when, extra = {}) => ({ ...issue(7, when), comments: 0, assignees: [{ login: "maintainer" }], ...extra })
 
 const handingOut = (id, when) => ouroPrPost(id, "Claimed by peer: being handed to a worker, which has yet to say it has started.", "claim: peer", when)
