@@ -101,7 +101,7 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: &decide-scope |
           set -euo pipefail
-          code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
+          code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE .github/hooks/cloud-session.json .github/hooks/cloud-session.sh)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
       # This fresh full checkout is the fallback for scope and the source of the spare for later jobs.
       - name: Check out every branch and tag for the copy

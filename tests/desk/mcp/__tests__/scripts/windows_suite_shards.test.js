@@ -246,7 +246,7 @@ test("refresh takes the median per file, so one outlier run does not set the wei
   }
 })
 
-test("the Windows suite skips only the docs no test reads", () => {
+test("the Windows suite skips only the docs and the session hook", () => {
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
   // through Quick checks (the required "Windows suite" check must still report), on main through paths-ignore.
