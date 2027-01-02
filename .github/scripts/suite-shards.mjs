@@ -16,7 +16,29 @@ export function loadDurations(file = defaultTablePath) {
   return { defaultSeconds: table.defaultSeconds ?? 1, files: table.files ?? {} }
 }
 
-export const weightOf = (file, table) => table.files[file] ?? table.defaultSeconds
+// The most of a coverage shard that one test file takes: a longer file runs in parts, so growing it never fills a shard and nobody splits it by hand (docs/ci.md, "Long coverage files run in parts").
+export const PART_TARGET_SECONDS = SHARD_TARGET_SECONDS / 2
+// Only files that register their tests through an import of node:test can be dealt out (file-part.mjs).
+export const runsInParts = (file) => /\.test\.m?js$/u.test(file)
+
+// `a.test.js#2of3` is the second part of a.test.js; any other name is a whole file.
+export function partOf(name) {
+  const [, file, part, of] = /^(.*)#(\d+)of(\d+)$/u.exec(name) ?? [null, name, 1, 1]
+  return { file, part: Number(part), of: Number(of) }
+}
+
+// The files, with each long one replaced by its parts.
+export function inParts(files, table) {
+  return files.flatMap((file) => {
+    const of = runsInParts(file) ? Math.ceil(weightOf(file, table) / PART_TARGET_SECONDS) : 1
+    return of > 1 ? Array.from({ length: of }, (_, i) => `${file}#${i + 1}of${of}`) : [file]
+  })
+}
+
+export function weightOf(name, table) {
+  const { file, of } = partOf(name)
+  return (table.files[file] ?? table.defaultSeconds) / of
+}
 
 // Longest first: each file, heaviest first (ties by name), goes to the shard with the least load so far (ties to the lowest shard number). Nothing but the inputs decides the result, so every shard job computes the same plan.
 // Returns one { files, seconds } per shard; the files of a shard are in name order.
