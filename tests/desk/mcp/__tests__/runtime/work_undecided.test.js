@@ -86,3 +86,35 @@ test("GitHub is asked until it decides, and no longer", { skip }, async () => {
   assert.equal(why(ready, "o/r#1"), "o/r#11 for it has a conflict")
   assert.equal(asked().split("asked again: ").length - 1, 2)
 })
+
+test("a wait for a release reads the releases of a pull request that merged while GitHub was being read", { skip }, () => {
+  const { host, publish, github } = world()
+  // Without a desk, pull requests aren't searched for.
+  publish({ done: card("done", { status: "done" }) })
+  const merged = { state: "MERGED", mergeCommit: { oid: "b".repeat(40) } }
+  const waits = (number, tag) => ({ labels: ["waiting"], comments: [`Waits for o/r#${number} to be released in ${tag}`] })
+  github({
+    issues: [issue("o/r#1", waits(11, "v2-*")), issue("o/r#2", waits(12, "v2-*")), issue("o/r#3", waits(11, "v3-*")), issue("o/r#4", waits(13, "v2-*")), issue("o/r#5")],
+    // The search still lists #11 and #13 as open, and #12 merges while it's asked about again.
+    pulls: [pull("o/r#11", merged), pull("o/r#12", { ...auto, ...unknown }), pull("o/r#13", merged)],
+    decided: { "o/r#12": merged },
+    refs: { "o/r#11": pull("o/r#11", merged), "o/r#12": pull("o/r#12", merged) },
+    unsure: ["o/r#13"],
+    releases: [{ tagName: "v2-7", isDraft: false }],
+    compare: "ahead",
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#2", "o/r#5"])
+  assert.equal(why(waiting, "o/r#3"), "it waits for the release of o/r#11 in v3-*")
+  assert.equal(why(waiting, "o/r#4"), "it waits for the release of o/r#13 (GitHub couldn't be read)")
+})
+
+test("a card, an issue or a pull request that can't be judged is left out with the reason, and the rest is ready", { skip }, () => {
+  const { host, publish, github } = world()
+  const broken = { ...auto, reviewThreads: null }
+  publish({ a: card("a", { steps: [["land", "in review", "https://github.com/o/r/pull/11"]] }), b: card("b", { next: "Water it." }) })
+  github({ issues: [issue("o/r#1", { assignees: null }), issue("o/r#2")], pulls: [pull("o/r#12", broken)], refs: { "o/r#11": pull("o/r#11", broken) } })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/b", "o/r#2"])
+  for (const id of ["home/garden/a", "o/r#1", "o/r#12"]) assert.match(why(waiting, id), /^Desk couldn't judge it: Cannot read/u)
+})

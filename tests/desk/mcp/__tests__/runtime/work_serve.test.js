@@ -312,14 +312,14 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   const opened = () => serves.flatMap(({ text }) => [...text.matchAll(/opened o\/r#(\d+):/gu)].map(([, number]) => number))
   const say = () => serves.map(({ text }) => text).join("\n--\n")
   const first = start()
-  await until(() => existsSync(claiming), { ms: 120_000, say })
+  await until(() => existsSync(claiming), { ms: 60_000, say })
   first.child.kill("SIGKILL")
   await first.ended
   rmSync(claiming)
   const before = opened().length
   await until(() => pids(dir).length >= before - 1, { ms: 60_000, say })
   start()
-  await until(() => opened().length >= 11, { ms: 120_000, say })
+  await until(() => opened().length >= 11, { ms: 60_000, say })
   // The last turn finds no idea that is free, so the next in line gets it.
   assert.deepEqual(opened(), ["28", "27", "1", "26", "2", "25", "24", "3", "23", "22", "21"])
   assert.match(first.text, /refused o\/r#1: it couldn't be claimed/u)
@@ -430,6 +430,36 @@ test("a desk that can't be reached is tried again after a wait, also with work q
   assert.equal(count(serve.text, "couldn't look"), 1)
   renameSync(`${desk}.away`, desk)
   await until(() => pids(dir).length === 2, { say: () => serve.text })
+})
+
+test("serve that fails every look tells somebody once, and reads GitHub again though events keep coming", { skip }, async (t) => {
+  const { dir, host, github } = world()
+  const [watched, told] = ["watched", "told"].map((name) => path.join(dir, name))
+  writeFileSync(watched, "")
+  const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
+  github({ issues: [{ ...issue("o/r#1"), labels: null }] })
+  const serve = host("oak", { desks: [], issues: "org:o", agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], watch: [watched], retrySeconds: 3, githubSeconds: 5, alarmSeconds: 2, alarm }).start("serve")
+  const events = setInterval(() => appendFileSync(watched, "."), 300)
+  t.after(() => { clearInterval(events); serve.child.kill("SIGTERM") })
+  await until(() => count(serve.text, "couldn't look") > 5, { ms: 60_000, say: () => serve.text })
+  github({ issues: [issue("o/r#1")] })
+  await until(() => /opened o\/r#1/u.test(serve.text), { ms: 60_000, say: () => serve.text })
+  assert.match(read(told), /^couldn't look: Cannot read .*\n$/u)
+})
+
+test("serve opens the rest and tells somebody about one it can't judge, again after an alarm that failed", { skip }, async (t) => {
+  const { dir, host, github } = world()
+  const told = path.join(dir, "told")
+  github({ issues: [issue("o/r#1", { assignees: null }), issue("o/r#2")] })
+  // It fails the first time.
+  const alarm = ["node", "-e", "const fs = require('fs'); const again = fs.existsSync(process.argv[1]); fs.appendFileSync(process.argv[1], process.argv[2] + '\\n'); process.exit(again ? 0 : 1)", told, "{trouble}"]
+  const serve = host("oak", { desks: [], issues: "org:o", agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], alarmSeconds: 1, alarm }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /opened o\/r#2/u.test(serve.text) && /raised the alarm/u.test(serve.text), { ms: 60_000, say: () => serve.text })
+  assert.match(serve.text, /couldn't raise the alarm: exit 1/u)
+  await sleep(2000)
+  assert.match(read(told), /^(couldn't judge o\/r#1: Cannot read .*\n){2}$/u)
+  assert.equal(count(serve.text, " couldn't judge"), 2, "once when it began, and once in the alarm")
 })
 
 test("work whose agent was killed goes first in its group on every machine, and counts as no failure", { skip }, async (t) => {

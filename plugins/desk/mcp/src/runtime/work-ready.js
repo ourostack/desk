@@ -17,7 +17,7 @@ import { BAD_CHECK_STATES } from "./pr-publication.js"
 import { hashOf, readSeats } from "./seats.js"
 import { stoppable } from "./spawn-git-sync.js"
 
-const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180, unsureSeconds: 60, undecidedSeconds: 25 }
+const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180, unsureSeconds: 60, undecidedSeconds: 25, alarmSeconds: 600 }
 export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
 // How long somebody's issue or pull request counts as being worked on after its last push or comment. A claim on GitHub lapses then too.
@@ -467,8 +467,10 @@ async function ahead(wait, { refs, now, env, branch, needsWork, own }) {
   }
   if (!tag || found.state !== "MERGED") return null
   const glob = new RegExp(`^${tag.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&")).join(".*")}$`, "u")
-  const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
   try {
+    // Only a read by name brings the releases. The search can list one that has just merged, and one can merge while it's asked about again.
+    found.releases ??= (await readRefs([ref], env)).get(ref).releases
+    const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
     const { status } = release ? await gh([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`], env) : {}
     return ["ahead", "identical"].includes(status) ? null : `the release of ${ref} in ${tag}`
   } catch {
@@ -942,7 +944,7 @@ export const hadElsewhere = (id, { had, at }) => {
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
  * `judge(prints, sure)` may still change it, before the waits are read from it; `sure` says everything could be read.
  * `github` keeps what GitHub said; its searches are only asked again with `read`, because they are what a look costs.
- * Returns `{ ready, ideas, turns, waiting, problems, prints, at }`: `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
+ * Returns `{ ready, ideas, turns, waiting, problems, unjudged, prints, at }`: `unjudged` are those left out because judging them failed, and why, `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
  * `at` is the next time a date can change the answer.
  */
 export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
@@ -977,7 +979,15 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
 
   // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
   const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
-  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) })])))
+  const unjudged = []
+  // One that can't be judged mustn't keep everybody else waiting.
+  const orLeftOut = async (id, judge) => {
+    try { return await judge() } catch (error) {
+      unjudged.push(`${id}: ${error.message}`)
+      return { waits: `Desk couldn't judge it: ${error.message}` }
+    }
+  }
+  const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await orLeftOut(card.id, () => judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) }))])))
   const nearest = (a, b) => a.group - b.group || a.place - b.place
   // What keeps a main red stops everybody, so it goes first.
   const red = new Set(issues.filter((issue) => labelsOf(issue).includes("fixes-main")).map((issue) => refOf(issue).toLowerCase()))
@@ -1035,9 +1045,10 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
     return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
+  const itemOf = async (node, judge) => ({ id: refOf(node), title: node.title, print: "", ...await orLeftOut(refOf(node), () => judge(node)) })
   const items = [
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
-    ...await Promise.all(issues.map(async (issue) => {
+    ...await Promise.all(issues.map((node) => itemOf(node, async (issue) => {
       const id = refOf(issue)
       const own = ownOf(issue)
       const labels = labelsOf(issue)
@@ -1052,12 +1063,12 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
-    })),
-    ...await Promise.all(pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map(async (pull) => {
+    }))),
+    ...await Promise.all(pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((node) => itemOf(node, async (pull) => {
       const stopped = stoppedBy(pull)
       const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]), ...((judged.reason && (claimed(refOf(pull), withIssues(pull)) || busy(pull))) || judged) }
-    })),
+    }))),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
   const given = new Set()
@@ -1110,5 +1121,5 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   // One that was refused or whose last worker got no further had its turn, so it goes behind those that were there by then, but not behind newer ones.
   const inLine = ({ id, created }) => Math.max(memory[id]?.until ?? 0, Date.parse(created))
   const ideas = ready.filter(({ idea }) => idea).sort((a, b) => inLine(a) - inLine(b)).map(({ id }) => id)
-  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), ideas, turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, at, prints }
+  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), ideas, turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, unjudged, at, prints }
 }

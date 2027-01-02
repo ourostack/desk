@@ -517,6 +517,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let openAt = 0
   let quick = 0
   let problems = ""
+  let unjudged = ""
+  let troubleSince = 0
+  let alarmed = false
   let stepping = false
   let timer
   let tidying = false
@@ -563,6 +566,23 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     event()
   }
 
+  // Trouble that stays is told once. Serve's own log is read by nobody.
+  const noteTrouble = (trouble) => {
+    if (!trouble) {
+      troubleSince = 0
+      alarmed = false
+      return
+    }
+    troubleSince ||= Date.now()
+    if (!config.alarm || alarmed || Date.now() - troubleSince < seconds("alarm")) return
+    const [command, ...args] = fill(config.alarm, { trouble })
+    const done = spawnSync(command, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
+    alarmed = done.status === 0
+    // A failed alarm is tried again after the same wait.
+    if (!alarmed) troubleSince = Date.now()
+    log(alarmed ? `raised the alarm: ${trouble}` : `couldn't raise the alarm: ${saidBy(done)}`)
+  }
+
   const look = async (read) => {
     const begun = Date.now()
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
@@ -588,6 +608,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (now) nextLook = Math.min(nextLook, Date.now() + seconds("github"))
     if (now !== problems && now) log(`couldn't read everything: ${now}`)
     problems = now
+    const leftOut = found.unjudged.length > 0 ? `couldn't judge ${found.unjudged.join("; ")}` : ""
+    if (leftOut !== unjudged && leftOut) log(leftOut)
+    unjudged = leftOut
+    noteTrouble(leftOut)
+    if (config.alarm && troubleSince && !alarmed) nextLook = Math.min(nextLook, troubleSince + seconds("alarm"))
     tidy()
   }
   // Goes on beside the looks, and not with each one, because it asks Git and GitHub about every folder that had to stay.
@@ -676,7 +701,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     } catch (error) {
       log(`couldn't look: ${error.message}`)
       nextLook = Date.now() + seconds("retry")
-      openAt = Math.max(openAt, nextLook)
+      // GitHub is only read once `openAt` has come. Events make looks come sooner than that, so a failed one mustn't put it off again.
+      if (openAt <= Date.now()) openAt = nextLook
+      noteTrouble(`couldn't look: ${error.message}`)
     }
     stepping = false
     plan()
