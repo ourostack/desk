@@ -9,7 +9,7 @@ import { processGone } from "./process-gone.js"
 
 const RECENT_MS = 10 * 60_000
 // Every Git repository has the empty tree, so a seat's commit sends nothing else along.
-const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 const WORK_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/([1-9]\d*)$/u
 
 export function validateWork(value, field) {
@@ -46,7 +46,8 @@ export function readSeats({ git, host, env, clock = Date.now, staleMs, ref = "re
   const before = readStates(file)
   const shown = git(["ls-remote", "origin", ref]).stdout.split("\n").map((line) => line.split("\t")).filter(([, name]) => /^refs\/seats\/[0-9a-f]{64}$/u.test(name))
   const fresh = shown.filter(([sha, name]) => before[name]?.sha !== sha)
-  if (fresh.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...fresh.map(([, name]) => name)])
+  // By commit, because a seat can change or go since it was listed, and then its name fails for all of them.
+  if (fresh.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...fresh.map(([sha]) => sha)])
   const seats = shown.map(([sha, name]) => {
     if (before[name]?.sha === sha) return [name, before[name]]
     const said = git(["log", "-1", "--format=%s", sha]).stdout
@@ -117,8 +118,11 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
   const blocked = look(() => {
     const seen = other()
     // A second look may find our own, when the answer to the first push got lost.
-    before ||= !seen.ours && seen.seen
-    return seen.live || !show(seen.sha) ? other().taken : null
+    if (!seen.ours) before = seen.seen
+    if (!seen.live && show(seen.sha)) return null
+    const { live, taken } = other()
+    if (!live) throw new AxError({ code: "seat-came-free", exit: 1, thing: "seat", problem: "it came free while it was read", fix: "start the work again" })
+    return taken
   }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {
     leave()

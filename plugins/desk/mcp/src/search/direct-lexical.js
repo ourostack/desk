@@ -9,12 +9,19 @@ import { buildFtsQuery, indexedSearch, indexedTimeline, termCoverage } from "../
 // Keep source bodies for one batch (or one larger document), not the entire checkout. Resolve dates once
 // so a desk with thousands of undated notes still takes just one Git log and status.
 async function* batches(deskRoot, options) {
-  const files = await listFiles(deskRoot, options)
-  const gitContext = await readGitTimestampContextAsync(deskRoot, files.map(file => file.path), options)
+  const { snapshot } = options
+  const files = snapshot?.files ?? await listFiles(deskRoot, options)
+  const gitContext = snapshot?.gitContext ?? await readGitTimestampContextAsync(deskRoot, files.map(file => file.path), options)
+  // Each fetched batch starts one Git process, so group more of those small files together.
+  const maxBytes = snapshot ? 4 * 1024 * 1024 : 256 * 1024
+  const maxFiles = snapshot ? 1024 : 64
   for (let start = 0; start < files.length;) {
     let end = start + 1, bytes = files[start].size
-    while (end < files.length && bytes + files[end].size <= 256 * 1024 && end - start < 64) bytes += files[end++].size
-    yield await describeFiles(deskRoot, files.slice(start, end), { ...options, gitContext })
+    while (end < files.length && bytes + files[end].size <= maxBytes && end - start < maxFiles) bytes += files[end++].size
+    const batch = files.slice(start, end)
+    snapshot?.read(batch)
+    yield await describeFiles(deskRoot, batch, { ...options, gitContext })
+    if (snapshot) for (const file of batch) delete file.content
     start = end
   }
 }
@@ -51,13 +58,21 @@ function possibleMatch(terms) {
  * query serialization as the search engine. Serves searches made before the session's search engine has started.
  * Recovery opts into strict discovery; ordinary pre-engine searches keep tolerant reads.
  */
-export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to, coverageFirst }, { strict = false, person, shortlist = false } = {}) {
+export async function directLexicalSearch({ deskRoot, query, filters, scope, limit, now, signal, kind, from, to, coverageFirst }, { strict = false, person, shortlist = false, snapshot, local } = {}) {
   signal?.throwIfAborted()
   const tombstones = await loadTombstoneLedger({ pluginRoot: deskPluginRoot() })
   const terms = String(query ?? "").trim() ? new Set(buildFtsQuery(query).terms.map(term => term.toLowerCase())) : null
   let unmatched = 0
   const possible = shortlist && terms ? possibleMatch(terms) : null
-  const includeRaw = possible && ((rel, raw) => possible(rel, raw) || (unmatched++, false))
+  const contextOnly = new Set()
+  const includeRaw = (rel, raw) => {
+    if (local && !local(rel, raw)) {
+      // An unchanged card or log can still explain a local hit, including a hold at cancellation.
+      if (!/(?:^|\/)(?:task|log)\.md$/u.test(rel)) return false
+      contextOnly.add(rel)
+    }
+    return !possible || possible(rel, raw) || (unmatched++, false)
+  }
   const db = new Database(":memory:")
   try {
     db.exec(`
@@ -80,6 +95,7 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
         const encodedLogEntries = doc.log_entries?.length ? JSON.stringify(doc.log_entries) : null
         addDoc.run(++id, doc.path, doc.kind, doc.track, doc.task_slug, doc.status,
           doc.updated_at, doc.snapshot_date ?? null, encodedLogEntries, Number(doc.is_archived), JSON.stringify(doc.frontmatter))
+        if (contextOnly.has(doc.path)) continue
         const chunks = shortlist ? candidateChunks(doc.body, terms) : chunkBody(doc.body)
         if (possible && !chunks.length) unmatched++
         for (const [index, chunk] of chunks.entries()) {
@@ -87,7 +103,7 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
         }
       }
     })
-    for await (const documents of batches(deskRoot, { signal, strict, person, includeRaw })) addBatch(documents)
+    for await (const documents of batches(deskRoot, { signal, strict, person, includeRaw, snapshot })) addBatch(documents)
     // BM25 judges how rare a word is by the sections it can see. Among matches alone, the word they share looks worthless and "my"
     // outranks it, so each file without a match counts too, as a section of average length (some six characters a word).
     const { size } = db.prepare("SELECT avg(length(text)) AS size FROM chunks").get()
@@ -97,7 +113,7 @@ export async function directLexicalSearch({ deskRoot, query, filters, scope, lim
     signal?.throwIfAborted()
     const search = kind === "timeline" ? indexedTimeline : indexedSearch
     const result = await search({
-      deskRoot, db, input: { query, filters, scope, limit, from, to, coverageFirst }, opts: { now },
+      deskRoot, db, input: { query, filters, scope, limit, from, to, coverageFirst }, opts: { now }, contextOnly,
     })
     signal?.throwIfAborted()
     return result

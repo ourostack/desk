@@ -1,6 +1,25 @@
 // The pull requests and issues a card's words name. Used when a card is opened (../tools/settled-links.js) and at session start (./delivered-waits.js).
 
 import { nextStepText, withoutFences } from "./card-text.js"
+import { extractMarkdownLinks } from "../util/markdown-links.cjs"
+
+/** Read inline links by destination, not by a PR number or URL in the label or title. */
+export function linkTargets(text) {
+  if (!text.includes("](")) return text
+  let result = ""
+  let from = 0
+  for (const { form, destination, uses } of extractMarkdownLinks(text).links) {
+    if (form !== "inline" || uses[0].kind !== "link") continue
+    const { start, end } = uses[0]
+    result += (start === from && from > 0 ? " " : text.slice(from, start)) + destination
+    from = end
+  }
+  return result + text.slice(from)
+}
+
+// A comment, thread or review cites a PR rather than naming it as work. Stop before the next URL, even without a space.
+const CITATION = /https:\/\/(?:www\.)?github\.com\/[^/\s?#()]+\/[^/\s?#()]+\/pull\/\d+(?:[/?](?:(?!https?:\/\/)[^#\s<>`"])*)?#(?:issuecomment-|discussion_r|pullrequestreview-)\d+/giu
+export const withoutPullRequestCitations = (text) => text.replace(CITATION, " ")
 
 // A URL, `owner/repo#12`, or a bare `#12` (two digits or more, so "#1 priority" is not one), read as a full link with that number on the same card, else as the card's only repository's.
 const LINK = /(?:https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|issues)\/|(?<![\w./-])([\w-]+)\/([\w.-]+)#)(\d+)|(?<![\w./#&-])#(\d{2,})\b/giu

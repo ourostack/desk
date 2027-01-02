@@ -1,10 +1,12 @@
 // A save or log entry whose commit was cut off is tried again until it lands, never holds the checkout behind, and is named while it waits (#3731).
 
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import childProcess, { spawnSync } from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
+import { hookOn } from "./_hook_refused.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { sessionClosed } from "./_session_closed.js"
@@ -12,7 +14,7 @@ import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/a
 import { logHeader, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { markLogsPending, retrySaves, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { blockDeliveredAsync, markLogsPending, readSyncStatus, retrySaves, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { finishWaitingSaves, hasWaitingSaves, patientGit, savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
@@ -60,6 +62,208 @@ async function entryFromElsewhere({ elsewhere }, text) {
 
 const worker = (root, extra = {}) => runPushWorker({ root, env: process.env, clock: instantClock, fileProblem: () => {}, ...extra })
 const pull = (root, scheduled = []) => syncWorkspace({ root, env: process.env, scheduleDelivery: (options) => { scheduled.push(options); return "pending" } })
+
+const writes = {
+  desk_save: { message: "Save notes", files: [{ path: "notes/shared.md", content: "new text\n" }] },
+  task_update: { track: "tasks", slug: "ship", note: "new text" },
+}
+
+async function writeThroughMcp(root, name, input = writes[name]) {
+  const reply = await callTool({ deskRoot: root, name, input })
+  assert.ok(!reply.isError, reply.content[0].text)
+  return JSON.parse(reply.content[0].text)
+}
+
+// Use the production private-index path. Supplying a different spawnGit to the tool selects ordinary `git commit`.
+async function interrupted(t, root, name, verb, input, times = 1) {
+  const real = spawnSync
+  let cuts = 0
+  let built
+  const previous = process.env.GIT_ICASE_PATHSPECS
+  process.env.GIT_ICASE_PATHSPECS = "0" // Make Git itself read the new tree instead of Desk's loose-object reader.
+  const spy = t.mock.method(childProcess, "spawnSync", (cmd, args, opts) => {
+    if (cmd === "git" && args[2] === verb && (verb !== "ls-tree" || args.includes(built)) && cuts < times) {
+      cuts++
+      return cutOff()
+    }
+    const result = real(cmd, args, opts)
+    if (cmd === "git" && args[2] === "mktree") built = result.stdout.trim()
+    return result
+  })
+  syncBuiltinESMExports()
+  try {
+    const reply = await writeThroughMcp(root, name, input)
+    assert.equal(cuts, times, JSON.stringify(reply))
+    return reply
+  } finally {
+    spy.mock.restore()
+    syncBuiltinESMExports()
+    if (previous === undefined) delete process.env.GIT_ICASE_PATHSPECS
+    else process.env.GIT_ICASE_PATHSPECS = previous
+  }
+}
+
+for (const name of Object.keys(writes)) {
+  for (const verb of ["ls-tree", "commit-tree"]) test(`#4811: ${name} queues a single ${verb} timeout and the change lands once`, async t => {
+    const { root } = await desk()
+    const before = git(root, ["rev-parse", "HEAD"]).trim()
+    const file = name === "task_update" ? CARD : "notes/shared.md"
+    const reply = await interrupted(t, root, name, verb)
+    assert.equal(reply.status, "commit_queued", JSON.stringify(reply))
+    assert.equal(reply.commit.status, "queued")
+    assert.match(reply.next, /local.*commit.*desk_status/iu)
+    assert.doesNotMatch(JSON.stringify(reply), /route_around|commit_failed|does not match|desk_commit|desk_pushed/u)
+    assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), before)
+    assert.deepEqual(named(root), [file])
+    const status = await desk_status({ deskRoot: root })
+    assert.doesNotMatch(compactStatus({ state: "ready", ...status }).notes.join(" "), /call desk_save/iu)
+    await worker(root)
+    await worker(root)
+    assert.equal(git(root, ["rev-list", "--count", `${before}..HEAD`]).trim(), "1")
+    assert.equal(onMain(root, file).split("new text").length, 2)
+    assert.deepEqual(named(root), [])
+  })
+
+  test(`#4811: ${name} reports a permanent Git refusal even if its text says timeout`, async () => {
+    const { root } = await desk()
+    const before = git(root, ["rev-parse", "HEAD"])
+    mkdirSync(path.join(root, ".git/hooks"), { recursive: true })
+    writeFileSync(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\necho 'ETIMEDOUT: timeout policy refused' >&2\nexit 1\n", { mode: 0o755 })
+    const reply = await writeThroughMcp(root, name)
+    assert.equal(reply.status, "commit_failed", JSON.stringify(reply))
+    assert.match(reply.commit.reason, /timeout policy refused/u)
+    assert.ok(reply.commit.route_around.steps.length)
+    await worker(root)
+    assert.equal(git(root, ["rev-parse", "HEAD"]), before)
+  })
+}
+
+test("#4811: a queued status change keeps the track row in the same commit", async t => {
+  const { root } = await desk()
+  await commit(root, "tasks/track.md", "## Tasks\n\n| Slug | State |\n|---|---|\n| ship | drafting |\n", "track")
+  await commit(root, CARD, "---\ntitle: Ship\nstatus: drafting\n---\n\n# Ship\n", "card")
+  const input = { track: "tasks", slug: "ship", status: "processing" }
+  const reply = await interrupted(t, root, "task_update", "commit", input, 2)
+  assert.equal(reply.status, "commit_queued", JSON.stringify(reply))
+  assert.deepEqual(named(root), [CARD, "tasks/track.md"])
+  await worker(root)
+  assert.match(onMain(root, CARD), /status: processing/u)
+  assert.match(onMain(root, "tasks/track.md"), /ship \| processing/u)
+  assert.equal(git(root, ["log", "-1", "--format=%H", "--", CARD]), git(root, ["log", "-1", "--format=%H", "--", "tasks/track.md"]))
+})
+
+test("#4811: a queued mixed save names the files left out", async t => {
+  const { root } = await desk()
+  appendFileSync(path.join(root, ".git/info/exclude"), "\nignored.log\n")
+  await write(root, "ignored.log", "ignore\n")
+  await write(root, "notes/shared.md", "save\n")
+  const input = { paths: ["notes/shared.md", CARD, "ignored.log", "missing.md"], message: "mixed" }
+  const reply = await interrupted(t, root, "desk_save", "commit-tree", input)
+  assert.equal(reply.status, "commit_queued")
+  assert.deepEqual(reply.unchanged_paths, [CARD])
+  assert.deepEqual(reply.unsaved_paths, [{ path: "ignored.log", reason: "ignored" }, { path: "missing.md", reason: "not_in_git" }])
+  assert.deepEqual(named(root), ["notes/shared.md"])
+})
+
+test("#4811: a pre-commit timeout leaves a queued retry, unlike a refusal", async t => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, ".git/hooks"), { recursive: true })
+  writeFileSync(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+  const reply = await interrupted(t, root, "task_update", "hook")
+  assert.equal(reply.status, "commit_queued", JSON.stringify(reply))
+  await worker(root)
+  assert.equal(onMain(root, CARD).split("new text").length, 2)
+})
+
+test("#4811: timed-out pushes get longer and only a confirmed push clears the block", async () => {
+  const { root } = await desk()
+  await commit(root, "notes/shared.md", "waiting\n", "local")
+  const limits = []
+  const pushTimeout = (cmd, args, opts) => {
+    if (!args.includes("push")) return spawnSync(cmd, args, opts)
+    limits.push(opts.timeout)
+    return { ...cutOff(), status: 0, signal: null }
+  }
+  const result = await worker(root, { spawnGit: pushTimeout, retryDelaysMs: [1, 1] })
+  assert.equal(result.reason, "deadline")
+  const status = await desk_status({ deskRoot: root })
+  assert.equal(status.sync.unpushed, 1)
+  assert.equal(limits.length, 3)
+  assert.ok(limits[1] > limits[0] && limits[2] === limits[1], JSON.stringify(limits))
+  assert.equal(status.sync.reason, "deadline")
+  assert.notEqual(onMain(root, "notes/shared.md"), "waiting\n")
+  git(root, ["remote", "set-head", "origin", "-d"])
+  const switchDuringPush = (cmd, args, opts) => {
+    if (args.includes("push")) {
+      git(root, ["switch", "-q", "-c", "another", "origin/main"])
+      git(root, ["branch", "--set-upstream-to=origin/main"])
+    }
+    return pushTimeout(cmd, args, opts)
+  }
+  await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
+  assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null, "the other branch's zero is not a count of this push")
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, true, "a level branch does not prove the original push")
+  git(root, ["switch", "-q", "main"])
+  const accepted = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    return args.includes("push") ? { ...result, error: cutOff().error } : result
+  }
+  const delivered = await worker(root, { spawnGit: accepted, retryDelaysMs: [] })
+  assert.notEqual(delivered.result, "blocked")
+  assert.equal(onMain(root, "notes/shared.md"), "waiting\n")
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
+})
+
+test("#4811: a push from the private copy inherits the longer retry limit", async () => {
+  const { desk: root } = await mkShared()
+  await commit(root, "notes/whole.md", "publish\n", "local")
+  await write(root, "notes/shared.md", "half-written\n")
+  const hook = await hookOn(root, "grep -q half-written notes/shared.md && exit 1\nexit 0")
+  const limits = []
+  const pushes = []
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) pushes.push([args[1] === root, args.includes("--dry-run")])
+    if (!args.includes("push") || args.includes("--dry-run") || args[1] === root) return spawnSync(cmd, args, opts)
+    limits.push(opts.timeout)
+    return cutOff()
+  }
+  const result = await worker(root, { spawnGit, retryDelaysMs: [1] })
+  assert.equal(limits.length, 2, JSON.stringify({ result, pushes, runs: hook.runs() }))
+  assert.ok(limits[1] > limits[0], JSON.stringify(limits))
+})
+
+test("#4811: the worker extends fetch retries on a custom tracking ref too", async () => {
+  const { root } = await desk()
+  git(root, ["config", "core.logAllRefUpdates", "always"])
+  git(root, ["config", "remote.origin.fetch", "+refs/heads/*:refs/custom/origin/*"])
+  git(root, ["fetch", "-q", "origin"])
+  git(root, ["update-ref", "-d", "refs/remotes/origin/main"])
+  await commit(root, "notes/shared.md", "waiting\n", "custom target")
+  const limits = []
+  const spawnGit = (cmd, args, opts) => {
+    if (!args.includes("fetch")) return spawnSync(cmd, args, opts)
+    limits.push(opts.timeout)
+    return cutOff()
+  }
+  const result = await worker(root, { spawnGit, retryDelaysMs: [1, 1] })
+  assert.equal(result.reason, "deadline")
+  assert.ok(limits[1] > limits[0], JSON.stringify(limits))
+  const switchDuringPush = (cmd, args, opts) => {
+    if (!args.includes("push")) return spawnSync(cmd, args, opts)
+    git(root, ["switch", "--no-track", "-qc", "other", "refs/custom/origin/main"])
+    return cutOff()
+  }
+  await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
+  assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null)
+  assert.equal(await blockDeliveredAsync({ root, recorded: readSyncStatus({ root, env: process.env }) }), false, "no upstream on this branch")
+  git(root, ["switch", "-q", "main"])
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, true)
+  git(root, ["push", "-q", "origin", "main"])
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
+  await commit(root, "notes/later.md", "later\n", "new save")
+  const recorded = { ...readSyncStatus({ root, env: process.env }), at: "2020-01-01T00:00:00Z" }
+  assert.equal(await blockDeliveredAsync({ root, recorded }), true, "only the custom tracking ref's push explains the new local save")
+})
 
 function level({ root }, ...texts) {
   git(root, ["fetch", "-q", "origin"])

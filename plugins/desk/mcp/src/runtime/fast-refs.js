@@ -722,6 +722,14 @@ export function fastGitAnswer(root, args, input, env) {
       const sha = refValue(dirs.commonDir, args[3])
       return sha === null ? null : answer(sha)
     }
+    // Only the usual answer: a checkout with any replacement ref is left to Git. Git leaves the folder behind, empty, after the last one goes.
+    if (same(args, "replace", "--list")) {
+      const kept = path.join(dirs.commonDir, "refs", "replace")
+      const loose = !absent(dirs.commonDir, "refs/replace") && readdirSync(kept).length > 0
+      const packed = path.join(dirs.commonDir, "packed-refs")
+      if (loose || hasEnvVar(active, "GIT_REPLACE_REF_BASE") || (!absent(dirs.commonDir, "packed-refs") && readFileSync(packed, "utf8").includes(" refs/replace/"))) return null
+      return { ...answer(""), stdout: "" }
+    }
     // Git never packs these: each is a file in this checkout's own folder, or doesn't exist.
     if (args.length === 4 && args[0] === "rev-parse" && args[1] === "--verify" && quiet(args[2]) && OWN_REF.test(args[3])) {
       const file = path.join(dirs.gitDir, args[3])

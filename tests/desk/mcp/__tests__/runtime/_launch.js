@@ -834,7 +834,7 @@ test("a branch that moved or vanished while the worker ran is never overwritten"
   assert.ok(theirs)
   assert.equal(moved.action, "stood_down")
   assert.equal(moved.holdReason, "branch_moved")
-  assert.equal(moved.target.published, false)
+  assert.equal(moved.target.published, null)
 
   let looks = 0
   const vanished = await runLaunch({ host: "copilot", now: NOW, env, spawnSyncImpl: (cmd, args, opts) => {
@@ -974,7 +974,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
     },
   })
   assert.equal(rejectionUnsure.target.unchanged, null)
-  assert.match(rejectionUnsure.status[0], /target repo could not be read, desk\.git blocked update not published \(desk_push_unconfirmed/u)
+  assert.match(rejectionUnsure.status[0], /target repo could not be read, desk\.git blocked update unconfirmed \(desk_push_unconfirmed/u)
 
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0

@@ -1,1 +1,0 @@
-- **`work serve` no longer opens an agent for a failed optional check** when a pull request is set to merge itself. A failed required check still gets an agent.

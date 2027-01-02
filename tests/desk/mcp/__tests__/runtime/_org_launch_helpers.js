@@ -7,6 +7,8 @@ import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
+import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
+import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, "../../../../..")
@@ -245,6 +247,25 @@ export function makeIsolatedEnv(cliScript) {
     DESK_FACTORY_HEADLESS: "",
     COPILOT_PROVIDERS_CONFIG: "",
   }
+}
+
+/** One launch of the default organization whose git and gh calls go through `intercept`, which returns a result to use instead of running them. */
+export async function launchWith({ intercept = () => null, spec = defaultOrgLaunchMission(), workerBehaviors = {}, seeded = seedPreexistingLeaderRepos(spec) }) {
+  const run = await runLaunch({
+    mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, pluginRoot, env: makeIsolatedEnv(makeOrgMockCli({ workerBehaviors })),
+    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded, opts) ?? spawnSync(cmd, args, opts),
+  })
+  return { run, seeded, seat: run.orgChart.find((s) => s.role === "parser-builder") }
+}
+
+/** Commits `content` to `file` on main of a shared repository, as another host would. */
+export function commitElsewhere(bare, file, content) {
+  const dir = scratch("elsewhere-")
+  runGit(dir, ["clone", "-q", "-b", "main", bare, "r"])
+  writeFileSync(path.join(dir, "r", ...file.split("/")), content)
+  runGit(path.join(dir, "r"), ["add", "-A"])
+  runGit(path.join(dir, "r"), ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "theirs"])
+  runGit(path.join(dir, "r"), ["push", "-q", "origin", "main"])
 }
 
 const defaultSeedCache = new Map()

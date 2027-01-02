@@ -44,8 +44,8 @@ if ! report=$(node "$script" --report ${DESK_TOOLS_ROOT:+--root "$DESK_TOOLS_ROO
 fi
 printf '%s\n' "$report"
 flags="${DESK_TOOLS_ROOT:+ --root '$DESK_TOOLS_ROOT'}${DESK_TOOLS_PERSON:+ --person '$DESK_TOOLS_PERSON'}"
-record="node '$script' --write-record$flags"
-defer="node '$script' --defer '<one-line reason>'$flags"
+record="${DESK_TIDY_RECORD:-node '$script' --write-record$flags}"
+defer="${DESK_TIDY_DEFER:-node '$script' --defer '<one-line reason>'$flags}"
 # Print directly: a heredoc can block during redirection before its reader starts. The quoted argument expands
 # $defer and $record, and backticks in the instructions are escaped so they stay literal. A double quote comes from
 # $q, never from a backslash before a quote or a quote inside single quotes: Windows passes this block to bash on a command line, where both are garbled.
