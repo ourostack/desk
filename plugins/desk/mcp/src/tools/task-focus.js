@@ -121,7 +121,7 @@ export async function shelvedLessons({ deskRoot, person, task }) {
 
 // evals/handover-matches-the-ask.json measures this line; run it before changing the words.
 const BEFORE_HANDOVER =
-  "Before telling the person it's ready, open the original conversation if linked. Read past the quote: the next step and \"Done means\" can miss later requests. Check the work itself. If they asked to review first, does it wait for them or go ahead automatically? Log (task_update) each thing they asked for, in their own words (later changes supersede earlier ones), beside what they get. Fix each difference, or say it plainly in the message: \"You asked for …; it doesn't do that yet: …\". If a difference leaves them a step to do by hand, say so right before that step, in the same message, not just in the log."
+  "Before handover, read past the quote in any linked chat for later requests. Check the work: if they asked to review first, does it wait for them or act automatically? Log (task_update) each thing they asked for, in their own words (latest wins), beside what they get. Fix each difference, or say it plainly in the message: \"You asked for …; it doesn't do that yet: …\". If that leaves a manual step, say so right before that step, in the same message, not just in the log."
 
 // evals/ordinary-findings.json measures this line; run it before changing the words.
 const STILL_WAITING =
