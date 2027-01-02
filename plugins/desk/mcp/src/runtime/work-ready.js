@@ -20,7 +20,6 @@ import { stoppable } from "./spawn-git-sync.js"
 const SECONDS = { debounceSeconds: 5, settleSeconds: 60, roomRetrySeconds: 30, heartbeatSeconds: 180, staleSeconds: 600, retrySeconds: 60, retryMaxSeconds: 3600, githubSeconds: 120, startSeconds: 60, silentSeconds: 7200, savedSeconds: 180, unsureSeconds: 60, undecidedSeconds: 25 }
 export const WORKED = ["processing", "validating"]
 const HOLDS = ["blocked", "waiting"]
-const FIRST = ["priority", "fixes-main"]
 // How long somebody's issue or pull request counts as being worked on after its last push or comment. A claim on GitHub lapses then too.
 const BUSY_MS = 2 * 3_600_000
 // GitHub decides nearly all within half a minute, but has left some undecided for hours. Those need somebody to look.
@@ -382,7 +381,9 @@ async function readInto(refs, names, env, attempt, times) {
 
 /** The newest commit under `prefix` for each of `refs`, where claims are kept, or null. By number, because GitHub's GraphQL lists no refs but branches and tags. */
 async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
-  const previous = worker ? " parents(first:1){nodes{committedDate message}}" : ""
+  // Before a release comes the claim it gave back, and before the claim of `worker` that release.
+  const before = (more = "") => ` parents(first:1){nodes{committedDate message${more}}}`
+  const previous = before(worker ? before() : "")
   // A card can name work outside the search, so ask for its claim comments too. Windows allows 32,767 characters for a whole command: 150 claims alone are about 22,000.
   const size = card ? 40 : 150
   const parts = Array.from({ length: Math.ceil(refs.length / size) }, (_, at) => refs.slice(at * size, at * size + size))
@@ -539,9 +540,10 @@ async function readCardClaims(names, prefix, env, attempt, claims = new Map()) {
   return claims
 }
 
+const claimHolder = (claim) => /^\s*<!-- ouro-claim: (\S+) -->\s*$/mu.exec(claim?.message)?.[1]
 function activeClaim(claim, now) {
   const at = claim && lapses(claim)
-  const holder = /^\s*<!-- ouro-claim: (\S+) -->\s*$/mu.exec(claim?.message)?.[1]
+  const holder = claimHolder(claim)
   return at > now && holder && { holder, at }
 }
 
@@ -692,12 +694,22 @@ async function judgeIssue(issue, pulls, known) {
   // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
   const over = pulls.find((pull) => pull && setToMerge(pull) && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
-  if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) ?? Infinity }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
   const pull = over ?? stopped
   const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : pull ? `${refOf(pull)} for it ${stoppedBy(pull)}` : "what it waited for has come"
   return { reason: reason + runNote(waits, known), ...(look && { look }) }
+}
+
+/** A pull request that comes without an issue. Labelled `waiting`, it waits like an issue, as long as Desk can read for what. */
+async function judgePull(pull, known) {
+  const stopped = stoppedBy(pull)
+  if (!stopped) return { waits: stopped === undefined ? unsureOf(pull) : `it ${going(pull)}` }
+  if (!issueWaits(pull)) return { reason: `our pull request ${stopped}` }
+  // `blocked` holds only issues, so it mustn't keep a pull request whose wait is over.
+  const judged = await judgeIssue({ ...pull, labels: { nodes: [{ name: "waiting" }] } }, [pull], known)
+  return judged.waits ? judged : { ...judged, reason: judged.reason.replace(`${refOf(pull)} for it`, "our pull request") }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
@@ -788,8 +800,13 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
     const found = await readIssue(issue, env).catch(() => undefined)
     if (found === undefined) return { waits: UNREAD }
     if (!found || found.state !== "OPEN") return { waits: "it is closed or gone" }
-    // A standalone pull request isn't an issue. Keep the reason the search found for it.
-    if (found.__typename === "PullRequest") return null
+    // A standalone pull request isn't an issue. Keep the reason the search found for it, unless somebody has since written what it waits for.
+    if (found.__typename === "PullRequest") {
+      await readInto(refs, [issue, ...waitRefs(found)], env, attempt, times)
+      const pull = refs.get(issue)
+      const judged = pull && stoppedBy(pull) && await judgePull(pull, { refs, now, env, branch })
+      return judged?.waits ? judged : null
+    }
     // GitHub omits fixes linked only by the worker's branch or a cloud agent's prompt.
     if (search) {
       const problems = []
@@ -847,8 +864,12 @@ function linkCloudWork(issues, pulls) {
 const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(named) === id)
 
 function latestClaim(claim, node) {
-  const said = node?.comments?.nodes.findLast(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
-  return said && !(Date.parse(claim?.committedDate) > Date.parse(said.updatedAt)) ? { committedDate: said.updatedAt, message: unfenced(said.body) } : claim
+  const nodes = node?.comments?.nodes ?? []
+  const at = nodes.findLastIndex(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
+  const said = nodes[at]
+  if (!said || Date.parse(claim?.committedDate) > Date.parse(said.updatedAt)) return claim
+  const message = unfenced(said.body)
+  return { committedDate: said.updatedAt, message, before: message.includes("<!-- ouro-claim-release:") ? latestClaim(claim, { comments: { nodes: nodes.slice(0, at) } }) : undefined }
 }
 /** `claims` and those our account wrote as comments on `nodes`, the later of the two for each. Anybody can write a comment, so others' don't count. */
 function withSaid(claims, nodes) {
@@ -861,16 +882,20 @@ function withSaid(claims, nodes) {
   }
   return all
 }
+/** When a claim that waits is looked at again, or nothing when it doesn't wait. */
+const claimWaits = (message) => (/^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message) ? [...message.matchAll(/^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\dZ)\s*$/gmu)].map(([, time]) => time) : [])
 /** When a claim lapses. One that says it waits until a time is kept for two hours after that, as `gh ouro-pr claim` counts it. */
-const lapses = ({ committedDate, message }) => {
-  const waits = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu.test(message)
-  const times = waits ? [...message.matchAll(/^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\dZ)\s*$/gmu)].map(([, time]) => time) : []
-  return Math.max(...[committedDate, ...times].map((time) => Date.parse(time) || 0)) + BUSY_MS
+const lapses = ({ committedDate, message }) => Math.max(...[committedDate, ...claimWaits(message)].map((time) => Date.parse(time) || 0)) + BUSY_MS
+/** Why the claim on `ref` stays as it is though the agent of `worker` ended, in words, or null. */
+export async function claimKept(ref, { prefix, worker, env }) {
+  const claim = (await readCardClaims([ref], prefix, env, (ask) => ask())).get(ref)
+  if (claimHolder(claim) !== worker) return "GitHub doesn't show it as this worker's claim"
+  return claimWaits(claim.message).length > 0 ? "it says what it waits for" : null
 }
 
 function activity(claims, now, ended) {
   // A takeover names the worker before it too, so only the marker says whose a claim is.
-  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || `${claim}`.includes(`ouro-claim: ${ended.get(id)} `)
+  const ours = (claim, id) => new RegExp(`ouro-claim(-release)?: \\S*${cardName(id)}`, "u").test(claim) || ["", "-release"].some((how) => `${claim}`.includes(`ouro-claim${how}: ${ended.get(id)} `))
   // Its last push or comment.
   const touched = (node) => Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...saidByPeople(node).map(({ updatedAt }) => updatedAt)].filter(Boolean).map(Date.parse))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
@@ -878,9 +903,12 @@ function activity(claims, now, ended) {
     const at = touched(node) + BUSY_MS
     return at > now && !ours(claims.get(refOf(node))?.message, refOf(node)) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
-  // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, and the seat tells about it.
+  // A cloud agent claims nothing, so its last push is all that says it's still at work. A push within two hours of our worker's own claim is that worker's, unless it came after the claim was given back, and the seat tells about it.
   const pushedByOurs = (id, pull) => {
-    const { committedDate, message = "" } = claims.get(id) ?? {}
+    const last = claims.get(id)
+    const released = last?.message.includes("ouro-claim-release:")
+    const { committedDate, message = "" } = (released ? last.before ?? last.parents?.nodes[0] : last) ?? {}
+    if (released && touched(pull) > Date.parse(last.committedDate)) return false
     const sinceClaim = touched(pull) - Date.parse(committedDate)
     return message.includes("ouro-claim:") && ours(message, id) && sinceClaim >= 0 && sinceClaim < BUSY_MS
   }
@@ -946,7 +974,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const { issues, refs, problems } = github
   const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id) })
   // What cards name is read as soon as a card names it, and again with the rest.
-  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
+  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)]), ...github.pulls.flatMap(waitRefs)])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt, { now, seconds: config.undecidedSeconds })
   // One can be merged or closed while GitHub is asked about it again.
   const pulls = github.pulls.filter(({ state }) => state === "OPEN")
@@ -976,7 +1004,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const rows = WORKED.includes(card.status) ? rowsOf(card).filter((row) => aboutRed(row.names)) : []
     for (const dep of [...(aboutRed(names) ? card.waits_on : []), ...rows.flatMap((row) => row.cards)]) give(neededBy(card, dep), { group: -1, place })
   }
-  for (const [card, { names = [] }] of judged) if (aboutRed(names)) placeOfCard.set(card, [placeOfCard.get(card), { group: -1, place: -(card.asked_at ?? 0) }].sort(nearest)[0])
+  const redFirst = (usual, names, at) => (aboutRed(names) ? [usual, { group: -1, place: -at }].sort(nearest)[0] : usual)
+  for (const [card, { names = [] }] of judged) placeOfCard.set(card, redFirst(placeOfCard.get(card), names, card.asked_at ?? 0))
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
   const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard.get(card) })).filter(({ group }) => group <= 0).sort(nearest)
@@ -1016,19 +1045,23 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const id = refOf(issue)
       const own = ownOf(issue)
       const labels = labelsOf(issue)
-      const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
+      // A bot that says "still failing" every hour hasn't changed the work, and must not wipe out the wait after a try that got no further.
+      const said = saidByPeople(issue).map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
       const somebody = free(issue) && (claimed(id, [id, ...own.flatMap(withIssues)]) || (issue.assignees.totalCount > 0 && busy(issue)) || cloudBusy(id, own.filter((pull) => cloudFor(id, pull))))
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
-      const place = orWanted(placeOf(id, judged.look ? 1 : FIRST.some((label) => labels.includes(label)) ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5), [id])
+      const usual = placeOf(id, judged.look ? 1 : labels.includes("priority") ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5)
+      // One a card has goes where that card's wait puts it, so that the card's own agent isn't overtaken.
+      const place = redFirst(orWanted(usual, [id]), taken(issue) ? [] : [id], Date.parse(sinceOf(issue)))
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
     })),
-    ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
+    ...await Promise.all(pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map(async (pull) => {
       const stopped = stoppedBy(pull)
-      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, "")]), ...(stopped ? claimed(refOf(pull), withIssues(pull)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? unsureOf(pull) : `it ${going(pull)}` }) }
-    }),
+      const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
+      return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]), ...((judged.reason && (claimed(refOf(pull), withIssues(pull)) || busy(pull))) || judged) }
+    })),
   ]
   // A stopped pull request that fixes issues is offered as those issues. The oldest that can be done takes its place, and only that one, so that one agent goes to it. When somebody has that one, they have the pull request.
   const given = new Set()

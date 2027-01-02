@@ -23,6 +23,24 @@ async function seedCard(root, track, slug, frontmatter, body = "") {
   await writeMarkdown(filePath, data, body)
 }
 
+test("desk_ready prefers a next step to a newer edit, then uses recency within each group", async () => {
+  const root = await mkTempDeskRoot()
+  await seedCard(root, "ops", "a-empty", { status: "processing", updated: "2026-12-01T00:00:03Z" }, "**Next step:**   \n")
+  await seedCard(root, "ops", "b-write", { status: "processing", updated: "2026-12-01T00:00:01Z" }, "**Next step:** Write the guide.\n")
+  await seedCard(root, "ops", "c-missing", { status: "processing", updated: "2026-12-01T00:00:04Z" })
+  await seedCard(root, "ops", "d-read", { status: "processing", updated: "2026-12-01T00:00:02Z" }, "**Next step:** Read the draft.\n")
+
+  const result = await desk_ready({ deskRoot: root })
+  assert.deepEqual(result.ready.map((item) => item.slug), ["d-read", "b-write", "c-missing", "a-empty"])
+  assert.equal(result.ready[0].next_step, "Read the draft.")
+
+  // A newer track puts its older actionable card ahead of the missing step before comparison.
+  await seedCard(root, "docs", "e-publish", { status: "processing", updated: "2026-12-01T00:00:05Z" }, "**Next step:** Publish the guide.\n")
+  await seedCard(root, "docs", "f-check", { status: "processing", updated: "2026-12-01T00:00:00Z" }, "**Next step:** Check the examples.\n")
+  const newer = await desk_ready({ deskRoot: root })
+  assert.deepEqual(newer.ready.map((item) => item.slug), ["e-publish", "d-read", "b-write", "f-check", "c-missing", "a-empty"])
+})
+
 test("desk_ready ranks by blocking fanout, ready steps, status priority, and recency while skipping blocked/paused/waiting/terminal", async () => {
   const root = await mkTempDeskRoot()
 
