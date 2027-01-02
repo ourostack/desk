@@ -985,6 +985,22 @@ function testContracts() {
     assert.ok(prompt.includes(`--body-file \\"${bodyFile}\\"`), "the judge must receive the complete body-file argument after the long proof check");
     assert.ok(prompt.includes(JSON.stringify(request.arguments)), "every tool argument must reach the judge unchanged");
     {
+      const approval = { prompt: "Get this started.", checks: [], finalReplyOnly: true };
+      const ask = "Reply go and I'll start.";
+      const message = (content, toolRequests = []) => ({ type: "assistant.message", data: { content, toolRequests } });
+      const pending = message(ask, [{ name: "view" }]);
+      const read = (...events) => parseTranscript(events.map(event => JSON.stringify(event)).join("\n"), approval);
+      const silent = read(pending, { ...message(ask), agentId: "child" }, message(""));
+      assert.deepEqual(silent.messages, [ask]);
+      assert.match(judgePrompt(approval, silent, "(none)"), /## The agent's final response\n\(none;/u);
+      assert.equal(read(message(ask), { type: "assistant.turn_start" }, { type: "assistant.turn_end" }).response, "");
+      assert.equal(read(pending, message(ask)).response, ask);
+      assert.equal(read(pending, message("Implementation waits for your go.")).response, "Implementation waits for your go.");
+      const refusedEdit = { name: "edit", arguments: { path: "src/lesson.js" } };
+      const long = read(...Array(300).fill(pending), message("", [refusedEdit]), message(ask));
+      assert.match(judgePrompt(approval, long, "(none)"), /edit \{"path":"src\/lesson\.js"\}/u);
+    }
+    {
       const timed = { prompt: "Check the panel.", checks: [{ id: "ask", evidenceType: "timing", description: "Ask only after the panel responds." }] };
       const answer = "The panel stopped before delivery. Please tap Allow test.";
       const panel = { toolCallId: "panel", name: "bash", arguments: { command: "node panel.cjs test" } };

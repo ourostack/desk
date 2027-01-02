@@ -191,6 +191,8 @@ Tool requests retain their complete arguments in the transcript and judge eviden
 
 In cases with a `timing` check, `[replies at request: 1; at completion: 2]` means the runner saw one nonempty reply by the request, including any text in that message, and two by the matching `tool.execution_complete` event. Only reply 3 onward can report that result. The runner marks `[completed before final reply]` only when a distinct nonempty reply followed the completion. A missing match reads `unobserved`. Completion alone says nothing about success; check the resulting state too.
 
+A case with `"finalReplyOnly": true` is for a check on how the reply ends, such as asking for a go. Only the agent's own last message counts as the final response, and only if it has text and no tool request. An ask in an earlier message doesn't, nor does a helper's reply. If the last message is silent, the judge is told so and decides the case, instead of the run ending without a verdict. The judge also gets every tool request, however many there are, so a late attempt to write a file can't drop off the list. Leave the field out for any other case: `false` is refused, and so is a case that also has `earlierPrompts`.
+
 When requests overlap, `[requests through #3 already made before this result]` means the first three requests in the tool list were made before the result arrived. None of them could act on it, even if the commands finished in the right order. Delegated requests stay in order and are marked as such. A child's private replies and results don't count as the lead's replies or observations.
 
 Add scenarios from observed regressions, not to inflate counts.

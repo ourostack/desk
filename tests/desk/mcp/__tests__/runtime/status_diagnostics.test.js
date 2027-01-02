@@ -215,8 +215,8 @@ test("a diagnostics reporting failure alone remains a failed fixture", async () 
 
 test("the workflow copies the exact staged receipt after a failed fixture shutdown", async () => {
   const root = await mkTempRoot("status-publication-copy-")
-  const staged = path.join(root, "status-request-diagnostics.jsonl")
-  const destination = path.join(root, "runner-temp", "desk-coverage-shard", "status-request-diagnostics.jsonl")
+  const staged = path.join(root, "status-request-diagnostics-7.jsonl")
+  const destination = path.join(root, "runner-temp", "desk-coverage-shards", "desk-coverage-shard-7-attempt-2", "status-request-diagnostics.jsonl")
   mkdirSync(path.dirname(destination), { recursive: true })
   const failure = new Error("shutdown failed before publication")
   const receipt = '{"requestId":4,"endMs":null}\n'
@@ -228,13 +228,13 @@ test("the workflow copies the exact staged receipt after a failed fixture shutdo
   const block = workflow.split("      - name: Retain status request diagnostics\n")[1]?.split("\n      - name:")[0]
   assert.ok(block, "workflow must retain the receipt after the covered runner step")
   const script = block.split("        run: |\n")[1].split("\n").map(line => line.replace(/^          /, "")).join("\n")
-  const copied = spawnSync("bash", ["-c", script], {
-    encoding: "utf8", env: { ...process.env, GITHUB_WORKSPACE: root, RUNNER_TEMP: path.join(root, "runner-temp") },
+  const copied = spawnSync("bash", ["-e", "-c", script], {
+    encoding: "utf8", env: { ...process.env, SHARDS: "3 7", GITHUB_RUN_ATTEMPT: "2", GITHUB_WORKSPACE: root, RUNNER_TEMP: path.join(root, "runner-temp") },
   })
   assert.equal(copied.status, 0, copied.stderr)
   assert.equal(readFileSync(destination, "utf8"), receipt)
-  const refused = spawnSync("bash", ["-c", script], {
-    encoding: "utf8", env: { ...process.env, GITHUB_WORKSPACE: root, RUNNER_TEMP: path.join(root, "absent-runner-temp") },
+  const refused = spawnSync("bash", ["-e", "-c", script], {
+    encoding: "utf8", env: { ...process.env, SHARDS: "3 7", GITHUB_RUN_ATTEMPT: "2", GITHUB_WORKSPACE: root, RUNNER_TEMP: path.join(root, "absent-runner-temp") },
   })
   assert.notEqual(refused.status, 0, "copy failure must not be silent success")
 })

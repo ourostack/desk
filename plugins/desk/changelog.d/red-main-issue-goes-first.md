@@ -1,1 +1,0 @@
-An issue labelled `fixes-main` that no card has now gets an agent from `work` before anything else, as it already did when a card had it. Until now it came after everything a person had asked for, so an alert that nobody could install the newest release stood 298th of 1,533 and got nobody in two hours. See [the order in the work guide](docs/work.md).
