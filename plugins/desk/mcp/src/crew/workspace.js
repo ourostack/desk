@@ -116,10 +116,10 @@ const route = (remote) => [
 // a GitHub address and the token to reach it with.
 function gitIn(cwd, spawnGit) {
   let link = { remote: "origin", token: undefined, config: [] }
-  const run = (args, { network = false } = {}) => {
+  const run = (args, { network = false, input } = {}) => {
     const env = { ...(args[0] === "status" ? readOnlyEnv() : process.env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }
     if (network && link.token !== undefined) env.GH_TOKEN = link.token
-    const result = stoppable(spawnGit)("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
+    const result = stoppable(spawnGit)("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env, ...(input === undefined ? {} : { input }) })
     return { ok: result.status === 0, status: result.status, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
   }
   run.must = (args, stage, why = "", options) => {
@@ -246,6 +246,51 @@ function workspaceFacts(top, spawnGit) {
 }
 
 const deskOf = (alias) => `desks/${alias}`
+
+function joinCheckoutProblem(top, git, desk) {
+  const sparse = git(["config", "--bool", "core.sparseCheckout"])
+  if (sparse.status === 1) return null
+  if (!sparse.ok) return "Check this clone's Git configuration and run join again: Crew could not check its sparse checkout"
+  if (sparse.stdout !== "true") return null
+  const index = git(["ls-files", "-t", "--stage", "-z"])
+  if (!index.ok) return "Check the Git index and run join again: Crew could not check the template's link targets"
+  const entries = new Map(index.stdout.split("\0").filter(Boolean).map((line) => {
+    const [flag, mode, blob] = line.slice(0, line.indexOf("\t")).split(" ")
+    return [line.slice(line.indexOf("\t") + 1), { flag, mode, blob }]
+  }))
+  const resolve = (file, seen = new Set()) => {
+    const parts = file.split("/")
+    for (let i = 1; i <= parts.length; i += 1) {
+      const prefix = parts.slice(0, i).join("/")
+      const entry = entries.get(prefix)
+      if (entry?.mode !== "120000") continue
+      if (seen.has(prefix) || seen.size >= 40) throw new Failed("desk", `Restore ${prefix} with the team and run join again: the template's links form a cycle or are too deep`)
+      const link = git.must(["cat-file", "blob", entry.blob], "desk", `Could not read ${prefix}'s committed link: `)
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(prefix), link, ...parts.slice(i)))
+      if (path.posix.isAbsolute(link) || target === ".." || target.startsWith("../")) {
+        throw new Failed("desk", `Restore ${prefix}'s target with the team and run join again: the template links outside this repository`)
+      }
+      return resolve(target, new Set([...seen, prefix]))
+    }
+    return file
+  }
+  try {
+    const root = resolve(TEMPLATE.slice(0, -1))
+    const relative = new Set(listFiles(path.join(top, ...TEMPLATE.split("/"))))
+    for (const file of entries.keys()) if (file.startsWith(`${root}/`)) relative.add(file.slice(root.length + 1))
+    const sources = [...relative].map((rel) => resolve(`${root}/${rel}`))
+    const required = [...sources, ...[...relative].map((rel) => `${desk}/${rel}`), ROSTER]
+    const included = git(["sparse-checkout", "check-rules", "-z"], { input: `${required.join("\0")}\0` })
+    if (!included.ok) return "Run git sparse-checkout disable in a clean clone, then run join again: Crew could not verify which required paths this sparse checkout includes"
+    const inside = new Set(included.stdout.split("\0"))
+    const omitted = required.find((file) => !inside.has(file) && (!sources.includes(file) || !exists(top, file)))
+    if (omitted) return `Run git sparse-checkout disable in a clean clone, then run join again. This checkout is partial and leaves out ${omitted}, which joining needs`
+    return null
+  } catch (error) {
+    if (error instanceof Failed) return error.message
+    throw error
+  }
+}
 
 export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
   const blocked = (problem, state = "refused") => ({ crew: false, state, problem, message: `${problem}.` })
@@ -1296,10 +1341,12 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const taken = (row) => `the alias ${alias} belongs to ${row.identity}; choose another alias`
   const initial = holders()
   if (initial.other !== undefined) return refuse(taken(initial.other))
+  const desk = deskOf(alias)
+  const checkoutProblem = joinCheckoutProblem(top, git, desk)
+  if (checkoutProblem && !(apply && initial.missingTemplate)) return refuse(checkoutProblem)
   const template = listFiles(path.join(top, ...TEMPLATE.split("/")))
   if (initial.missingTemplate && (!apply || template.length === 0)) return refuse(initial.missingTemplate)
   if (template.length === 0) return refuse(`Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
-  const desk = deskOf(alias)
   const files = template.map((rel) => `${desk}/${rel}`)
   const adopting = adoptExisting !== undefined
   const historyResult = { action: "join", repo: top, identity, alias }
@@ -1358,6 +1405,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     if (now0.other !== undefined) return refuse(taken(now0.other))
     const incomplete = now0.missingTemplate ?? initial.missingTemplate
     if (incomplete) return refuse(incomplete)
+    const checkoutProblem = joinCheckoutProblem(top, git, desk)
+    if (checkoutProblem) return refuse(checkoutProblem)
     const problem = await beforeWriting(async () => {
       if (!exists(top, desk)) return null
       await recoverHistory(checkout.base)
@@ -1370,6 +1419,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const adopted = byPullRequest && adopting && files.every((rel) => exists(top, rel)) && recordedAdoption(git, desk)
     if (!deskPushed || (adopting && !adopted)) {
       const writeDesk = () => {
+        const checkoutProblem = joinCheckoutProblem(top, git, desk)
+        if (checkoutProblem) throw new Failed("desk", checkoutProblem)
         if (adopting) {
           const current = holders()
           if (current.mine !== undefined) return null
