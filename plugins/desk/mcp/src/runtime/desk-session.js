@@ -66,6 +66,8 @@ const STATUS_WAIT_MS = 50
 const STATUS_BUDGET_MS = 90
 // A live reply can afford a cold Git worker and more than one read. The whole check shares this budget, not each log.
 const LOG_CHECK_BUDGET_MS = 500
+// desk_ready is where a reply that ran out of that time sends the agent, so it waits for the answer, however slow the computer. Each Git read has its own limit; this one only ends a check that is stuck, before the host gives up on the call.
+const LOG_RECHECK_BUDGET_MS = 30_000
 // What Git gets to confirm which saves still wait, on top of the budget above, when a reply's detail is not its own. This check holds up the whole process, so it has to be short.
 const WAITING_SAVES_BUDGET_MS = 60
 // A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
@@ -1136,7 +1138,7 @@ export function createDeskSession(deps) {
   }
 
   // Verification can outlive the reply. The Git reader belongs to the runtime that started it, even after a swap.
-  async function checkLogs(options, budgetMs = LOG_CHECK_BUDGET_MS) {
+  async function checkLogs(options, budgetMs) {
     const runtimeServer = context.runtimeServer
     if (!runtimeServer?.logConflictFields || disposed) return {}
     const generation = contextGeneration
@@ -1164,7 +1166,7 @@ export function createDeskSession(deps) {
     if (context.runtimeServer.logConflictFields) status.checkLogs = options => {
       // The tool has finished. Let the next operation start before waiting for optional local Git reads.
       release?.()
-      return checkLogs(options)
+      return checkLogs(options, name === "desk_ready" ? LOG_RECHECK_BUDGET_MS : LOG_CHECK_BUDGET_MS)
     }
     return context.runtimeServer.callTool({
       deskRoot: context.root.root,

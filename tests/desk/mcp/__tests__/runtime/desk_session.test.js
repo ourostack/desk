@@ -3241,6 +3241,22 @@ test("a stalled log check never holds the next write or changes a completed writ
   assert.deepEqual(beforeExit?.map(item => [item.status, item.desk_log_conflicts[0].status]), [["updated", "unknown"], ["updated", "unknown"]])
 })
 
+test("desk_ready waits for a log check that other replies send the agent there for", async (t) => {
+  const waiting = [{ status: "waiting", reason: "Somebody staged the log" }]
+  const runtime = fakeRuntime({
+    logConflictFields: ({ signal }) => new Promise(resolve => {
+      const timer = setTimeout(() => resolve({ desk_log_conflicts: waiting }), 1500)
+      signal.addEventListener("abort", () => { clearTimeout(timer); resolve({}) }, { once: true })
+    }),
+    callTool: async ({ statusContext }) => ({ content: [{ type: "text", text: JSON.stringify(await statusContext.checkLogs({})) }] }),
+  })
+  const { session } = await makeSession(t, { runtime, git: async () => ({ ok: false, stdout: "" }) })
+  await session.admission.refresh()
+  const conflicts = async name => payload(await session.callTool({ name, input: {} })).desk_log_conflicts
+  assert.match((await conflicts("task_update"))[0].reason, /ran out of time.*Call desk_ready/u)
+  assert.deepEqual(await conflicts("desk_ready"), waiting)
+})
+
 test("desk_status serves a fresh detail once no older computation is running, and a cached one after it", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime })

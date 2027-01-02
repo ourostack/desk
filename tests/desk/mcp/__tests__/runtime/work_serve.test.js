@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as net from "node:net"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -245,7 +245,7 @@ test("claimed issues are passed by without a wait each, and GitHub is asked once
   github({ issues: refs, refs: Object.fromEntries(refs.map((one) => [`o/r#${one.number}`, one])) })
   const full = path.join(dir, "full")
   writeFileSync(full, "")
-  const serve = host("oak", { issues: "org:o", agent: staying(dir), settleSeconds: 30, githubSeconds: 60, retrySeconds: 60, retryMaxSeconds: 60, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`], watch: [full], claim: ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 0 : 1)", "{issue}"] }).start("serve")
+  const serve = host("oak", { issues: "org:o", agent: staying(dir), settleSeconds: 60, githubSeconds: 600, retrySeconds: 600, retryMaxSeconds: 600, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`], watch: [full], claim: ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 0 : 1)", "{issue}"] }).start("serve")
   await sleep(1500)
   assert.doesNotMatch(serve.text, /opened/u)
   rmSync(full)
@@ -450,14 +450,32 @@ test("serve knows its worker while the worker is still claiming", { skip }, asyn
   const { dir, host, publish, github } = world()
   publish({ a: card("a", { status: "drafting", next: "Water it." }) })
   github({ issues: [issue("o/r#1")] })
-  const watched = path.join(dir, "watched")
+  const [watched, claiming, late] = ["watched", "claiming", "late"].map((name) => path.join(dir, name))
   writeFileSync(watched, "")
+  // Once `late` is there, serve's clock says the time to start is over, however long the worker really took.
+  const clock = path.join(dir, "clock.cjs")
+  writeFileSync(clock, `if (process.argv.includes("serve")) { const { existsSync } = require("node:fs"), now = Date.now; Date.now = () => now() + (existsSync(${JSON.stringify(late)}) ? 600_000 : 0) }`)
   const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", process.argv[1] + "; exit"], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
-  const serve = host("oak", { issues: "org:o", open: opener, startSeconds: 1, watch: [watched], claim: ["node", "-e", "setTimeout(() => process.kill(process.ppid, 'SIGKILL'), 2500)"] }).start("serve")
+  const claim = ["node", "-e", `const fs = require("fs"); fs.writeFileSync(process.argv[1], ""); setInterval(() => { if (fs.existsSync(process.argv[1])) return; process.kill(process.ppid, "SIGKILL"); process.exit(1) }, 50)`, claiming]
+  const oak = host("oak", { issues: "org:o", open: opener, startSeconds: 300, watch: [watched], claim })
+  const serve = oak.start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${clock}"` })
   const busy = setInterval(() => appendFileSync(watched, "x\n"), 300)
   t.after(() => clearInterval(busy))
   t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => /ended o\/r#1: its worker is gone/u.test(serve.text), { say: () => serve.text })
+  const say = () => serve.text
+  const memory = path.join(workHome(oak.env), "serve.json")
+  // Serve writes this down when it hears from the worker, and again after each look.
+  await until(() => existsSync(claiming) && /"run":/u.test(read(memory)), { say })
+  writeFileSync(late, "")
+  // The first look may have begun before its clock changed.
+  for (const _ of [1, 2]) {
+    const { mtimeMs } = statSync(memory)
+    await until(() => statSync(memory).mtimeMs !== mtimeMs, { say })
+  }
+  rmSync(claiming)
+  await until(() => /ended o\/r#1: its worker is gone/u.test(serve.text), { say })
+  assert.doesNotMatch(serve.text, /never started/u)
+})
 })
 
 test("a worker whose agent ends while serve is away tells the next serve how it went, and its work waits as it would have", { skip }, async (t) => {

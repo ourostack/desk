@@ -355,10 +355,18 @@ export function world(state = {}) {
   return { dir, bin, sit, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
 }
 
+/**
+ * Waits for `what`, and gives up once `ms` have passed in which `say` told nothing new: a slow machine needs longer for each step, but steps still come.
+ * What keeps saying something and never gets there ends after six times that.
+ */
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) {
+  const last = Date.now() + 6 * ms
+  let said = say()
+  for (let end = Date.now() + ms; Date.now() < Math.min(end, last); await sleep(50)) {
     const got = await what()
     if (got) return got
+    const now = say()
+    if (now !== said) [said, end] = [now, Date.now() + ms]
   }
   throw new Error(`it never happened: ${what}\n${say()}`)
 }
