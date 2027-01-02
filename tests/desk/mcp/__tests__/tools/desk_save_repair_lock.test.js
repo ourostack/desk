@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import fsModule, { existsSync, promises as fs, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
-import { lockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
+import { lockIndex, unlockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitElsewhere, deskHolding, git, makeDesk, realSpawn, save, withSpawn, write } from "./_other_commits.js"
@@ -356,6 +356,8 @@ for (const failUpdate of [false, true]) test(`a lock cleanup error never hides t
   } finally {
     t.mock.restoreAll()
     syncBuiltinESMExports()
+    // This Desk runs on, so on Windows its lock still keeps a file open that nobody can remove.
+    unlockIndex(path.join(root, ".git/index"))
   }
 })
 
