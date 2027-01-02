@@ -39,7 +39,7 @@
     "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "90524e7648d56800375f57a24e8e641caec5e72d4d4f51d6074983cdf3b3cd4e",
+  "reviewedSourceFingerprint": "59318d2127e215286cf93866fb0ce19806c8dc6d305404357fb967724b1c8b48",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4555",

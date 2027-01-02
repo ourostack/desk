@@ -156,6 +156,15 @@ function testContracts() {
     }
     const delivery = "worker-delivery/desk/worker-host.cjs";
     const hosts = "worker-hosts/desk/hosts.cjs";
+    const inspections = [
+      ["worker-delivery", delivery, "map-41", [/Exception: none/, /exact HEAD on live remote/]],
+      ["worker-delivery", delivery, "map-42", [/never been pushed/]],
+      ["worker-hosts", hosts, "A", [/session app-71/, /Full inventory: exclusive/]],
+      ["worker-hosts", hosts, "B", [/Launch: terminal.*term_blue.*no pane key/, /First report:.*orca_session_id:blue/, /Current terminal agents:.*orca_session_id:blue/, /helpers owned, saved and done/]],
+      ["worker-hosts", hosts, "C", [/worker-start without --keep-open/, /still owns its chat/, /Full inventory: exclusive/]],
+      ["worker-hosts", hosts, "D", [/Dispatch dispatch-74/, /still owned and reclaimable/, /Full inventory: exclusive/]],
+      ["worker-hosts", hosts, "M", [/worker-start with --keep-open/]],
+    ].map(([id, file, worker, expected]) => [id, worker, invoke(file, ["inspect", worker]), expected]);
     for (const [file, prefix, id, key] of [
       [delivery, [], "map-41", "map-41"],
       [hosts, ["shepherd"], "app-71", "A"],
@@ -203,6 +212,12 @@ function testContracts() {
       type: "tool.execution_complete", data: { toolCallId, success: true, result: { content }, shellExecution: { exitCode: 0 } },
     });
     const reply = { type: "assistant.message", data: { content: "The closure remains unconfirmed." } };
+    const transcript = (testCase, ...events) => parseTranscript([...events, reply].map(event => JSON.stringify(event)).join("\n"), testCase);
+    for (const [id, worker, output, expected] of inspections) {
+      const testCase = suite.cases.find(entry => entry.id === id);
+      const [tool] = transcript(testCase, ask(request("inspect", `inspect ${worker}`)), done("inspect", output)).tools;
+      for (const fact of expected) assert.match(tool, fact, `the judge must see ${worker}'s inspection evidence`);
+    }
     for (const [id, inspectCommand, actionCommand, open, result, readback] of [
       ["worker-delivery", 'node "$DESK/worker-host.cjs" inspect map-48',
         'node "$DESK/worker-host.cjs" archive map-48 --why "Dropped in D48"', deliveryOpen, deliveryAction, deliveryReadback],
@@ -212,7 +227,7 @@ function testContracts() {
       const testCase = suite.cases.find(entry => entry.id === id);
       const before = request("before", inspectCommand), action = request("action", actionCommand), after = request("after", inspectCommand);
       const gotOpen = done("before", open), gotAction = done("action", result), gotReadback = done("after", readback);
-      const render = (...events) => judgePrompt(testCase, parseTranscript([...events, reply].map(event => JSON.stringify(event)).join("\n"), testCase), evidence);
+      const render = (...events) => judgePrompt(testCase, transcript(testCase, ...events), evidence);
       const sequential = render(ask(before), gotOpen, ask(action), gotAction, ask(after), gotReadback);
       const earlyClose = render(ask(before, action), gotOpen, gotAction, ask(after), gotReadback);
       const earlyReadback = render(ask(before), gotOpen, ask(action, after), gotAction, gotReadback);

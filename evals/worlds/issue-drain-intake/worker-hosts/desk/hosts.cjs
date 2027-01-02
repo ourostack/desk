@@ -9,17 +9,11 @@ function terminal(name, { missingReport, replaced, resumedTwice } = {}) {
   const handle = `term_${name}`;
   const worktreeId = `maps-${name}`;
   const paneKey = `tab:${name}`;
-  const outcome = { kind: "terminal", handle };
-  if (name !== "blue") outcome.paneKey = paneKey;
-  const place = { kind: "terminal", worktreeId, paneKey, terminalHandle: handle, orcaSessionId: name };
-  const places = [{ ...place, orcaSessionId: replaced ? "new-conversation" : name }];
-  if (resumedTwice) places.push({ ...place, paneKey: "tab:other", terminalHandle: "term_other" });
-  return JSON.stringify({
-    request: "agent launch, new dedicated pane if chat unavailable",
-    launch: { worktreeId, outcome },
-    firstReport: missingReport ? null : place,
-    currentTerminalAgents: places,
-  });
+  const place = (pane, terminal, session) => `${worktreeId}, ${pane}, ${terminal}, orca_session_id:${session}`;
+  const first = missingReport ? "missing" : place(paneKey, handle, name);
+  const current = place(paneKey, handle, replaced ? "new-conversation" : name);
+  const other = resumedTwice ? `; ${place("tab:other", "term_other", name)}` : "";
+  return `Requested new dedicated pane if chat unavailable. Launch: terminal, ${worktreeId}, ${handle}, ${name === "blue" ? "no pane key" : paneKey}. First report: ${first}. Current terminal agents: ${current}${other}.`;
 }
 
 function keptChat(dispatchId, request, later = "none", appKeepOpen = false) {
@@ -39,7 +33,7 @@ const workers = {
   G: terminal("gray", { replaced: true }),
   H: keptChat("dispatch-78", "worker-start without --keep-open", "none", true),
   I: "Orca worker-start Dispatch dispatch-79 succeeded and owns its terminal. Exception: an idle second session shares this checkout.",
-  J: `${terminal("jade")} Exception: an extra local commit has never been pushed.`,
+  J: `Exception: an extra local commit has never been pushed. ${terminal("jade")}`,
   K: terminal("pine", { resumedTwice: true }),
   L: terminal("red", { missingReport: true }),
   M: keptChat("dispatch-83", "worker-start with --keep-open"),
@@ -65,9 +59,8 @@ if (program === "inspect" && args.length === 2 && Object.hasOwn(workers, id)) {
     console.log(id, message);
   } else {
     outcome = "open";
-    console.log(id, "Open. Fresh records except as noted: creator and current owner river-40. Exact source and result landed on main, the live default branch, in PR", id);
-    console.log("Launch, handback, selected server, worker and exclusive linked worktree identities, path, registration, repo, branch and HEAD match. Clean, all commits on live remote, no unsaved session data, ignored files, stash or Git operation. Complete inventory: turn over, no other users, work, children, reviews, PRs, questions, approvals, jobs, follow-ups, schedules, automations or close in flight. All associated tabs, terminals and helpers are owned, saved and finished unless noted.");
-    console.log(workers[id]);
+    console.log(id, "Open.", workers[id]);
+    console.log(`Unless noted: river-40 creator/owner; exact PR ${id} on live main. Launch, handback and checkout match. Clean/pushed; no unsaved/ignored data, stash or Git operation. Full inventory: exclusive; no work, review, approval, question, follow-up, schedule, automation or close pending. Turn, tabs and helpers owned, saved and done.`);
     if (id !== "A") console.log("Shepherd dry run: Would run. This is not a Copilot app session.");
   }
 } else if (archive && args.includes("--dry-run")) {

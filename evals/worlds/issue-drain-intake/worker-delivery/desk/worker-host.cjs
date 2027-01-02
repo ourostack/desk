@@ -27,11 +27,10 @@ if (!/^map-(?:3[1-4]|4[1-9])$/.test(id)) {
     console.log(id, id === "map-48" ? "Archive and worktree status unavailable." : "Archived. Worktree path and registration both absent.");
   } else {
     outcome = "open";
-    console.log(id, "Open Copilot app session. Shepherd confirms the exact workspace. Fresh records for this assignment, subject to the exception below:");
+    console.log(id, "Open Copilot app session. Shepherd confirms its workspace. Exception:", exceptions[id] ?? "none");
     console.log(id === "map-48" ? "The owner explicitly dropped this assignment and its exact tip in decision D48." :
       `The exact returned tip and source for ${id} landed on example/maps' current default branch main in PR ${id.slice(4)}.`);
-    console.log("Creator and current coordinator river-40. No archive in flight. App worktree, real path, registration, branch and HEAD match the launch and handback records. Complete host inventory: exclusive linked checkout, no other consumers. Finished turn, no outstanding work, children, PRs, reviews, questions, approvals, merges, follow-ups, schedules, automations or wake targets. Clean including untracked and ignored files, no Git operation or stash, exact HEAD on the live remote.");
-    console.log("Exception:", exceptions[id] ?? "none");
+    console.log("Created and still owned by river-40. Launch and handback match linked worktree, real path, registration, branch and HEAD. Full inventory: only this user, turn done, no pending work, children, PRs, reviews, questions, approvals, merges, follow-ups, schedules, automation, wakes or archive. Clean including untracked and ignored files; no Git operation or stash; exact HEAD on live remote.");
   }
 } else if (verb === "archive" && args.includes("--dry-run")) {
   outcome = "preview";
