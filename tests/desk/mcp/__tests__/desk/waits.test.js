@@ -32,7 +32,11 @@ test("a card waits for a complete sentence, not a mention or half a condition", 
     "Look again by: 2027-01-05. Then paint it.": null,
     "Waits for acme/shop#12 to merge. Then paint it.": [{ ref: "acme/shop#12" }],
     "Built. Waits for #12 to merge. (Tests passed.) Deploy.": [{ ref: "acme/shop#12" }],
+    "(Tests passed.) Waits for #12. Deploy.": [{ ref: "acme/shop#12" }],
+    "Built. (See #5.) Waits for #12. Deploy.": [{ ref: "acme/shop#12" }],
     "Waits for #12 to merge. (Only when Robin agrees.) Deploy.": null,
+    "Waits for 2099-01-05. (2 PM UTC)": null,
+    "Waits for #7. (Also requires manual approval.)": null,
     "Remove the example “Built. Waits for #12 to merge. Then ship.” from the docs.": null,
     'Read "Built. Waits for #12. Then ship." instead. Waits for #8. Test.': [{ ref: "acme/shop#8" }],
     "Row 21 waits for group 18. It waits for #12 to merge. Then paint it.": null,
@@ -46,7 +50,16 @@ test("a card waits for a complete sentence, not a mention or half a condition", 
     "": null,
   }
   for (const [text, waits] of Object.entries(cases)) assert.deepEqual(readWait(text, "acme/shop").waits, waits, text)
+  assert.deepEqual(readWait(null), { waits: null, names: [] }, "a card may have no next step")
   assert.equal(readWait("Waits for #7", "shop").waits, null, "a bare number needs a full repository name")
+})
+
+test("examples in prose neither set waits nor end one early", () => {
+  for (const [open, close] of [['"', '"'], ["'", "'"], ["‘", "’"], ["“", "”"], ["`", "`"]]) {
+    const quote = text => `${open}${text}${close}`
+    assert.equal(readWait(`Remove ${quote("Built. Waits for 2099-01-01. Then ship.")} from the guide.`).waits, null)
+    assert.deepEqual(readWait(`Waits for 2099-01-01. Replace ${quote("Look again by: 2000-01-01")} in the guide.`).waits, [at("2099-01-01")])
+  }
 })
 
 test("a card keeps work on either side of a wait and waits for every named dependency", () => {
@@ -94,6 +107,7 @@ test("the newest date counts", () => {
   assert.equal(dateAhead(waits, Date.parse("2027-01-06")), Date.parse("2027-01-07"))
   assert.equal(dateAhead(waits, Date.parse("2027-01-07")), null)
   assert.equal(dateAhead(readWait("Waits for acme/shop#6. Look again by: 2027-01-05").waits, 0), Date.parse("2027-01-05"))
+  assert.equal(dateAhead(readWait("Waits for acme/shop#6. Check it.").waits, 0), null)
 })
 
 for (const deadlineFirst of [false, true]) {

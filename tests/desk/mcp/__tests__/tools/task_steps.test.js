@@ -43,6 +43,9 @@ test("the save answer does not call a step ready while its evidence says to wait
   assert.deepEqual(prose.next_step_gaps, { ready: ["test"] })
   const due = await update(root, { id: "due", evidence: "Waits for o/widgets#12. Look again by: 2000-01-01" })
   assert.equal(due.step_note, "now ready: due")
+  assert.equal((await update(root, { id: "ship", evidence: "Waits for 2099-01-01. Test it." })).step_note, undefined)
+  assert.equal((await update(root, { id: "ship", evidence: "No more waiting." })).step_note, "now ready: ship")
+  assert.equal((await update(root, { id: "ship", evidence: "Still ready." })).step_note, undefined)
 })
 
 test("a separate reason never silently turns a new wait into history", async () => {

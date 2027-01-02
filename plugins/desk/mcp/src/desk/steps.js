@@ -183,6 +183,12 @@ export function readyOf(rows) {
   return rows.filter((row) => row.state === "pending" && row.depends_on.every((id) => SETTLED.includes(known.get(id).state))).map((row) => row.id)
 }
 
+const stillWaiting = (row, repo, finished = new Set()) => {
+  const now = Date.now()
+  const { waits } = readWait(row.evidence, row.repo ?? repo)
+  return waits?.some(({ at, by, ref }) => (at ?? by ?? Infinity) > now && (!ref || !finished.has(`https://github.com/${ref.toLowerCase()}`)))
+}
+
 // Evidence may change during refresh. Only apply a delivery check to the exact reference it checked.
 export function stepAdvice(rows, { deliveredCards, blocks }, repo, runs = []) {
   const known = byId(rows)
@@ -193,14 +199,11 @@ export function stepAdvice(rows, { deliveredCards, blocks }, repo, runs = []) {
   }
   const ready = new Set(readyOf(rows))
   const waiting = []
-  const now = Date.now()
   // A cancelled run may have a replacement. Only count fresh answers for the whole run.
   const finished = new Set(runs.filter(run => run.status === "completed" && run.conclusion !== "cancelled" && !run.note && !run.kind).map(run => run.url))
-  const outstanding = ({ ref, at, by }) => (at ?? by ?? Infinity) > now && (!ref || !finished.has(`https://github.com/${ref.toLowerCase()}`))
   for (const row of rows) {
     if (row.state !== "pending") continue
-    const { waits } = readWait(row.evidence, row.repo ?? repo)
-    if (waits?.some(outstanding) || unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
+    if (stillWaiting(row, repo, finished) || unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
       ready.delete(row.id)
       continue
     }
@@ -421,9 +424,11 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     out = lines
   }
   const before = readyOf(rows)
+  const hadWait = existing?.state === "pending" && existing.evidence !== evidence && stillWaiting(existing, repos[0])
+  const ready = readyOf(next).filter(item => !before.includes(item) || (item === id && hadWait))
   // A code fence left open above the table hides it, so the step would be written where Desk can't read it.
   if (readSteps(out.join(read.eol)).rows === undefined) refuse(`Close the code fence that is left open in the card's body, with \`replace_section\` on the section it starts in: everything below it reads as code, so ${named} would be lost there`, { code: "steps_close_the_code_fence" })
-  return { body: out.join(read.eol), row, blocked, notes, reopened, ready: readyOf(next).filter((item) => !before.includes(item)) }
+  return { body: out.join(read.eol), row, blocked, notes, reopened, ready }
 }
 
 /**

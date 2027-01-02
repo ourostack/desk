@@ -132,7 +132,7 @@ test("a save checks both joined waits before reporting a new step ready, even wi
       const id = Number(args.at(-1).split("/").at(-1))
       return id === pending ? runReply(id, null, "queued") : runReply(id, "success")
     }
-    const answer = await task_update({ deskRoot, input: { ...input, step: { id: "ship", evidence, reason: "Verify both" } }, gh })
+    const answer = await task_update({ deskRoot, input: { ...input, step: { id: "ship", evidence, reason: pending === 1 ? "(Verify both)" : "Verify both" } }, gh })
     assert.equal(answer.step_note, pending ? undefined : "now ready: ship")
     assert.deepEqual(answer.next_step_gaps?.ready, pending ? undefined : ["ship"])
   }
