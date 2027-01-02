@@ -15,7 +15,8 @@ export function lives(pid) {
     return !(/^State:\s+Z\b/mu.test(status) && /^Threads:\s+1$/mu.test(status))
   } catch (error) {
     if (error.code === "ESRCH") return false
-    if (error.code === "ENOENT") return true // The next probe confirms whether it really exited.
+    // A missing or temporarily unreadable status isn't proof of exit. Only a verified identity can be signalled.
+    if (["ENOENT", "EMFILE", "ENFILE", "EAGAIN", "EINTR", "EIO"].includes(error.code)) return true
     throw error
   }
 }
@@ -31,12 +32,14 @@ async function stopWorker(name) {
   const start = decodeURIComponent(encoded)
   if (!Number.isSafeInteger(pid) || pid <= 1 || !start) throw new Error(`Invalid test worker: ${name}`)
   let sent
-  const finish = Date.now() + 10_000
+  const started = Date.now()
   while (lives(pid)) {
     try {
-      if (Date.now() >= finish) throw new Error(`Couldn't confirm exit of test worker ${pid}`)
+      // Leave time to retry even a timed-out identity check (5s on macOS, 30s on Windows).
+      const elapsed = Date.now() - started
+      if (elapsed >= 45_000) throw new Error(`Couldn't confirm exit of test worker ${pid}`)
       // A second TERM can interrupt coverage reporting. Only escalate if the same worker is stuck.
-      const signal = Date.now() < finish - 5000 ? "SIGTERM" : "SIGKILL"
+      const signal = elapsed < 5000 ? "SIGTERM" : "SIGKILL"
       if (sent !== signal) {
         const current = await identity(pid)
         // Unreadable isn't gone. Try again, but don't signal it.
