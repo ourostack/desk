@@ -1703,3 +1703,26 @@ test("a fold passes the content home it was given on to the card that stays", as
   await assert.rejects(send({ ...SLOW, into_task: "keeper", content_home: "desk" }), /content_home_policy_unpublished/u)
   assert.ok(existsSync(path.join(root, "work", "slow", "task.md")))
 })
+
+test("a rename cut off before its other fields names what somebody set since, and only that", async () => {
+  const renamed = { track: "work", slug: "renamed" }
+  for (const how of ["timed out", "died", "died twice"]) {
+    for (const newer of [null, { next_step: "Somebody's newer step" }, { ...PAUSE, next_step: "Somebody's newer step" }, { ...PAUSE, pause_reason: { operator_words: "Stop until Friday." } }]) {
+      const made = await desk({ onGit: how === "timed out" })
+      const { root, send, read } = made
+      // What the card said before the call is what the call means to change.
+      await plainly(root, { ...SLOW, ...PAUSE, next_step: "The older step" })
+      const input = { ...SLOW, to_slug: "renamed", status: "processing", next_step: "Mine", note: WORDS.note }
+      if (how === "timed out") assert.equal(queuedAnswer(await send(input, { spawnGit: timesOut })).status, "commit_queued")
+      else await dieAt(made, input, "card")
+      if (how === "timed out") commitAll(root)
+      if (newer) await plainly(root, { ...renamed, ...newer })
+      if (how === "died twice") await dieAt(made, input, "card", { after: true })
+      const again = await send(input)
+      const named = newer?.pause_reason && newer.pause_reason !== PAUSE.pause_reason ? newer : newer && { next_step: newer.next_step }
+      assert.deepEqual(again.replaced, named ?? undefined, `${how}: ${JSON.stringify(again)}`)
+      assert.match(read("work", "renamed", "task.md"), /\*\*Next step:\*\* Mine/u)
+      assert.equal(count(read("work", "renamed", "task.md"), WORDS.note), 1)
+    }
+  }
+})

@@ -1862,7 +1862,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     }
   }
   if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive, card: srcCard, keeper }
-  saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName, ...(linked ? { linked: [linked.file] } : {}) })
+  saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName, ...(linked ? { linked: [linked.file] } : {}), ...(intoTask === undefined && { was: saveReceipt.willReplace?.(srcFile) }) })
   const gitMerge = intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit)
   if (restore) {
     await restoreLeaves(effectiveRoot, restore, spawnGit)

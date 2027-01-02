@@ -162,6 +162,14 @@ function valuesItReplaces(input, file) {
   }
 }
 
+// Of those, the ones somebody changed after the move had read the card. What it said before is what the call meant to change.
+function changedSinceMove(input, { to, card, was = {} }) {
+  const now = Object.entries(valuesItReplaces(input, path.join(to, card)))
+  const newer = now.filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(was[name])).map(([name]) => name)
+  // A pause is sent back with its reason.
+  return Object.fromEntries(now.filter(([name]) => newer.includes(name) || (name === "status" && newer.includes("pause_reason"))))
+}
+
 const withReplaced = (answer, replaced, into) => replaced === null ? answer
   : { ...answer, replaced, replaced_note: into !== undefined ? `Send what still counts of \`replaced\` to ${into} with task_update: the card merged into it had these values, and this call, first sent earlier, has changed them.` : "Send `replaced` back with task_update if it was newer: the card had these values, and this call, first sent earlier, has changed them." }
 
@@ -248,6 +256,7 @@ export async function withSaveReceipt(args, update) {
 async function answerWith(args, update) {
   const { deskRoot, person = null, input, saveReceipt: receipt } = args
   const { prior } = receipt
+  receipt.willReplace = (file) => valuesItReplaces(input, file)
   if (!taskMoveRequested(input)) receipt.endsWith(lastWrite(input))
   if (prior === null) return run(receipt, args, update)
   if (prior.complete) {
@@ -278,6 +287,7 @@ async function answerWith(args, update) {
     receipt.assertCurrent()
     return { ...answer, ...notWritten(input.into_task, kept?.not_written) }
   }
+  if (!merges && has("move") && !has(lastWrite(input))) receipt.replacing(changedSinceMove(input, done.findLast(({ part }) => part === "move")))
   receipt.resume(done)
   receipt.begin()
   return namingUncommitted(args, kept, () => run(receipt, args, async () => {
