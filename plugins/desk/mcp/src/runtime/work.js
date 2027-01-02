@@ -471,7 +471,7 @@ function noteClaim({ env, worker, id }, owner) {
 async function claimCommand({ id, worker, folder, env }, argv, values) {
   const [file, ...args] = fill(argv, { issue: id, worker, ...values })
   // Stop the command's children too: an abandoned helper could otherwise write the claim after we checked.
-  const done = await spawnGitAsync(file, args, { cwd: folder, env, timeout: CLAIM_MS })
+  const done = await spawnGitAsync(file, args, { cwd: folder, env, timeout: CLAIM_MS, windowsHide: true })
   if (done.error && !done.signal) return { ok: false, error: done.error, said: done.error.message }
   const cut = done.error?.code === "ETIMEDOUT" ? "timed out" : done.signal && `was stopped by ${done.signal}`
   return { ok: done.status === 0, cut, said: `${done.stdout}${done.stderr}`.trim() }
