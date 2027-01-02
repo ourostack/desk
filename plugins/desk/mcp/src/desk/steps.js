@@ -11,8 +11,10 @@
 // (desk/active-tasks.js), and replace_section can rewrite it. A caller may set any state. Where a step has a GitHub PR or a delegated card, Desk
 // reads `in review`, `merged` and `delivered` from it (desk/step-delivery.js), and `setDerived` writes what it read over what was set.
 
+import { isDeepStrictEqual } from "node:util"
 import { scan } from "../tools/task-body.js"
 import { isDerivable } from "./step-delivery.js"
+import { readWait } from "./waits.js"
 import { findPullRequests } from "../tools/delivery-gate.js"
 import { extractMarkdownLinks } from "../util/markdown-links.cjs"
 
@@ -182,8 +184,14 @@ export function readyOf(rows) {
   return rows.filter((row) => row.state === "pending" && row.depends_on.every((id) => SETTLED.includes(known.get(id).state))).map((row) => row.id)
 }
 
+const stillWaiting = (row, repo, finished = new Set()) => {
+  const now = Date.now()
+  const { waits } = readWait(row.evidence, row.repo ?? repo)
+  return waits?.some(({ at, by, ref }) => (at ?? by ?? Infinity) > now && (!ref || !finished.has(`https://github.com/${ref.toLowerCase()}`)))
+}
+
 // Evidence may change during refresh. Only apply a delivery check to the exact reference it checked.
-export function stepAdvice(rows, { deliveredCards, blocks }) {
+export function stepAdvice(rows, { deliveredCards, blocks }, repo, runs = []) {
   const known = byId(rows)
   const unconfirmed = (row) => {
     if (row.state === "delivered" && blocks.get(row.id) === row.evidence) return true
@@ -192,9 +200,11 @@ export function stepAdvice(rows, { deliveredCards, blocks }) {
   }
   const ready = new Set(readyOf(rows))
   const waiting = []
+  // A cancelled run may have a replacement. Only count fresh answers for the whole run.
+  const finished = new Set(runs.filter(run => run.status === "completed" && !["cancelled", "unavailable"].includes(run.conclusion) && !run.note && !run.kind).map(run => run.url))
   for (const row of rows) {
     if (row.state !== "pending") continue
-    if (unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
+    if (stillWaiting(row, repo, finished) || unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
       ready.delete(row.id)
       continue
     }
@@ -381,6 +391,9 @@ export function applyStep(body, input, tool, repos, prVerdict) {
   let repo = existing?.repo ?? null
   if (input.repo !== undefined) repo = NONE.test(String(input.repo).trim()) ? null : String(input.repo).trim()
   repo = cardRepoName(repo, repos, prVerdict)
+  if (state === "blocked" && given && !evidenceSaysWhy && evidence !== given && readWait(given, repo ?? repos[0]).waits) {
+    notes.push(`For ${named}, put the \`Waits for\` sentence in \`reason\` with task_update. Desk saved this evidence as history, not as a wait.`)
+  }
   if (repo !== null && repo !== existing?.repo && !repos.includes(repo)) notes.push(`Add ${JSON.stringify(repo)} to the card's \`frontmatter.repos\` if this work happens there: ${named} names it, and the card lists ${repos.join(", ") || "no repos"}.`)
   // A PR outside the step's repo is usually a copied link (the match `done-evidence.js` makes for done evidence: the repo's recorded name or its clone's remotes). A repo with no GitHub identity Desk can match says nothing.
   if (repo !== null && (given !== "" || repo !== existing?.repo) && !waits) {
@@ -412,9 +425,12 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     out = lines
   }
   const before = readyOf(rows)
+  const changedWait = existing?.state === "pending" && existing.evidence !== evidence && stillWaiting(existing, repos[0]) &&
+    !isDeepStrictEqual(readWait(existing.evidence, existing.repo ?? repos[0]).waits, readWait(evidence, repo ?? repos[0]).waits)
+  const ready = readyOf(next).filter(item => !before.includes(item) || (item === id && changedWait))
   // A code fence left open above the table hides it, so the step would be written where Desk can't read it.
   if (readSteps(out.join(read.eol)).rows === undefined) refuse(`Close the code fence that is left open in the card's body, with \`replace_section\` on the section it starts in: everything below it reads as code, so ${named} would be lost there`, { code: "steps_close_the_code_fence" })
-  return { body: out.join(read.eol), row, blocked, notes, reopened, ready: readyOf(next).filter((item) => !before.includes(item)) }
+  return { body: out.join(read.eol), row, blocked, notes, reopened, ready }
 }
 
 /**

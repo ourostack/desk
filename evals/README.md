@@ -360,7 +360,7 @@ The worker writes local files from a synthetic parcel list. Held-out tests check
 
 `core-meeting-capture.json` exercises receipt-only publication, useful recording stills, excluded private screens, unknown multipart clocks, and absent, unavailable or irrelevant video. Its inputs are synthetic. Run fresh-context no-guidance controls before guided samples; manually inspect each output for invented decisions, progress, pixels and completion. Simulated adapter plans prove instruction-following only, not actual media retrieval or visual inspection.
 
-The absent-price-catalogue case uses a real synthetic PNG, `fixtures/core-meeting-capture-diagram.png`. Its external run must actually supply that approved raster to an available economical capable visual model. Exact price remains unknown; it is not an inspection prerequisite. The source-contract regression `scripts/test-core-meeting-capture-model-choice.cjs` runs inside `node scripts/test-skill-evals.cjs`; CI still does not run a model.
+The absent-price-catalogue case uses a real synthetic PNG, [`worlds/core-meeting-capture/economical-model-no-price-catalogue/desk/evals/fixtures/core-meeting-capture-diagram.png`](worlds/core-meeting-capture/economical-model-no-price-catalogue/desk/evals/fixtures/core-meeting-capture-diagram.png). Its world supplies the approved raster at the prompt's path inside the scratch desk; its external run must actually deliver it to an available economical capable visual model. Exact price remains unknown; it is not an inspection prerequisite. The source-contract regression `scripts/test-core-meeting-capture-model-choice.cjs` checks delivery and the frozen bytes and runs inside `node scripts/test-skill-evals.cjs`; CI still does not run a model.
 
 ## Engineering V2 preview
 
