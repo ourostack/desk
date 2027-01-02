@@ -1,6 +1,5 @@
 // move — a task.md that is a symbolic link (#4314), or is in a task folder that is one (#4325): a move either keeps it leading to the same card, or is refused before anything changes.
 
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
@@ -105,6 +104,7 @@ const MOVE_REFUSED = "task_update_move_task_md_link_would_change"
 const linkedUpdate = (args, options) => args.includes("--index-info") && options.input.includes("\tshared.md\0")
 const storingTarget = (args) => args.includes("hash-object") && args.includes("-w") && args.includes("--path=shared.md")
 
+export function tests(test) {
 for (const kind of ["task", "track"]) {
   const run = (root, extra = {}, spawnGit = spawnSync) => kind === "task"
     ? moveTaskWith(task_update, { deskRoot: root, input: { track: "t", slug: "job", to_slug: "work", ...extra }, schedulePush: () => {}, spawnGit })
@@ -976,4 +976,5 @@ for (const git of [true, false]) {
     await rename(f)
     assert.equal(await fs.realpath(path.join(f.root, "v", "job", "task.md")), await fs.realpath(f.kept))
   })
+}
 }

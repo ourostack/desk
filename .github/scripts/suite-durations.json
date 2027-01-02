@@ -728,7 +728,11 @@
   "tools/move.test.js": 35.8,
   "tools/move_archive_and_rename.test.js": 48.9,
   "tools/move_archive_and_rename_part2.test.js": 35.6,
-  "tools/move_linked_card.test.js": 200,
+  "tools/move_linked_card_part1of5.test.js": 99.9,
+  "tools/move_linked_card_part2of5.test.js": 99.9,
+  "tools/move_linked_card_part3of5.test.js": 99.9,
+  "tools/move_linked_card_part4of5.test.js": 99.9,
+  "tools/move_linked_card_part5of5.test.js": 99.9,
   "tools/move_overtaken_part1of3.test.js": 111.7,
   "tools/move_overtaken_part2of3.test.js": 99.1,
   "tools/move_overtaken_part3of3.test.js": 124.7,
@@ -836,7 +840,6 @@
   "runtime/issue_pickup_more.test.js": 202.2,
   "runtime/sync_deliver_workers_part2.test.js": 202.7,
   "tools/desk_save_peer_snapshot.test.js": 245.6,
-  "tools/desk_save_taken_back.test.js": 207.5,
-  "tools/move_linked_card.test.js": 499.5
+  "tools/desk_save_taken_back.test.js": 207.5
  }
 }
