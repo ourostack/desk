@@ -188,6 +188,7 @@ async function setup({ cli = true, mode = "", npmMode, platform } = {}) {
   // Only the stub drivers see this empty directory. It contains no keychain.
   fs.mkdirSync(path.join(root, "Library", "Keychains"), { recursive: true })
   const env = { ...process.env, DESK_BROWSER_STATE_DIR: state, FAKE_CLI_MODE: mode, FAKE_CLI_SOURCE: cliSource, FAKE_DAEMON_SOURCE: daemonSource, FAKE_BROWSER_SOURCE: browserSource, FAKE_DAEMON_LOG: path.join(root, "daemons.log"), FAKE_NPM_MODE: npmMode ?? "ok", FAKE_FINAL: installDir }
+  if (platform === "win32") env.PROGRAMFILES = "C:\\Program Files"
   env.HOME = root
   const options = {
     env, tmpDir: tmp, npmCli: npm, exists: onlyEdge, platform: platform ?? process.platform,
