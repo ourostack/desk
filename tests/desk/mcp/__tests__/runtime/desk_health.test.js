@@ -426,6 +426,41 @@ test("a clean state branch behind its upstream is fetched and fast-forwarded, an
   assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "up_to_date" })
 })
 
+test("the boot repair advances HEAD instead of leaving incoming files staged on a branch that defaults to squash", async () => {
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  git(root, "config", "branch.main.mergeOptions", "--squash")
+  const script = new URL("../../../../../plugins/desk/hooks/boot-checks.cjs", import.meta.url)
+  const output = execFileSync(process.execPath, [fileURLToPath(script), "--fast-forward", root], { env, encoding: "utf8" })
+  assert.deepEqual(JSON.parse(output), { result: "fast_forwarded", commits: 1 })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(upstream, "rev-parse", "main"))
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(git(root, "config", "branch.main.mergeOptions"), "--squash")
+})
+
+test("partial staging during the boot fetch keeps both versions and stops the update", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
+  const file = path.join(root, "README.md")
+  const stageDuringFetch = async (options) => {
+    const result = await runGit(options)
+    if (options.args[0] === "fetch") {
+      await fs.writeFile(file, "staged\n")
+      git(root, "add", "README.md")
+      await fs.writeFile(file, "later edit\n")
+    }
+    return result
+  }
+  assert.deepEqual(await fastForwardStateBranch({ env, root, git: stageDuringFetch }), { result: "skipped", reason: "tracked_changes" })
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.equal(git(root, "show", ":README.md"), "staged")
+  assert.equal(await fs.readFile(file, "utf8"), "later edit\n")
+})
+
 test("a dirty, diverged, busy or off-branch checkout is never touched", async () => {
   const { fastForwardStateBranch } = await load()
   const { base, env } = await fixture()

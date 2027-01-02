@@ -22,7 +22,7 @@
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
 // that again and that no ignored file is in the way, and then runs
-// `git merge --ff-only @{u}`. A fast-forward is recorded in Desk's
+// `git merge --ff-only --no-squash @{u}`. A fast-forward is recorded in Desk's
 // `repairs.log`, as are failed Git commands in the background update.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
@@ -192,7 +192,8 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     const lost = lostToCheckout({ root: toplevel, from: "HEAD", to: "@{upstream}" })
     if (lost === null) logFailure("background state-branch update: the check for files in the way failed")
     if (lost?.length !== 0) return { result: "skipped", reason: "files_in_way" }
-    const merged = await run({ cwd: toplevel, args: ["merge", "--ff-only", "--quiet", "@{upstream}"] })
+    // --ff-only alone accepts branch.<name>.mergeOptions=--squash, staging the update without advancing HEAD.
+    const merged = await run({ cwd: toplevel, args: ["merge", "--ff-only", "--no-squash", "--quiet", "@{upstream}"] })
     if (!merged.ok) return { result: "skipped", reason: "merge_refused" }
     try {
       appendRepairLog({ stateDir: resolveDeskStateDir({ env }), root, line: `fast-forwarded ${branch} to ${upstream.stdout} (${behind} commit${behind === 1 ? "" : "s"})` })
