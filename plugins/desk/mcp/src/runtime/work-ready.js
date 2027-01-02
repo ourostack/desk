@@ -831,6 +831,17 @@ function activity(claims, now, ended) {
   return { ours, touched, busy, cloudBusy }
 }
 
+/** One of each line in turn, as `serve` opens them. What stands in both is used up by the first turn it gets. */
+function inTurns(...lines) {
+  const taken = new Set()
+  const all = new Set(lines.flat())
+  for (let turn = 0; taken.size < all.size; turn += 1) {
+    const next = lines[turn % lines.length].find((item) => !taken.has(item))
+    if (next) taken.add(next)
+  }
+  return taken
+}
+
 /** What GitHub said last, for `lookAt` to keep between looks. */
 export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
 
@@ -1018,7 +1029,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const line = ready.filter(({ group, resume }) => group === 0 && !resume)
   const begun = line.filter(({ waited }) => waited).map((item) => ({ item, last: Math.max(item.changed(), item.ended) })).sort((a, b) => a.last - b.last).map(({ item }) => item)
   const fresh = line.filter(({ untouched }) => untouched)
-  ready.splice(ready.indexOf(line[0]), line.length, ...new Set(line.flatMap((_, index) => [begun, fresh].flatMap((items) => items[index] ?? []))))
+  ready.splice(ready.indexOf(line[0]), line.length, ...inTurns(begun, fresh))
   const idsOf = (items) => items.map(({ id }) => id)
   return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), turns: { begun: idsOf(begun), fresh: idsOf(fresh) }, waiting, problems, at, prints }
 }
