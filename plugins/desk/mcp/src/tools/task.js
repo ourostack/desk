@@ -55,7 +55,7 @@ import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { askAboutLog, cardName, clearReturnedFolder, prepareArchiveState, takeInOldFolder, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
-import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendAsked, appendProgressNote, askedItem, askedOn, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -392,7 +392,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "pause_reason", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "archived_track", "archived_task", "desk", "expected_hash", "expected_mtime"]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "asked", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "archived_track", "archived_task", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -592,6 +592,17 @@ const stepVerdict = (repos, context) => (name, prRepo) => prRepoVerdict(recorded
 
 // How a step input that arrives as a JSON string is read, and what the refusal says about it.
 const STEP_INPUT = { tool: "task_update", field: "step", effect: "no step was changed", example: '{"id": "api-change", "depends_on": [], "repo": "widgets"}' }
+
+const ASKED_INPUT = { tool: "task_update", field: "asked", effect: "nothing was changed", example: '{"words": "Can it also open the side door?", "who": "Robin", "at": "2027-01-02T00:48Z"}' }
+
+// `asked` as its line for `## Asked for`, with the person's words in quotes.
+function askedLine(given) {
+  const asked = objectInput(given, ASKED_INPUT)
+  if (asked === undefined) return undefined
+  const words = requiredText(asked.words, "asked.words").trim()
+  const [who, at] = ["who", "at"].map((key) => (asked[key] == null ? undefined : requiredText(asked[key], `asked.${key}`)))
+  return askedItem({ words: /^["“].*["”]$/su.test(words) ? words : `"${words}"`, who, at })
+}
 
 const REPLACE_SECTION_INPUT = { tool: "task_update", field: "replace_section", effect: "no section was changed", example: '{"heading": "Progress log", "markdown": "- 2026-10-22: shortened; history moved to the iteration folder"}' }
 
@@ -1359,7 +1370,7 @@ async function otherOpenCards(root, own, everyDesk) {
   return cards.flat()
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [] }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [], carriedAsks = [] }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1400,7 +1411,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const lane = worktreePublication()
   const logCompanions = []
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
-  if (logText !== undefined && carriedSteps.length === 0 && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
+  if (logText !== undefined && carriedSteps.length === 0 && carriedAsks.length === 0 && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = (await prepareLog())()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
@@ -1451,6 +1462,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const section = objectInput(values.replace_section, REPLACE_SECTION_INPUT)
   const nextStep = nextStepValue === undefined ? undefined : requiredText(nextStepValue, nextStepKey)
   const note = values.note === undefined ? undefined : requiredText(values.note, "note")
+  const askedNow = askedLine(values.asked)
   const expectedRevision = parseExpectedRevision({ tool: "task_update", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
   const hasRevisionExpectation = expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined
   const evidence = evidenceInput(values.evidence, {
@@ -1689,6 +1701,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     newBody = finished.body
     replacedNextStep = finished.replaced
   } else if (existing.data.status === "done" && merged.status !== "done") newBody = reopenNextStep(newBody)
+  const asks = [...carriedAsks, ...(askedNow === undefined ? [] : [askedNow])]
+  if (asks.length > 0) newBody = appendAsked(newBody, asks)
   if (note !== undefined) newBody = appendProgressNote(newBody, note, localDate())
   if (typeof body_append === "string" && body_append.length > 0) {
     const sep = newBody.endsWith("\n\n") || newBody.length === 0 ? "" : "\n\n"
@@ -1743,6 +1757,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   else if (pauseGiven && !pausing) result.pause_note = PAUSE_NOT_USED
   if (pauseMissing !== undefined) result.pause_note = pauseNote(pauseMissing, { track, slug, resume: resumeStatus(existing.data, committed) })
   if (returnNote !== undefined) result.return_note = returnNote
+  if (asks.length > 0) result.asked = asks
+  const askedNotes = [
+    askedNow !== undefined && askedOn(askedNow) === 0 && "Desk can't read when this was asked, or it is still ahead, so it doesn't move the card up. Put the date in that line right, such as 2027-01-02 00:48 UTC.",
+    asks.length > 0 && TERMINAL_STATUSES.has(merged.status) && `This card is ${merged.status}, so nobody picks the new ask up. If work is left, set its status to processing.`,
+  ].filter(Boolean)
+  if (askedNotes.length > 0) result.asked_note = askedNotes.join(" ")
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
   if (logged?.uncommitted_text !== undefined) result.log.uncommitted_text = logged.uncommitted_text

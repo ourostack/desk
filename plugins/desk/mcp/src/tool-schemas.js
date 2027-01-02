@@ -146,8 +146,20 @@ const TASK_PROGRESS = {
   next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped. Finished work waits on nobody: move it to done, not to a step that waits for acceptance."),
 }
 
+const ASKED = {
+  type: "object",
+  properties: {
+    words: text("What they said, in their own words."),
+    who: text("Who asked."),
+    at: text("When they said it, such as 2027-01-02T00:48Z. Leave out for now."),
+  },
+  required: ["words"],
+  additionalProperties: false,
+  description: "A person asks again for what this card is for, hurries it, or adds something they want. Adds their words and the time as an open item under `## Asked for`, which moves the card up the line; `log` and `note` don't. Pass it also when the card already has the same ask. Leave it out for an answer to a question, a thank-you, or an idea of your own.",
+}
+
 const CHILD_SESSION = text("The session id of a child you delegated this work to, written as a `Child session:` line at the top of the `log` entry (pass `log` too), so a drain or coordinator can find who owns the work. Read your own child's id from the host that started it.")
-const TASK_LOG = text("A dated entry for the task's `log.md` beside its card, the place for rulings, decisions and where the evidence is. Cheap to repeat: entries written close together share one commit and one push, and a call never waits on a publication still running.")
+const TASK_LOG = text("A dated entry for the task's `log.md` beside its card, the place for rulings, decisions and where the evidence is. A person's new or repeated ask goes in `asked` too, because the log doesn't move the card up the line. Cheap to repeat: entries written close together share one commit and one push, and a call never waits on a publication still running.")
 
 const CORRECT = {
   type: "array",
@@ -259,7 +271,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     origin_note: text("When the agent started the task: one line on what it noticed."),
     steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. Each needs an `id`; give `repo` and `depends_on` where they apply." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, archived_track: flag("With resource updates, copy both archive flags from the cleanup reminder. True selects the archived track, false the current track."), archived_task: flag("With resource updates, true selects the task under the track's _archive folder, false the task directly in that track."), desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, asked: ASKED, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, archived_track: flag("With resource updates, copy both archive flags from the cleanup reminder. True selects the archived track, false the current track."), archived_task: flag("With resource updates, true selects the task under the track's _archive folder, false the task directly in that track."), desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
     ...TASK_TARGET,
     file: text("Optional path of a superseded sibling file inside <track>/<slug>/ (for example `old-script-draft.md`) to archive into <track>/<slug>/_archive/<file> while keeping the task active. Omit to archive the whole task."),

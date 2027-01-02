@@ -5,7 +5,8 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { appendProgressNote, localDate, replaceNextStep } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
+import { appendAsked, appendProgressNote, askedItem, localDate, replaceNextStep } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
+import { askedFor } from "../../../../../plugins/desk/mcp/src/desk/card-text.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
@@ -110,4 +111,32 @@ test("a note is dated in the operator's local time zone", () => {
   assert.equal(localDate(new Date(2026, 8, 30, 23, 30)), "2026-09-30")
   assert.equal(localDate(new Date(2026, 0, 5, 0, 5)), "2026-01-05")
   assert.match(localDate(), /^\d{4}-\d{2}-\d{2}$/u)
+})
+
+test("a new ask goes at the end of `## Asked for`, apart from quoted text, or in a section of its own", () => {
+  const item = '- [ ] **2027-01-02 00:48 UTC:** "x"'
+  assert.equal(appendAsked("## asked for\n\n- [x] a\n\n# Notes\n\nb\n", [item]), `## asked for\n\n- [x] a\n${item}\n\n# Notes\n\nb\n`)
+  assert.equal(appendAsked("## Asked for\r\n\r\n> a\r\n", [item]), `## Asked for\r\n\r\n> a\r\n\r\n${item}\r\n`)
+  assert.equal(appendAsked("```\n## Asked for\n```\n", [item]), `\`\`\`\n## Asked for\n\`\`\`\n\n## Asked for\n\n${item}\n`)
+})
+
+test("an ask's time is written so that it is read back as the same moment, whatever dates its words hold", () => {
+  const read = (ask, now) => askedFor(`## Asked for\n\n${askedItem(ask, now)}\n`, Date.parse("2027-01-03T00:00Z")).on
+  assert.equal(read({ words: "like on 2026-12-01", at: "2027-01-02T01:48:30+01:00" }), Date.parse("2027-01-02T00:48Z"))
+  assert.equal(read({ words: "x", who: "Robin", at: "28 December 2026, 7:38pm" }), new Date(2026, 11, 28, 19, 38).getTime())
+  assert.equal(read({ words: "x" }, new Date("2027-01-02T00:48:59Z")), Date.parse("2027-01-02T00:48Z"))
+})
+
+test("task_update puts an ask beside the log, and says when it can't move the card up", async () => {
+  const root = await mkTempDeskRoot()
+  const target = { track: "t", slug: "gate" }
+  await task_create({ deskRoot: root, input: { ...target, title: "Gate", body: "## Asked for\n\n- [x] **2026-01-01, Robin:** \"a gate\"" } })
+  const said = await task_update({ deskRoot: root, input: { ...target, asked: { words: "Where is\nmy gate?", who: "Robin" }, log: "Robin asked again." } })
+  assert.equal(said.asked_note, undefined)
+  const card = await fs.readFile(path.join(root, "t/gate/task.md"), "utf8")
+  assert.match(card, /"a gate"\n- \[ \] \*\*\d{4}-\d\d-\d\d \d\d:\d\d UTC, Robin:\*\* "Where is my gate\?"/u)
+  assert.match(await fs.readFile(path.join(root, "t/gate/log.md"), "utf8"), /Robin asked again/u)
+  assert.match((await task_update({ deskRoot: root, input: { ...target, asked: { words: "x", at: "a while ago" } } })).asked_note, /can't read when/u)
+  assert.match((await task_update({ deskRoot: root, input: { ...target, status: "cancelled", asked: { words: "x" } } })).asked_note, /is cancelled/u)
+  await assert.rejects(task_update({ deskRoot: root, input: { ...target, asked: { who: "Robin" } } }), /asked\.words/u)
 })

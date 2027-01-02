@@ -301,6 +301,31 @@ test("the same slug can be made and folded twice in a day, and each fold's words
   assert.match(await fs.readFile(path.join(here, "house/noise/log.md"), "utf8"), /at two[\s\S]*at four|at four[\s\S]*at two/u)
 })
 
+const ASKS = (content) => content.split("\n").filter((line) => line.startsWith("- [ ] "))
+
+for (const [name, made, asked, expected] of [
+  ["the words in the call", { initiated_by: "operator" }, { words: "It's banging again.", who: "Rosa", at: "2027-01-02T01:48+01:00" }, /^- \[ \] \*\*2027-01-02 00:48 UTC, Rosa:\*\* "It's banging again\."$/u],
+  ["the person's quoted words", { body: "## Outcome\n\n> It's banging again.\n" }, undefined, /^- \[ \] \*\*\d{4}-\d\d-\d\d \d\d:\d\d UTC:\*\* "It's banging again\."$/u],
+  ["an open item with its own date", { body: '## Asked for\n\n- [ ] **2026-12-30 10:00 UTC, Rosa:** "Quiet, please."\n' }, undefined, /^- \[ \] \*\*2026-12-30 10:00 UTC, Rosa:\*\* "Quiet, please\."$/u],
+  ["the title of a card the person started", { initiated_by: "operator", body: "It bangs." }, undefined, /UTC:\*\* Stop the boiler banging at night$/u],
+  ["nothing of a card an agent started", { initiated_by: "agent", body: "It bangs." }, undefined, null],
+]) {
+  test(`a fold puts ${name} under the older card's asks, once even when it is sent again`, async () => {
+    const here = await desk()
+    const env = await registered([["home", here]])
+    await card(here, "house/noise", { title: "Boiler is quiet" })
+    commitAll(here)
+    const [found] = (await call(here, "task_create", { ...NEW, ...made }, env)).cards_already_there.cards
+    const fold = { ...found.update, ...(asked && { asked }) }
+    const failMv = (command, args, options) => args.includes("mv") ? { status: 1, stdout: "", stderr: "busy" } : spawnSync(command, args, options)
+    await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: here, input: fold, env, spawnGit: failMv, schedulePush() {} }), /Send the same call again/u)
+    await call(here, "task_update", fold, env)
+    const asks = ASKS((await readFront(path.join(here, "house/noise/task.md"))).content)
+    assert.equal(asks.length, expected === null ? 0 : 1)
+    if (expected !== null) assert.match(asks[0], expected)
+  })
+}
+
 test("a pause sent with a fold is kept with its reason on the card that stays", async () => {
   const here = await desk()
   await card(here, "house/noise", { title: "Boiler is quiet" })

@@ -7,6 +7,8 @@
 // Both edits read the body line by line and ignore fenced code blocks, so a marker or heading quoted inside a
 // fence is never mistaken for the card's own. Line endings are kept: a card written with CRLF stays CRLF.
 
+import { askedFor } from "../desk/card-text.js"
+
 const PROGRESS_HEADING = "## Progress log"
 const NEXT_STEP_MARKER = "**Next step:**"
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/u
@@ -137,6 +139,45 @@ export function appendProgressNote(body, text, date) {
   while (last > heading && lines[last].trim() === "") last -= 1
   const spacer = last === heading ? [""] : []
   return [...lines.slice(0, last + 1), ...spacer, bullet, ...lines.slice(last + 1)].join(eol)
+}
+
+const ASKED_HEADING = /^##[ \t]+Asked for[ \t]*$/iu
+const ZONED = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)$/u
+const utcMinute = (time) => `${time.toISOString().slice(0, 16).replace("T", " ")} UTC`
+
+/** One ask as an open item for `## Asked for`, dated so `askedFor` reads when it was asked. A time with an offset is written in UTC, because that reader knows no offsets; any other stays as the caller wrote it. */
+export function askedItem({ words, who, at }, now = new Date()) {
+  const given = at === undefined ? "" : oneLine(at)
+  const zoned = ZONED.test(given) ? new Date(given.replace(" ", "T")) : null
+  const when = given === "" ? utcMinute(now) : zoned !== null && !Number.isNaN(zoned.getTime()) ? utcMinute(zoned) : given
+  return `- [ ] **${[when, who && oneLine(who)].filter(Boolean).join(", ")}:** ${oneLine(words)}`
+}
+
+/** When the one item `line` was asked, in milliseconds, or 0 when its date can't be read or is ahead. */
+export const askedOn = (line) => askedFor(`## Asked for\n\n${line}\n`).on
+
+/** What a folded card brings as asks: its own open items, or the person's quoted words, or its title when the person started it. An agent's own card brings none, so its words never pass for a person's. */
+export function asksOf({ data, content }, title) {
+  const { open, quotes } = askedFor(content)
+  const made = new Date(data.created ?? NaN)
+  const at = Number.isNaN(made.getTime()) ? undefined : made.toISOString()
+  if (open.length > 0) return open.map((item) => (askedOn(`- [ ] ${item}`) > 0 ? `- [ ] ${item}` : askedItem({ words: item, at })))
+  if (quotes.length > 0) return [askedItem({ words: `"${quotes.join(" ")}"`, at })]
+  return data.initiated_by === "operator" ? [askedItem({ words: title, at })] : []
+}
+
+/** The body with `items` added at the end of its `## Asked for` section, which is created at the end of the card when it is missing. */
+export function appendAsked(body, items) {
+  const { eol, lines, fenced } = scan(body)
+  const heading = lines.findIndex((line, index) => !fenced[index] && ASKED_HEADING.test(line))
+  if (heading === -1) return appendParagraph(body, ["## Asked for", "", ...items].join(eol), eol)
+  let end = heading + 1
+  while (end < lines.length && (fenced[end] || !/^##?[ \t]/u.test(lines[end]))) end += 1
+  let last = end - 1
+  while (last > heading && lines[last].trim() === "") last -= 1
+  const spacer = !fenced[last] && LIST_ITEM.test(lines[last]) ? [] : [""]
+  const rest = lines.slice(last + 1)
+  return [...lines.slice(0, last + 1), ...spacer, ...items, ...(rest.length > 0 ? rest : [""])].join(eol)
 }
 
 const TABLE_HEADINGS = ["Steps", "Resources"]

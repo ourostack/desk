@@ -51,7 +51,7 @@ import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName, redactTitle } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
-import { askedAgainStep } from "./task-body.js"
+import { askedAgainStep, asksOf } from "./task-body.js"
 import { nextStepText } from "../desk/card-text.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
@@ -119,7 +119,7 @@ const ORDINARY_FIELDS = ["schema_version", "title", "status", "created", "update
 
 /** What a fold leaves on the folded card alone, as one sentence, so nothing the new card or the call said goes missing unseen. */
 function stayedBehind({ card, words, rest, goesBack, status, where, into }) {
-  const moved = ["step", "status", "next_step", "log", "content_home", "expected_hash", "expected_mtime", "return_reason", ...(status !== undefined ? ["pause_reason"] : [])]
+  const moved = ["step", "status", "next_step", "log", "asked", "content_home", "expected_hash", "expected_mtime", "return_reason", ...(status !== undefined ? ["pause_reason"] : [])]
   const left = [
     ...(words.length > WORDS_CHARS ? ["the end of its text"] : []),
     ...(readResources(card.content).rows?.length > 0 ? ["its `## Resources` rows"] : []),
@@ -162,6 +162,10 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     `"${redactTitle(String(card.data.title ?? slug))}", asked ${iterationDate(card.data.created)}, was folded into this task. Its own card is ${history}.`,
     words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`, notAdded.told, rest.log,
   ].filter(Boolean).join("\n\n")
+  // The person's words in this call stand for the ask, so the folded card's own are only used without them. Sent again, neither is added twice.
+  const asked = rest.asked === undefined ? undefined : objectInput(rest.asked, { tool: "task_update", field: "asked" })
+  const askedThere = told && typeof asked?.words === "string" && keeper.card.content.includes(asked.words.trim().replace(/\s*\r?\n\s*/gu, " "))
+  const carriedAsks = asked !== undefined ? [] : asksOf(card, redactTitle(String(card.data.title ?? slug))).map(hide).filter((line) => !keeper.card.content.includes(line))
   const oldNext = nextStepText(keeper.card.content)
   const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
@@ -171,6 +175,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
     ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
+    ...(asked !== undefined && !askedThere && { asked }),
     ...(nextStep !== oldNext && { next_step: nextStep }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
@@ -180,8 +185,8 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
       const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
       if (back.commit?.status) return { stopped: stopped(back) }
     }
-    if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) return { left, kept: notAdded.answer }
-    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps }))
+    if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0 && carriedAsks.length === 0) return { left, kept: notAdded.answer }
+    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps, carriedAsks }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
     return { left, kept: { ...kept, ...notAdded.answer } }
   } catch (error) {
@@ -227,7 +232,7 @@ export async function moveTaskWith(update, args) {
     if (status !== undefined) assertKnownStatus(status)
     const { kept, stopped, left } = await carryOver(update, args, { planned, rest, status, hide })
     if (stopped) return stopped
-    const { step: _step, status: _status, return_reason: _reason, next_step: _next, ...own } = input
+    const { step: _step, status: _status, return_reason: _reason, next_step: _next, asked: _asked, ...own } = input
     if (status !== undefined) delete own.pause_reason
     try {
       return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }), ...left }
