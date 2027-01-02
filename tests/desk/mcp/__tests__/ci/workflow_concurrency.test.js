@@ -207,11 +207,14 @@ for (const [workflow, keeper, user] of [
   ["desk-mcp-tests.yml", "checkout-copy", "paired-shepherd"],
 ]) test(`${workflow} / ${user}: the kept checkout copy restores the tested commit, its history, branches and tags without the network`, { timeout: 60_000 }, (t) => {
   const { jobs } = read(workflow)
-  const script = (job, name) => jobs[job].steps.find(step => step.id === name || step.name === name)?.run
+  const step = (job, name) => jobs[job].steps.find(step => step.id === name || step.name === name)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-checkout-copy-"))
   t.after(() => removeTreeSync(root))
-  const [source, copy, shard, bundle] = ["source", "copy", "shard", "bundle"].map(name => path.join(root, name))
-  for (const dir of [source, shard, bundle]) fs.mkdirSync(dir)
+  const [source, copy, shard, runnerTemp] = ["source", "copy", "shard", "runner-temp"].map(name => path.join(root, name))
+  const runnerPath = value => value.replace("${{ runner.temp }}", runnerTemp)
+  const downloadDir = runnerPath(step(user, "download-copy").with.path)
+  const restore = step(user, "Check out the kept copy")
+  for (const dir of [source, shard, downloadDir]) fs.mkdirSync(dir, { recursive: true })
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
   const commit = (message) => git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message)
   git(source, "init", "-qb", "main")
@@ -226,15 +229,15 @@ for (const [workflow, keeper, user] of [
   git(copy, "fetch", "-q", "origin", tested)
 
   // Reach neither GitHub nor the source: only the bundle is available to the shard.
-  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: bundle }
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: runnerPath(restore.env.BUNDLE_DIR) }
   const run = (cwd, script) => execFileSync("bash", ["-c", script], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
-  run(copy, script(keeper, "copy-bundle"))
+  run(copy, step(keeper, "copy-bundle").run)
   const kept = [path.join(copy, "checkout.bundle"), path.join(root, "bundles", "checkout.bundle")].find(file => fs.existsSync(file))
-  fs.renameSync(kept, path.join(bundle, "checkout.bundle"))
+  fs.renameSync(kept, path.join(downloadDir, "checkout.bundle"))
   fs.mkdirSync(path.join(shard, ".git"))
   fs.writeFileSync(path.join(shard, ".git", "shallow.lock"), "")
   fs.writeFileSync(path.join(shard, "left-behind.txt"), "")
-  run(shard, script(user, "Check out the kept copy"))
+  run(shard, restore.run)
 
   assert.equal(git(shard, "rev-parse", "HEAD"), tested)
   assert.deepEqual(fs.readdirSync(shard).sort(), [".git", "file.txt"])
@@ -242,13 +245,13 @@ for (const [workflow, keeper, user] of [
   assert.equal(git(shard, "rev-parse", "v1"), git(source, "rev-parse", "v1"))
   assert.equal(git(shard, "status", "--porcelain"), "")
 
-  const bundleShepherd = script(keeper, "copy-shepherd-bundle")
+  const bundleShepherd = step(keeper, "copy-shepherd-bundle")?.run
   if (!bundleShepherd) return
   run(copy, bundleShepherd)
-  fs.renameSync(path.join(root, "bundles", "shepherd.bundle"), path.join(bundle, "shepherd.bundle"))
+  fs.renameSync(path.join(root, "bundles", "shepherd.bundle"), path.join(downloadDir, "shepherd.bundle"))
   fs.mkdirSync(path.join(shard, "paired-shepherd"))
   fs.writeFileSync(path.join(shard, "paired-shepherd", "left-behind.txt"), "")
-  run(shard, script(user, "Check out the kept copy of Shepherd"))
+  run(shard, step(user, "Check out the kept copy of Shepherd").run)
   assert.equal(git(path.join(shard, "paired-shepherd"), "rev-parse", "HEAD"), git(copy, "rev-parse", "HEAD"))
   assert.deepEqual(fs.readdirSync(path.join(shard, "paired-shepherd")).sort(), [".git", "file.txt"])
 })
