@@ -790,7 +790,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
       }
     }
   }
-  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit), asGitCommit, since: base, withIndexLock: checkIndex ? withIndexLock : undefined })
+  const attempt = () => commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) && !spawnGit.cardCustody, asGitCommit, since: base, withIndexLock: checkIndex ? withIndexLock : undefined })
   // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
   const qualify = (now) => {
     const theirs = changedBetween(root, relPaths, base, now, acceptSame ? expected : null, step, { held: expected })

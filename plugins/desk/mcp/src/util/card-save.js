@@ -8,9 +8,11 @@ import path from "node:path"
 import { gitDirs } from "../runtime/fast-refs.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { removeCaptureRecord, waitingCaptures, writeCaptureRecord } from "./capture-record.js"
+import { cardCommandFiles, cardCommandRunner, cardCommandsEnded } from "./card-command.js"
 import { detailsAndPath, git, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, findLandedCommit, headOf, indexEntries, indexLockHeld, withLocksNamed } from "./git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
+import { clearDeadLock, lockIndex } from "./index-lock.js"
 import { canonicalPath } from "./paths.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -65,7 +67,7 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
   const { branch } = readCurrentBranch(spawnGit, root)
   if (!branch || before === null) return null
   const stateDir = store(dirs)
-  const card = { pid: process.pid, host: hostname(), files: [], policy: policy?.policy_sha256, updateRow, publish: defaultBranchForPublication(root, spawnGit), linked: Boolean(worktreePublication()) }
+  const card = { pid: process.pid, host: hostname(), commands: [], files: [], policy: policy?.policy_sha256, updateRow, publish: defaultBranchForPublication(root, spawnGit), linked: Boolean(worktreePublication()) }
   card.destination = destination(root, spawnGit)
   if (card.publish && !card.destination) throw stopped(file, "Git could not identify the publication destination")
   const capture = { before, branch, expected: [], card }
@@ -102,6 +104,7 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
     return true
   }
   if (!add(file, text, original)) return null
+  spawnGit = cardCommandRunner(spawnGit, stateDir, card, record)
   return {
     add,
     root, paths,
@@ -121,6 +124,7 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
           !same(staged(root, paths, spawnGit), card.files.map(item => item.prior).filter(Boolean).sort())) throw stopped(paths[i], "the file or index changed while Desk was writing")
     },
     async stage() {
+      const commands = cardCommandRunner(spawnGit, stateDir, card, record)
       const head = headOf(root, spawnGit)
       const prior = card.publish && head && head !== before ? treeLines(spawnGit, root, head, paths) : card.files.map(item => item.prior).filter(Boolean)
       if (!prior) throw stopped(paths[0], "Git could not read the published version")
@@ -131,7 +135,7 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
       }
       let result
       try {
-        result = await stageRecorded(root, paths, prior, capture.expected, spawnGit, () => {
+        result = await stageRecorded(root, paths, prior, capture.expected, commands, () => {
           checkOwner()
           if (readCurrentBranch(spawnGit, root).branch !== branch || !paths.every((name, i) => {
             const file = disk(path.join(root, name))
@@ -148,16 +152,21 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
       return { ok: true }
     },
     commit() {
+      const commands = cardCommandRunner(spawnGit, stateDir, card, record)
       const expected = [...capture.expected].sort()
       if (!same(staged(root, paths, spawnGit), expected) || destination(root, spawnGit) !== card.destination) {
         return { ok: false, readback: "absent", stderr: "The index or destination changed after staging. Keep the card and compare the staged edits." }
       }
       if (card.publish) return publishCardCommit({ root, relPaths: paths, message, defaultBranch: card.publish,
-        expectedEntries: expected, keepNewer: [paths[0]], spawnGit, publicationGuard: publicationGuard(root, card, spawnGit, record) })
+        expectedEntries: expected, keepNewer: [paths[0]], spawnGit: commands, publicationGuard: publicationGuard(root, card, commands, record) })
       const files = [...entries(expected)].map(([name, entry]) => ({ ...entry, path: name, stage: "0" }))
-      return commitIndexPaths(root, paths, files, message, spawnGit, branch, { head: before, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+      return commitIndexPaths(root, paths, files, message, commands, branch, { head: before, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
     },
-    finish() { removeCaptureRecord({ stateDir, id }) },
+    finish() {
+      if (!cardCommandsEnded(stateDir, card)) throw stopped(paths[0], "a Git command may still be running")
+      removeCaptureRecord({ stateDir, id })
+      for (const file of cardCommandFiles(stateDir, card)) rmSync(file, { force: true })
+    },
   }
 }
 
@@ -180,7 +189,9 @@ async function stageRecorded(root, paths, prior, expected, spawnGit, recheck, wa
 
 function retire(record) {
   const stateDir = store(gitDirs(record.root))
+  if (!cardCommandsEnded(stateDir, record.card)) throw stopped(record.paths[0], "a Git command may still be running")
   removeCaptureRecord({ stateDir, id: record.id })
+  for (const file of cardCommandFiles(stateDir, record.card)) rmSync(file, { force: true })
   const temporary = path.join(stateDir, `${record.id}.tmp`)
   const bytes = disk(temporary)
   if (bytes && record.card.files.some(file => file.hash === bytes.hash)) rmSync(temporary, { force: true })
@@ -206,7 +217,7 @@ function writtenPart(record, spawnGit) {
 // ending conversion can make two different edits look identical to Git.
 function inspect(record, spawnGit) {
   const { root, paths, before, expected, branch, card } = record
-  if (!card || !gone(card) || !Array.isArray(card.files) || card.files.length !== paths.length || expected.length !== paths.length ||
+  if (!card || !gone(card) || !cardCommandsEnded(store(gitDirs(root)), card) || !Array.isArray(card.files) || card.files.length !== paths.length || expected.length !== paths.length ||
       paths.some((name, i) => name !== detailsAndPath(expected[i])[1] || relative(root, path.join(root, name)) !== name || name.startsWith("../") ||
         typeof card.files[i]?.content !== "string" || digest(card.files[i].content) !== card.files[i].hash ||
         !card.files[i].prior && git(spawnGit, root, ["check-ignore", "--no-index", "-q", "--", name]).status !== 1) ||
@@ -255,11 +266,29 @@ export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy })
   if (!pending.length) return null
   const [saved] = pending
   const stop = reason => { throw stopped(saved.paths[0], reason) }
-  if (pending.length !== 1 || !saved.card || !gone(saved.card) || indexLockHeld(saved.root, spawnGit)) stop("another save may still be running")
+  if (pending.length !== 1 || !saved.card || !gone(saved.card) || !cardCommandsEnded(store(gitDirs(saved.root)), saved.card) ||
+      indexLockHeld(saved.root, spawnGit)) stop("another save may still be running")
+  const lock = path.join(store(gitDirs(saved.root)), `${saved.id}.recovery`)
+  clearDeadLock(args => git(spawnGit, saved.root, args), lock)
+  const acquired = lockIndex(lock, "archiving in this checkout")
+  if (acquired !== "locked") stop(acquired === "held" ? "another recovery is running" : `the recovery lock could not be taken: ${acquired.message}`)
+  try {
+    if (!same(records(deskRoot).find(record => record.id === saved.id), saved)) stop("the interrupted save changed before recovery acquired it")
+    return await recoverSavedCard({ saved, env, spawnGit, policy })
+  } finally {
+    rmSync(`${lock}.lock`, { force: true })
+  }
+}
+
+async function recoverSavedCard({ saved, env, spawnGit, policy }) {
+  const stop = reason => { throw stopped(saved.paths[0], reason) }
   const { root, card } = saved
   if (card.policy && card.policy !== policy?.policy_sha256) stop("the published content policy changed")
   if (Boolean(worktreePublication()) !== card.linked || defaultBranchForPublication(root, spawnGit) !== card.publish ||
       destination(root, spawnGit) !== card.destination) stop("the publication destination changed")
+  spawnGit = cardCommandRunner(spawnGit, store(gitDirs(root)), card, () => writeCaptureRecord({
+    stateDir: store(gitDirs(root)), deskRoot: saved.desk_root, root, paths: saved.paths, id: saved.id, message: saved.message, capture: saved, now: Date.parse(saved.created),
+  }))
   const part = writtenPart(saved, spawnGit)
   if (part !== saved && inspect(part, spawnGit)?.state === "written") {
     const { writeFileAtomic } = await import("./fm.js")
@@ -329,15 +358,19 @@ export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy })
 export function interruptedCrewCards({ root, spawnGit, files }) {
   const pending = records(root)
   if (!pending.length && !files.length) return { current: () => !records(root).length }
-  const saves = pending.map(record => writtenPart(record, spawnGit))
-  const states = saves.map(record => inspect(record, spawnGit)?.state)
+  if (pending.some(record => !record.card || !gone(record.card) || !cardCommandsEnded(store(gitDirs(root)), record.card))) return null
+  const runners = pending.map(record => cardCommandRunner(spawnGit, store(gitDirs(root)), record.card, () => writeCaptureRecord({
+    stateDir: store(gitDirs(root)), deskRoot: record.desk_root, root, paths: record.paths, id: record.id, message: record.message, capture: record, now: Date.parse(record.created),
+  })))
+  const saves = pending.map((record, i) => writtenPart(record, runners[i]))
+  const states = saves.map((record, i) => inspect(record, runners[i])?.state)
   if (states.some(state => !state)) return null
   const untracked = (record, i) => states[i] === "written" && record.card.files.every(file => !file.previous)
   const dirty = saves.filter((record, i) => ["written", "staged"].includes(states[i]) && !untracked(record, i))
   if (!same(dirty.flatMap(record => record.paths).sort(), [...files].sort())) return null
-  const kept = saves.flatMap((record, i) => states[i] === "unwritten" || untracked(record, i) ? [keepText(record, spawnGit)] : [])
+  const kept = saves.flatMap((record, i) => states[i] === "unwritten" || untracked(record, i) ? [keepText(record, runners[i])] : [])
   if (kept.some(ref => !ref)) return null
-  const current = () => same(records(root), pending) && saves.every((record, i) => inspect(record, spawnGit)?.state === states[i])
+  const current = () => same(records(root), pending) && saves.every((record, i) => inspect(record, runners[i])?.state === states[i])
   return {
     current, kept,
     entries: dirty.flatMap(record => record.expected),

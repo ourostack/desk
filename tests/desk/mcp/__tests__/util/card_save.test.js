@@ -1,9 +1,13 @@
 import { test, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import fs, { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
+import { hostname } from "node:os"
+import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { beginCardSave, interruptedCrewCards, recognizeCardCommit, recoverCardSave } from "../../../../../plugins/desk/mcp/src/util/card-save.js"
 import { writeCaptureRecord } from "../../../../../plugins/desk/mcp/src/util/capture-record.js"
@@ -225,6 +229,65 @@ test("a shared checkout must still descend from the recorded save and match the 
   assert.equal(git("status", "--porcelain"), "")
 })
 
+test("task and Crew recovery refuse live, missing and unreadable command custody", async t => {
+  const { root, file, begin, receipt, recover, git } = await fixture()
+  begin()
+  writeFileSync(file, text)
+  git("add", name)
+  const { record, store } = receipt()
+  const id = randomUUID()
+  record.card.commands = [id]
+  store()
+  const command = join(root, ".git/desk-card-saves", `${id}.command.json`)
+  const child = spawn(process.execPath, ["-e", 'process.stdout.write("ready"); setInterval(() => {}, 1000)'], { detached: true, stdio: ["ignore", "pipe", "ignore"] })
+  const ended = once(child, "exit")
+  t.after(async () => { child.kill("SIGKILL"); await ended })
+  await once(child.stdout, "data")
+  const head = git("rev-parse", "HEAD")
+  const index = git("ls-files", "-s")
+  for (const bytes of [null, "", "{", JSON.stringify({ pending: true }), JSON.stringify({ pid: child.pid, host: hostname() })]) {
+    if (bytes !== null) writeFileSync(command, bytes)
+    await assert.rejects(recover(), stopped)
+    assert.equal(interruptedCrewCards({ root, spawnGit: spawnSync, files: [name] }), null)
+    assert.equal(git("rev-parse", "HEAD"), head)
+    assert.equal(git("ls-files", "-s"), index)
+    assert.equal(readFileSync(file, "utf8"), text)
+  }
+  delete record.card.commands
+  store()
+  await assert.rejects(recover(), stopped)
+  assert.equal(interruptedCrewCards({ root, spawnGit: spawnSync, files: [name] }), null)
+  record.card.commands = []
+  store()
+  assert.equal((await recover()).commit, git("rev-parse", "HEAD"))
+})
+
+test("recovery cancels an unregistered command before a delayed child can start Git", async () => {
+  const { root, file, begin, receipt, recover, git } = await fixture()
+  begin()
+  writeFileSync(file, text)
+  git("add", name)
+  const { record, store } = receipt()
+  const id = randomUUID()
+  record.card.commands = [id]
+  store()
+  const command = join(root, ".git/desk-card-saves", `${id}.command.json`)
+  writeFileSync(command, JSON.stringify({ pending: true, pid: exited, host: hostname() }))
+  const answer = await recover()
+  assert.equal(answer.commit, git("rev-parse", "HEAD"))
+  // Recreate the cancelled decision to exercise a child that had not yet entered its module.
+  writeFileSync(`${command}.owner`, JSON.stringify({ cancelled: true, host: hostname() }))
+  const marker = join(root, ".git/delayed-command")
+  const child = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/util/card-command-child.js", import.meta.url))
+  const result = spawnSync(process.execPath, [child, command], {
+    input: JSON.stringify({ command: process.execPath, args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "started")`], options: { timeout: 1000 } }),
+    encoding: "utf8", timeout: 10000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /cancelled before Git started/u)
+  assert.equal(fs.existsSync(marker), false)
+})
+
 test("a refused follow-up still names the interrupted text, whether kept or committed", async () => {
   const { root, begin, receipt, file, git } = await fixture()
   const retry = () => task_update({ deskRoot: root, input: { track: "t", slug: "s", correct: [{ wrong: "not in the body", right: "not applied", checked: "fixture" }] }, schedulePush() {} })
@@ -277,6 +340,41 @@ test("recovery checks the companion again and never replaces a peer's work", asy
   race.mock.restore()
   rmSync(companion)
   const answer = await recover()
+  assert.equal(git("show", `${answer.commit}:t/place.json`), "recorded")
+})
+
+test("only one recovery can replace an interrupted save's companion", async t => {
+  const { root, file, begin, recover, receipt, git } = await fixture()
+  const companion = join(root, "t/place.json")
+  const save = begin()
+  writeFileSync(file, text)
+  assert.ok(save.add(companion, "recorded"))
+  receipt().store()
+  let entered
+  const paused = new Promise(resolve => { entered = resolve })
+  let release
+  const resume = new Promise(resolve => { release = resolve })
+  const write = fs.promises.writeFile
+  t.mock.method(fs.promises, "writeFile", async (target, ...args) => {
+    await write(target, ...args)
+    if (target.startsWith(`${companion}.`)) {
+      entered()
+      await resume
+    }
+  })
+  const first = recover()
+  await paused
+  try {
+    const head = git("rev-parse", "HEAD")
+    const index = git("ls-files", "-s")
+    await assert.rejects(recover(), /another recovery is running/u)
+    assert.equal(git("rev-parse", "HEAD"), head)
+    assert.equal(git("ls-files", "-s"), index)
+    assert.equal(fs.existsSync(companion), false)
+  } finally {
+    release()
+  }
+  const answer = await first
   assert.equal(git("show", `${answer.commit}:t/place.json`), "recorded")
 })
 

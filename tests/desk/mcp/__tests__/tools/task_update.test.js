@@ -5,6 +5,7 @@ import { test, mock } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
+import { readFileSync } from "node:fs"
 import * as os from "node:os"
 import { spawn, spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -206,6 +207,32 @@ test("retrying an interrupted create commits the card once under its original na
   assert.equal(result.recovered_save.commit, spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim())
   assert.deepEqual(lastCommitFiles(root), ["t/s/task.md"])
   assert.equal(gitStatus(root), "")
+})
+
+for (const hookName of ["pre-commit", "post-commit"]) test(`a dead Desk cannot recover a card while its original ${hookName} hook still runs`, { timeout: 90000 }, async t => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T" }, schedulePush() {} })
+  const file = path.join(root, "t/s/task.md")
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 10000 })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  await interruptCard(t, root, process.env, { track: "t", slug: "s", note: "Interrupted note" }, null, false, hookName, async () => {
+    const head = git("rev-parse", "HEAD")
+    const index = git("ls-files", "-s")
+    const bytes = readFileSync(file)
+    await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Too early" }, schedulePush() {} }),
+      { code: "task_update_interrupted_save_unresolved" })
+    assert.equal(git("rev-parse", "HEAD"), head)
+    assert.equal(git("ls-files", "-s"), index)
+    assert.deepEqual(readFileSync(file), bytes)
+  })
+  const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush() {} })
+  assert.equal(result.status, "updated")
+  assert.match(git("show", `${result.recovered_save.commit}:t/s/task.md`), /Interrupted note/u)
+  assert.match(await fs.readFile(file, "utf8"), /Next note/u)
 })
 
 for (const point of ["after atomic replacement", "after staging", "after an intervening edit", "after an index edit", "before the track row", "before the card rename"]) {
