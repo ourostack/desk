@@ -1143,7 +1143,10 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     }
     delete move.prior
   }
-  const planned = { root, deskRoot, relPaths, folders, entries, before: move.entries.map((entry) => entry.path), top: fromTop(move, entries), head: move.head, message, unarchive, cardBase: cardBase ?? move.head,
+  // A track card that was checked and not written isn't part of the move. Listed here without its text, it would be committed as deleted.
+  const moving = new Set(entries.map((entry) => entry.path))
+  const before = move.entries.map((entry) => entry.path).filter((file) => moving.has(file) || folders.some((folder) => file.startsWith(`${folder}/`)))
+  const planned = { root, deskRoot, relPaths, folders, entries, before, top: fromTop(move, entries), head: move.head, message, unarchive, cardBase: cardBase ?? move.head,
     linkedBefore: entryLines(fromTop(move, linkedCards.map(({ entry }) => entry))), branch: move.branch }
   ready(planned)
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).

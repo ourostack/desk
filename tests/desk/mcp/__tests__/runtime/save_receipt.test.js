@@ -1754,3 +1754,83 @@ test("a fold that left something out still names it once its move is done, until
     }
   }
 })
+
+test("a resent move commits nothing but the move, whatever was committed since", async () => {
+  const kinds = {
+    rename: [{ to_slug: "renamed" }, ["work", "renamed"]],
+    "track move": [{ to_track: "other" }, ["other", "slow"]],
+    unarchive: [{ unarchive: true }, ["work", "slow"]],
+  }
+  for (const [kind, [move, at]] of Object.entries(kinds)) {
+    for (const row of kind === "unarchive" ? [true] : [true, false]) {
+      for (const [fields, newer] of [[{}, { note: "Somebody's note." }], [{ next_step: "Mine", note: WORDS.note }, PAUSE]]) {
+        const label = `${kind}, row ${row}, ${JSON.stringify(fields)}, ${JSON.stringify(newer)}`
+        const { root, send, read } = await desk()
+        if (kind === "unarchive") {
+          await plainly(root, { ...SLOW, status: "cancelled" })
+          await server.TOOL_IMPLS.task_archive({ deskRoot: root, input: SLOW, schedulePush: () => "deferred" })
+        } else if (!row) {
+          const table = path.join(root, "work", "track.md")
+          writeFileSync(table, readFileSync(table, "utf8").replace(/^\|.*slow.*\n/gmu, ""))
+        }
+        commitAll(root)
+        const input = { ...SLOW, ...move, ...fields }
+        assert.equal(queuedAnswer(await send(input, { spawnGit: timesOut })).status, "commit_queued", label)
+        // Desk's own retry commits the move, and then somebody works on the card.
+        commitAll(root)
+        await plainly(root, { track: at[0], slug: at[1], ...newer })
+        commitAll(root)
+        const before = git(root, "rev-parse", "HEAD").trim()
+        const again = await send(input)
+        assert.equal(again.status, "updated", `${label}: ${JSON.stringify(again)}`)
+        assert.equal(git(root, "diff", "--name-only", "--diff-filter=D", before, "HEAD"), "", label)
+        assert.equal(git(root, "status", "--short"), "", label)
+        for (const track of ["work", "other"]) assert.equal(git(root, "show", `HEAD:${track}/track.md`).trim(), read(track, "track.md").trim(), label)
+        assert.match(read(...at, "task.md"), newer === PAUSE ? /^status: paused$/mu : /Somebody's note\./u, label)
+        assert.equal(count(read(...at, "task.md"), WORDS.note), fields.note ? 1 : 0, label)
+      }
+    }
+  }
+})
+
+test("a resend names the newer values it replaces however the call was written", async () => {
+  const section = (markdown) => ({ heading: "Plan", markdown })
+  const newer = { ...PAUSE, next_step: "Somebody's newer step", replace_section: section("The newer plan."), frontmatter: { owner: "bob" } }
+  const text = JSON.stringify
+  for (const mine of [
+    { status: "processing", next_step: "Mine", frontmatter: { owner: "me", priority: "high" } },
+    { frontmatter: { status: "processing", next_step: "Mine", owner: "me", priority: "high" } },
+    { frontmatter: text({ status: "processing", nextAction: "Mine", owner: "me", priority: "high" }) },
+    { frontmatter: { status: "processing", next: "Mine", "Next-Step": "Mine", owner: "me", priority: "high" } },
+  ]) {
+    for (const asText of [false, true]) {
+      const made = await desk({ onGit: false })
+      await plainly(made.root, { ...SLOW, next_step: "The older step", frontmatter: { owner: "ann", priority: "low" }, body_append: "## Plan\n\nThe older plan." })
+      const input = { ...SLOW, to_slug: "renamed", ...mine, replace_section: asText ? text(section("My plan.")) : section("My plan.") }
+      await dieAt(made, input, "card")
+      await plainly(made.root, { track: "work", slug: "renamed", ...newer })
+      const again = await made.send(input)
+      // `priority` has been the same since before the call, so it isn't named.
+      assert.deepEqual(again.replaced, newer, `${text(input)}: ${text(again)}`)
+    }
+  }
+})
+
+test("a value that an earlier resend never got to replace isn't named once somebody has changed it back", async () => {
+  const made = await desk({ onGit: false })
+  const renamed = { track: "work", slug: "renamed" }
+  const input = { ...SLOW, to_slug: "renamed", status: "processing", note: WORDS.note }
+  await dieAt(made, input, "card")
+  await plainly(made.root, { ...renamed, ...PAUSE })
+  await dieAt(made, input, "card")
+  await plainly(made.root, { ...renamed, status: "processing" })
+  const again = await made.send(input)
+  assert.deepEqual([again.status, again.replaced], ["updated", undefined], JSON.stringify(again))
+})
+
+test("a call with a field Desk can't read is refused by the update, and nothing is replaced", async () => {
+  const { root, send, read } = await desk({ onGit: false })
+  await assert.rejects(send({ ...SLOW, to_slug: "renamed", frontmatter: "not JSON" }), /frontmatter/u)
+  assert.match(read("work", "slow", "task.md"), /^status: /mu)
+  assert.ok(existsSync(path.join(root, "work", "slow")))
+})

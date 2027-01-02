@@ -16,7 +16,7 @@ import { keptStatus, notWritten, stillToDo, TASK_MOVE_FIELDS, finishMove, shownR
 import { oneLine, sectionText } from "./task-body.js"
 import { findCard } from "./task-card-file.js"
 import { commitLogEntry } from "./task-log.js"
-import { finishCardSave } from "./task.js"
+import { finishCardSave, ordinaryForm } from "./task.js"
 
 const TARGET_FIELDS = ["track", "slug", "display_label", "content_home"]
 const plain = (text) => text.replace(/\r\n/gu, "\n")
@@ -137,13 +137,14 @@ async function stillMissing(args, steps) {
 }
 
 // The values this call is about to change in the card at `file`, in the shape that puts them back.
-function valuesItReplaces(input, file) {
+function valuesItReplaces(given, file) {
+  const input = ordinaryForm(given)
   const { data, content } = parseMarkdownText(readFileSync(file, "utf8"), file)
   const differs = (now, wanted) => now !== undefined && now !== null && JSON.stringify(now) !== JSON.stringify(wanted)
-  const fields = Object.fromEntries(Object.entries(input.frontmatter ?? {}).filter(([name, value]) => name !== "status" && differs(data[name], value)).map(([name]) => [name, data[name]]))
+  const fields = Object.fromEntries(Object.entries(input.frontmatter).filter(([name, value]) => differs(data[name], value)).map(([name]) => [name, data[name]]))
   // A fold's status and next step go to the card that stays, not to this one. A finished card, or one the call finishes, is merged and keeps them.
-  const folds = input.into_task !== undefined && ![data.status, input.status ?? input.frontmatter?.status].some((value) => TERMINAL_STATES.includes(value))
-  const status = folds ? undefined : input.status ?? input.frontmatter?.status
+  const folds = input.into_task !== undefined && ![data.status, input.status].some((value) => TERMINAL_STATES.includes(value))
+  const status = folds ? undefined : input.status
   const nextStep = folds ? undefined : input.next_step
   const next = nextStepText(content)
   // A pause goes with the reason somebody gave for it.
@@ -163,15 +164,17 @@ function valuesItReplaces(input, file) {
 }
 
 // Of those, the ones somebody changed after the move had read the card. What it said before is what the call meant to change.
-function changedSinceMove(input, { to, card, was = {} }) {
-  const now = Object.entries(valuesItReplaces(input, path.join(to, card)))
+function changedSinceMove(input, { to, card, was }) {
+  const { frontmatter = {}, ...others } = valuesItReplaces(input, path.join(to, card))
+  const fields = Object.entries(frontmatter).filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(was.frontmatter?.[name]))
+  const now = Object.entries({ ...others, ...(fields.length > 0 && { frontmatter: Object.fromEntries(fields) }) })
   const newer = now.filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(was[name])).map(([name]) => name)
   // A pause is sent back with its reason.
   return Object.fromEntries(now.filter(([name]) => newer.includes(name) || (name === "status" && newer.includes("pause_reason"))))
 }
 
 const withReplaced = (answer, replaced, into) => replaced === null ? answer
-  : { ...answer, replaced, replaced_note: into !== undefined ? `Send what still counts of \`replaced\` to ${into} with task_update: the card merged into it had these values, and this call, first sent earlier, has changed them.` : "Send `replaced` back with task_update if it was newer: the card had these values, and this call, first sent earlier, has changed them." }
+  : { ...answer, replaced, replaced_note: into !== undefined ? `Send what still counts of \`replaced\` to ${into} with task_update: the card merged into it had these values, and this call, first sent earlier, changes them.` : "Send `replaced` back with task_update if it was newer: the card had these values, and this call, first sent earlier, changes them." }
 
 /** Saves what `stillMissing` found. */
 async function saveMissing(args, { file, there, move, input, kept }, update) {
@@ -287,7 +290,7 @@ async function answerWith(args, update) {
     receipt.assertCurrent()
     return { ...answer, ...notWritten(input.into_task, kept?.not_written) }
   }
-  if (!merges && has("move") && !has(lastWrite(input))) receipt.replacing(changedSinceMove(input, done.findLast(({ part }) => part === "move")))
+  if (!merges && has("move") && !has(lastWrite(input))) receipt.replacing(changedSinceMove(input, done.findLast(({ part }) => part === "move")), { afresh: true })
   receipt.resume(done)
   receipt.begin()
   return namingUncommitted(args, kept, () => run(receipt, args, async () => {
@@ -300,7 +303,7 @@ async function answerWith(args, update) {
       const merged = await update({ ...args, carried, input: Object.fromEntries(Object.entries(input).filter(([name]) => TASK_MOVE_FIELDS.includes(name))) })
       if (carried && kept.unsure) return { ...merged, ...notWritten(input.into_task, kept.not_written), already_saved_note: note }
       const keeper = carried && [kept.card?.file, kept.file].find((file) => file && existsSync(file))
-      return { ...merged, ...(keeper ? keptStatus({ into: input.into_task, now: parseMarkdownText(readFileSync(keeper, "utf8"), keeper).data.status, status: input.status ?? input.frontmatter?.status }) : {}), already_saved_note: note }
+      return { ...merged, ...(keeper ? keptStatus({ into: input.into_task, now: parseMarkdownText(readFileSync(keeper, "utf8"), keeper).data.status, status: ordinaryForm(input).status }) : {}), already_saved_note: note }
     }
     if (!has("move")) return { ...await update(args), already_saved_note: note }
     const { to } = done.find(({ part }) => part === "move")

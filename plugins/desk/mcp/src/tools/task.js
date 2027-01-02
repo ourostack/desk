@@ -1331,6 +1331,24 @@ function requiredText(value, field) {
 // Desk reads a card's next step and blocker from its body, so a frontmatter key that says either would be written and never read. Keys are matched loosely (case, spaces, hyphens and underscores do not count): the next step takes the same path as top-level `next_step`, and a blocker, which has no field that writes it, is kept with a note saying where Desk reads one.
 const looseKey = (key) => key.toLowerCase().replace(/[\s_-]/gu, "")
 const NEXT_STEP_KEYS = new Set(["nextstep", "nextsteps", "next", "nextaction"])
+
+/** A task_update call in its ordinary form, for reading only: objects sent as JSON text are parsed, and a status or next step inside `frontmatter` stands at the top. What can't be read is left out, and the update itself refuses it. */
+export function ordinaryForm(input) {
+  const object = (field) => {
+    try {
+      return objectInput(input[field], { tool: "task_update", field })
+    } catch {
+      return undefined
+    }
+  }
+  const { status, ...frontmatter } = object("frontmatter") ?? {}
+  let nextStep = input.next_step
+  for (const key of Object.keys(frontmatter).filter((name) => NEXT_STEP_KEYS.has(looseKey(name)))) {
+    nextStep ??= frontmatter[key]
+    delete frontmatter[key]
+  }
+  return { ...input, frontmatter, status: input.status ?? status, next_step: nextStep, replace_section: object("replace_section") }
+}
 const BLOCKER_KEYS = new Set(["blocker", "blockers", "blocked", "blockedby", "blockedon", "waitingon"])
 const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
