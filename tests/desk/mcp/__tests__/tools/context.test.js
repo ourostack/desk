@@ -486,6 +486,8 @@ test("the smallest desk_context reply still says to name a gap right before the 
   assert.match(task.content, /Export every report automatically\./u)
   assert.equal(task.next_step, next)
   assert.ok(task.still_waiting)
+  assert.match(task.before_handover, /read past the quote.*later requests/iu)
+  assert.match(task.before_handover, /review first.*wait for them.*automatically/iu)
   assert.match(task.before_handover, /You asked for …; it doesn't do that yet.*say so right before that step, in the same message/u)
 })
 
