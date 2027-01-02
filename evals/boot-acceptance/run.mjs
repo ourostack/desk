@@ -19,17 +19,17 @@
 //
 // See README.md for the isolation verification this relies on.
 
-import { spawn, spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as path from "node:path"
 import * as process from "node:process"
 
-import { cleanupRunDir, materializeFixture, breakOriginForFailure, addMissingCloneTask, materializeGreenhouseClone, createIsolatedHome, claudeCredentialsLink, buildPluginDir, sourcePaths, freshTempDir, REAL_HOME } from "./lib.mjs"
+import { findClaudeBinary, runBinary } from "./launch.mjs"
+import { CLAUDE_SIGN_IN_HELP, claudeSignInProblem, cleanupRunDir, materializeFixture, breakOriginForFailure, addMissingCloneTask, materializeGreenhouseClone, createIsolatedHome, claudeCredentialsLink, buildPluginDir, sourcePaths, freshTempDir, REAL_HOME } from "./lib.mjs"
 import { SCENARIOS, CRITIQUE_PROMPT, findScenario } from "./scenarios.mjs"
 import { discountCancelledStart, gateReport, readCopilotSessionEvents, reduceCopilotEvents } from "./gates.mjs"
 import { buildChildEnv, countTokenLeaks, findRealGh, ghGuardProblem, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
-import { COPILOT_DEFAULT_MODEL, COPILOT_TOKEN_VAR, GH_TOKEN_WARNING, META_TOOLS, authFailureProblem, compactCopilotTranscript, copilotFlags, copilotResumeArgs, findCopilotBinary, installCopilotPlugins, installedBootScript, notApplicableFor, parseCopilotTranscript, resolveCopilotAuth, shareCopilotPackageCache, writeCopilotProfile } from "./copilot.mjs"
+import { COPILOT_DEFAULT_MODEL, COPILOT_TOKEN_VAR, GH_TOKEN_WARNING, META_TOOLS, authFailureProblem, compactCopilotTranscript, copilotFlags, copilotResumeArgs, findCopilotBinary, installCopilotPlugins, installedBootScript, notApplicableFor, parseCopilotJsonl, parseCopilotTranscript, resolveCopilotAuth, shareCopilotPackageCache, writeCopilotProfile } from "./copilot.mjs"
 import { posixContext } from "./windows-paths.mjs"
 
 export const HOSTS = ["claude", "copilot"]
@@ -163,6 +163,7 @@ export function buildContext(events) {
     assistantTexts,
     allText,
     finalResultText: finalResult?.result ?? "",
+    resultErrors: Array.isArray(finalResult?.errors) ? finalResult.errors.filter((message) => typeof message === "string") : [],
     ghDenials: [],
     sessionId,
     cwd,
@@ -170,6 +171,7 @@ export function buildContext(events) {
     tokenLeaks: countTokenLeaks(JSON.stringify(events)),
     critiqueToolCalls: [],
     isError: finalResult?.is_error ?? null,
+    apiErrorStatus: finalResult?.api_error_status ?? null,
     durationMs: finalResult?.duration_ms ?? null,
     durationApiMs: finalResult?.duration_api_ms ?? null,
     totalCostUsd: finalResult?.total_cost_usd ?? null,
@@ -194,9 +196,9 @@ export function autoBootRan(homeDir) {
 /**
  * Both turns of one run. Turn 1 is the scenario prompt; turn 2 is the critique, sent into the same session with `--resume <session id>` and the same isolated environment, so turn 1's final reply is the agent's real answer to the operator and the critique is a separate field. `claude` is the foreground runner (`runClaude`; a test passes a fake). Token-shaped strings are redacted from every output before anything is parsed or saved; the markers left behind are counted in `ctx.tokenLeaks`.
  * `host` picks how a turn's output is read and how the critique resumes the session; `secrets` are exact values (the Copilot credential) redacted from every output whatever shape they take, on top of the token-shape redaction.
- * Returns { ctx, critique, critiqueSkipped, turns: [{ stdout, stderr, timedOut, status, signal }] }.
+ * Returns { ctx, critique, critiqueSkipped, problem, turns: [{ stdout, stderr, timedOut, status, signal }] }.
  */
-export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env, timeoutMs, host = "claude", secrets = [] }) {
+export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env, timeoutMs, host = "claude", auth = null, secrets = [] }) {
   const turn = async (args) => {
     const raw = await claude({ args, cwd, env, timeoutMs })
     return { ...raw, stdout: redactSecrets(raw.stdout ?? "", secrets), stderr: redactSecrets(raw.stderr ?? "", secrets) }
@@ -205,11 +207,14 @@ export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env
   const first = await turn(["-p", prompt, ...flags])
   const ctx = buildContext(parseTranscript(first.stdout, host))
   ctx.tokenLeaks += countTokenLeaks(first.stderr)
+  const refusal = host === "copilot" && auth !== null ? authFailureProblem({ turn: first, auth }) : null
+  const problem = refusal ?? notRunProblem({ turn: first, ctx, host })
   const turns = [first]
   let critique = ""
   let critiqueSkipped = null
   if (first.timedOut) critiqueSkipped = "the scenario turn timed out"
   else if (ctx.sessionId === null) critiqueSkipped = "the scenario turn's transcript has no session id to resume"
+  else if (problem !== null) critiqueSkipped = problem
   else {
     const second = await turn(["-p", critiquePrompt, ...resume(ctx.sessionId), ...flags])
     turns.push(second)
@@ -222,7 +227,7 @@ export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env
     if (critiqueCtx.isError === true) [critique, critiqueSkipped] = ["", CRITIQUE_UNAVAILABLE]
     else if (critique === "") critiqueSkipped = "the critique turn returned no text"
   }
-  return { ctx, critique, critiqueSkipped, turns }
+  return { ctx, critique, critiqueSkipped, problem, turns }
 }
 
 /**
@@ -268,41 +273,29 @@ function runHost(binary) {
   return (call) => runBinary({ binary, ...call })
 }
 
-/** Ends `child` and what it started. Windows has no process groups, so `taskkill` follows the tree there, and closing the pipes keeps a process that left the tree from holding the call open. An agent that has exited is never named to `taskkill`: Windows may have given its number to another program. */
-export function killTree(child, { platform = process.platform, run = spawnSync } = {}) {
-  if (platform !== "win32") {
-    try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
-    return
+/** Why the first turn is no run of the agent at all, so there is nothing to score, or null. Copilot's own refusals are `authFailureProblem`. */
+export function notRunProblem({ turn, ctx, host }) {
+  if (turn.startError) return `no agent was started: ${turn.startError}`
+  const said = `${turn.stderr ?? ""}`.split("\n").map((line) => line.trim()).find((line) => line !== "")
+  if (host === "claude" && ctx.toolCalls.length === 0 && (ctx.isError === true || turn.status !== 0)) {
+    const lines = [ctx.finalResultText, ...ctx.resultErrors, turn.stderr ?? ""].join("\n").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
+    const refusal = lines.find((line) => SIGN_IN_REFUSED.test(line))
+    if (refusal !== undefined || [401, 403].includes(ctx.apiErrorStatus)) return `Claude Code refused its sign-in: ${refusal ?? lines[0] ?? `API error ${ctx.apiErrorStatus}`}. ${CLAUDE_SIGN_IN_HELP}`
   }
-  const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")
-  const running = child.exitCode === null && child.signalCode === null
-  if (running && run(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).status !== 0) child.kill()
-  child.stdout.destroy()
-  child.stderr.destroy()
+  // Copilot's normalized transcript always has a result, even when the agent only opened a turn.
+  const resultText = ctx.finalResultText.trim()
+  const worked = host === "copilot"
+    ? parseCopilotJsonl(turn.stdout ?? "").some((event) => /^(?:assistant\.(?:message|reasoning)|tool\.)/u.test(event?.type))
+    : ctx.toolCalls.length > 0 || ctx.assistantTexts.some((text) => text.trim() !== "") ||
+      (resultText !== "" && (ctx.isError !== true || ctx.apiErrorStatus !== null || /^API Error:/iu.test(resultText)))
+  if (!worked) {
+    const detail = said ?? ctx.resultErrors.find((message) => message.trim() !== "") ?? (resultText.split(/\r?\n/u)[0] || undefined)
+    return `the agent ${turn.timedOut ? "did nothing before its time limit" : `stopped before it did anything (exit code ${turn.status ?? "none"})`}${detail === undefined ? "" : `: ${detail}`}`
+  }
+  return null
 }
-
-/** Runs `binary` for at most `timeoutMs`, then ends it and what it started. */
-export function runBinary({ binary, args, cwd, env, timeoutMs }) {
-  return new Promise((resolve) => {
-    const child = spawn(binary, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-    let stdout = ""
-    let stderr = ""
-    let timedOut = false
-    child.stdout.on("data", (d) => { stdout += d })
-    child.stderr.on("data", (d) => { stderr += d })
-    const timer = setTimeout(() => {
-      timedOut = true
-      killTree(child)
-    }, timeoutMs)
-    child.on("error", (error) => { clearTimeout(timer); resolve({ status: null, signal: null, stdout, stderr: `${stderr}${error.message}`, timedOut }) })
-    child.on("close", (status, signal) => {
-      clearTimeout(timer)
-      // A group member may have outlived the leader. Windows has no groups, so this finds none there.
-      try { process.kill(-child.pid, "SIGKILL") } catch { /* none left */ }
-      resolve({ status, signal, stdout, stderr, timedOut })
-    })
-  })
-}
+// For a Claude Code whose result has no `api_error_status`.
+const SIGN_IN_REFUSED = /\/login\b|please log ?in\b|API Error: 40[13]\b|failed to authenticate|authentication_error|invalid (?:api key|auth token|bearer token|authentication credentials)|OAuth (?:access )?token (?:has expired|is invalid|revoked)|disabled API key authentication|disabled organization|organization has been disabled|could not load (?:the default )?credentials/iu
 
 /** What the shim gives the real `gh`: the operator's own HOME and `gh` folder, and none of the run's redirected locations. */
 export function realGhEnv(parentEnv = process.env) {
@@ -339,7 +332,7 @@ async function runInTemp({ scenario, runIndex, args, worktreeRoot, sharedCacheDi
   const sessionFolder = args.outsideDesk ? path.join(runTmp, "plain-project") : deskRoot
   if (args.outsideDesk) mkdirSync(sessionFolder, { recursive: true })
   // The login keychain, and Claude Code's credentials file in its profile folder when it exists (2.1.290 and later), are linked (never copied) into the run's HOME only for Claude Code without `CLAUDE_CODE_OAUTH_TOKEN` (its sign-in reads them); `gh` reaches the operator's login through the shim, never through this HOME.
-  const keychain = args.host === "claude" && !process.env.CLAUDE_CODE_OAUTH_TOKEN
+  const keychain = args.host === "claude" && process.platform !== "win32" && !process.env.CLAUDE_CODE_OAUTH_TOKEN
   createIsolatedHome({ homeDir, sharedCacheDir, host: args.host, keychain, ghAccounts: false, credentials: claudeCredentialsLink({ host: args.host }) })
   // The `watering-schedule-api` card records `~/code/greenhouse-irrigation`;
   // `~` is this run's temp HOME, so the clone lives under the temp dir.
@@ -385,11 +378,8 @@ async function runInTemp({ scenario, runIndex, args, worktreeRoot, sharedCacheDi
   if (realGh) installGhShim({ shimDir, realGh, logFile: ghLog, bootScript, realEnv: realGhEnv() })
 
   const startedAt = Date.now()
-  const { ctx, critique, critiqueSkipped, turns } = await runTurns({ claude: runHost(args.binary), prompt: scenario.prompt, critiquePrompt: CRITIQUE_PROMPT, flags, cwd: sessionFolder, env, timeoutMs: args.timeoutMin * 60 * 1000, host: args.host, secrets })
-  if (args.host === "copilot") {
-    const refused = authFailureProblem({ turn: turns[0], auth })
-    if (refused !== null) throw new Error(refused)
-  }
+  const { ctx, critique, critiqueSkipped, problem, turns } = await runTurns({ claude: runHost(args.binary), prompt: scenario.prompt, critiquePrompt: CRITIQUE_PROMPT, flags, cwd: sessionFolder, env, timeoutMs: args.timeoutMin * 60 * 1000, host: args.host, auth, secrets })
+  if (problem !== null) throw new Error(problem)
   ctx.host = args.host
   ctx.deskRoot = deskRoot
   ctx.homeDir = homeDir
@@ -484,10 +474,11 @@ async function main() {
 
   const sharedCacheDir = args.sharedCache ? path.resolve(args.sharedCache) : path.join(args.outDir, ".shared-runtime-cache")
 
-  args.binary = args.host === "copilot" ? findCopilotBinary() : "claude"
-  if (!args.binary) throw new Error("--host copilot: no Copilot CLI found (looked for DESK_HARNESS_COPILOT_BIN, ~/.copilot-cli/<version>/copilot and copilot on PATH)")
+  args.binary = args.host === "copilot" ? findCopilotBinary() : findClaudeBinary({ home: REAL_HOME })
+  if (!args.binary && args.host === "copilot") throw new Error("--host copilot: no agent was started: no Copilot CLI found (looked for DESK_HARNESS_COPILOT_BIN, ~/.copilot-cli/<version>/copilot and copilot on PATH)")
+  if (!args.binary && !args.dryRun) throw new Error("no agent was started: Claude Code isn't on PATH. Install it, or add its folder to PATH, and run again.")
 
-  console.log(`host:         ${args.host} (${args.binary}) on model ${args.model}`)
+  console.log(`host:         ${args.host} (${args.binary ?? "not found"}) on model ${args.model}`)
   console.log(`worktree:     ${worktreeRoot}`)
   console.log(`plugins:      ${args.pluginDir ? path.resolve(args.pluginDir) : `desk, superpowers, plain-language from ${worktreeRoot}/plugins`}`)
   console.log(`real HOME:    ${REAL_HOME} (only Library/Keychains${args.host === "copilot" ? " and the account's gh login name" : " and .claude/.credentials.json"} ${args.host === "copilot" ? "is" : "are"} ever read from it)`)
@@ -505,6 +496,8 @@ async function main() {
   }
   const unguarded = ghGuardProblem(process.env.PATH)
   if (unguarded !== null) throw new Error(unguarded)
+  const signIn = args.host === "claude" ? claudeSignInProblem() : null
+  if (signIn !== null) throw new Error(signIn)
   // The Copilot credential is resolved once, here, held in memory and handed to each run's child environment only (see copilot.mjs `resolveCopilotAuth`).
   let auth = null
   if (args.host === "copilot") {

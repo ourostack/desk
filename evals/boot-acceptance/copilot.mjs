@@ -21,6 +21,8 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 
+import { findOnPath, startSync } from "./launch.mjs"
+
 const { copilotLogin, withoutAmbientTokens } = createRequire(import.meta.url)("../../scripts/copilot-account.cjs")
 
 // ---------------------------------------------------------------------------
@@ -38,17 +40,18 @@ const compareVersions = (a, b) => {
 /**
  * The Copilot CLI to run: `$DESK_HARNESS_COPILOT_BIN`, else the newest `~/.copilot-cli/<version>/copilot`, else `copilot` on PATH. Returns an absolute path or null.
  */
-export function findCopilotBinary({ env = process.env, home = os.homedir(), exists = existsSync, list = (dir) => readdirSync(dir) } = {}) {
+export function findCopilotBinary({ env = process.env, home = os.homedir(), exists = existsSync, list = (dir) => readdirSync(dir), platform = process.platform } = {}) {
   if (env.DESK_HARNESS_COPILOT_BIN) return exists(env.DESK_HARNESS_COPILOT_BIN) ? env.DESK_HARNESS_COPILOT_BIN : null
-  const root = path.join(home, ".copilot-cli")
+  const { join } = platform === "win32" ? path.win32 : path.posix
+  const root = join(home, ".copilot-cli")
+  const program = platform === "win32" ? "copilot.exe" : "copilot"
   try {
-    const versions = list(root).filter((name) => VERSION_DIR.test(name) && exists(path.join(root, name, "copilot"))).sort(compareVersions)
-    if (versions.length > 0) return path.join(root, versions.at(-1), "copilot")
+    const versions = list(root).filter((name) => VERSION_DIR.test(name) && exists(join(root, name, program))).sort(compareVersions)
+    if (versions.length > 0) return join(root, versions.at(-1), program)
   } catch {
     // No versioned install: fall back to PATH.
   }
-  for (const dir of String(env.PATH ?? "").split(path.delimiter)) if (dir && exists(path.join(dir, "copilot"))) return path.join(dir, "copilot")
-  return null
+  return findOnPath("copilot", { searchPath: env.PATH ?? "", platform, exists })
 }
 
 // ---------------------------------------------------------------------------
@@ -102,7 +105,7 @@ function checkToken(token, source) {
   return { token, source, fineGrained: token.startsWith("github_pat_") }
 }
 
-const AUTH_FAILURE = /\b(?:401|403)\b|unauthori[sz]ed|not authenticated|authentication (?:failed|required)|bad credentials|no (?:valid )?(?:copilot )?(?:access|subscription)|copilot requests/i
+const AUTH_FAILURE = /\b(?:401|403)\b|unauthori[sz]ed|not authenticated|no authentication information|authentication (?:failed|required)|bad credentials|no (?:valid )?(?:copilot )?(?:access|subscription)|copilot requests/i
 
 /**
  * A clear error for a first turn that never reached the model because the credential was refused, or null. A fine-grained token (`github_pat_`) that lacks the "Copilot Requests" permission fails this way, as does an expired or revoked one.
@@ -145,11 +148,11 @@ const PLUGINS = ["desk", "superpowers", "plain-language"]
  * Installs Desk and the two roots it declares (`agency.json`) into the run's Copilot profile with `copilot plugin install <folder>`, the install a Copilot user
  * runs, from the plugin folders under test instead of from GitHub. `run` is the foreground runner (tests pass a fake). Returns `{ ok, log, installedDesk }`.
  */
-export function installCopilotPlugins({ copilot, pluginDir, env, cwd, run = (args) => spawnSync(copilot, args, { cwd, env, encoding: "utf8" }) }) {
+export function installCopilotPlugins({ copilot, pluginDir, env, cwd, run = (args) => startSync({ binary: copilot, args, cwd, env }) }) {
   const log = []
   for (const name of PLUGINS) {
     const r = run(["plugin", "install", path.join(pluginDir, name)])
-    log.push(`${name}: exit ${r.status}: ${`${r.stdout ?? ""}${r.stderr ?? ""}`.trim().split("\n")[0]}`)
+    log.push(`${name}: exit ${r.status}: ${`${r.stdout ?? ""}${r.stderr ?? ""}${r.error?.message ?? ""}`.trim().split("\n")[0]}`)
     if (r.status !== 0) return { ok: false, log, installedDesk: null }
   }
   const installedDesk = path.join(env.COPILOT_HOME ?? path.join(env.HOME, ".copilot"), "installed-plugins", "_direct", "desk")
