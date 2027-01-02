@@ -147,6 +147,27 @@ test("relays poll: a pass whose lease a newer pass took writes nothing more", as
   assert.equal(JSON.parse(readFileSync(leaseOf(w), "utf8")).token, "newer-pass", "the newer pass keeps its lease")
 })
 
+test("relays poll: a relay that cannot save ends the pass only after every other relay has settled", async () => {
+  const w = await setup([IMMEDIATE, MERGE])
+  w.world.on("GET", runsRoute, () => ({ workflow_runs: [] }))
+  w.world.on("GET", /\/repos\/o\/pages$/u, () => ({ default_branch: "main" }))
+  mergeWorld(w.world)
+  let mergeSettled = false
+  const connect = async (account, options) => {
+    const api = await w.world.connect(account, options)
+    return { ...api, get: async (route, rest) => {
+      if (runsRoute.test(route)) holdLease(w, { until: Date.now() + 5 * MIN, token: "newer-pass" })
+      if (/\/pulls\/7$/u.test(route)) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        mergeSettled = true
+      }
+      return api.get(route, rest)
+    } }
+  }
+  await assert.rejects(pollRelays({ paths: w.paths, drainFiles: w.drainFiles, connect, now: NOW }), { code: "relays_lease_lost" })
+  assert.equal(mergeSettled, true, "the pass kept its time limits until the other relay was done")
+})
+
 test("relays poll: the runner's start time sets the pass's time, and the lease ends inside Shepherd's two minutes", async () => {
   const w = await quietDispatch()
   const startedAt = Date.now() - 30_000

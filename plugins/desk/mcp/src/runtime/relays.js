@@ -2337,10 +2337,13 @@ async function pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJour
     recordSpend(state, meter, now, clock() - started)
     state.lastPollAt = new Date(now).toISOString()
   }
-  await Promise.all(relays.map(async (relay) => {
+  // Every relay settles before a failure ends the pass, so none runs on after the lease and the time limits are let go.
+  const settled = await Promise.allSettled(relays.map(async (relay) => {
     await pollOne(relay, clock())
     checkpoint(relay.name)
   }))
+  const failed = settled.find(({ status }) => status === "rejected")
+  if (failed) throw failed.reason
   // Each relay was saved as it ended; this drops the relays no longer configured.
   fence()
   savePolled(paths.state, stored, { ...states, ...Object.fromEntries([...kept].map((name) => [name, stored[name]])) })
