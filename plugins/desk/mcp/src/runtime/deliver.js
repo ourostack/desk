@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT, GIT_UNREACHABLE_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, copyIndex, deskLock, holderRuns, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, unlockIndex, writeMove, writtenBy } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, holderRuns, lockIndex, moveText, readMove, recordUnfinished, releaseHolder, unfinishedFile, unlockIndex, writeMove, writtenBy } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { shellQuotePath } from "../util/shell-quote.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
@@ -4801,7 +4801,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     if (!published && !keep) {
       try { removeScratchIndex(prepared) }
       finally { unlockIndex(index) }
-    }
+    } else if (!published) releaseHolder(index)
   }
 }
 

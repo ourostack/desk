@@ -1,4 +1,4 @@
-// #4966: Windows can give the process number in a stopped Desk's lock to another program before anyone looks at the lock. Each case forces that: the
+// #4966: Windows can give the process number in a stopped Desk's lock to another program before anyone looks at the lock. The cases that only run there force that: the
 // Desk that is stopped runs under the number of a process that is running all along, so its lock names a live process from its first moment.
 
 import { test } from "node:test"
@@ -14,7 +14,7 @@ import { killAndWait } from "../_kill_and_wait.js"
 import { commit, git, mkShared } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { clearDeadLock, deskLock, lockIndex, unlockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
+import { clearDeadLock, deskLock, lockIndex, releaseHolder, unlockIndex } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 
 const windowsOnly = { skip: process.platform !== "win32" && "only Windows gives a number out again this soon" }
 const DELIVER = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url).href
@@ -72,7 +72,7 @@ test("#4966: a save goes through when another program has the stopped sync's num
   assert.equal(existsSync(lockOf(desk)), false)
 })
 
-test("#4966: the next Desk to take the lock removes what stopped ones left, and keeps what a running one has open", windowsOnly, async () => {
+test("#4966: the next Desk to take the lock removes what stopped ones left", windowsOnly, async () => {
   const desk = await behind()
   stopSync(desk, "before", process.ppid)
   const [left] = lockFiles(desk).filter(name => name.includes("holder"))
@@ -176,4 +176,18 @@ test("#4966: taking and giving back the lock leaves nothing behind, and a second
     unlockIndex(index)
     assert.deepEqual(files(), [])
   }
+})
+
+test("#4966: a lock somebody took away and this Desk takes again leaves nothing held open, and one kept on purpose is given up", async () => {
+  const index = path.join(await mkTempRoot("desk-lock-taken-again-"), "index")
+  const files = () => readdirSync(path.dirname(index)).sort()
+  assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  rmSync(`${index}.lock`)
+  assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  unlockIndex(index)
+  assert.deepEqual(files(), [])
+  assert.equal(lockIndex(index, "archiving in this checkout"), "locked")
+  releaseHolder(index)
+  assert.deepEqual(files(), ["index.lock"])
+  rmSync(`${index}.lock`)
 })
