@@ -66,11 +66,14 @@ const snapshot = async (root) => ({
   card: await fs.readFile(path.join(root, cardPath), "utf8"),
 })
 
-test("a published desk finishes the interrupted commit before replacing its next step", { skip: process.platform === "win32" }, async t => {
+for (const hook of ["pre-commit", "reference-transaction"]) test(`a published desk finishes the interrupted commit before replacing its next step (${hook})`, { skip: process.platform === "win32" }, async t => {
   const root = await fixture(t)
   const content_home = context()
-  await interruptCard(t, root, process.env, { track: "track", slug: "existing", next_step: "Keep this step.", content_home })
+  await interruptCard(t, root, process.env, { track: "track", slug: "existing", next_step: "Keep this step.", content_home }, null, false, hook)
   assert.match(git(root, ["show", `:${cardPath}`]), /Keep this step/u)
+  const before = await snapshot(root)
+  await assert.rejects(update(root, { next_step: "Out of date", expected_hash: digest(CARD), content_home }), { code: "revision_conflict" })
+  assert.deepEqual(await snapshot(root), before)
   await fs.writeFile(path.join(root, "other"), "A teammate's staged work")
   git(root, ["add", "other"])
   const result = await update(root, { next_step: "Now do this.", content_home })
@@ -79,6 +82,7 @@ test("a published desk finishes the interrupted commit before replacing its next
   assert.match(git(root, ["show", `HEAD^:${cardPath}`]), /Keep this step/u)
   assert.match(git(root, ["show", `HEAD:${cardPath}`]), /Now do this/u)
   assert.equal(git(root, ["diff", "--cached", "--name-only"]), "other")
+  assert.equal(git(root, ["rev-list", "--count", "origin/main..HEAD"]), "2")
 })
 
 for (const [mixed, byHand] of [[true, true], [true, false], [false, true]]) test(`a locked save's path-only retry keeps the declaration for each subject (mixed: ${mixed}, path: ${byHand})`, async t => {

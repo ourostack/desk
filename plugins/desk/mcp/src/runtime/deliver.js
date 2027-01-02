@@ -1795,9 +1795,12 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
       const kept = preserveCrewDrafts({ top: checkout.top, git, local, head, status: status.stdout,
         current: () => current() && matches(statusArgs, status.stdout), onVerified: copy => { snapshot = copy } })
       drafts = kept.drafts
-      if (drafts) interrupted = interruptedCrewCards({ root, top: checkout.top, env, spawnGit, files: drafts.files })
+      if (drafts) interrupted = interruptedCrewCards({ root, spawnGit, files: drafts.files })
       if (!interrupted) return { ...dirty, ...kept }
       dirty.drafts = moved.drafts = drafts
+    } else {
+      interrupted = interruptedCrewCards({ root, spawnGit, files: [] })
+      if (!interrupted) return { ...dirty, detail: "A card save may still be in progress. Keep the checkout and retry after the writer finishes." }
     }
     // A retry may use the exact direct ref left by an interrupted checkout.
     // Never replace someone else's ref or follow a symbolic one.
@@ -1815,17 +1818,17 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
         const committed = await recoverUnderHeadLock({ root, local, backup, tracking, head, target, install() {
           const branch = git(["symbolic-ref", "--quiet", ref], undefined, local)
           if (branch.status !== 1 || branch.error || branch.signal || branch.stderr || !matches(["symbolic-ref", "--no-recurse", "HEAD"], ref) ||
-              !current() || !saved() || (!interrupted && !clean(head))) return false
-          installed = checkout.move(snapshot?.tip ?? head, target, null, interrupted && {
-            current: () => snapshot.current() && interrupted.current(), entries: interrupted.entries,
+              !current() || !saved() || (!snapshot && !clean(head))) return false
+          installed = checkout.move(snapshot?.tip ?? head, target, null, {
+            current: () => (!snapshot || snapshot.current()) && interrupted.current(), entries: interrupted.entries,
           })
           return Boolean(installed) && current() && clean(target) && recovery.current()
         } })
         if (!installed) return installed === false ? { ...dirty, paths: checkout.inWay } : moved
         if (committed && stillAt(target) && clean(target) && matches(["rev-parse", "--verify", tracking], target)) {
           if (proof.retire) retireCrewReplays(git, proof.retire)
-          interrupted?.finish()
-          return { state: "caught_up", followed: head, backup, ...(drafts && { drafts }), ...published.recovery }
+          interrupted.finish?.()
+          return { state: "caught_up", followed: head, backup, ...(drafts && { drafts }), ...(interrupted.kept?.length && { kept: interrupted.kept }), ...published.recovery }
         }
         if (stillAt(head)) checkout.move(target, snapshot?.tip ?? head, installed)
         return moved
@@ -1991,11 +1994,14 @@ function crewCheckout(git, local, ref, recovering) {
       copyIndex(index, lock)
       // Compare the copy under Git's lock with the verified draft. An interrupted
       // save can have reached the file but not the index. Only update our copy.
-      if (interrupted && (!interrupted.current() || !ok(run(["update-index", "-z", "--index-info"], `${interrupted.entries.join("\0")}\0`, lock)))) return false
+      if (interrupted && !interrupted.current()) return false
+      if (interrupted?.entries?.length && !ok(run(["update-index", "-z", "--index-info"], `${interrupted.entries.join("\0")}\0`, lock))) return false
       // A read-only status leaves stale stat entries alone, and read-tree refuses to move such a file.
       // Refresh our locked copy before the proposal is copied from it, so neither holds one.
       if (!ok(run(["update-index", "--refresh"], undefined, lock))) return false
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
+      const savedIndex = path.join(scratch, "original-index")
+      if (interrupted?.entries?.length) copyIndex(index, savedIndex)
       proposal = path.join(scratch, "index")
       copyIndex(lock, proposal, constants.COPYFILE_EXCL)
       // A failed ref update can undo our own additions only if the branch
@@ -2057,9 +2063,9 @@ function crewCheckout(git, local, ref, recovering) {
           stamps.set(file, stamp(file))
         }
         for (const [file, before] of stamps) if (stamp(file) !== before) return false
-        if (!rollback) installed = { from, files: [...stamps], kept, originals, scratch }
+        if (!rollback) installed = { from, files: [...stamps], kept, originals, scratch, savedIndex: interrupted?.entries?.length ? savedIndex : null }
       }
-      renameSync(proposal, index)
+      renameSync(undo && rollback.savedIndex ? rollback.savedIndex : proposal, index)
       restore = ""
       if (installed) scratch = null
       // Explicit recovery keeps index.lock until Git has committed or aborted

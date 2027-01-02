@@ -6,12 +6,13 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 // Stop the real commit inside its hook. Once Desk is gone, let Git see a refusal and exit.
-export async function interruptCard(t, root, env, input, person = null, create = false) {
-  const hook = join(root, ".git/hooks/pre-commit")
+export async function interruptCard(t, root, env, input, person = null, create = false, hookName = "pre-commit") {
+  const hook = join(root, ".git/hooks", hookName)
   const mark = join(root, ".git/waiting")
   const done = join(root, ".git/finished")
   writeFileSync(hook, `#!/usr/bin/env node
 const fs = require("node:fs")
+if (${hookName === "reference-transaction"} && process.argv[2] !== "committed") process.exit(0)
 fs.writeFileSync(".git/waiting", String(process.ppid))
 for (let i = 0; i < 900 && fs.existsSync(".git/waiting"); i++)
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
@@ -29,7 +30,7 @@ process.exit(1)
   child.stderr.on("data", data => { reason += data })
   try {
     for (let i = 0; i < 900 && !existsSync(mark) && child.exitCode === null; i++) await delay(100)
-    assert.ok(existsSync(mark), `No pre-commit hook: ${reason}`)
+    assert.ok(existsSync(mark), `No ${hookName} hook: ${reason}`)
     const gitPid = Number(readFileSync(mark))
     assert.ok(Number.isInteger(gitPid) && gitPid > 0)
     assert.ok(child.kill("SIGKILL"))
@@ -44,7 +45,7 @@ process.exit(1)
       }
       await delay(100)
     }
-    assert.fail("Git did not exit after its hook refused the commit")
+    assert.fail("Git did not exit after its hook finished")
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
     await exited

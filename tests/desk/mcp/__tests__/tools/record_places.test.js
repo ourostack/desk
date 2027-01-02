@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
+import { interruptCard } from "./_interrupt_card.js"
 import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { prepareCardLog } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { improvement_open } from "../../../../../plugins/desk/mcp/src/tools/improvement.js"
@@ -39,6 +40,19 @@ async function fixture() {
 }
 const cardFile = (root) => path.join(root, card.track, card.slug, "task.md")
 const places = (file) => readdirSync(path.dirname(file)).filter(name => name.startsWith(".desk-place-"))
+
+test("the original chat travels with a recovered create", { skip: process.platform === "win32" }, async t => {
+  const { deskRoot, env } = await fixture()
+  await interruptCard(t, deskRoot, { ...process.env, ...env }, card, null, true)
+  const original = read(cardFile(deskRoot), "task")
+  assert.equal(original.status, "known")
+  const result = await task_create({ deskRoot, input: card, env: await profile("second"), schedulePush() {} })
+  assert.equal(result.status, "already_there")
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+  const clone = await mkTempRoot("recovered-card-")
+  git(clone, "clone", "-q", deskRoot, ".")
+  assert.deepEqual(read(cardFile(clone), "task"), original)
+})
 const logEntries = (file) => readFileSync(file, "utf8").replaceAll("\r\n", "\n").split(/(?=\n## \d{4}-\d\d-\d\d \d\d:\d\d\n\n)/u).slice(1)
 
 test("a_card_made_in_a_chat_belongs_to_that_chat", async t => {

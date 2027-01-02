@@ -2,17 +2,17 @@
 // dead writer and the exact files it recorded can authorize a second writer.
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { lstatSync, readFileSync, realpathSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { hostname } from "node:os"
 import path from "node:path"
 import { gitDirs } from "../runtime/fast-refs.js"
-import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { removeCaptureRecord, waitingCaptures, writeCaptureRecord } from "./capture-record.js"
 import { detailsAndPath, git, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
-import { headOf, indexEntries } from "./git-stage.js"
-import { defaultBranchForPublication } from "./main-publish.js"
+import { findLandedCommit, headOf, indexEntries, indexLockHeld } from "./git-stage.js"
+import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { canonicalPath } from "./paths.js"
+import { recordToolCommit } from "./tool-commits.js"
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex")
 const relative = (root, file) => path.relative(root, file).split(path.sep).join("/")
@@ -36,54 +36,86 @@ function staged(root, paths, spawnGit) {
   return index.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
 }
 
-const records = (deskRoot, env) => waitingCaptures({ stateDir: resolveDeskStateDir({ env }), deskRoot: realpathSync(deskRoot), interruptedCards: true })
-
-function stopped(file, reason) {
-  return Object.assign(new Error(`Desk left ${file} and its index in place: ${reason}. Run git diff and git diff --cached in the checkout. Keep any later edits and retry the card save when the writer has finished.`), { code: "task_update_interrupted_save_unresolved" })
+// Keep receipts with their own checkout, like the append lane. A different
+// HOME or an unavailable sync status folder must not hide an active writer.
+const store = dirs => path.join(dirs.gitDir, "desk-card-saves")
+function records(deskRoot) {
+  const root = canonicalPath(deskRoot)
+  const dirs = gitDirs(root)
+  if (!dirs) return []
+  return waitingCaptures({ stateDir: store(dirs), deskRoot: root, interruptedCards: true })
+    .filter(record => record.root === dirs.top)
 }
 
-export function beginCardSave({ deskRoot, file, text, message, env, spawnGit, policy }) {
-  if (!real(spawnGit) || worktreePublication()) return null
-  const dirs = gitDirs(realpathSync(path.dirname(file)))
-  if (!dirs || dirs.gitDir !== dirs.commonDir || defaultBranchForPublication(dirs.top, spawnGit) !== null) return null
+function stopped(file, reason) {
+  return Object.assign(new Error(`Keep later edits and retry the card save once the writer has finished. Desk could not finish the earlier save of ${file}: ${reason}. Compare the staged and working versions before reconciling them.`), { code: "task_update_interrupted_save_unresolved" })
+}
+
+export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy, updateRow = false, original }) {
+  if (!real(spawnGit) || worktreePublication()?.prepareOnly) return null
+  const dirs = gitDirs(canonicalPath(path.dirname(file)))
+  if (!dirs || dirs.top !== gitDirs(canonicalPath(deskRoot))?.top) return null
   const root = dirs.top
   const before = headOf(root, spawnGit)
   const { branch } = readCurrentBranch(spawnGit, root)
   if (!branch || before === null) return null
-  const stateDir = resolveDeskStateDir({ env })
-  const card = { pid: process.pid, host: hostname(), files: [], policy: policy?.policy_sha256 }
+  const stateDir = store(dirs)
+  const card = { pid: process.pid, host: hostname(), files: [], policy: policy?.policy_sha256, updateRow, publish: defaultBranchForPublication(root, spawnGit), linked: Boolean(worktreePublication()) }
   const capture = { before, branch, expected: [], card }
   const paths = []
   let id = null
   const record = () => {
-    id = writeCaptureRecord({ stateDir, root, deskRoot: realpathSync(deskRoot), paths, message, capture, id })
+    id = writeCaptureRecord({ stateDir, root, deskRoot: canonicalPath(deskRoot), paths, message, capture, id })
   }
-  function add(target, content) {
-    const absolute = path.join(realpathSync(path.dirname(target)), path.basename(target))
+  function checkOwner() {
+    if (records(deskRoot).some(r => r.id !== id && r.paths.some(name => paths.includes(name)))) throw stopped(paths[0], "another save is pending")
+  }
+  function add(target, content, read) {
+    const absolute = path.join(canonicalPath(path.dirname(target)), path.basename(target))
     const name = relative(root, absolute)
     if (name.startsWith("../")) return false
+    if (records(deskRoot).some(r => r.paths.includes(name))) throw stopped(name, "another save is pending")
     const previous = disk(absolute)
+    if (read !== undefined && previous !== false && previous?.hash !== digest(read)) throw stopped(name, "the file changed after Desk read it")
     const prior = before ? treeLines(spawnGit, root, before, [name]) : []
     const index = staged(root, [name], spawnGit)
     // A pre-existing draft still follows the tool's ordinary save rules. It
     // can never be evidence of an interrupted write by this call.
     if (previous === false || !prior || !index || !same(prior, index) || prior.length !== Number(previous !== null)) return false
     if (previous && !git(spawnGit, root, ["--no-optional-locks", "diff", "--quiet", "--", name]).ok) return false
-    const blob = git(spawnGit, root, ["hash-object", "-w", "--stdin", `--path=${name}`], { input: content })
+    if (!previous && git(spawnGit, root, ["check-ignore", "-q", "--", name]).status !== 1) return false
+    const blob = git(spawnGit, root, ["hash-object", "--stdin", `--path=${name}`], { input: content })
     if (!blob.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(blob.stdout.trim())) throw stopped(name, `Git could not keep the card before writing it: ${blob.stderr}`)
     const mode = previous?.mode ?? "100644"
-    card.files.push({ previous, hash: digest(content), mode, prior: prior[0] ?? null })
+    card.files.push({ previous, hash: digest(content), mode, prior: prior[0] ?? null, content })
     paths.push(name)
     capture.expected.push(`${mode} ${blob.stdout.trim()}\t${name}`)
+    checkOwner()
     record()
     return true
   }
-  if (!add(file, text)) return null
+  if (!add(file, text, original)) return null
   return {
     add,
+    root, paths,
+    temporary: path.join(stateDir, `${id}.tmp`),
+    beforeReplace() {
+      checkOwner()
+      const i = paths.length - 1
+      if (headOf(root, spawnGit) !== before || !same(disk(path.join(root, paths[i])), card.files[i].previous) ||
+          !same(staged(root, paths, spawnGit), card.files.map(item => item.prior).filter(Boolean).sort())) throw stopped(paths[i], "the file or index changed while Desk was writing")
+    },
     staged() { card.staged = true; record() },
     finish() { removeCaptureRecord({ stateDir, id }) },
   }
+}
+
+function retire(record) {
+  const stateDir = store(gitDirs(record.root))
+  removeCaptureRecord({ stateDir, id: record.id })
+  const temporary = path.join(stateDir, `${record.id}.tmp`)
+  const bytes = disk(temporary)
+  if (bytes && record.card.files.some(file => file.hash === bytes.hash)) rmSync(temporary, { force: true })
 }
 
 function gone({ pid, host }) {
@@ -91,11 +123,25 @@ function gone({ pid, host }) {
   try { process.kill(pid, 0); return false } catch (error) { return error.code === "ESRCH" }
 }
 
+// A kill before installing the companion left only the card to finish. Never
+// stage the planned row over what is still the original track file.
+function writtenPart(record, spawnGit) {
+  const { root, paths, card, expected } = record
+  if (card?.staged || paths.length !== 2 || card?.files?.length !== 2) return record
+  const [file, companion] = paths
+  const { previous, prior } = card.files[1]
+  if (!same(disk(path.join(root, companion)), previous) || !same(staged(root, [companion], spawnGit), prior ? [prior] : [])) return record
+  return { ...record, paths: [file], expected: [expected[0]], card: { ...card, files: [card.files[0]] } }
+}
+
 // Compare the raw bytes as well as Git's version: clean filters and line
 // ending conversion can make two different edits look identical to Git.
 function inspect(record, spawnGit) {
   const { root, paths, before, expected, branch, card } = record
   if (!card || !gone(card) || !Array.isArray(card.files) || card.files.length !== paths.length || expected.length !== paths.length ||
+      paths.some((name, i) => name !== detailsAndPath(expected[i])[1] || relative(root, path.join(root, name)) !== name || name.startsWith("../") ||
+        typeof card.files[i]?.content !== "string" || digest(card.files[i].content) !== card.files[i].hash ||
+        !card.files[i].prior && git(spawnGit, root, ["check-ignore", "--no-index", "-q", "--", name]).status !== 1) ||
       readCurrentBranch(spawnGit, root).branch !== branch || operationAnswer(spawnGit, root)) return null
   const head = headOf(root, spawnGit)
   const now = head === "" ? [] : head && treeLines(spawnGit, root, head, paths)
@@ -107,32 +153,65 @@ function inspect(record, spawnGit) {
   const exact = onDisk.every((file, i) => file && file.hash === card.files[i].hash && file.mode === card.files[i].mode)
   if (same(now, wanted) && same(index, wanted) && exact) return { state: "committed", commit: head }
   if (!same(now, prior) || (head !== before && (!before || !git(spawnGit, root, ["merge-base", "--is-ancestor", before, head]).ok))) return null
-  if (!card.staged && same(index, prior) && onDisk.every((file, i) => JSON.stringify(file) === JSON.stringify(card.files[i].previous))) return { state: "unwritten" }
+  if (!card.staged && same(index, prior) && onDisk.every((file, i) => same(file, card.files[i].previous))) return { state: "unwritten" }
   if (!exact || !(same(index, wanted) || (!card.staged && same(index, prior)))) return null
   return { state: same(index, wanted) ? "staged" : "written", prior, head }
 }
 
+export function recognizeCardCommit({ deskRoot, env, spawnGit }) {
+  if (!real(spawnGit)) return
+  for (const record of records(deskRoot)) {
+    if (!record.card?.policy || inspect(record, spawnGit)?.state !== "committed") continue
+    const landed = findLandedCommit(record.root, record.paths, record.message, record.before, record.expected, spawnGit)
+    if (landed.commit) recordToolCommit(record.root, env, landed.commit)
+  }
+}
+
+function keepText(record, spawnGit) {
+  const { root, card, id } = record
+  const ref = `refs/desk/interrupted-cards/${id}`
+  const blob = git(spawnGit, root, ["hash-object", "-w", "--stdin"], { input: card.files[0].content })
+  const sha = blob.stdout.trim()
+  if (!blob.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sha)) return null
+  git(spawnGit, root, ["update-ref", "--no-deref", ref, sha, "0".repeat(sha.length)])
+  const verified = git(spawnGit, root, ["for-each-ref", "--format=%(objectname) %(symref)", ref])
+  return verified.ok && verified.stdout.trim() === sha ? ref : null
+}
+
 export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy }) {
-  if (!real(spawnGit) || worktreePublication()) return null
+  if (!real(spawnGit) || worktreePublication()?.prepareOnly) return null
   const absolute = path.join(canonicalPath(path.dirname(file)), path.basename(file))
-  const pending = records(deskRoot, env).filter(r => r.paths.some(name => path.join(r.root, name) === absolute))
+  const pending = records(deskRoot).filter(r => r.paths.some(name => path.join(r.root, name) === absolute))
   if (!pending.length) return null
-  const [record] = pending
+  const [saved] = pending
+  const stop = reason => { throw stopped(saved.paths[0], reason) }
+  if (pending.length !== 1 || !saved.card || !gone(saved.card) || indexLockHeld(saved.root, spawnGit)) stop("another save may still be running")
+  const record = writtenPart(saved, spawnGit)
   const { root, paths, card, expected } = record
-  const stop = reason => { throw stopped(paths[0], reason) }
-  if (pending.length !== 1 || !card || !gone(card)) stop("another save may still be running")
   if (card.policy && card.policy !== policy?.policy_sha256) stop("the published content policy changed")
-  const check = () => inspect(record, spawnGit)
+  if (Boolean(worktreePublication()) !== card.linked || defaultBranchForPublication(root, spawnGit) !== card.publish) stop("the publication destination changed")
+  const check = () => same(writtenPart(saved, spawnGit).paths, paths) && inspect(record, spawnGit)
   const state = check()
   if (!state) stop("the file, branch or index no longer matches the interrupted save")
+  for (const [i, name] of paths.entries()) {
+    const blob = git(spawnGit, root, ["hash-object", "-w", "--stdin", `--path=${name}`], { input: card.files[i].content })
+    if (!blob.ok || entries(expected).get(name)?.sha !== blob.stdout.trim()) stop("the Git copy differs from the recorded card")
+  }
   let answer = { path: paths[0], commit: state.commit }
+  if (card.updateRow && paths.length === 1) answer.update_track = true
   if (state.state === "unwritten") {
-    const ref = `refs/desk/interrupted-cards/${record.id}`
-    const { sha } = entries(expected).get(paths[0])
-    if (!git(spawnGit, root, ["update-ref", "--no-deref", ref, sha, "0".repeat(sha.length)]).ok &&
-        git(spawnGit, root, ["rev-parse", "--verify", ref]).stdout.trim() !== sha) stop("Git could not keep the interrupted text")
+    const ref = keepText(record, spawnGit)
+    if (!ref) stop("Git could not keep the interrupted text")
     answer = { path: paths[0], kept: ref, read: `git show ${ref}` }
-  } else if (!state.commit) {
+  } else if (state.commit) {
+    // The branch can move just before the original writer records its commit.
+    // A matching card alone cannot vouch for the other files in that commit.
+    const landed = findLandedCommit(root, paths, record.message, record.before, expected, spawnGit)
+    if (landed.commit) {
+      recordToolCommit(root, env, landed.commit)
+      answer.commit = landed.commit
+    }
+  } else {
     if (state.state === "written") {
       const { stageLocked } = await import("../tools/archive-state.js")
       const update = env => spawnGit("git", ["-C", root, "update-index", "-z", "--index-info"],
@@ -142,29 +221,42 @@ export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy })
       })
       if (result?.status !== 0 || result.error) stop("Git could not stage the recorded card")
     }
-    const { finishCommit } = await import("./finish-commit.js")
-    const checkCard = () => check()?.state === "staged" ? null : held("The card or index changed. Keep both versions and run git status.")
-    const finished = finishCommit({ ...record, commit: true, recorded: true, spawnGit, env, checkCard })
-    if (!["committed", "finished"].includes(finished.state)) stop(finished.reason)
-    const confirmed = check()
-    if (!confirmed?.commit) stop("Git could not confirm the interrupted commit")
-    answer.commit = confirmed.commit
+    if (card.publish) {
+      if (check()?.state !== "staged") stop("the staged card changed")
+      const published = publishCardCommit({ root, relPaths: paths, message: record.message, defaultBranch: card.publish,
+        expectedEntries: [...expected].sort(), cardBase: record.before, requireUnchanged: true, spawnGit })
+      if (!published.ok || !published.commit) stop(published.stderr)
+      answer.commit = published.commit
+    } else {
+      const { finishCommit } = await import("./finish-commit.js")
+      const checkCard = () => check()?.state === "staged" ? null : held("The card or index changed. Keep both versions and run git status.")
+      const finished = finishCommit({ ...record, commit: true, recorded: true, spawnGit, env, checkCard })
+      if (!["committed", "finished"].includes(finished.state)) stop(finished.reason)
+      const confirmed = check()
+      if (!confirmed?.commit) stop("Git could not confirm the interrupted commit")
+      answer.commit = confirmed.commit
+    }
   }
-  removeCaptureRecord({ stateDir: resolveDeskStateDir({ env }), id: record.id })
+  retire(saved)
   return answer
 }
 
 // Crew already keeps a verified, named copy of both versions. Use the working
 // tree of that copy as the starting point only if it accounts for every edit.
-export function interruptedCrewCards({ root, top, env, spawnGit, files }) {
-  const saves = records(root, env).filter(record => record.root === path.normalize(top) && record.paths.some(name => files.includes(name)))
-  const paths = saves.flatMap(record => record.paths)
-  if (!paths.length || !same([...paths].sort(), [...files].sort())) return null
-  const current = () => saves.every(record => ["written", "staged"].includes(inspect(record, spawnGit)?.state))
-  if (!current()) return null
+export function interruptedCrewCards({ root, spawnGit, files }) {
+  const pending = records(root)
+  if (!pending.length && !files.length) return { current: () => !records(root).length }
+  const saves = pending.map(record => writtenPart(record, spawnGit))
+  const states = saves.map(record => inspect(record, spawnGit)?.state)
+  if (states.some(state => !state)) return null
+  const dirty = saves.filter((_, i) => ["written", "staged"].includes(states[i]))
+  if (!same(dirty.flatMap(record => record.paths).sort(), [...files].sort())) return null
+  const kept = saves.flatMap((record, i) => states[i] === "unwritten" ? [keepText(record, spawnGit)] : [])
+  if (kept.some(ref => !ref)) return null
+  const current = () => same(records(root), pending) && saves.every((record, i) => inspect(record, spawnGit)?.state === states[i])
   return {
-    current,
-    entries: saves.flatMap(record => record.expected),
-    finish() { for (const record of saves) removeCaptureRecord({ stateDir: resolveDeskStateDir({ env }), id: record.id }) },
+    current, kept,
+    entries: dirty.flatMap(record => record.expected),
+    finish() { for (const record of pending) retire(record) },
   }
 }

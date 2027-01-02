@@ -208,7 +208,7 @@ test("retrying an interrupted create commits the card once under its original na
   assert.equal(gitStatus(root), "")
 })
 
-for (const point of ["after atomic replacement", "after staging", "after an intervening edit", "after an index edit"]) {
+for (const point of ["after atomic replacement", "after staging", "after an intervening edit", "after an index edit", "before the track row", "before the card rename"]) {
   test(
     point.endsWith("edit")
       ? `task_update leaves the interrupted save untouched ${point}`
@@ -219,6 +219,12 @@ for (const point of ["after atomic replacement", "after staging", "after an inte
       initGit(root)
       await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" }, schedulePush: () => {} })
       const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+      const row = point === "before the track row"
+      if (row) {
+        await fs.writeFile(path.join(root, "t/track.md"), "## Tasks\n\n| Slug | State |\n|---|---|\n| s | drafting |\n")
+        assert.equal(spawnSync("git", ["-C", root, "add", "t/track.md"]).status, 0)
+        assert.equal(spawnSync("git", ["-C", root, "commit", "-qm", "Add track"]).status, 0)
+      }
       const taskModule = new URL("../../../../../plugins/desk/mcp/src/tools/task.js", import.meta.url).href
       const script = point === "after staging"
         ? `
@@ -240,14 +246,18 @@ for (const point of ["after atomic replacement", "after staging", "after an inte
           const file = ${JSON.stringify(file)}
           const rename = fs.rename
           fs.rename = async (from, to) => {
+            if (${row} && to.endsWith("track.md") || ${point === "before the card rename"} && to === file) {
+              process.stdout.write("renaming\\n")
+              await new Promise(() => setInterval(() => {}, 1000))
+            }
             const result = await rename(from, to)
-            if (to === file) {
+            if (to === file && !${row}) {
               process.stdout.write("written\\n")
               await new Promise(() => setInterval(() => {}, 1000))
             }
             return result
           }
-          await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "Interrupted note" } })
+          await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "Interrupted note", ...(${row} && { status: "processing" }) } })
         `
       const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] })
       t.after(() => child.kill("SIGKILL"))
@@ -280,7 +290,7 @@ for (const point of ["after atomic replacement", "after staging", "after an inte
         await fs.writeFile(file, written)
         const index = git("ls-files", "-s")
         const head = git("rev-parse", "HEAD")
-        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush() {} }), /git diff/u)
+        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush() {} }), /staged and working versions/u)
         assert.equal(git("ls-files", "-s"), index)
         assert.equal(git("rev-parse", "HEAD"), head)
         assert.deepEqual(await fs.readFile(file), written)
@@ -300,6 +310,15 @@ for (const point of ["after atomic replacement", "after staging", "after an inte
 
       const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush: () => {} })
       assert.equal(result.status, "updated")
+      if (point === "before the card rename") {
+        const kept = spawnSync("git", ["-C", root, "show", result.recovered_save.kept], { encoding: "utf8" })
+        assert.equal(kept.status, 0, kept.stderr)
+        assert.match(kept.stdout, /Interrupted note/u)
+        assert.doesNotMatch(await fs.readFile(file, "utf8"), /Interrupted note/u)
+        assert.equal(gitStatus(root), "")
+        return
+      }
+      if (row) assert.match(await fs.readFile(path.join(root, "t/track.md"), "utf8"), /\| s \| processing \|/u)
       assert.equal(result.recovered_save.commit, spawnSync("git", ["-C", root, "rev-parse", "HEAD^"], { encoding: "utf8" }).stdout.trim())
       const recovered = spawnSync("git", ["-C", root, "show", "HEAD^:t/s/task.md"], { encoding: "utf8" })
       assert.equal(recovered.status, 0, recovered.stderr)
