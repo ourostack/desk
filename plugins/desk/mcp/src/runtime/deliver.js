@@ -54,6 +54,7 @@ import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
 import { readSyncStatus } from "./sync-worker.js"
+import { pushLanded } from "./push-landed.js"
 import { stoppable } from "./spawn-git-sync.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 import { readOnlyEnv, unchanged } from "../util/read-only-git.js"
@@ -83,7 +84,7 @@ const LOCAL_READS = new Set(["rev-parse", "remote", "config", "merge-base", "rev
 // Reads that can stop a catch-up without changing anything, so a timeout is all there is to report.
 const READS = new Set([...LOCAL_READS, "status", "diff", "diff-index", "diff-tree", "ls-files", "hash-object"])
 // Nobody waits for the push worker. An old commit-graph on a busy machine has made one answer about history take almost four minutes.
-const HISTORY = new Set(["merge-base", "rev-list"])
+const HISTORY = new Set(["merge-base", "rev-list", "log"])
 const PATIENT_HISTORY_MS = 600_000
 
 // The Git subcommand of an argument list that may open with `-c key=value` pairs.
@@ -94,7 +95,7 @@ function subcommand(args) {
 }
 
 /** Runs Git in `cwd`. `slow` on the answer is the last read that never answered: `{ args, limit }`. With `patient`, a question about history that timed out is asked again for much longer. */
-export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false } = {}) {
+export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false, patient = false, retryReads = true, retryNetwork = false } = {}) {
   const ask = (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined, raw = false) => {
     const fast = !raw && spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: fast.stderr, signal: null, error: null, retried: false }
@@ -105,9 +106,10 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     let result = once(limit)
     let retried = false
     const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
-    if (retry && LOCAL_READS.has(subcommand(args))) {
+    const history = patient && HISTORY.has(subcommand(args))
+    if (retryReads && retry && (history || LOCAL_READS.has(subcommand(args)))) {
       retried = true
-      limit = patient && HISTORY.has(subcommand(args)) ? Math.max(timeout * 3, PATIENT_HISTORY_MS) : timeout * 3
+      limit = history ? Math.max(timeout * 3, PATIENT_HISTORY_MS) : timeout * 3
       result = once(limit)
     }
     if (result.error?.code === "ETIMEDOUT" && args.some(arg => READS.has(arg))) ask.slow = { args, limit }
@@ -121,6 +123,7 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     }
   }
   ask.slow = null
+  ask.networkTimeout = retryNetwork ? 3 * NETWORK_TIMEOUT_MS : NETWORK_TIMEOUT_MS
   return ask
 }
 
@@ -630,10 +633,18 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, readOrder, unio
 const MERGEABLE = /\.(?:md|jsonl|ndjson|log)$/iu
 
 function stageEntries(git, file) {
+  const listed = git(["ls-files", "-u", "-z", "--", file])
+  if (listed.status !== 0 || listed.error || listed.signal || !listed.stdout.endsWith("\0")) return null
   const stages = {}
-  for (const entry of git(["ls-files", "-u", "-z", "--", file]).stdout.split("\0")) {
+  for (const entry of listed.stdout.slice(0, -1).split("\0")) {
     const match = /^(\d+) ([0-9a-f]+) ([123])\t/u.exec(entry)
-    if (match !== null) stages[match[3]] = { mode: match[1], sha: match[2] }
+    if (!match || entry.slice(match[0].length) !== file || stages[match[3]]) return null
+    stages[match[3]] = { mode: match[1], sha: match[2] }
+  }
+  // A listing cut exactly between two records looks like a deletion. Confirm it against the index before keeping just one side.
+  if (!stages[2] || !stages[3]) {
+    const index = git(["ls-files", "--stage", "-z", "--", `:(literal)${file}`])
+    if (index.status !== 0 || index.error || index.signal || index.stdout !== listed.stdout) return null
   }
   return stages
 }
@@ -672,7 +683,7 @@ const stepLogPath = file => path.posix.join(path.posix.dirname(file), "log.md")
 function stepLogText(git, entry, note, time) {
   if (entry.mode !== "100644" || !Number.isFinite(time)) return null
   const read = git(["cat-file", "blob", entry.sha])
-  if (read.status !== 0 || /[\0\uFFFD]/u.test(read.stdout)) return null
+  if (read.status !== 0 || read.error || read.signal || /[\0\uFFFD]/u.test(read.stdout)) return null
   const stamp = new Date(time).toISOString().slice(0, 16).replace("T", " ")
   const eol = read.stdout.includes("\r\n") ? "\r\n" : "\n"
   const addition = `${read.stdout.endsWith("\n") ? "" : "\n"}\n## ${stamp}\n\n${note}\n`
@@ -722,27 +733,47 @@ function commitOrder(git, file, onto, commit, replayed) {
   return { oursIsNewer: ours > incoming[0], at: Math.max(ours, incoming[0]) * 1000 }
 }
 
+// Both replay and withheld-file recovery merge text. Empty stdout is a valid file only when Git finished reading it.
+function mergeInputs(git, scratch) {
+  let failure
+  const answer = args => {
+    if (failure) return ""
+    const result = git(args)
+    if (result.status !== 0 || result.error || result.signal) {
+      failure = { ok: false, command: `git ${args[0]}`, failure: result }
+      return ""
+    }
+    return result.stdout
+  }
+  return {
+    get failure() { return failure },
+    read: entry => entry == null ? null : answer(["cat-file", "blob", entry.sha]),
+    union(b, o, t) {
+      mkdirSync(scratch, { recursive: true })
+      const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(scratch, name))
+      writeFileSync(bf, b)
+      writeFileSync(of, o)
+      writeFileSync(tf, t)
+      return answer(["merge-file", "-p", "--union", of, bf, tf])
+    },
+  }
+}
+
 function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser, oldCopies }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
+  if (!stages || (!stages[2] && !stages[3])) return false
   if (isOldCopy({ git, file, stages, main, commit })) {
     oldCopies.push({ path: file, commit })
     return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
   }
   if (!MERGEABLE.test(file)) return false
-  const read = (entry) => (entry === undefined ? null : git(["cat-file", "blob", entry.sha]).stdout)
-  const [base, ours, theirs] = [read(stages[1]) ?? "", read(stages[2]), read(stages[3])]
+  const inputs = mergeInputs(git, scratch)
+  const [base, ours, theirs] = [inputs.read(stages[1]) ?? "", inputs.read(stages[2]), inputs.read(stages[3])]
+  if (inputs.failure) return false
   // One side deleted or moved the file and the other changed it: keep the changed copy, so no line is lost.
   const kept = ours === null || theirs === null ? (ours ?? theirs) : null
   if ([base, ours, theirs].some((text) => text?.includes("\0"))) return false
-  const union = (b, o, t) => {
-    mkdirSync(scratch, { recursive: true })
-    const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(scratch, name))
-    writeFileSync(bf, b)
-    writeFileSync(of, o)
-    writeFileSync(tf, t)
-    return git(["merge-file", "-p", "--union", of, bf, tf]).stdout
-  }
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
   const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
   const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
@@ -750,12 +781,12 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replaye
   const merged = archivedStatus
     ? archiveRow(ours, archivedStatus)
     : kept ?? mergeDeskText({
-      base, ours, theirs, union, loadParser, file,
+      base, ours, theirs, union: inputs.union, loadParser, file,
       readOrder: () => commitOrder(git, file, onto, commit, replayed),
       keepHeader: retainEarlierHeader(git, stages[2], stages[3]),
       saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at),
     })
-  if (merged === null) return false
+  if (merged === null || inputs.failure) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
   // `--sparse`: cherry-pick follows renames, so a conflict can land on a path outside the replay worktree's patterns.
@@ -882,7 +913,7 @@ function replayChanges(read, commit, canRetry) {
   const { failure } = result
   if (failure.status === 0 && !failure.code && !failure.signal && !failure.stderr) failure.stderr = "missing or incomplete path list"
   const detail = scrubGitFailureDetail({ command: "git diff-tree", ...failure, retried: canRetry })
-  return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} to check the paths for live readers. ${detail}` }
+  return { code: "replay_failed", timedOut: failure.code === "ETIMEDOUT", error: `Run git diff-tree --root -r ${commit} to check the paths for live readers. ${detail}` }
 }
 
 // Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
@@ -930,11 +961,17 @@ function sharedObjectLanded(git, stderr, cause) {
   return type.status === 0 && !type.error
 }
 
+// `timedOut` says that Git ran out of time, so the same step may work later. Any other failure needs somebody to look.
+const stoppedStep = (command, result) => ({
+  error: scrubGitFailureDetail({ command, ...replayFailureOf(result) }), timedOut: result.error?.code === "ETIMEDOUT",
+})
+
 // Replays `commits` onto `onto` in the private worktree: `{ head, replayed, skipped }`, or `{ error }` when the worktree
 // cannot be made. The worktree is sparse: it checks out only the files the commits touch, because a desk can be far
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
+// `patient` is as in `runner`: only for a caller nobody waits for.
 export function replay({ git, mergeHead = null, originalObjects = false, loadParser, ...options }) {
   // A replacement shows a different tree under the original ID. Never publish its original parent or
   // retry a replay whose replacement refs could change. Pin the original objects across both attempts otherwise.
@@ -951,38 +988,59 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   // a clean private worktree, never repeat a pick (or --continue/--skip) against the uncertain index.
   const retried = originalObjects && first.pickFailure?.error?.code === "ETIMEDOUT"
   const built = retried ? attempt() : first
+  // The push worker's next try is a retry too, so it is offered under the same rule: only for a replay that read the original objects.
+  const code = originalObjects && (built.timedOut || built.pickFailure?.error?.code === "ETIMEDOUT") ? "deadline" : (built.code ?? "replay_failed")
   if (built.pickFailure) {
     const phase = retried && first.pickPhase !== built.pickPhase ? `${built.pickPhase} (first timeout: ${first.pickPhase})` : built.pickPhase
     const detail = scrubGitFailureDetail({ command: "git cherry-pick", ...replayFailureOf(built.pickFailure), retried })
-    return { code: built.code ?? "replay_failed", error: `${phase}: ${detail}` }
+    return { code, error: `${phase}: ${detail}` }
   }
-  return built
+  return built.error === undefined ? built : { code, error: built.error }
 }
 
-function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false, landed = () => false }) {
+function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false, patient = false, landed = () => false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
-  if (added.status !== 0 || added.error || added.signal) return { error: scrubGitFailureDetail({ command: "git worktree add", ...replayFailureOf(added) }) }
-  const inTree = runner(spawnGit, paths.tree)
-  // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
-  const date = sourceDate(read, onto, commits.at(-1), unread)
+  if (added.status !== 0 || added.error || added.signal) return stoppedStep("git worktree add", added)
+  // Retrying even a read can switch to a formerly hidden object if a replacement disappears between attempts.
+  const canRetry = view.GIT_NO_REPLACE_OBJECTS === "1"
+  const inTree = runner(spawnGit, paths.tree, { patient, retryReads: canRetry })
+  // Stop at the first timeout, before a missing answer can be taken for an empty file or a real conflict.
+  let late = null
+  let unanswered
+  const watched = run => (args, ...rest) => {
+    if (late) return unanswered
+    const result = run(args, ...rest)
+    if (result.error?.code === "ETIMEDOUT") {
+      const command = args[0] === "--no-replace-objects" ? args[1] : subcommand(args)
+      late = stoppedStep(`git ${command}`, result)
+      unanswered = { ...result, status: null, stdout: "" }
+    }
+    return result
+  }
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
   // attempts at the same pick; Git can check this short-lived sparse worktree directly.
+  let date
   const wt = (args, timeout, env, input) => inTree([
     "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
     "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
   ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env }, input)
+  const asked = watched(wt)
+  // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
+  date = sourceDate(asked, onto, commits.at(-1), unread)
+  if (late) return late
   const patternPath = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"])
-  if (patternPath.status !== 0 || patternPath.error || patternPath.signal) return { error: scrubGitFailureDetail({ command: "git rev-parse", ...replayFailureOf(patternPath) }) }
+  if (patternPath.status !== 0 || patternPath.error || patternPath.signal) return stoppedStep("git rev-parse", patternPath)
   const patternFile = patternPath.stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
   // A pattern no file matches keeps the list from ever being empty, which some Git versions refuse.
-  const files = touchedPaths(read, commits)
+  const files = touchedPaths(canRetry ? read : watched(read), commits)
+  if (late) return late
   const hasArchive = files === null || files.some(file => file.includes("/_archive/"))
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
-  if (populated.status !== 0 || populated.error || populated.signal) return { error: scrubGitFailureDetail({ command: "git read-tree", ...replayFailureOf(populated) }) }
+  if (populated.status !== 0 || populated.error || populated.signal) return stoppedStep("git read-tree", populated)
   const pick = (...args) => {
     const once = () => wt(["cherry-pick", ...args], CHECKOUT_TIMEOUT_MS, { LC_ALL: "C" })
     let result = once()
@@ -1005,6 +1063,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     for (let raced = 0; result.status !== 0 && raced < SHARED_OBJECT_RETRIES && sharedObjectLanded(wt, result.stderr); raced++) result = wt(args, ...rest)
     return result
   }
+  const resolvingAsked = watched(resolving)
   // Only a clean exit 1 can mean a conflict or an empty pick. A timeout can accompany even exit 0.
   const failedPick = result => result.error || result.signal || (result.status !== 0 && result.status !== 1)
   const replayed = []
@@ -1016,14 +1075,15 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     if (landed()) return { landed: true }
     let archivedSlug
     if (hasArchive) {
-      const changed = replayChanges(read, commit, view.GIT_NO_REPLACE_OBJECTS === "1")
+      const changed = replayChanges(read, commit, canRetry)
       if (changed.error) return changed
-      let held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix, loadParser)
+      let held = protectedArchivePaths(asked, "HEAD", changed.paths, prefix, loadParser)
       if (held.length) {
         // task_archive already named these readers to the agent that archived anyway. Only a reader it couldn't know about holds the move back.
-        const told = readersTold(read(["show", "-s", "--format=%B", commit]).stdout)
+        const told = readersTold(asked(["show", "-s", "--format=%B", commit]).stdout)
         held = held.filter(item => item.code === PARSER_UNAVAILABLE.code || !item.readers.every(name => told.includes(name)))
       }
+      if (late) return late
       if (held.length) {
         const failure = held.find(item => item.code === PARSER_UNAVAILABLE.code) ?? held.find(item => item.code === UNREADABLE_CARD.code)
         skip(commit, held.map(item => item.card), failure)
@@ -1037,7 +1097,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
       replayed.push(commit)
       continue
     }
-    const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
+    const conflicted = lines(asked(["diff", "--name-only", "--diff-filter=U"]).stdout)
     const oldCopies = []
     let failure
     const forMerge = () => {
@@ -1045,19 +1105,23 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolvingAsked, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
+    if (late) return late
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
-      const empty = wt(["diff", "--cached", "--quiet"]).status === 0
+      const empty = asked(["diff", "--cached", "--quiet"]).status === 0
+      if (late) return late
       // A refused pick can leave no operation to skip or abort. Ask Git: reftable need not write a CHERRY_PICK_HEAD file.
       if (empty && conflicted.length === 0) {
         const active = wt(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"])
         if (active.status === 1 && !active.error && !active.signal && !active.stdout && !active.stderr) return { code: "pick_not_applied", pickFailure: picked, pickPhase: "apply" }
         if (active.status !== 0 || active.error || active.signal || active.stdout.trim() !== commit) {
-          return { error: scrubGitFailureDetail({ command: "git rev-parse CHERRY_PICK_HEAD", ...replayFailureOf(active) }) }
+          return stoppedStep("git rev-parse CHERRY_PICK_HEAD", active)
         }
       }
-      if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
+      const unpublished = empty && recordSource && !publishedChangesMatch(asked, `${commit}^`, commit, "HEAD")
+      if (late) return late
+      if (unpublished) {
         unresolved = conflicted
       } else {
         const finished = pick(empty ? "--skip" : "--continue")
@@ -1074,20 +1138,21 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     if (aborted.status !== 0 || aborted.error || aborted.signal) return { pickFailure: aborted, pickPhase: "abort" }
     skip(commit, unresolved, failure)
   }
-  const head = wt(["rev-parse", "HEAD"]).stdout.trim()
+  const head = asked(["rev-parse", "HEAD"]).stdout.trim()
+  if (late) return late
   const built = { head, replayed, skipped, ...(settled.length ? { settled } : {}), ...(recordSource ? { empty: noops } : {}) }
   if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
 
   // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
   // the pending list omits local merges, equivalent patches and commits covered by earlier receipts.
   const range = wt(["rev-list", "--reverse", "--boundary", `${onto}..${mergeHead}`])
-  if (range.status !== 0 || range.error) return { error: scrubGitFailureDetail({ command: "git rev-list", ...replayFailureOf(range) }) }
+  if (range.status !== 0 || range.error) return stoppedStep("git rev-list", range)
   const [base, ...local] = lines(range.stdout)
   if (!base?.startsWith("-") || !OBJECT_ID.test(base.slice(1)) || !isDeepStrictEqual(local, replayed)) return built
 
   // Use the resolutions and archive checks above, but leave the private cherry-picks out of the published graph.
   const merged = commitTree(resolving, [`${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], { GIT_AUTHOR_DATE: date })
-  if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...replayFailureOf(merged) }) }
+  if (merged.status !== 0 || merged.error) return stoppedStep("git commit-tree", merged)
   return { ...built, head: merged.stdout.trim(), merged: true }
 }
 
@@ -2246,8 +2311,13 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   const pushEnv = { ...lfsSkipEnv(git, onto, candidateHead), ...(merged || reserved ? { LC_ALL: "C" } : {}) }
   if (overtaken(onto)) return { superseded: true }
   const push = (run, dry = false) => {
-    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
-    return (merged || reserved) && (result.signal || result.error) ? { ...result, status: null } : result
+    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], git.networkTimeout, pushEnv)
+    if (!result.signal && !result.error) return result
+    // A timeout can come with exit zero. Only the remote can confirm that a direct push made it.
+    if (!dry && !merged && !reserved && result.error?.code === "ETIMEDOUT" &&
+        pushLanded(args => run(args, git.networkTimeout), upstream.remote, upstream.merge, candidateHead) === "landed")
+      return { ...result, status: 0 }
+    return { ...result, status: null }
   }
   let pushed = push(git)
   // The hook runs before anything is sent, so what it printed says nothing about the remote.
@@ -2653,20 +2723,10 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
   const isBlob = (entry) => entry !== null && entry.type === "blob"
   if (!isBlob(currentOnto) || !isBlob(localEntry) || currentOnto.mode !== localEntry.mode) return { ok: false }
   if (ontoBase !== null && (!isBlob(ontoBase) || ontoBase.mode !== currentOnto.mode)) return { ok: false }
-  const baseRead = ontoBase === null ? { status: 0, stdout: "" } : topGit(["cat-file", "blob", ontoBase.sha])
-  const oursRead = topGit(["cat-file", "blob", currentOnto.sha])
-  const theirsRead = topGit(["cat-file", "blob", localEntry.sha])
-  if (baseRead.status !== 0 || oursRead.status !== 0 || theirsRead.status !== 0) return { ok: false }
-  const [base, ours, theirs] = [baseRead.stdout, oursRead.stdout, theirsRead.stdout]
+  const inputs = mergeInputs(topGit, paths.scratch)
+  const [base, ours, theirs] = [inputs.read(ontoBase) ?? "", inputs.read(currentOnto), inputs.read(localEntry)]
+  if (inputs.failure) return inputs.failure
   if ([base, ours, theirs].some((text) => text.includes("\0"))) return { ok: false }
-  const union = (b, o, t) => {
-    mkdirSync(paths.scratch, { recursive: true })
-    const [bf, of, tf] = ["base", "ours", "theirs"].map((name) => path.join(paths.scratch, name))
-    writeFileSync(bf, b)
-    writeFileSync(of, o)
-    writeFileSync(tf, t)
-    return topGit(["merge-file", "-p", "--union", of, bf, tf]).stdout
-  }
   const changes = []
   try {
     const saveStepLog = (note, at) => {
@@ -2679,10 +2739,11 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
       return true
     }
     const text = mergeDeskText({
-      base, ours, theirs, union, file: filePath, saveStepLog,
+      base, ours, theirs, union: inputs.union, file: filePath, saveStepLog,
       readOrder: () => commitOrder(topGit, filePath, onto, head),
       keepHeader: retainEarlierHeader(topGit, currentOnto, localEntry),
     })
+    if (inputs.failure) return inputs.failure
     changes.push({ path: filePath, mode: currentOnto.mode, text })
   } finally {
     rmSync(paths.scratch, { recursive: true, force: true })
@@ -2766,8 +2827,8 @@ export function deliver(request) {
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, overtaken = () => false, resumeSince, memory }) {
-  const git = runner(spawnGit, root, { patient: true })
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, overtaken = () => false, resumeSince, memory, retryNetwork }) {
+  const git = runner(spawnGit, root, { patient: true, retryNetwork })
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
   const known = spawnGit === spawnSync ? readUpstreamRefs(root, { forDelivery: true }) : null
@@ -2795,7 +2856,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   let rejectedBase
   let race
   let fewestPending = Infinity
-  const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
+  const fetchOptions = { git, upstream, timeout: git.networkTimeout, clock: publicationClock }
   const readTracking = runner(spawnGit, root, { retryTimedOutExit: true })
   for (let attempt = 1; ; attempt += 1) {
     memory.releaseCredits = []
@@ -2962,7 +3023,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase.commit, main: onto, commits: replayCommits, prefix, unread, landed: () => overtaken(onto) })
+        built = replay({ git, spawnGit, paths, onto: seededBase.commit, main: onto, commits: replayCommits, prefix, unread, patient: true, landed: () => overtaken(onto) })
       } else {
         built = { head: seededBase.commit, replayed: [], skipped: [] }
       }
@@ -3025,7 +3086,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           return superseded
         }
         built = replay({
-          git, spawnGit, paths, onto, commits: batch, prefix, unread, landed,
+          git, spawnGit, paths, onto, commits: batch, prefix, unread, landed, patient: true,
           mergeHead: policy === null && !linearOnly && !crew.prefix && !skipped.length ? tip : null, originalObjects: !!crew.prefix, recordSource: !!crew.prefix,
         })
         if (built.landed || landed()) {
@@ -3052,7 +3113,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
     if (built.error !== undefined) {
       cleanup()
-      return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
+      return failedState(built.code === "deadline" ? "deadline" : "replay_failed", built.error.trim(), { ...promotedMeta(activeQuarantine, promoted), ...(built.code === "deadline" ? { replayTimedOut: true } : {}) })
     }
     for (const copy of built.settled ?? []) oldCopies.set(`${copy.commit}:${copy.path}`, copy)
     const candidateCommits = built.replayed
@@ -3086,6 +3147,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           })
           if (rec.ok) {
             reconcileOverrides.push(...rec.overrides)
+          } else if (rec.failure?.error?.code === "ETIMEDOUT") {
+            cleanup()
+            return failedState("deadline", `Run the push again: ${rec.command} timed out while merging withheld edits; nothing was published`, { ...promotedMeta(activeQuarantine, promoted), replayTimedOut: true })
           } else {
             remoteQuarantineConflicts.push(entry.path)
             reconcileOverrides.push({ path: entry.path, entry: currentOnto })

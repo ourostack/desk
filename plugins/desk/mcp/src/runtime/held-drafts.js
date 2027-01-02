@@ -3,7 +3,7 @@
 // marks a draft ready or merges it. Nothing is read until the runner's config records an ended hold. See docs/issue-drains.md.
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
-import { liveClaim } from "./issue-claims.js"
+import { byMergeKeeper, liveClaim, ownClaimName } from "./issue-claims.js"
 import { draftWaits, publicationLimit } from "./issue-waits.js"
 import { sameSession } from "./keepers.js"
 
@@ -172,15 +172,15 @@ function claimHistory(answer, state, entry, number, login) {
   const ref = state.claimRefs.refs[number]
   const known = [ref, state.seen[number]?.claimRef, entry.git?.[number]?.head]
   if (!answer || known.some(id => id && !answer.ids.some(commit => commit.startsWith(id)))) return undefined
-  const { holds, restriction } = draftWaits({}, answer.claims, login)
-  return { ref, head: answer.ids.at(-1), holds, restriction }
+  const { holds, restriction, other } = draftWaits({}, answer.claims, login)
+  return { ref, head: answer.ids.at(-1), holds, restriction, other }
 }
 
 // A commit on a claim doesn't change the draft or issue listing. Keep only the hold keys for discovery; every offer reads the claims again.
 async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpend, now }) {
   const { refs, unlisted } = state.claimRefs
   const numbers = [number, ...entry.issues.filter(n => state.seen[n]?.goneAt === undefined)]
-  const changed = numbers.filter(n => unlisted || (refs[n] && entry.git?.[n]?.ref !== refs[n]))
+  const changed = numbers.filter(n => unlisted || (refs[n] && (entry.git?.[n]?.ref !== refs[n] || entry.git[n].other === undefined)))
   for (const key of Object.keys(entry.git ?? {})) {
     if (!numbers.includes(Number(key))) delete entry.git[key]
   }
@@ -307,10 +307,10 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   const first = author && others.every(time => time > began.get(author))
   const authorsClaims = first ? claimsAt(began.get(author)).filter(name => !others.flatMap(claimsAt).includes(name)) : []
   const own = [...(!reason || reason === "yours" ? authorsClaims : []), ...(reason && drain.claimAs ? [drain.claimAs] : [])]
-  const pushedAt = Math.max(0, ...commits.map(({ commit }) => Date.parse(commit.committer.date)))
+  const pushedAt = Math.max(0, ...commits.filter(row => !byMergeKeeper(row)).map(({ commit }) => Date.parse(commit.committer.date)))
   for (const { comments, on } of threads) {
     const claim = liveClaim({ account: api.login }, comments, pushedAt, now)
-    if (!claim || own.includes(claim.name)) continue
+    if (!claim || own.includes(claim.name) || (reason && ownClaimName(drain.claimAs, claim.name))) continue
     entry.claimedBy = claim.name
     return stop(`waits for ${claim.name} to release its claim${on}, or for that claim to lapse`)
   }

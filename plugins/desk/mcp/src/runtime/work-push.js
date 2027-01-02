@@ -3,7 +3,6 @@
 // An issue's note is in the issue's own repository, and its claim takes the seat's place, because not every machine has a desk.
 // Whoever takes the seat puts an empty commit on every noted branch before its own agent starts. A push that looked before that is refused
 // by Git, because it names what the branch was when it began, and one that looks later is refused here.
-import { spawnSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -13,14 +12,15 @@ import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { normalizeRemote } from "../factory/binding.js"
 import { LOCATION_VARIABLES } from "../desk/unpushed-work.js"
 import { EMPTY_TREE, hashOf, readSeats } from "./seats.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
 import { openDesk, openRefs, runGit, saidBy } from "./work-ready.js"
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const HERE = "desk-work is here"
 const notesOf = (seat) => `refs/pushes/${hashOf(seat)}`
 const notesBy = (seat, worker) => `${notesOf(seat)}/${hashOf(worker).slice(0, 12)}`
-// How `gh ouro-pr status` says who has a claim, on an issue and on a pull request. What follows that line can be anybody's words.
-const CLAIM = /^(?:free |closed |(?:claimed|lapsed) (\S+) since|ouro-pr: (?:nobody has #|#\d+ is claimed by (\S+) since|the claim on #\d+ by (\S+) since))/mu
+// How `gh ouro-pr status` says who has a claim, on an issue and on a pull request, or that it's closed. What follows that line can be anybody's words.
+const CLAIM = /^(?:free |closed |ouro-pr: \S+ (?:has merged|closed without merging)\.$|(?:claimed|lapsed) (\S+) since|ouro-pr: (?:nobody has #|#\d+ is claimed by (\S+) since|the claim on #\d+ by (\S+) since))/mu
 const linesOf = (text) => text.split("\n").filter(Boolean).map((line) => line.split(/\s/u))
 
 /** The environment an agent of `worker` gets, so that Git runs this file before its pushes. A Git before 2.54 would leave it out without a word. */
@@ -28,9 +28,9 @@ export function watchPushes({ seat, worker, home, holder, log, desks, git, env }
   const folders = isFolder(placeOf(git(["ls-remote", "--get-url", "origin"]).stdout.trim()))
   const said = JSON.stringify({ seat, worker, home, holder, log, folders, desks: desks.map(({ repo, branch }) => ({ repo, branch })) })
   // Git runs it with a shell, on Windows too.
-  const command = [process.execPath, SCRIPT, said].map((arg) => `'${arg.replaceAll("'", String.raw`'\''`)}'`).join(" ")
+  const command = [process.execPath, SCRIPT, "-"].map((arg) => `'${arg.replaceAll("'", String.raw`'\''`)}'`).join(" ")
   const count = Number(env.GIT_CONFIG_COUNT) || 0
-  const more = { GIT_CONFIG_COUNT: String(count + 2), [`GIT_CONFIG_KEY_${count}`]: "hook.desk-work.event", [`GIT_CONFIG_VALUE_${count}`]: "pre-push", [`GIT_CONFIG_KEY_${count + 1}`]: "hook.desk-work.command", [`GIT_CONFIG_VALUE_${count + 1}`]: command }
+  const more = { DESK_WORK_PUSH: said, GIT_CONFIG_COUNT: String(count + 2), [`GIT_CONFIG_KEY_${count}`]: "hook.desk-work.event", [`GIT_CONFIG_VALUE_${count}`]: "pre-push", [`GIT_CONFIG_KEY_${count + 1}`]: "hook.desk-work.command", [`GIT_CONFIG_VALUE_${count + 1}`]: command }
   const probe = git(["hook", "run", "pre-push"], { allowFailure: true, extra: more })
   // A hook's output arrives on the error stream.
   if (!`${probe.stdout}${probe.stderr}`.includes(HERE)) throw new AxError({ code: "work-git-old", exit: 1, thing: seat, problem: `its agent can't start, because ${git(["--version"]).stdout.trim()} doesn't run the hook that holds back a replaced worker's pushes`, fix: "install Git 2.54 or newer on this machine" })
@@ -43,10 +43,11 @@ export function forgetPushes({ seat, worker, git }) {
   if (names.length > 0) git(["push", "-q", "--no-verify", "origin", ...names])
 }
 
+export const pendingPushes = ({ seat, git }) => linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
+
 /** Puts an empty commit on each branch that workers before noted for `seat`, and takes each note away after that. `check` throws once the seat is somebody else's. Returns how many there were. */
-export function overtakePushes({ seat, home, desks, git, env, say, check }) {
+export function overtakePushes({ seat, home, desks, git, env, say, check }, notes = pendingPushes({ seat, git })) {
   const kept = home ?? desks[0].repo
-  const notes = linesOf(git(["ls-remote", "origin", `${notesOf(seat)}/*`]).stdout)
   if (notes.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...notes.map(([, name]) => name)])
   for (const [sha, name] of notes) {
     const note = { repo: home, ...JSON.parse(git(["log", "-1", "--format=%s", sha]).stdout) }
@@ -93,13 +94,13 @@ function placeOf(url) {
   try { return realpathSync.native(plain) } catch { return path.resolve(plain) }
 }
 
-/** The worker that has the claim `holder` asks for, also when it lapsed, or null. */
-function holderOf({ holder: [file, ...args], env }) {
-  const done = spawnSync(file, args, { env, encoding: "utf8", timeout: 60_000, windowsHide: true })
+/** Asks `holder` for `who` has the claim, also when it lapsed, or null, and whether the issue or pull request is `closed`. */
+export async function holderOf({ holder: [file, ...args], env, signal }) {
+  const done = await spawnGitAsync(file, args, { env, timeout: 60_000, signal, windowsHide: true })
   const says = `${done.stdout}\n${done.stderr}`.match(CLAIM)
   // On a pull request it says the claim first, and can then still fail to read how it merges.
-  if (!says && done.status !== 0) throw new AxError({ code: "push-claim-unread", exit: 1, thing: "work", problem: `GitHub couldn't be read: ${saidBy(done)}`, fix: "try again in a minute" })
-  return says?.slice(1).find(Boolean) ?? null
+  if (!says) throw new AxError({ code: "push-claim-unread", exit: 1, thing: "work", problem: `GitHub couldn't be read: ${saidBy(done)}`, fix: "try again in a minute" })
+  return { who: says.slice(1).find(Boolean) ?? null, closed: /closed|merged/u.test(says[0]) }
 }
 
 /** Before one push to `url`: notes its branches and looks at the seat. Throws when it can't go on. */
@@ -112,12 +113,12 @@ async function beforePush({ seat, worker, home, holder, folders, desks }, url, l
     try {
       const { git } = home ? openRefs(home, env) : openDesk(desks[0], env)
       const ref = `refs/seats/${hashOf(seat)}`
-      const look = () => {
-        const who = holder ? holderOf({ holder, env }) : readSeats({ git, host: "", env, staleMs: 0, ref }).get(ref)?.record?.session
+      const look = async () => {
+        const who = holder ? (await holderOf({ holder, env })).who : readSeats({ git, host: "", env, staleMs: 0, ref }).get(ref)?.record?.session
         if (who !== worker) throw new AxError({ code: "push-replaced", exit: 1, thing: seat, problem: `${who ? `another worker has ${seat} now (${who})` : `nobody has ${seat} now`}, so Desk held this push back`, fix: "stop here and change nothing else" })
       }
       // Looking first keeps a replaced worker from leaving new notes. One that is there stays: an earlier push to that branch may still be on its way.
-      look()
+      await look()
       // The issue's repository can be public, so a branch elsewhere isn't named there. An address can name GitHub in several ways, but always ends the same.
       const noted = !home || repo.replace(/(?:\.git)?\/?$/u, "").split(/[/\\:]/u).slice(-2).join("/").toLowerCase() === seat.split("#")[0].toLowerCase()
       const notes = lines.map((line) => line.slice(-2)).filter(([ref]) => noted && ref.startsWith("refs/heads/")).map(([ref, before]) => {
@@ -126,7 +127,7 @@ async function beforePush({ seat, worker, home, holder, folders, desks }, url, l
         return [commit, `${notesBy(seat, worker)}/${hashOf(`${repo} ${branch}`).slice(0, 12)}`]
       })
       if (notes.length > 0) git(["push", "-q", "--no-verify", "--force", "origin", ...notes.map((note) => note.join(":"))])
-      return look()
+      return await look()
     } catch (error) {
       if (error.shape?.code === "push-replaced") throw error
       if (attempt === 3) throw new AxError({ code: "push-unchecked", exit: 1, thing: seat, problem: `Desk held this push back, because it can't be seen whether ${seat} is still yours: ${error.shape?.problem ?? error.message}`, fix: "wait a minute, then push again. Your commits are safe" })
@@ -141,7 +142,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SCRIPT)) {
   else {
     // Git tells a hook where its repository is, which isn't where the desk's clone is.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !LOCATION_VARIABLES.includes(name)))
-    const told = JSON.parse(said)
+    // A worker started before the update still passes its settings as the first argument.
+    const told = JSON.parse(said === "-" ? env.DESK_WORK_PUSH : said)
     let text = ""
     for await (const chunk of process.stdin.setEncoding("utf8")) text += chunk
     const lines = linesOf(text)

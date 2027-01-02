@@ -51,6 +51,7 @@ import { friction_rollup } from "./tools/friction-rollup.js"
 import { improvement_open, improvement_next, improvement_update } from "./tools/improvement.js"
 import { lesson_add } from "./tools/lesson.js"
 import { desk_save } from "./tools/desk-save.js"
+import { saveReceipt } from "./util/route-around.js"
 import { note } from "./tools/note.js"
 import {
   desk_search,
@@ -381,6 +382,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     const queued = sibling ? new Set() : null
     const dispatch = () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run()
     let result = await withPublicationMode(env, () => queued ? withQueuedLogs(queued, dispatch) : dispatch())
+    if (name === "desk_save" || name === "task_update") result = saveReceipt(result)
     const reportRoot = target.deskRoot !== deskRoot || (name === "desk_save" && desk !== undefined)
     if (reportRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {

@@ -25,7 +25,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { CREW_ROSTER_FILE, crewWorkspace, markdownTables } from "../desk/crew-roster.js"
+import { CREW_ROSTER_FILE, crewEvidence, markdownTables } from "../desk/crew-roster.js"
 import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-config.js"
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
@@ -247,8 +247,37 @@ function workspaceFacts(top, spawnGit) {
 
 const deskOf = (alias) => `desks/${alias}`
 
+export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
+  const blocked = (problem, state = "refused") => ({ crew: false, state, problem, message: `${problem}.` })
+  const workspace = crewEvidence(top)
+  if (workspace.obstacle) return blocked(`Check ${workspace.obstacle.split(path.sep).join("/")} with the team before setting up desks. Restore regular, readable Crew files and run status again before starting or joining`)
+
+  // A sparse checkout can hide the roster. With core.symlinks=false even a
+  // linked registry looks like an ordinary file with no members.
+  const paths = [ROSTER, CONFIG, workspace.crew ? TEMPLATE : ":(icase)desks"]
+  const index = git(["ls-files", "-t", "--stage", "-z", "--", ...paths])
+  if (!index.ok) return blocked("Check the Git index and run status again before starting or joining. Crew could not check whether Git already tracks desks")
+  let trackedDesks, missingTemplate
+  for (const line of index.stdout.split("\0")) {
+    const file = line.slice(line.indexOf("\t") + 1)
+    if (/^desks(?:\/|$)/iu.test(file)) trackedDesks = file.split("/")[0]
+    if (workspace.crew && line.startsWith("S ") && file.startsWith(TEMPLATE)) {
+      missingTemplate = `Run git sparse-checkout disable in a clean clone, then run status again before joining. This checkout leaves out ${file}, so Crew cannot copy the whole desk template`
+      continue
+    }
+    if (file !== ROSTER && file !== CONFIG && file !== `${TEMPLATE}AGENTS.md`) continue
+    if (line.startsWith("S ")) return blocked(`Run git sparse-checkout disable in a clean clone, then run status again before starting or joining. This checkout leaves out ${file}, so Crew cannot verify the desks`)
+    if (line.startsWith("H 120000 ")) return blocked(`Ask the team to restore ${file} as a regular file and run status again before starting or joining. Crew cannot verify the desks through a link`)
+  }
+  // A returning member needs the roster, not a template for a new desk.
+  if (workspace.crew) return { ...workspace, missingTemplate }
+  const name = rootName(top, "desks") ?? trackedDesks
+  if (!name) return { crew: false, state: "not_crew", message: NOT_CREW_MESSAGE }
+  return blocked(`Use another repository, or ask the team to rename ${name} and commit the change before running crew:start-crew again. Crew needs desks for members' files, but ${name} already exists`, "not_crew")
+}
+
 /**
- * crewStatus({ repo, identity? }) -> { state: "not_git" | "not_crew" | "crew", ... }
+ * crewStatus({ repo, identity? }) -> { state: "not_git" | "not_crew" | "refused" | "crew", ... }
  *
  * For a Crew workspace: its origin (`owner/name` or null), default branch, setup ("monorepo" or "dual-repo"), the
  * team's tooling with its install commands, roster aliases, whether the desk template exists, and, given `identity`,
@@ -257,9 +286,9 @@ const deskOf = (alias) => `desks/${alias}`
 export async function crewStatus({ repo, identity, spawnGit = spawnSync, session = false, env = process.env, memberFn = resolveMember }) {
   const top = toplevel(repo, spawnGit)
   if (top === null) return { state: "not_git", repo, message: notGit(repo) }
-  const workspace = crewWorkspace(top)
-  const { origin, base } = workspaceFacts(top, spawnGit)
-  if (!workspace.crew) return { state: "not_crew", repo: top, message: NOT_CREW_MESSAGE }
+  const { git, origin, base } = workspaceFacts(top, spawnGit)
+  const workspace = workspaceForActions(top, git)
+  if (!workspace.crew) return { state: workspace.state, repo: top, message: workspace.message }
   const config = readCrewConfig(top)
   const declared = config.tooling ?? inRepoPlugin(top, base)
   const tooling = declared === null ? null : { ...declared, ...installFor(declared, origin) }
@@ -283,10 +312,10 @@ export async function crewStatus({ repo, identity, spawnGit = spawnSync, session
     tooling,
     platform: PLATFORM,
     roster: aliases,
-    template: listFiles(path.join(top, ...TEMPLATE.split("/"))).length > 0,
+    template: !workspace.missingTemplate && listFiles(path.join(top, ...TEMPLATE.split("/"))).length > 0,
     member,
     ...(binding === undefined ? {} : { session: binding }),
-    problems: config.problems,
+    problems: workspace.missingTemplate ? [...config.problems, workspace.missingTemplate] : config.problems,
     message: `This is a Crew workspace with ${desks}.${about}${binding === undefined ? "" : ` ${binding.message}`}`,
   }
 }
@@ -1023,7 +1052,9 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const parsed = parseCrewConfig(JSON.stringify(declaration))
   const result = { action, repo: top, setup: parsed.setup, declaration: { tooling: parsed.tooling } }
   const connect = () => connectTo(git, origin, { gh, result })
-  if (crewWorkspace(top).crew) return finishStart({ action, top, git, apply, connect, result, origin })
+  const workspace = workspaceForActions(top, git)
+  if (workspace.crew) return finishStart({ action, top, git, apply, connect, result, origin })
+  if (workspace.problem) return refuse(workspace.problem)
   if (parsed.problems.length > 0) return refuse(parsed.problems.join("; "))
   if (founder !== undefined) {
     const problem = aliasProblem(founder.alias)
@@ -1078,6 +1109,8 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const write = () => {
     // Rebuilt on a newer default branch, the change still never overwrites a file a teammate added meanwhile, and
     // appends to an AGENTS.md a teammate added rather than replacing it.
+    const currentLayout = workspaceForActions(top, git)
+    if (currentLayout.problem) throw new Failed("rebuild", currentLayout.problem)
     const appeared = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel))
     if (appeared.length > 0) throw new Failed("rebuild", `${appeared.join(", ")} appeared on the default branch meanwhile, and starting a crew never overwrites a file`)
     const problem = rootAgentsProblem(top, git)
@@ -1123,7 +1156,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       return { ...result, state: "published", commit, message: `Started: this repository is now a ${parsed.setup} Crew workspace. The repository had no commits for a pull request to merge into, so the first commit was pushed straight to ${checkout.branch}. Teammates join it with crew:join-crew.` }
     }
     // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
-    if (crewWorkspace(top).crew) return alreadyCrew(action, top)
+    if (workspaceForActions(top, git).crew) return alreadyCrew(action, top)
     const reuse = origin === null ? undefined : await openPullRequest(checkout.hub, origin, { account: result.account, base: checkout.base, branch: /^crew\/start-[0-9a-z]+$/u, paths: changes.map((change) => change.path) })
     const body = `${message}.\n\nOpened by Crew's crew.js. It is merged at once: a pull request to a shared path here serializes concurrent writes and is not a review.`
     const landed = await landByPullRequest({ git, base: checkout.base, origin, write, message, body, prefix: "crew/start-", stamp: now(), hub: checkout.hub, wait, result, reuse, created })
@@ -1256,13 +1289,15 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const git = gitIn(top, spawnGit)
   // Who holds what on the roster now: this identity's row, or another identity's row for the alias.
   const holders = () => {
-    const { crew, roster: rows } = crewWorkspace(top)
-    if (!crew) throw new Failed("roster", "the default branch on GitHub is no longer a Crew workspace: its roster and desks/ are gone")
-    return { mine: rows.find((row) => row.alias !== "" && sameIdentity(row.identity, identity)), other: rows.find((row) => row.alias === alias && !sameIdentity(row.identity, identity)) }
+    const { crew, roster: rows, problem, missingTemplate } = workspaceForActions(top, git)
+    if (!crew) throw new Failed("roster", problem ?? "the default branch on GitHub no longer has a Crew declaration, roster or desk template; check with the team before joining")
+    return { mine: rows.find((row) => row.alias !== "" && sameIdentity(row.identity, identity)), other: rows.find((row) => row.alias === alias && !sameIdentity(row.identity, identity)), missingTemplate }
   }
   const taken = (row) => `the alias ${alias} belongs to ${row.identity}; choose another alias`
-  if (holders().other !== undefined) return refuse(taken(holders().other))
+  const initial = holders()
+  if (initial.other !== undefined) return refuse(taken(initial.other))
   const template = listFiles(path.join(top, ...TEMPLATE.split("/")))
+  if (initial.missingTemplate && (!apply || template.length === 0)) return refuse(initial.missingTemplate)
   if (template.length === 0) return refuse(`Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
   const desk = deskOf(alias)
   const files = template.map((rel) => `${desk}/${rel}`)
@@ -1321,6 +1356,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const now0 = holders()
     if (now0.mine !== undefined) return memberResult(now0.mine)
     if (now0.other !== undefined) return refuse(taken(now0.other))
+    const incomplete = now0.missingTemplate ?? initial.missingTemplate
+    if (incomplete) return refuse(incomplete)
     const problem = await beforeWriting(async () => {
       if (!exists(top, desk)) return null
       await recoverHistory(checkout.base)
@@ -1348,6 +1385,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         }
         const missing = template.filter((rel) => !adopting || !exists(top, `${desk}/${rel}`))
         if (missing.length === 0) return adopting && !recordedAdoption(git, desk) ? [] : null
+        if (missing.some((rel) => !exists(top, `${TEMPLATE}${rel}`))) throw new Failed("desk", `${TEMPLATE} changed or is missing; restore the template and run join again`)
         writeFiles(top, Object.fromEntries(missing.map((rel) => [`${desk}/${rel}`, render(readFileSync(path.join(top, ...TEMPLATE.split("/"), ...rel.split("/")), "utf8"), member)])), created)
         return missing.map((rel) => `${desk}/${rel}`)
       }

@@ -1,7 +1,6 @@
 // task_update from a worktree on a feature branch, in a repository whose published content-home policy needs HEAD to be the
 // published commit: the card is published to the default branch, the worktree catches up, and the next write is admitted.
 
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs, renameSync, writeFileSync } from "node:fs"
@@ -58,6 +57,7 @@ async function fixture({ policy = true, track = false, prefix = "" } = {}) {
 const update = (deskRoot, input, spawnGit) => task_update({ deskRoot, input: { track: "track", slug: "existing", content_home: CONTEXT, ...input }, schedulePush() {}, ...(spawnGit ? { spawnGit } : {}) })
 const remoteCard = (origin) => spawnSync("git", ["--git-dir", origin, "show", "main:track/existing/task.md"], { encoding: "utf8" }).stdout
 
+export function tests(test) {
 for (const kind of ["task", "track"]) {
   for (const diverged of [false, true]) test(`a ${kind} rename from a ${diverged ? "divergent" : "stale"} branch keeps both task texts`, async () => {
     const { origin, root, worktree } = await fixture({ policy: false, track: true })
@@ -196,12 +196,17 @@ for (const unreadable of ["source tree", "comparison"]) test(`a failed ${unreada
   await fs.appendFile(path.join(root, "track/existing/task.md"), "\nNew on main.\n")
   git(root, ["commit", "-qam", "New text"])
   git(root, ["push", "-q", "origin", "main"])
+  const source = git(worktree, ["rev-parse", "HEAD"])
+  let refused = false
   const spawnGit = (command, args, options) => {
-    if (unreadable === "source tree" ? args[2] === "ls-tree" && args.includes("HEAD") : args[2] === "diff" && args.includes("-U0"))
+    if (unreadable === "source tree" ? args[2] === "ls-tree" && args.includes(source) : args[2] === "diff" && args.includes("-U0")) {
+      refused = true
       return { status: 1, stderr: "unreadable" }
+    }
     return spawnSync(command, args, options)
   }
   const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { track: "track", slug: "existing", to_slug: "result" }, spawnGit, schedulePush() {} })
+  assert.equal(refused, true, `the ${unreadable} read was exercised`)
   assert.equal(result.commit.status, "failed")
   assert.match(result.commit.reason, unreadable === "source tree" ? /ls-tree/u : /full comparison/u)
   assert.match(remoteCard(origin), /New on main/u)
@@ -787,3 +792,4 @@ test("a branch with its own commits publishes one update after another, and name
   }
   assert.match(remoteCard(origin), /One[\s\S]*Two/u)
 })
+}
