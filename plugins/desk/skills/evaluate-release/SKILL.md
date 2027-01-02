@@ -53,6 +53,7 @@ For each step of each scenario, record one entry:
 - `pass` means the observed result matches the packet's outcome and the evidence shows it. `fail` means it does not. `blocked` means an earlier failure or a human gate stopped the step. `unavailable` means you could not observe it; say why.
 - Take `desk_status` from the session under test, not your own: your session's `desk_status` describes your desk. Read it from that session's output or its host log.
 - Host logs: Claude Code keeps a session log under its configuration directory's `projects/` folder; Copilot CLI keeps one under `COPILOT_HOME`, otherwise `~/.copilot`. Cite the path and the line or event, not a paraphrase.
+- A CI job's log: `gh run view --repo <owner>/<repo> --job <job id> --log`. If a tool won't print a log, check what its message refuses (`desk-problem`, "Read what a message refuses").
 - A screenshot shows a visible state a log cannot (a rendered page, a pull request's state, a startup banner).
 - Anything the agent under test claims ("tests pass", "merged") is checked against its artifact before you record it as observed.
 

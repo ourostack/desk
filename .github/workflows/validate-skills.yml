@@ -58,6 +58,10 @@ jobs:
           DESK_RELEASE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || '' }}
         run: node scripts/check-release-integrity.cjs
 
+      - name: Check the output-warning evaluation cases
+        if: *installed
+        run: node scripts/test-skill-evals-4436.cjs
+
       - name: Validate skill eval contracts
         if: *installed
         run: node scripts/test-skill-evals.cjs

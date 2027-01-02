@@ -1,0 +1,4 @@
+checkout: ok
+package-fixtures: started
+package-fixtures: fixture amber-card is missing
+package-fixtures: failed

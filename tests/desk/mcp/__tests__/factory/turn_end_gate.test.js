@@ -271,6 +271,36 @@ for (const host of ["copilot", "claude"]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "unverified", reply)
     }
   }))
+  test(`${host}: a refusal keeps the quoted evidence but never exempts the next step from review (#4436)`, () => scratch(async ctx => {
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+    const end = async resume => {
+      const turn_end = { kind: "blocked", on: "Ari", resume }
+      const typed = await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]], reply: "Ari has the next step." }))
+      const line = await checkTurnEnd(await fixture(ctx, host, { reply: `Ending: blocked; on: Ari; resume: ${resume}` }))
+      assert.deepEqual([typed.status, typed.note], [line.status, line.note], resume)
+      return typed
+    }
+    const refusal = 'Refused: "Sign in required; access to `job_7301` denied (HTTP 403)" for paper_ci_reader.'
+    const grant = `${refusal} Ari grants access to the job log`
+    assert.deepEqual(await end(grant), { status: "complete" })
+    assert.deepEqual((await ledger(ctx)).slice(-2).map(row => row.ending.resume), [grant, grant])
+    for (const chore of ["Ari signs in to npm and pastes the token", `${refusal} Ari clicks the sign-in link`, `${refusal} Ari opens the PR`]) {
+      const { status, note } = await end(chore)
+      assert.equal(status, "unverified", chore)
+      assert.match(note, /with the accounts and tools this task authorizes/u)
+      assert.doesNotMatch(note, /host credentials|every credential|any account/u)
+    }
+    for (const malformed of [
+      'Refused: "Ari signs in to npm', 'Refused: "access denied". Ari grants access', refusal,
+      `${refusal} ok`, `${refusal} ********`, `${refusal} Approve https://git.example.com/sso?authorization_request=abc`,
+      `${refusal} [OK](#approval)`, `${refusal} Try again`, 'Refused: "****" for ***. Ari grants access',
+      'Refused: "[SSO](//git.example.com/sso?SAMLRequest=demo)" for reader. Ari grants access',
+      'Refused: "See https://git.example.com/sso?SAMLRequest=demo" for reader. Ari grants access',
+      'Refused: "Access denied\u001b[0m" for reader. Ari grants access',
+    ]) {
+      assert.equal((await end(malformed)).status, "unverified", malformed)
+    }
+  }))
   test(`${host}: done must cite something a tool of this session produced, not a typed link`, () => scratch(async ctx => {
     const steps = [["task_focus", FOCUS, focused()], ["bash", { command: "gh ouro-pr" }, `ouro-pr: opened\n${PR}`]]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: `Ending: done; shipped: ${PR}` }))).status, "complete")
