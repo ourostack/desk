@@ -124,7 +124,7 @@ after(async () => {
     assert.equal(observation.droppedEvents, 0)
     const native = observation.native
     assert.equal(native.scope, "archive_native_preadmission_session")
-    assert.equal(native.programSha256, "97dc5fee998b1a775bafb493b748ad4cdfcdd72d97ab9288b72f6e3215693136")
+    assert.equal(native.programSha256, "4848cb60cccac02e6b957d3d91697f65064b922912c724c80c043b71e479c258")
     assert.equal(native.capturedValidated, true)
     assert.equal(native.additionalNativeAdmission, true)
     assert.equal(native.nodeIdentityBridge, false)
