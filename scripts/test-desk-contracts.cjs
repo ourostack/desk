@@ -39,6 +39,31 @@ function subsection(file, heading) {
   return body.split(/\n#{2,3} /u, 1)[0];
 }
 
+contract("leads and stewards deliver ended waits instead of exempting every recorded wait", () => {
+  const skill = text("plugins/desk/skills/work-orchestration/SKILL.md");
+  const wait = skill.split("**Check whether a recorded wait can still end.**", 2)[1]?.split("\nSupervise every lane.", 1)[0];
+  assert.ok(wait, "the shared wait check must precede lane supervision");
+  assert.match(wait, /A lead and a fleet steward use the same check/u);
+  assert.match(wait, /task card or recorded handoff[\s\S]+source's current state/u);
+  assert.match(wait, /successful, failed or cancelled[\s\S]+dead child with no retry[\s\S]+tell the waiting worker[\s\S]+next action/u);
+  assert.match(wait, /Record that on the task card[\s\S]+received it and resumed[\s\S]+reconcile an uncertain send before retrying/u);
+  assert.match(wait, /recover the child's unfinished work after writer release[\s\S]+report what is missing and who can unblock it/u);
+  assert.match(wait, /worker cannot be reached[\s\S]+checkpoint through `session-resumption`[\s\S]+writer-release rule/u);
+  assert.doesNotMatch(skill, /one blocked on a recorded wait for children, CI or a poll is working, not hung/u);
+});
+contract("valid and unreadable waits cannot trigger age-based replacement", () => {
+  const skill = text("plugins/desk/skills/work-orchestration/SKILL.md");
+  const wait = skill.split("**Check whether a recorded wait can still end.**", 2)[1]?.split("\nSupervise every lane.", 1)[0];
+  assert.ok(wait);
+  assert.match(wait, /failed or incomplete read means unknown[\s\S]+never infer death or restart[\s\S]+no recorded wait[\s\S]+observed-activity thresholds/u);
+  assert.match(wait, /still running or can still answer[\s\S]+however long it takes/u);
+  assert.match(wait, /unanswered human decision is not stalled[\s\S]+person has the question[\s\S]+deliver it rather than decide for them/u);
+  assert.match(wait, /Do not replace the worker, bypass the answer or apply session-age timeouts[\s\S]+Continue independent work/u);
+  const fleet = text("plugins/desk/skills/fleet-stewardship/SKILL.md");
+  assert.match(fleet, /First apply `work-orchestration`, "Check whether a recorded wait can still end"[\s\S]+Only without a valid wait, treat 10 minutes/u);
+  assert.doesNotMatch(fleet, /After ruling out a recorded wait for children/u);
+});
+
 // Work orchestration, the Superpowers seam and the task lifecycle.
 contract("alignment presents the completion checks before asking for go", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
@@ -1798,7 +1823,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["interaction-style", /Write the question in your message, with enough context for the operator to explore it, disagree or take it somewhere unexpected[\s\S]+Never rewrite it as a statement or choose a default to avoid asking/u],
     ["interaction-style", /### An update is your last message\n\nWhen the operator asks for an update, the whole update is your last message[\s\S]+one message, with no tool calls after it, that covers all of their work in flight[\s\S]+If children you launched are still running, record the handoff/u],
     ["work-orchestration", /\*\*Work smart, not hard\.\*\* Ambitious quality work needs no justification[\s\S]+don't loop on reruns or rounds of rewording, don't duplicate another lane's work, and stop work whose goal has been superseded/u, "Parallelize and fast-follow"],
-    ["work-orchestration", /A fleet steward[\s\S]+watches every session and every pull request, never a fixed list[\s\S]+one blocked on a recorded wait for children, CI or a poll is working, not hung\. Otherwise, busy but silent for an hour or more is hung[\s\S]+Idle for two hours or more without reporting done is stalled[\s\S]+every open pull request older than a day to merged, closed or a named owner/u, "Waiting for children"],
+    ["work-orchestration", /A fleet steward[\s\S]+watches every session and every pull request, never a fixed list[\s\S]+First apply "Check whether a recorded wait can still end"[\s\S]+a valid wait is working, not hung; an ended wait needs its result delivered and the job continued\. Otherwise, busy but silent for an hour or more is hung[\s\S]+Idle for two hours or more without reporting done is stalled[\s\S]+every open pull request older than a day to merged, closed or a named owner/u, "Waiting for children"],
     ["work-orchestration", /Busy sessions are not progress; shipments are\.[\s\S]+last merge, release, live deploy and consumer adoption[\s\S]+The 60 minutes is a signal, not a quota[\s\S]+the hourly check is the safety net, not the pace[\s\S]+the steward and at least one coordinator watch each other/u, "Waiting for children"],
     ["work-orchestration", /A child or another session going idle or sending a routine notification is not news[\s\S]+Never send "nothing new", "still quiet" or "X went idle" as an update/u, "Waiting for children"],
     ["work-orchestration", /Spend less per piece of work, never by slowing the work\. Pick the cheapest model that does the job well, keep each context small[\s\S]+Never cap pace, parallelism or the number of active lanes to save money/u, "Waiting for children"],

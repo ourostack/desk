@@ -2,6 +2,8 @@
 
 ## 3.2.1681 — 2027-01-02
 
+**An ended wait no longer leaves a worker waiting forever.** Leads and stewards check the current result before leaving a waiting worker alone. A cancelled CI run or dead child gets reported to the worker and its job continues, with writer-release checks before recovering unfinished work. Live runs and unanswered human decisions stay in place, regardless of their age; an unreadable status is not proof that a worker died.
+
 **An issue stays free while a slow tool starts its worker.** The [drain guide](docs/issue-drains.md#start-a-worker) told a drain that starts workers with a tool, not a command, to claim the issue first. On a busy machine such a tool took over half an hour to answer, and the issue looked taken with nobody on it. Now only the worker claims, as its first step.
 
 **A card's wait may say why it waits.** A step that ends with `Waits for <run> (does it still fail?) and <run> (the fix)` now waits for both runs. Before, one note in brackets made the whole wait unreadable, so `work` gave the card a new agent while the runs were still going.
