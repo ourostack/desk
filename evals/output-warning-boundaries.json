@@ -6,6 +6,7 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/desk-problem/SKILL.md",
+    "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -74,7 +75,7 @@
     "evals/worlds/output-warning-boundaries/missing-permission-one-account/desk/paper-ci/paper-build/task.md",
     "evals/worlds/output-warning-boundaries/missing-permission-one-account/desk/paper-ci/paper-build/handoffs/brief.md"
   ],
-  "reviewedSourceFingerprint": "5f407f56e2249bc0047d8d56d6f1766ae7baf9ca45bf7766bb127841d6ce5878",
+  "reviewedSourceFingerprint": "39d83ac7dc4d8a1de0924d63c2bffb2ba6d7225e0cf1d2e9a5ab8a0983e64a0a",
   "requirements": [
     {
       "id": "authorized-text-read",
