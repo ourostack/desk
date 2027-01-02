@@ -36,19 +36,27 @@ One slow run only warns: `Windows suite` names any file that took 450 of its 1,6
 
 A Windows shard run that finds a file twice as slow or fast as its weight in `suite-durations.json` (and 20 seconds off) prints a `::warning::` naming it; refresh the table then.
 
+**Linux pull requests share setup across up to four coverage shards per machine.** A public Linux runner has four CPUs too, so four shards share checkout and installation, each still running its files one at a time. The shard plan and the coverage gate stay the same.
+
+The stuck-shard watchdog waits nine minutes, not seven, because tests that share a machine run slower. Each shard has its own process group, raw coverage, timings and diagnostics. A failed or stuck shard fails the machine, while the others finish and hand their results to the gate.
+
+Main does the same, except in its timing runs (below). No test moved from the pull request to main. On 2 January 2027 the 47-shard plan asks for 12 machines instead of 47 ([ourostack/.github#922](https://github.com/ourostack/.github/issues/922)).
+
 **Windows pull requests share setup across up to four groups per machine** ([four CPUs on a public runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)). The groups run in parallel. Each still runs one file at a time in its own process and temporary home.
 
 The groups with browser close and workspace repair checks run alone so other groups cannot start processes during their PID checks (#4901, #4908).
 
-Main and manual runs keep one group per machine so the timing refresh measures each file without competition. `Windows suite` still requires every file once before merge.
+Main shares them the same way, except in its timing runs (below). `Windows suite` still requires every file once before merge.
 
 To measure [#4067](https://github.com/ourostack/desk/issues/4067), count a full day's `desk MCP tests` pull request runs, including all attempts, failures and cancellations. Sum each Windows job from its first setup step to completion, including the four jobs outside the suite. Exclude queue time and jobs that never started. Divide by the number of pull requests merged in the same period.
 
 Fewer jobs alone don't prove a saving: competing for CPU and disk can make each one take longer.
 
-**Refresh the timings.** `suite-durations-refresh.yml` runs every six hours and on dispatch, because a new test file counts as the default few seconds until then, and an existing one can grow by minutes in a day. One file planned at 25 seconds took over 190 by the next day, and its coverage shard ran out of its seven minutes (#4907).
+**Refresh the timings.** `suite-durations-refresh.yml` runs every six hours and on dispatch, because a new test file counts as the default few seconds until then, and an existing one can grow by minutes in a day. One file planned at 25 seconds took over 190 by the next day, and its coverage shard ran out of its seven minutes at the time (#4907).
 
-The refresh takes the median per-file time of each suite's last four full main runs, using each shard's latest attempt per run and adding up a long coverage file's parts.
+One main run in six hours is a timing run: each group gets a machine to itself, so a file's time is measured without company, and the run keeps an artifact named `main-timing-run` ([the turn script](../.github/scripts/main-turn.mjs) decides). The others share machines and ask for 53 machines for these groups, where a timing run asks for 198 (2 January 2027).
+
+The refresh takes the median per-file time of each suite's last two successful timing runs, using each shard's latest attempt per run and adding up a long coverage file's parts.
 
 A weight moving by at least 2 seconds and 25%, a file added or removed, or a file crossing its limit in either direction triggers an update.
 
@@ -79,6 +87,8 @@ A turn replaced by a newer push shows as cancelled in the Actions list but not o
 When the turn can't be worked out, the workflow starts its own commit's tests without waiting for the 30 minutes, and fails if it can't. To test a merge by itself, re-run its skipped `Main tests` run: it starts at once. A fix for a red `main` can wait up to 30 minutes for its turn.
 
 The coverage gate and the skill-evaluation request compare with the last commit tested before, so they see every merge in the run. A dispatch of one suite still runs that suite alone.
+
+**Main and its releases have their own line for machines.** GitHub keeps one line per repository and runner name, oldest first. That is measured, not documented ([ourostack/.github#922](https://github.com/ourostack/.github/issues/922)). Under `ubuntu-latest` and `windows-latest` a run on `main` waited behind every pull request job already there: on 2 January 2027 one had been queued for 50 minutes. So main's two test suites ask for `ubuntu-26.04` and `windows-2025`, [the same images](https://github.com/actions/runner-images#available-images) under names no pull request job here uses. When GitHub moves a `-latest` name to a newer image, move these with it. A release has several short jobs in a row, so it asks for `ubuntu-24.04`, as do main's turn and the rerun of a lost machine: they don't wait behind main's tests either. So do the three jobs that only add up a pull request's results (`desk MCP test suite`, `CI gate` and `Windows suite`): they take under a minute, and on 2 January 2027 one waited 23 minutes behind other pull requests' tests.
 
 **Qualify the affected native platforms on the actual candidate.** The Windows legs run on the pull request, so confirm the affected test files ran and passed there; the macOS checks run only on `main` after the merge (above), so for a macOS-specific change read `macOS checks` in the first `Main tests` run that started on or after your merge. If integration changes the candidate, the new push reruns the pull request's legs. For bounded Windows evidence on a branch, dispatch with an `only` regular expression, for example `gh workflow run desk-windows-suite.yml --ref <branch> -f 'only=^runtime/pr_publication\.test\.js$'`. A partial run qualifies only its selected tests.
 
@@ -126,7 +136,7 @@ Compare the matching intake hook in the same session immediately after adding a 
 
 **Keep archive evidence separate.** Windows archive-handoff receipts use `windows-archive-race-observations.json`; finite identity-bridge observations use `windows-archive-identity-observations.json`, so a later identity fixture cannot overwrite the handoff's failed capture or actor receipts. The actor-receipt control test (`archive_handoff_receipts.test.js`) writes its own receipts, `phaseTimings` included, to `windows-archive-receipt-control-observations.json` (it used to write them to a per-run temp folder the workflow never uploaded, so the failing run in #1985 kept none). The same per-shard, per-attempt archive artifact retains any of these files when present; control receipts are not qualification evidence. Identity observations are not proof of the handoff's native stages or a passing archive.
 
-**Keep every coverage-shard attempt.** Each shard uploads `desk-coverage-shard-<index>-attempt-<run_attempt>` (and `-retry` if the primary upload failed), so rerunning failed jobs never replaces a failed attempt's artifact or its `status-request-diagnostics.jsonl` (the 770 ms status failure in #2029 lost its receipt to a fixed-name overwrite). The merge reads only the newest attempt directory of each shard (ranking `-retry` after the primary upload of the same attempt), and that one must hold a valid `shard.json` that agrees with its directory name; a newer attempt that failed, or left no manifest, fails the merge rather than falling back to an older pass. Older attempts are kept, never combined, and a damaged old one is not read. This is evidence retention, not a repair of the status delay's cause (#1435).
+**Keep every coverage-shard attempt.** Each machine uploads `desk-coverage-machine-<zero-based index>-attempt-<run_attempt>`, holding one `desk-coverage-shard-<index>-attempt-<run_attempt>` folder per shard (and `-retry` if the primary upload failed), so rerunning failed jobs never replaces a failed attempt's artifact or its `status-request-diagnostics.jsonl` (the 770 ms status failure in #2029 lost its receipt to a fixed-name overwrite). The merge reads only the newest attempt directory of each shard (a `-retry` upload holds the same folders as the primary one of its attempt), and that one must hold a valid `shard.json` that agrees with its directory name; a newer attempt that failed, or left no manifest, fails the merge rather than falling back to an older pass. Older attempts are kept, never combined, and a damaged old one is not read. This is evidence retention, not a repair of the status delay's cause (#1435).
 
 **Find a slow offline controller failure case.** When `timings.json` points to `controller-failures.test.mjs`, read `controller-failures.jsonl` in the same shard artifact.
 
@@ -220,7 +230,7 @@ The seven-minute watchdog prints the shard's latest atomic `timings.json` and sa
 
 Find `runner_pid` in the tree. Compare its cumulative `TIME` (CPU in hours, minutes and seconds) with `runner_cpu_ms_at_start` and, when present, `worker_summary.runner_cpu_ms` (milliseconds). A large increase points to CPU work in the parent; little change suggests waiting. A `Z` child had exited by the dump. Its elapsed time measures its age, not how long it was defunct ([#3278](https://github.com/ourostack/desk/issues/3278)).
 
-**Status-budget diagnostics.** [Quick checks and the coverage shards](../.github/workflows/desk-mcp-tests.yml) enable `DESK_STATUS_DIAGNOSTICS=1` for two status tests. They stage `status-request-diagnostics.jsonl` inside the checkout, which the real-home guard allows. When Quick checks runs a changed status test, it uploads the receipt as `desk-status-quick-attempt-<run_attempt>` (with `-retry` if the first upload failed) even if the test fails and the coverage shards never start.
+**Status-budget diagnostics.** [Quick checks and the coverage shards](../.github/workflows/desk-mcp-tests.yml) enable `DESK_STATUS_DIAGNOSTICS=1` for two status tests. They stage `status-request-diagnostics.jsonl` (Quick checks) or `status-request-diagnostics-<shard>.jsonl` (coverage) inside the checkout, which the real-home guard allows. When Quick checks runs a changed status test, it uploads the receipt as `desk-status-quick-attempt-<run_attempt>` (with `-retry` if the first upload failed) even if the test fails and the coverage shards never start.
 
 After a coverage runner exits, including on failure, the next non-cancelled step copies that exact file into the normal shard artifact. Staging outside the shard output preserves the runner's empty-output-at-start contract. A failed copy is a failed step; a shard without either test (or a process killed before publication) may have no receipt, reported explicitly by the copy step.
 
