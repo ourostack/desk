@@ -487,6 +487,33 @@ test("a conflicting append is rebuilt on the newest main and merged, and the old
   assert.deepEqual(stuckSaves({ root: desk, env, now: () => Date.now() + 60 * MINUTE }), [])
 })
 
+test("a card write doesn't wait minutes for the history of an earlier conflicting save; the worker does (#4489)", async () => {
+  const { origin, seed, desk, env } = await world("slow-history")
+  const onto = git(desk, ["rev-parse", "HEAD"])
+  const head = await appendTo(desk, "- mine", "save")
+  const gh = fakeGh(origin, { pending: true, conflicting: true })
+  assert.throws(() => publish({ desk, env, gh, head, onto }), /checks still missing or pending/u)
+  await appendTo(seed, "- theirs", "another save")
+  git(seed, ["push", "-q", "origin", "HEAD:main"])
+  const green = fakeGh(origin, { conflicting: true })
+  green.prs.set(1, gh.prs.get(1))
+  const limits = []
+  const slow = (command, args, options) => {
+    if (command !== "git" || !args.includes("log") || !args.includes("--raw") || !args.includes("-m")) return green(command, args, options)
+    limits.push(options.timeout)
+    return options.timeout >= 240_000 ? green(command, args, options) : { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+  }
+  const url = "https://github.example/team/workspace/pull/1"
+  assert.deepEqual(settleSaves({ root: desk, env, spawnGit: slow, clock: clockOf() }).waiting, [url])
+  assert.equal(limits.length, 1)
+  assert.ok(limits[0] <= 60_000, `waited up to ${limits[0]} ms`)
+  assert.equal(green.prs.get(1).state, "OPEN")
+
+  assert.deepEqual(settleSaves({ root: desk, env, spawnGit: slow, clock: clockOf(), patient: true }).rebased, [url])
+  const log = git(origin, ["show", "refs/heads/main:log.md"])
+  for (const line of ["- mine", "- theirs"]) assert.equal(log.split(line).length, 2, line)
+})
+
 test("a superseded save whose close is refused stays recorded and waiting", async () => {
   const { origin, seed, desk, env } = await world("superseded-refused")
   const onto = git(desk, ["rev-parse", "HEAD"])

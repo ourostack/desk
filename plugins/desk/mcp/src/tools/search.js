@@ -3,16 +3,17 @@
 // disposable corpus read straight from the files (src/search/direct-lexical.js). Meaning-based ranking lives in the
 // engine; these rank by BM25, recency, state and the active-iteration pin (util/rank.js).
 
-import { lstatSync, promises as fs } from "node:fs"
+import { lstatSync, readFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { toDeskPath } from "../util/paths.js"
 import { describeDesk } from "../util/desk-owner.js"
 import { searchRouter } from "../search/files-router.js"
 import { readDesks } from "../desk/read-desks.js"
-import { readUpstreamRefs } from "../runtime/fast-refs.js"
+import { fastGitAnswer, gitDirs } from "../runtime/fast-refs.js"
 import { runGitRead } from "../runtime/git-read-worker.js"
-import { searchFiles } from "../search/read-files.js"
+import { answerWithin, searchFiles } from "../search/read-files.js"
+import { readEnv } from "../search/fetched.js"
 import { readableFile } from "../indexer/discover.js"
 import { fileRevision } from "../util/revision.js"
 import { objectInput } from "../util/object-input.js"
@@ -33,6 +34,7 @@ import {
 } from "../desk/freshness.js"
 
 const DEFAULT_LIMIT = 10
+const LONG_WAIT_MS = 10_000
 export const MAX_LIMIT = 50
 const SNIPPET_MAX_CHARS = 280
 
@@ -545,8 +547,8 @@ export async function desk_search(context) {
 }
 
 // Who last changed the file, when, and what they changed; nothing when Git has no commit for it.
-function lastChange(root, file) {
-  const log = spawnSync("git", ["-C", root, "log", "-1", "--format=%an%x00%aI%x00", "--patch", "--unified=0", "--no-ext-diff", "--", `:(literal)${file}`], { encoding: "utf8", windowsHide: true, timeout: 10_000 })
+function lastChange(root, file, commit = "HEAD") {
+  const log = spawnSync("git", ["-C", root, "log", "-1", "--format=%an%x00%aI%x00", "--patch", "--unified=0", "--no-ext-diff", "--no-textconv", commit, "--", `:(literal)${file}`], { encoding: "utf8", windowsHide: true, timeout: 10_000, env: readEnv() })
   const [by, at, diff] = String(log.stdout).split("\0")
   return log.status === 0 && at ? { last_change: { by, at, diff: diff.slice(Math.max(diff.indexOf("\n@@"), 0)).trim() } } : {}
 }
@@ -556,54 +558,96 @@ const desksToRead = ({ deskRoot, env, person, statusContext }, desks) => readDes
 // The refs are looked at on both sides of the file read, and the count runs from the commit checked out before it to the
 // upstream seen after it: the commits the answer may lack. Counting between those two commits, not the names, keeps a
 // push or a save that lands meanwhile from making it unknown. A missing comparison is never evidence of zero lag.
-function crewRefs(target) {
-  if (!target.person) return null
+function deskRefs(target) {
+  if (!target.person && !target.kind) return null
   try {
     if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR || process.env.GIT_WORK_TREE) return null
-    const dot = path.join(target.path, ".git")
-    if (!lstatSync(dot, { throwIfNoEntry: false })?.isDirectory() || lstatSync(path.join(dot, "shallow"), { throwIfNoEntry: false })) return null
-    const refs = readUpstreamRefs(target.path)
-    return refs?.tracking === "refs/remotes/origin/main" ? refs : null
+    const dot = lstatSync(path.join(target.path, ".git"), { throwIfNoEntry: false })
+    if (!dot || dot.isSymbolicLink()) return null
+    const { commonDir, gitDir } = gitDirs(target.path)
+    const resolve = ref => fastGitAnswer(target.path, ["rev-parse", "--verify", "-q", ref])?.stdout.trim()
+    const shallow = lstatSync(path.join(commonDir, "shallow"), { throwIfNoEntry: false })
+    const head = resolve("HEAD") ?? readFileSync(path.join(gitDir, "HEAD"), "utf8").trim()
+    const main = shallow ? null : resolve("refs/remotes/origin/main")
+    return /^[0-9a-f]{40,64}$/u.test(head) ? { head, target: main } : null
   } catch {
     return null
   }
 }
 
-async function crewFreshness(targets, before, signal, note) {
-  const crew = targets.filter(target => target.person)
-  if (!crew.length) return {}
-  const freshness = await Promise.all(crew.map(async target => {
+async function countBehind(root, head, target, signal) {
+  if (!target) return null
+  const result = await runGitRead({
+    root, args: ["rev-list", "--count", `${head}..${target}`], timeoutMs: 5000, env: readEnv(),
+  }, { signal })
+  signal?.throwIfAborted()
+  return result.status === 0 && /^\d+\r?\n$/u.test(result.stdout) && Number.isSafeInteger(Number(result.stdout)) ? Number(result.stdout) : null
+}
+
+async function versions(targets, signal) {
+  const before = new Map()
+  await Promise.all(targets.map(async target => {
+    const refs = deskRefs(target)
+    if (!refs) return
+    before.set(target.path, refs)
+    if (refs.head !== refs.target) {
+      refs.behind = await countBehind(target.path, refs.head, refs.target, signal)
+      if (!refs.target) target.fetchedFailed = true
+      else if (refs.behind !== 0) target.fetched = refs
+    }
+  }))
+  return before
+}
+
+async function deskFreshness(targets, before, signal, note) {
+  const checked = targets.filter(target => target.person || before.has(target.path))
+  if (!checked.length) return {}
+  const freshness = await Promise.all(checked.map(async target => {
     const refs = before.get(target.path)
     let behind = null
-    const after = refs && crewRefs(target)
+    const after = refs && deskRefs(target)
     if (after) {
-      const result = await runGitRead({
-        root: target.path, args: ["rev-list", "--count", `${refs.head}..${after.target}`], timeoutMs: 5000,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" },
-      }, { signal })
-      signal?.throwIfAborted()
-      if (result.status === 0 && /^\d+\r?\n$/u.test(result.stdout) && Number.isSafeInteger(Number(result.stdout))) behind = Number(result.stdout)
+      behind = after.target === refs.target && refs.behind !== undefined ? refs.behind : await countBehind(target.path, refs.head, after.target, signal)
     }
     return { desk: target.name, behind }
   }))
   const warnings = freshness.filter(row => row.behind !== 0).map(({ desk, behind }) => behind === null
-    ? `Freshness for ${desk} is unknown. Check the latest Crew files before relying on these local results.`
+    ? `Freshness for ${desk} is unknown. Check the latest files before relying on these results.`
     : `The local copy of ${desk} is ${behind} commit${behind === 1 ? "" : "s"} behind the last fetch of origin/main.`)
+  for (const { name, path, fetched, fetchedFailed, dateWarning } of checked) {
+    if (fetchedFailed) {
+      const refs = before.get(path)
+      warnings.push(`Read only the local files of ${name} based on ${refs.head}. Desk could not verify origin/main${refs.target ? ` at ${refs.target}` : ""}. Check the fetched files and Crew roster before relying on this answer.`)
+    } else if (fetched) {
+      warnings.push(`Read ${name} at the last fetch of origin/main (${fetched.target}) and local files based on ${fetched.head}.`, dateWarning)
+    }
+  }
   return { desk_freshness: freshness, ...(warnings.length ? { note: [note, ...warnings].filter(Boolean).join(" ") } : {}) }
 }
 
 // One file in full, as a hit names it, with the revision desk_save checks before it replaces the file.
 async function readWhole(context, desks, file) {
   const { targets } = desksToRead(context, desks)
-  const before = new Map(targets.map(target => [target.path, crewRefs(target)]))
+  const before = await versions(targets, context.signal)
   for (const target of targets) {
     const found = await readableFile(target.path, file, { person: target.person })
+    let fetched
+    if (target.fetched) {
+      const [page] = await searchFiles([target], { kind: "file", file }, context.signal)
+      target.fetchedFailed = page.target.fetchedFailed
+      if (page.file) fetched = {
+        source: "origin/main", commit: target.fetched.target, content: page.file.content,
+        ...lastChange(target.path, file, target.fetched.target),
+      }
+    }
     if (found !== null) return {
       desk: target.name, path: file, ...(await fileRevision(found)), content: await fs.readFile(found, "utf8"),
-      ...lastChange(target.path, file), ...await crewFreshness([target], before, context.signal),
+      ...((target.fetched || target.fetchedFailed) && { source: "local", fetched }),
+      ...lastChange(target.path, file), ...await deskFreshness([target], before, context.signal),
     }
+    if (fetched) return { desk: target.name, path: file, ...fetched, ...await deskFreshness([target], before, context.signal) }
   }
-  const { note } = await crewFreshness(targets, before, context.signal)
+  const { note } = await deskFreshness(targets, before, context.signal)
   throw Object.assign(new Error(`desk_search: Pass \`path\` as a search hit names it: no readable Markdown file is at ${JSON.stringify(file)}. Search for its words, or omit \`path\` and \`query\` to list files.${note ? ` ${note}` : ""}`), { code: "desk_search_path_not_found" })
 }
 
@@ -612,26 +656,40 @@ async function acrossDesks(context, desks, kind, input) {
   const { deskRoot, env, person, statusContext, opts, search, queryRouter, signal } = context
   signal?.throwIfAborted()
   const { targets, skipped } = desksToRead(context, desks)
-  const before = new Map(targets.map(target => [target.path, crewRefs(target)]))
-  const current = targets.find(target => target.current && !target.person && !search?.filesOnly)
+  const before = await versions(targets, signal)
+  const current = targets.find(target => target.current && !target.person && !target.fetched && !search?.filesOnly)
   const others = targets.filter(target => target !== current)
   const recall = kind === "recall"
   const timeline = kind === "timeline"
   const request = timeline ? { ...input, from: input.filters?.since, to: input.filters?.until }
-    : targets.length > 1 ? { ...input, coverageFirst: true } : input
+    : targets.length > 1 || targets[0]?.fetched ? { ...input, coverageFirst: true } : input
   const answers = []
+  const withinMs = answerWithin(statusContext?.waitedMs)
+  // The other desks are read on their own thread at the same time. Once this desk can answer, they may not hold it up.
+  const stop = new AbortController()
+  const reading = others.length ? searchFiles(others, { ...request, kind, now: opts?.now }, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, {
+    // Desks searched without this one get all the time they need, unless a long wait for Desk to start has used it up: sent again, the call has its full time.
+    withinMs: current || statusContext?.waitedMs > LONG_WAIT_MS ? context.othersWithinMs ?? withinMs : undefined,
+  }) : null
+  reading?.catch(() => {})
   if (current) {
     const router = queryRouter ?? searchRouter(search)
-    const result = timeline
-      ? await newestDocuments({ ...context, input: request })
-      : recall
-        ? await router.semantic({ ...request, deskRoot, opts, signal, kind })
-        : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
-    answers.push({ target: current, result })
+    try {
+      const result = timeline
+        ? await newestDocuments({ ...context, input: request })
+        : recall
+          ? await router.semantic({ ...request, answerWithinMs: withinMs, deskRoot, opts, signal, kind })
+          : await router.lexical({ ...request, deskRoot, now: opts?.now, opts, signal, kind })
+      answers.push({ target: current, result })
+    } catch (error) {
+      stop.abort()
+      throw error
+    }
   }
-  if (others.length) {
-    const pages = await searchFiles(others, { ...request, kind, now: opts?.now }, signal)
-    for (const page of pages) {
+  const late = []
+  if (reading) {
+    for (const { late: tooLate, ...page } of await reading) {
+      if (tooLate) late.push(page.desk)
       if (page.reason) skipped.push(page)
       else answers.push(page)
     }
@@ -642,8 +700,11 @@ async function acrossDesks(context, desks, kind, input) {
     reply.desk_searched = only.target.current ? describeDesk(deskRoot) : { root: only.target.path, name: only.target.name }
   }
   if (answers.length === 1 && !reply.results) return reply
-  const results = answers.flatMap(({ target, result }) => result.results.map((hit, rank) => ({ hit: { ...hit, desk: target.name }, rank })))
-  if (answers.length > 1) {
+  const results = answers.flatMap(({ target, result, changes }) => {
+    const hits = (page, source) => page.results.map((hit, rank) => ({ hit: { ...hit, desk: target.name, ...(source && { source }) }, rank }))
+    return changes ? [...hits(result, "origin/main"), ...hits(changes, "local")] : hits(result, target.fetchedFailed && "local")
+  })
+  if (answers.length > 1 || answers[0]?.changes) {
     // Equal dates use SQLite's binary path order here too, so changing the limit cannot reorder a tie.
     if (timeline) results.sort(({ hit: a }, { hit: b }) => comparableUpdatedAt(b).localeCompare(comparableUpdatedAt(a)) || Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))
     else {
@@ -662,6 +723,7 @@ async function acrossDesks(context, desks, kind, input) {
   if (recall && files.length) {
     reply.note = [reply.note, `Exact words only: ${files.map(({ target }) => target.name).join(", ")}.`].filter(Boolean).join(" ")
   }
+  if (late.length) reply.note = [reply.note, `Not read in time: ${late.join(", ")}; see skipped_desks.`].filter(Boolean).join(" ")
   const page = results.slice(0, clampLimit(input.limit)).map(row => row.hit)
   if (page.some(hit => hit.task_log)) {
     reply.note = [reply.note, "Before asking again, read the archived task's log with desk_search (desks: [hit.desk], path: hit.task_log). Check the owner's dated words, scope and later changes; a card's status is not their answer."].filter(Boolean).join(" ")
@@ -670,7 +732,7 @@ async function acrossDesks(context, desks, kind, input) {
     reply.note = [reply.note, "For hits with task_hold, check the hold recorded at cancellation before relying on an earlier approval. Read pause_at_cancellation with desk_search (desks: [hit.desk], path: hit.task_hold)."].filter(Boolean).join(" ")
   }
   const searched = answers.map(({ target }) => target)
-  const freshness = await crewFreshness(searched, before, signal, reply.note)
+  const freshness = await deskFreshness(searched, before, signal, reply.note)
   if (!recall && others.length) reply.latency_ms = Date.now() - started
   return {
     ...reply, results: page,
@@ -783,7 +845,7 @@ export async function newestDocuments({ deskRoot, input, opts, search, queryRout
   })
 }
 
-export async function indexedTimeline({ input, opts, db }) {
+export async function indexedTimeline({ input, opts, db, contextOnly }) {
   const t0 = Date.now()
   const from = String(input?.from ?? "").trim() || null
   const to = String(input?.to ?? "").trim() || null
@@ -806,6 +868,10 @@ export async function indexedTimeline({ input, opts, db }) {
     params.push(to)
   }
   const scopeFilter = resolveScopeFilter(scope, "all")
+  if (!query && contextOnly?.size) {
+    clauses.push("d.path NOT IN (SELECT value FROM json_each(?))")
+    params.push(JSON.stringify([...contextOnly]))
+  }
   // The window is `from` and `to`; filters narrow by track, status and kind only.
   const narrowed = buildDocsFilter(input?.filters ? { ...input.filters, since: undefined, until: undefined } : null)
   const windowSql = (clauses.length ? " AND " + clauses.join(" AND ") : "") + narrowed.sql + scopeFilter.sql

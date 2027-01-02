@@ -339,9 +339,10 @@ test("a Copilot session whose foundation can't be read is still told how to stop
 
 test("the plugin registers only Desk's own boundary hooks for Copilot", () => {
   const hooks = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks
-  const commands = (event) => hooks[event].map((entry) => entry.bash)
+  // Two of them read their input in the shell first; hook_registration.test.js holds which and how.
+  const commands = (event) => hooks[event].map((entry) => entry.bash.replace(/^IFS= read .*? \| (?=node )/u, ""))
   assert.deepEqual(commands("preToolUse").map((command) => command.split(" || ")[0]), ['node "${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot pre'], "the hooks on the host's tool calls name a lane's model, point durable files at the desk, and guard git force-pushes and git add -A")
-  assert.equal(hooks.preToolUse[0].matcher, "create_session|open_issue_session|open_pr_session|archive_session")
+  assert.equal(hooks.preToolUse[0].matcher, "create_session|open_issue_session|open_pr_session|archive_session|send_session_message|task|write_agent")
   assert.equal(hooks.preToolUse[1].matcher, "create|edit|apply_patch|sql|[a-z_]*image[a-z_]*")
   assert.equal(hooks.preToolUse[2].matcher, "bash|powershell|Bash|PowerShell")
   assert.deepEqual(commands("postToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-intake-context.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-skill-current.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-safety-net.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot post'])

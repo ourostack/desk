@@ -416,7 +416,7 @@ export function createIsolatedHome({ homeDir, sharedCacheDir, host = "claude", k
   if (keychain) symlinkSync(path.join(realHome, "Library", "Keychains"), path.join(homeDir, "Library", "Keychains"))
   if (sharedCacheDir) {
     mkdirSync(sharedCacheDir, { recursive: true })
-    symlinkSync(sharedCacheDir, path.join(homeDir, ".cache"))
+    symlinkSync(path.resolve(sharedCacheDir), path.join(homeDir, ".cache"), "junction")
   }
   // gh's own account list (`~/.config/gh/hosts.yml` -- which accounts exist,
   // no secret material) is separate from the macOS Keychain entries that
@@ -486,7 +486,9 @@ export function sourcePaths(worktreeRoot) {
 }
 
 export function freshTempDir(prefix) {
-  return mkdtempSync(path.join(os.tmpdir(), prefix))
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix))
+  // Windows' TEMP can hold a short name (`RUNNER~1`) that an agent never prints.
+  return process.platform === "win32" ? realpathSync.native(dir) : dir
 }
 
 /** Every spelling of a run folder a process could have been started with: as given without trailing slashes, resolved through symlinks, and with the macOS `/var` and `/private/var` (and `/tmp`, `/etc`) aliases swapped. */
