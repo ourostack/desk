@@ -226,6 +226,25 @@ test("the file is kept when the write fails or with --keep-file", async (t) => {
   assert.equal(third.cloud.vault.secrets["apple-siwa-key-b-test"].value, APPLE_KEY);
 });
 
+const brokenReply = "ERROR: HTTP/1.1 403\nConnection broken: IncompleteRead(0 bytes read, 250 more expected)";
+
+test("an incomplete vault reply during Apple import keeps the file without writing twice", async (t) => {
+  const context = setup(t);
+  const file = appleFile(context.dir);
+  const runner = async (cmd, args, options) => {
+    const result = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error(options.input), { stderr: brokenReply });
+    return result;
+  };
+  await assert.rejects(context.go({ appleKeyFile: file, appleKeySlot: "a" }, { runner }), (error) => {
+    assert.match(error.message, /may have saved.*file was kept/);
+    assertNoneOf(error.message, [APPLE_KEY]);
+    return true;
+  });
+  assert.ok(existsSync(file));
+  assert.equal(context.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set")).length, 1);
+});
+
 // --- Gateway secret and copies ----------------------------------------------------------------------------------
 
 test("the gateway secret is created with --append and written without a trailing newline, and appears in no argv or output", async (t) => {
@@ -1379,10 +1398,10 @@ test("combined round N2: each run names its credential uniquely and touches only
       failing.cloud.graph.apps.find(({ appId }) => appId === GW_APP_ID).passwordCredentials.push({ keyId: "k-other", displayName: "desk-gateway-test-other" });
       return result;
     }
-    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: (InternalServerError)" });
+    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: (BadRequest)" });
     return failRunner(cmd, args, options);
   };
-  await assert.rejects(failing.goWith(refused), /InternalServerError|secret set failed/);
+  await assert.rejects(failing.goWith(refused), /Key Vault refused/);
   assert.deepEqual(failing.credentialIds().sort(), ["k-old", "k-other"]);
   assert.equal(deletes(failing.fake).length, 1);
   assert.notEqual(deletes(failing.fake)[0], "k-other");
@@ -1405,18 +1424,39 @@ test("combined round N2: a run stops before writing when Key Vault's tags change
   assert.equal(rotation.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set")).length, 0);
 });
 
-test("combined round N1: a write that reports failure but landed is detected by the key-id tag and the rotation carries on", async (t) => {
+test("an incomplete vault reply during rotation is reconciled from the tag without writing twice", async (t) => {
   const rotation = entraRotation(t);
   const runner = rotation.fake.runner;
   const landedThenFailed = async (cmd, args, options) => {
     const result = await runner(cmd, args, options);
-    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: The operation timed out" });
+    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: `${brokenReply}\n${options.input}` });
     return result;
   };
   await rotation.goWith(landedThenFailed);
   const secret = rotation.cloud.vault.secrets["entra-client-secret-test"];
+  assert.equal(rotation.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set")).length, 1);
+  assertNoneOf(everythingShown(rotation), [secret.value]);
   assert.deepEqual(rotation.credentialIds(), [secret.tags["key-id"]]);
   assert.deepEqual(deletes(rotation.fake), ["k-old"]);
+});
+
+test("a stale tag after an uncertain rotation cannot discard a saved credential", async (t) => {
+  const rotation = entraRotation(t);
+  let written = false;
+  const runner = async (cmd, args, options) => {
+    if (written && isCall(args, "keyvault secret show")) return { stdout: JSON.stringify({ "key-id": "k-old" }) };
+    const answer = await rotation.fake.runner(cmd, args, options);
+    if (isCall(args, "keyvault secret set")) {
+      written = true;
+      throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: (InternalServerError)" });
+    }
+    return answer;
+  };
+  await assert.rejects(rotation.goWith(runner), /Both credentials are kept/);
+  assert.deepEqual(deletes(rotation.fake), []);
+  await rotation.go();
+  assert.equal(resets(rotation.fake).length, 1);
+  assert.deepEqual(rotation.credentialIds(), [rotation.cloud.vault.secrets["entra-client-secret-test"].tags["key-id"]]);
 });
 
 test("combined round N1: when Key Vault can't be read after a failed write, both credentials are kept and the operator is told what to rerun", async (t) => {

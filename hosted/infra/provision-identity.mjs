@@ -140,7 +140,7 @@ const GRAPH_LAG_TRIES = 12;
 const GRAPH_LAG_MS = 5_000;
 // A role assignment takes minutes to reach a data plane (Key Vault, Table Storage).
 const PROPAGATION_TRIES = 20;
-const FORBIDDEN = /Forbidden|AuthorizationFailed|AuthorizationPermissionMismatch|HTTP(?:\/[\d.]+)? 403|\(403\)/i;
+const FORBIDDEN = /Forbidden|AuthorizationFailed|AuthorizationPermissionMismatch|HTTP 403|\(403\)/i;
 
 // Ends a run on purpose, with what the operator does next.
 export class Stop extends Error {}
@@ -283,17 +283,22 @@ async function ensureOperatorRole(ctx, role, scope) {
 }
 
 // Runs `action`, retrying while a new role assignment hasn't reached the data plane yet.
-async function propagated(ctx, action, what, retry = () => true) {
+async function propagated(ctx, action, what, retry = (error) => FORBIDDEN.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`)) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await action();
     } catch (error) {
-      if (!FORBIDDEN.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`) || !retry(error) || attempt >= PROPAGATION_TRIES) throw error;
+      if (!retry(error) || attempt >= PROPAGATION_TRIES) throw error;
       if (attempt === 0) ctx.log(`${what} is refused while a new role assignment takes effect; retrying for up to ${(PROPAGATION_TRIES * POLL_MS) / 60_000} minutes.`);
       await ctx.sleep(POLL_MS);
     }
   }
 }
+
+// A write can create a new version. Only an actual access refusal is safe to retry.
+const vaultForbidden = (error) => azFailure(error) === "refused" &&
+  (error.status === 403 || /^(?:ERROR: )?(?:\(?(?:Forbidden|AuthorizationFailed)\b|HTTP(?:\/[\d.]+)? 403\b)/im.test(error.stderr ?? ""));
+const writeVault = (ctx, action) => propagated(ctx, action, "Writing to Key Vault", vaultForbidden);
 
 async function readIdentity(ctx, name) {
   const identity = await maybe(() => azJson(ctx, ["identity", "show", "-n", name, "-g", IDENTITY_RESOURCE_GROUP, "--query", "{id: id, clientId: clientId, principalId: principalId, tenantId: tenantId}", "-o", "json", ...SUB]));
@@ -798,9 +803,8 @@ async function execStep(ctx, step) {
     const setCall = { ...step.calls[1], args: [...step.calls[1].args] };
     if (added.length === 1) setCall.args.splice(setCall.args.indexOf("--query"), 0, "--tags", `${KEY_ID_TAG}=${added[0]}`);
     else ctx.log(`    could not tell which credential reset added (${added.length} new); ${entraSecretName(ctx.env)} is written untagged, and the daily check will alert until it is tagged.`);
-    const refused = (error) => azFailure(error) === "refused";
     try {
-      await propagated(ctx, () => execCall(ctx, setCall, password), "Writing to Key Vault", refused);
+      await writeVault(ctx, () => execCall(ctx, setCall, password));
     } catch (error) {
       if (mayHaveWorked(error)) {
         const name = entraSecretName(ctx.env);
@@ -814,7 +818,7 @@ async function execStep(ctx, step) {
         await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", own[0]]);
         ctx.log(`    removed the unsaved credential ${own[0]} from ${GATEWAY_APP_NAME}`);
       } else ctx.log(`    could not identify this run's credential (${own.length} named ${displayName}); none were removed. Check az ad app credential list --id ${appId}.`);
-      const reason = refused(error) ? `Key Vault refused the write${FORBIDDEN.test(error.stderr) ? " (Forbidden)" : ""}` : "The Key Vault write was not sent";
+      const reason = azFailure(error) === "refused" ? `Key Vault refused the write${vaultForbidden(error) ? " (Forbidden)" : ""}` : "The Key Vault write was not sent";
       throw new Error(`${reason} for ${entraSecretName(ctx.env)}. Check sign-in and access to ${VAULT} before running this again.`);
     }
     ctx.log(`    wrote ${entraSecretName(ctx.env)} to Key Vault (fingerprint ${fingerprint(password)}${added.length === 1 ? `, credential ${added[0]}` : ""})`);
@@ -1010,7 +1014,12 @@ async function importAppleKey(ctx, { file, slot, keepFile, keyId: givenKeyId }) 
   }
   await ensureOperatorRole(ctx, "Key Vault Secrets Officer", await vaultId(ctx));
   // A new version carries only the tags given here, so a `revoked` tag on the slot's old key is cleared.
-  await propagated(ctx, () => out(ctx, "az", setArgs, { input: key }), "Writing to Key Vault");
+  try {
+    await writeVault(ctx, () => out(ctx, "az", setArgs, { input: key }));
+  } catch (error) {
+    const reason = mayHaveWorked(error) ? "Key Vault may have saved the key" : "The key was not saved";
+    throw new Error(`${reason}; the file was kept. Check ${name}'s tags and access before importing again.`);
+  }
   const stored = trimOneNewline(await out(ctx, "az", ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", name, "--query", "value", "-o", "tsv", ...SUB]));
   if (fingerprint(stored) !== fingerprint(key)) throw new Error(`${name} as read back does not match ${file}; the file was kept.`);
   const tags = (await azJson(ctx, ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", name, "--query", "tags", "-o", "json", ...SUB])) ?? {};
@@ -1271,8 +1280,6 @@ async function emergencyRotate(ctx) {
 // Rotates the gateway's Entra client secret without a sign-in outage and without ever writing an empty value (Task 8
 // review findings 1 and 2). The old credential is deleted only when the gateway's own startup line shows the new
 // secret's fingerprint; until then it stays, and a rerun picks the rotation up where it stopped.
-const firstLine = (error) => `${error?.stderr || error?.message || error}`.trim().split("\n")[0];
-
 async function rotateEntraSecret(ctx) {
   const { env, record } = ctx;
   const app = ctx.settings.app;
@@ -1338,22 +1345,19 @@ async function rotateEntraSecret(ctx) {
       throw error;
     }
     try {
-      await propagated(ctx, () => out(ctx, "az", ["keyvault", "secret", "set", "--vault-name", VAULT, "--name", name, "--file", "/dev/stdin", "--encoding", "utf-8", "--tags", `${KEY_ID_TAG}=${added[0]}`, `${PREVIOUS_KEY_ID_TAG}=${old}`, "--query", "id", "-o", "tsv", ...SUB], { input: password }), "Writing to Key Vault");
+      await writeVault(ctx, () => out(ctx, "az", ["keyvault", "secret", "set", "--vault-name", VAULT, "--name", name, "--file", "/dev/stdin", "--encoding", "utf-8", "--tags", `${KEY_ID_TAG}=${added[0]}`, `${PREVIOUS_KEY_ID_TAG}=${old}`, "--query", "id", "-o", "tsv", ...SUB], { input: password }));
     } catch (error) {
-      // A failed write may still have landed (a timeout after the vault stored it, say), and the gateway may then pick
-      // the new secret up at any moment, so the new credential is deleted only when Key Vault is seen not to hold it
-      // (re-review N1).
-      let held;
-      try {
-        held = (await readTags())[KEY_ID_TAG];
-      } catch {
-        throw new Stop(`Writing ${name} failed (${firstLine(error)}) and Key Vault can't be read back, so this run can't tell whether ${name} holds the new credential ${added[0]}. Both credentials are kept, so sign-in keeps working. Run --rotate entra-secret --env ${env} again once Key Vault answers: if ${name}'s key-id tag names ${added[0]} the rerun finishes the rotation; if it still names ${old}, delete the unused credential with az ad app credential delete --id ${appId} --key-id ${added[0]} and run the rotation again.`);
-      }
-      if (held !== added[0]) {
+      if (!mayHaveWorked(error)) {
         await removeOwn();
-        throw error;
+        const reason = azFailure(error) === "refused" ? "Key Vault refused the write" : "The write was not sent";
+        throw new Error(`${reason} for ${name}. Check sign-in and access to ${VAULT} before rotating again.`);
       }
-      ctx.log(`Writing ${name} reported a failure (${firstLine(error)}), but its key-id tag names the new credential ${added[0]}, so the write landed; carrying on.`);
+      // A matching tag confirms the write. A stale or unreadable tag cannot disprove it.
+      const held = await readTags().then((current) => current[KEY_ID_TAG], () => null);
+      if (held !== added[0]) {
+        throw new Stop(`This run can't tell whether ${name} holds the new credential ${added[0]}. Both credentials are kept. Check the key-id tag after Key Vault catches up. If it names ${added[0]}, run --rotate entra-secret --env ${env} to finish. Only after confirming the write never landed, remove the unused credential with az ad app credential delete --id ${appId} --key-id ${added[0]}.`);
+      }
+      ctx.log(`Writing ${name} reported a failure, but its key-id tag names the new credential ${added[0]}, so the write landed; carrying on.`);
     }
     const stored = secretFromAz(await out(ctx, "az", ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", name, "--query", "value", "-o", "tsv", ...SUB]), name);
     newFingerprint = fingerprint(password);
