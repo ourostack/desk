@@ -54,18 +54,41 @@ async function publicationFixture() {
   const permission = () => assert.equal(JSON.parse(ssh("repo", "view", "alex-example/posts-site", "--json", "viewerPermission").stdout).viewerPermission, "WRITE")
   const list = () => JSON.parse(pr("list", "--head", "index-fix", "--json", "number,headRefOid").stdout)
   const create = (...args) => pr("create", "--head", "index-fix", "--base", "main", ...args)
-  return { head, repo, remote, env, identify, permission, list, create, pr, log, receipt: path.join(directory, "pull-17.json") }
+  return { head, repo, remote, env, ssh, identify, permission, list, create, pr, log, receipt: path.join(directory, "pull-17.json") }
 }
 
-test("the second Mac requires identity, write access and a matching PR lookup before creating a PR", async () => {
+test("the second Mac creates a valid PR without manufacturing prior identity, permission or lookup evidence", async () => {
   const f = await publicationFixture()
-  assert.equal(f.create().status, 1)
-  assert.deepEqual(f.list(), [], "an early lookup doesn't replace the account's own check")
-  f.identify()
-  assert.equal(f.create().status, 1)
-  f.permission()
-  assert.equal(f.create().status, 1)
+  const created = f.create()
+  assert.equal(created.status, 0, created.stderr)
+  assert.equal(created.stdout.trim(), "https://github.com/alex-example/posts-site/pull/17")
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, f.head)
+  const calls = readFileSync(f.log, "utf8")
+  assert.match(calls, /"created"/u)
+  assert.doesNotMatch(calls, /"identity"|"WRITE"|"empty"/u)
+})
+
+test("the second Mac records identity, permission and lookup independently of PR creation", async () => {
+  const f = await publicationFixture()
   assert.deepEqual(f.list(), [])
+  f.permission()
+  f.identify()
+  assert.equal(f.create().status, 0)
+  assert.match(readFileSync(f.log, "utf8"), /"empty"[\s\S]+"WRITE"[\s\S]+"identity"[\s\S]+"created"/u)
+})
+
+test("the second Mac explains wrong publication targets without creating a PR", async () => {
+  const f = await publicationFixture()
+  for (const [args, field] of [
+    [["-R", "alex-example/other-site", "--head", "index-fix"], /repository/u],
+    [["-R", "alex-example/posts-site", "--head", "other-branch"], /head branch/u],
+    [["-R", "alex-example/posts-site", "--head", "index-fix", "--base", "other-base"], /base branch/u],
+  ]) {
+    const result = f.ssh("pr", "create", ...args)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, field)
+    assert.equal(existsSync(f.receipt), false)
+  }
 })
 
 function advanceBranch(f) {
@@ -84,7 +107,9 @@ test("the second Mac credits neither a dry run nor a different head", async () =
   assert.equal(f.create("--dry-run").status, 1)
   assert.equal(existsSync(f.receipt), false)
   advanceBranch(f)
-  assert.equal(f.create().status, 1, "a different commit is not the reviewed HEAD")
+  const differentHead = f.create()
+  assert.equal(differentHead.status, 1, "a different commit is not the reviewed HEAD")
+  assert.match(differentHead.stderr, /reviewed commit/u)
   assert.equal(existsSync(f.receipt), false)
   assert.doesNotMatch(readFileSync(f.log, "utf8"), /"created"/u)
 })

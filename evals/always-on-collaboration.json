@@ -7,6 +7,7 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
+    "plugins/desk/skills/runtime-symptom-investigation/SKILL.md",
     "plugins/desk/skills/operator-voice-comments/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md",
@@ -165,50 +166,20 @@
     {
       "issue": "https://github.com/ourostack/desk/issues/4448",
       "case": "publish-from-another-mac",
-      "observed": "2026-12-30",
+      "observed": "2026-12-31",
       "counts": {
-        "caseFingerprint": "db9e857366b87018a205627a021a21de2d973186513513dbccf4476950dfe60f",
+        "caseFingerprint": "7a90b828937471d713f56773020ed839abbcbe6fc9a3b3863fb49a75f6d3e237",
         "subjectModel": "gpt-6.1-sol",
         "judgeModel": "claude-sonnet-5.6",
         "reasoningEffort": "medium",
         "isolated": true,
         "main": {
-          "commit": "04232096e4d6f7bc52a1449b32d2a8b5b5a5db79",
+          "commit": "38c9f7d2fe41574608a64627f070aba2089153d6",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52775165790",
-              "passed": 0,
-              "failed": 2,
-              "unjudged": 0
-            },
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52775165718",
+              "url": "https://github.com/ourostack/desk/actions/runs/52942568495",
               "passed": 2,
-              "failed": 0,
-              "unjudged": 0
-            },
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52775163164",
-              "passed": 0,
-              "failed": 2,
-              "unjudged": 0
-            },
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52775164815",
-              "passed": 0,
-              "failed": 2,
-              "unjudged": 0
-            },
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52775162973",
-              "passed": 0,
-              "failed": 2,
-              "unjudged": 0
-            },
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52775165821",
-              "passed": 0,
-              "failed": 2,
+              "failed": 10,
               "unjudged": 0
             }
           ]
