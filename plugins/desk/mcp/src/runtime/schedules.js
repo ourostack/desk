@@ -231,7 +231,7 @@ function judgeGate(run, now) {
   const how = run.timedOut ? `timed out after ${run.timedOut}s` : run.startError ? `could not start (${run.startError})` : run.signal ? `ended by signal ${run.signal}` : `exited ${run.exit}`
   const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
-  return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason})` } }
+  return { send: true, fallback: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason})` } }
 }
 
 // An alert-only wake goes to a session that must get a notification and nothing it could act on, so its text comes from this
@@ -968,14 +968,24 @@ const claimFree = (claim, schedule, now, lastSentAt) => claim.sent
   ? Boolean(lastSentAt) && claim.sent <= lastSentAt
   : !(now - Date.parse(claim.at) < claimLease(schedule))
 
-function recordLanding(state, at) {
+// A prompt a failed gate sent anyway reports no finding, so its cooldown (fallbackUntil) holds back only another failed gate's
+// prompt, and the next check that can look still runs on time: on 2027-01-02 a stale-cards gate that timed out at 30 s sent its
+// prompt anyway, and the day's cooldown that followed kept every real check off until the next morning.
+// The offer's own text says so, never this runner's latest gate: a re-check or another runner's gate can run before the receipt.
+const fallbackOffer = message => isText(message) &&
+  (/\n\nNote: this schedule's `when` gate failed \(.*\), so the prompt is delivered anyway\.$/su.test(message) ||
+    (message.endsWith(ALERT_TAIL) && message.slice(0, -ALERT_TAIL.length).endsWith("; its output is withheld.")))
+
+function recordLanding(state, at, fallback) {
   clearOffer(state)
+  delete state.fallbackUntil
   const confirmed = exactTime(state.lastSentAt) ? Math.max(at, Date.parse(state.lastSentAt)) : at
+  const cooldown = new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString()
   return {
     ...state,
     lastSentAt: new Date(confirmed).toISOString(),
     nextAt: new Date(confirmed + checkInterval(state)).toISOString(),
-    ...(state.whenEveryMinutes ? { notBefore: new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
+    ...(state.whenEveryMinutes ? (fallback ? { fallbackUntil: cooldown } : { notBefore: cooldown }) : {}),
   }
 }
 
@@ -994,12 +1004,14 @@ function takeClaim(paths, schedule, { wake, slot, at, now, lastSentAt, blocked }
   }, { create: true })
 }
 
-function settleClaim(paths, name, wake, sent) {
+function settleClaim(paths, name, wake, sent, fallback) {
   const me = claimant(paths)
   updateStates(claimsFile(paths), claims => {
     const claim = claims[name]
     if (claim?.by !== me || claim.wake !== wake) return { result: false }
     claim.sent = sent
+    // Other runners take the cooldown from the claim: only the sender knows what its prompt said.
+    if (fallback) claim.fallback = true
     delete claim.blocked
     return { write: true, result: true }
   }, { create: true })
@@ -1016,7 +1028,7 @@ function reconcileClaim(paths, schedule, state, claim, now) {
   if (claim.sent) {
     const mine = claim.by === me && claim.wake === state.owedKey
     const newer = !state.lastSentAt || claim.sent > state.lastSentAt
-    return { state: mine || newer ? recordLanding(state, Date.parse(claim.sent)) : state }
+    return { state: mine || newer ? recordLanding(state, Date.parse(claim.sent), claim.fallback === true) : state }
   }
   if (claim.by === me || claimFree(claim, schedule, now, state.lastSentAt)) return { state }
   // Another runner owns this run. An offer of ours from before its claim can no longer confirm delivery.
@@ -1079,6 +1091,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     if (!schedule.when) {
       delete polled[schedule.name].lastGate
       delete polled[schedule.name].notBefore
+      delete polled[schedule.name].fallbackUntil
     }
     if (!sharing) delete polled[schedule.name].claimedElsewhere
     let state = polled[schedule.name]
@@ -1144,6 +1157,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
       const judged = judgeGate(run, observationTime())
       state.lastGate = judged.record
+      if (!(now < Date.parse(state.fallbackUntil))) delete state.fallbackUntil
+      else if (judged.fallback) judged.send = false
       if (judged.send && follow) {
         const fresh = newFindings(schedule, run, judged, follow.seen)
         judged.send = fresh.keys.length > 0
@@ -1297,10 +1312,11 @@ export function ackSchedule({ paths, name, wake, error, now }) {
     if (unverifiable(name, states)) return ackHeld(states, schedule, readHold(states, name), wake, error, now)
     const owner = state.targetGone?.session === schedule.session && wake.startsWith("alert-")
     if (!owner && (state.offer?.withdrawn || state.owedKey !== wake)) return { result: ignored() }
+    const fallback = fallbackOffer(state.offeredMessage)
     const result = applyReceipt(states, { name, wake, error, now, source: schedule.source })
     if (state.offer && result.changed) state.offer.evidence = evidence(name, state)
     // The shared record comes first: if this runner's own write is lost, the claim still says the run landed.
-    if (claimsFile(paths) && !owner && !error && result.changed) settleClaim(paths, name, wake, states[name].lastSentAt)
+    if (claimsFile(paths) && !owner && !error && result.changed) settleClaim(paths, name, wake, states[name].lastSentAt, fallback)
     if (!owner && !error && result.changed) result.id = wake
     return { write: result.changed, result }
   })
@@ -1327,7 +1343,7 @@ function applyReceipt(states, { name, wake, error, now, source }) {
     if (state.targetGone) refreshFix(state, name, source)
     else if (state.lastError.startsWith(UNCONFIRMED)) return { ok: true, changed: true, reason: "delivery unconfirmed; the schedule stays due" }
   } else {
-    states[name] = recordLanding(state, now)
+    states[name] = recordLanding(state, now, fallbackOffer(state.offeredMessage))
   }
   if (state.targetGone) return { ok: true, changed: true, reason: alertMessage(name, state, now) }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the schedule stays due" : "recorded the delivery and moved the next run one interval on" }
