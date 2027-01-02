@@ -3226,6 +3226,56 @@ test("an undelivered look is dropped once somebody claims the issue or its label
   }
 })
 
+const answeredAsk = (id, at) => ({ id, user: { login: "ouro-merge-keeper[bot]", type: "Bot" }, author_association: "NONE", created_at: at, updated_at: at,
+  body: "**Time to look: somebody has commented since you wrote what this waits for.**\n\n<!-- waiting-label: answered -->" })
+
+test("a drain hears that an answer came on an issue held by a claim that only waits, without the waiting label (ourostack/ouroboros#5867)", async () => {
+  for (const who of [owner.claimAs, `${owner.claimAs}-7-x1`, "somebody-else"]) {
+    const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "priority" }], assignees: [], comments: 1 }
+    const held = `${claimPost(70, who, T(1)).body}\n\nBlocked: the worker's host has to say what the files are.\nLook again by: 2026-11-15T08:00Z\n\n${DRAIN_STATUS_MARKER}`
+    const comments = [{ ...by("MEMBER", claimPost(70, who, T(1))), body: held }]
+    const w = await world([row], { comments: { 7: comments }, drain: owner })
+    w.api.get = async () => ({ body: row })
+    const say = async (comment, at, now) => {
+      comments.push(comment)
+      Object.assign(row, { updated_at: at, comments: comments.length })
+      return w.poll(now)
+    }
+    await w.poll()
+    const answer = { id: 71, user: { login: "casey", type: "User" }, author_association: "MEMBER", body: "None of the files is work.", created_at: T(5), updated_at: T(5) }
+    assert.doesNotMatch((await say(answer, T(5), NOW + 60_000)).wakes[0].message, /An answer may have come/u)
+    const whoHasIt = () => { const { claimed, claim, peer, released, quietHandoff, lookAgain: { times } } = w.state().seen["7"]; return { claimed, claim, peer: peer && { ...peer, revision: undefined }, released, quietHandoff, times } }
+    const before = whoHasIt()
+    const [wake] = (await say(answeredAsk(72, T(7)), T(7), NOW + 120_000)).wakes
+    assert.match(wake.message, /Not offered: #7 \(waiting\)\. .*An answer may have come on #7: .*If the claim is yours or your worker's, read that comment.*If somebody else has the claim, leave it to them\. A date or a stop that a person gave still stands\./u, who)
+    assert.doesNotMatch(wake.message, /Look now at/u)
+    assert.deepEqual(before.times, ["2026-11-15T08:00Z"])
+    assert.deepEqual(whoHasIt(), before, "the claim, its wait and its time stay as they were")
+    assert.deepEqual((await w.poll(NOW + 1_200_000)).wakes, [], "one look for one ask")
+  }
+})
+
+test("an undelivered word of an answer survives other news, and goes once somebody claims the issue again", async () => {
+  for (const again of [false, true]) {
+    const row = { ...issue(7, T(3)), state: "open", labels: [], assignees: [], comments: 1 }
+    const held = `${claimPost(70, owner.claimAs, T(1)).body}\n\nBlocked: the host has to say what the files are.\nLook again by: 2026-11-15T08:00Z\n\n${DRAIN_STATUS_MARKER}`
+    const comments = [{ ...by("MEMBER", claimPost(70, owner.claimAs, T(1))), body: held }]
+    const w = await world([row], { comments: { 7: comments }, drain: owner })
+    w.api.get = async () => ({ body: row })
+    await w.poll()
+    comments.push(answeredAsk(71, T(5)))
+    Object.assign(row, { updated_at: T(5), comments: 2 })
+    const first = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: ["node", "drains.js"] })
+    assert.match(first.wakes[0].message, /An answer may have come on #7/u)
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
+    if (again) comments.push({ ...by("MEMBER", claimPost(72, owner.claimAs, T(6))), body: held })
+    comments.push({ id: 73, user: { login: "casey", type: "User" }, author_association: "MEMBER", body: "Is it still needed?", created_at: T(6), updated_at: T(6) })
+    Object.assign(row, { updated_at: T(6), comments: comments.length })
+    const message = (await w.poll(NOW + 1_200_000)).wakes.map(wake => wake.message).join(" ")
+    assert.equal(/An answer may have come/u.test(message), !again)
+  }
+})
+
 test("a look is asked for only on a held issue that nobody has and that may be published, and only for the check's own comment", async () => {
   const held = { number: 7, title: "Index", updatedAt: T(1), why: "comment 71 by ouro-merge-keeper[bot]", pickupHeld: "on hold", look: 71 }
   assert.match(wakeMessage(DRAIN.repo, [held, { ...held, number: 8 }]), /Look now at #7, #8: .*come back to them\./u)
