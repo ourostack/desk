@@ -114,6 +114,15 @@ export function memberReads(person) {
   return (rel) => rel === "desks" || roots.some((root) => rel === root || rel.startsWith(`${root}/`))
 }
 
+// A task.md inside a note or attachment is searchable text, but its parent isn't a card.
+// Only strip a Crew prefix on a member's desk: a solo track can itself be called "desks".
+export function taskTrack(file, slug, person) {
+  if (person && !file.startsWith(`desks/${person}/`)) return null
+  const rel = person ? file.slice(`desks/${person}/`.length) : file
+  const match = /^(?:_archive\/)?([^._/][^/]*)\/(?:_archive\/)?([^._/][^/]*)\/task\.md$/u.exec(rel)
+  return match && match[2] === slug ? match[1] : null
+}
+
 /** The absolute path of `rel` when these reads may open it: a real file inside the desk (or the member's folders), through no link and not excluded. Null otherwise. */
 export async function readableFile(deskRoot, rel, { person }) {
   if (!(await readablePath(deskRoot, rel, { person }))) return null
@@ -139,13 +148,13 @@ function rulesAbove(deskRoot, paths) {
 }
 
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
-export async function listFiles(deskRoot, { signal, strict, changed = null, person, activeOnly }) {
+export async function listFiles(deskRoot, { signal, strict, changed = null, person, activeOnly, descend }) {
   throwIfAborted(signal)
   // Prune before either walk, including .gitignore discovery.
   const allowed = memberReads(person)
   let paths = []
   if (changed === null) {
-    const enter = (dir) => (!allowed || allowed(dir)) && (!activeOnly || !isArchived(`${dir}/`))
+    const enter = (dir) => (!allowed || allowed(dir)) && (!activeOnly || !isArchived(`${dir}/`)) && (!descend || descend(dir))
     const rules = await loadExclusionRules({ deskRoot, allowed: enter })
     await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed, enter)
   } else {
@@ -168,13 +177,14 @@ export async function listFiles(deskRoot, { signal, strict, changed = null, pers
 }
 
 /** Reads and describes `files` from listFiles. A file that cannot be read is left out. */
-export async function describeFiles(deskRoot, files, { signal, strict, person, gitContext, includeRaw }) {
+export async function describeFiles(deskRoot, files, { signal, strict, person, gitContext, includeRaw, taskSlug }) {
   const results = []
   for (const file of files) {
     const desc = await describeDoc(file, signal, strict, includeRaw)
     if (desc) results.push(desc)
   }
-  await populateFileUpdatedAt(deskRoot, results, signal, { person, gitContext })
+  // A folder lookup needs the log's presence, not its history.
+  await populateFileUpdatedAt(deskRoot, taskSlug ? results.filter(doc => doc.kind === "task") : results, signal, { person, gitContext })
   throwIfAborted(signal)
   return results
 }
@@ -224,6 +234,7 @@ export async function populateFileUpdatedAt(deskRoot, docs, signal, { person, gi
   const needingFallback = docs.filter((doc) => doc.frontmatter_updated === null)
   if (needingFallback.length === 0) return
   throwIfAborted(signal)
+  if (typeof gitContext === "function") gitContext = await gitContext()
   gitContext ??= await readGitTimestampContextAsync(
     deskRoot,
     needingFallback.map((doc) => doc.path),

@@ -200,10 +200,10 @@ test("the fetched date window includes old files and a history failure still ret
   assert.equal(page.results[0]?.updated_at, "2021-01-01T00:00:00.000Z")
   const [, field] = readDesks(fixture).targets
   const target = git(root, "rev-parse", "origin/main")
-  const run = childProcess.execFileSync
-  const overflowing = t.mock.method(childProcess, "execFileSync", (cmd, args, options) => {
-    if (args.includes("log")) throw Object.assign(new Error("History exceeds buffer"), { code: "ENOBUFS" })
-    return run(cmd, args, options)
+  const run = childProcess.execFile
+  const overflowing = t.mock.method(childProcess, "execFile", (cmd, args, options, done) => {
+    if (args.includes("log")) return done(Object.assign(new Error("History exceeds buffer"), { code: "ENOBUFS" }))
+    return run(cmd, args, options, done)
   })
   syncBuiltinESMExports()
   try {
@@ -348,6 +348,144 @@ test("another desk that is slow to read does not hold up this desk's answer, whi
   // A failure of this desk's own search ends the reading of the others.
   const failed = { lexical: async () => { throw new Error("broken") } }
   await assert.rejects(desk_search({ ...fixture, input: { query: "slate" }, queryRouter: failed }), /broken/u)
+})
+
+test("an exact task folder outranks word hits even when the registered desk runs out of time (#4943)", async () => {
+  const fixture = await machine()
+  const query = "slate-gate"
+  const card = "road/_archive/slate-gate/task.md"
+  await writeFile(fixture.deskRoot, "road/plan/task.md", "---\nupdated: 2026-01-01\n---\nSlate for the gate")
+  await writeFile(fixture.env.HOME, `there/${card}`, "---\nstatus: cancelled\nupdated: 2026-05-01\npause_at_cancellation:\n  operator_words: Wait\n---\nRepair the entrance")
+  await writeFile(fixture.env.HOME, "there/road/_archive/slate-gate/log.md", "Work stopped.")
+  const search = (extra = {}, othersWithinMs = 0) => desk_search({ ...fixture, input: { query, scope: "all", ...extra }, othersWithinMs })
+  const partial = await search()
+  assert.deepEqual(partial.results.map(hit => `${hit.desk}:${hit.path}`), [`field:${card}`, "studio:road/plan/task.md"])
+  const [hit] = partial.results
+  assert.equal(hit.task_slug, query)
+  assert.equal(hit.kind, "task")
+  assert.match(hit.snippet, /Repair the entrance/u)
+  assert.equal(hit.task_log, "road/_archive/slate-gate/log.md")
+  assert.equal(hit.task_hold, card)
+  assert.deepEqual(partial.desks_searched, ["studio"])
+  assert.match(partial.skipped_desks.find(row => row.desk === "field").reason, /desks: \["field"\]/u)
+  assert.match(partial.note, /field.*skipped_desks/u)
+  assert.deepEqual(sources(await search({ limit: 1 })), [`field:${card}`])
+  assert.deepEqual(sources(await search({ scope: "active" })), ["studio:road/plan/task.md"])
+  assert.deepEqual(sources(await search({ filters: { status: "done" } })), [])
+  assert.deepEqual(sources(await search({ filters: { kind: "task", track: "road", since: "2026-05-01" } })), [`field:${card}`])
+  const complete = await search({}, 20_000)
+  assert.equal(complete.results[0].path, card)
+  assert.equal(complete.results.filter(row => row.path === card).length, 1)
+  assert.deepEqual(complete.desks_searched, ["studio", "field"])
+  await writeFile(fixture.deskRoot, "road/slate-gate/task.md", "Slate gate repair")
+  const here = await search({ desks: "current" })
+  assert.deepEqual(here.results.map(row => row.path), ["road/slate-gate/task.md", "road/plan/task.md"])
+  assert.equal(here.results[0].score_breakdown.semantic, 0)
+})
+
+test("a folder lookup checks later desks, Crew membership, archives and exclusions without walking unrelated tasks", async () => {
+  const fixture = await machine(registry + crew)
+  const home = fixture.env.HOME
+  const query = "west-gate"
+  const card = `desks/red/_archive/road/_archive/${query}/task.md`
+  await writeFile(home, `there/road/${query}/task.md`, "Local repairs")
+  await writeFile(home, `there/road/${query}/plan.md`, "Other document")
+  await writeFile(home, `there/_planning/${query}/task.md`, "Not a track")
+  await fs.mkdir(path.join(home, "there/road/plan/.gitignore"))
+  await writeFile(home, "team/_meta/desks.md", roster)
+  await writeFile(home, `team/${card}`, "Older west gate plans")
+  await writeFile(home, `team/desks/blue/road/${query}/task.md`, "Not this member")
+  await writeFile(home, `team/_shared/${query}/task.md`, "Not a personal card")
+  await writeFile(home, `team/desks/red/hidden/${query}/task.md`, "Excluded")
+  await writeFile(home, "team/desks/red/hidden/.gitignore", "task.md\n")
+  await writeFile(home, `team/desks/red/linked/${query}/task.md`, "Linked")
+  await fs.link(path.join(home, `team/desks/red/linked/${query}/task.md`), path.join(home, "copy"))
+  const { targets } = readDesks(fixture)
+  const [, field, team] = await readFiles(targets, { kind: "task", query, scope: "all" })
+  assert.deepEqual(field.result.results.map(hit => hit.path), [`road/${query}/task.md`])
+  assert.deepEqual(team.result.results.map(hit => hit.path), [card])
+  const read = input => desk_search({ ...fixture, input: { query, scope: "all", ...input }, othersWithinMs: 0 })
+  const partial = await read()
+  assert.deepEqual(sources(partial), [`field:road/${query}/task.md`, `team:${card}`])
+  assert.deepEqual(partial.skipped_desks.map(row => row.desk).sort(), ["away", "field", "team"])
+  assert.deepEqual(sources(await read({ scope: "archived" })), [`team:${card}`])
+  assert.deepEqual(sources(await read({ filters: { track: "road" } })), [`field:road/${query}/task.md`, `team:${card}`])
+  assert.deepEqual(sources(await read({ filters: { track: "other" } })), [])
+  for (const track of ["_archive", "road"]) {
+    const full = await desk_search({ ...fixture, input: { query, scope: "all", desks: ["team"], filters: { track } } })
+    assert.deepEqual(sources(full), track === "road" ? [`team:${card}`] : [])
+  }
+  assert.deepEqual(sources(await read({ desks: "current" })), [])
+  assert.deepEqual(sources(await read({ newest: true })), [])
+  assert.deepEqual(sources(await read({ query: "west" })), [])
+})
+
+test("only task folders get name priority, and a matching section still explains the hit", async () => {
+  const fixture = await machine()
+  const query = "west-gate"
+  const file = `desks/${query}/task.md`
+  const root = path.join(fixture.env.HOME, "there")
+  await writeFile(root, file, "Introduction\n\n## Work\n\nRepair the west gate")
+  await writeFile(root, `_planning/${query}/task.md`, "Sketch")
+  await writeFile(root, `a/attachment/${query}/task.md`, "West gate diagram")
+  const input = { query, scope: "all" }
+  for (const othersWithinMs of [0, 20_000]) {
+    const result = await desk_search({ ...fixture, input: { ...input, limit: 1 }, othersWithinMs })
+    const [hit] = result.results
+    assert.equal(hit.path, file)
+    assert.equal(hit.track, "desks")
+    assert.match(hit.snippet, /Repair the west gate/u)
+  }
+  const complete = await desk_search({ ...fixture, input })
+  assert.deepEqual(sources(complete), [`field:a/attachment/${query}/task.md`, `field:${file}`, "field:road/plan/task.md"])
+  for (let i = 0; i < 6; i++) await writeFile(root, `a/other-${i}/task.md`, "West gate")
+  await writeFile(root, file, `West\n\n## Work\n\nRepair the west gate. ${"Dust ".repeat(100)}`)
+  const crowded = await desk_search({ ...fixture, deskRoot: root, input: { ...input, limit: 1 } })
+  assert.deepEqual(sources(crowded), [`field:${file}`])
+  assert.match(crowded.results[0].snippet, /Repair the west gate/u)
+  for (const filters of [undefined, { track: "desks" }]) {
+    const current = await desk_search({ ...fixture, deskRoot: root, input: { ...input, desks: "current", limit: 1, filters } })
+    assert.deepEqual(sources(current), [`field:${file}`])
+    assert.match(current.results[0].snippet, /Repair the west gate/u)
+  }
+})
+
+test("an exact task match on a late desk respects the fetched tree and keeps a local edit separate", async t => {
+  const fixture = await machine()
+  const root = path.join(fixture.env.HOME, "there")
+  git(root, "init", "-qb", "main")
+  const file = "road/plan/task.md"
+  const head = save(root, file, "Obsolete")
+  save(root, "road/plan/log.md", "Undated history")
+  const target = save(root, file, "---\nupdated: 2026-02-02\n---\nPublished")
+  git(root, "update-ref", "refs/remotes/origin/main", target)
+  git(root, "switch", "-q", "--detach", head)
+  const run = childProcess.execFile
+  const history = t.mock.method(childProcess, "execFile", (cmd, args, opts, done) => {
+    if (args.includes("log")) return done(Object.assign(new Error("History unavailable"), { code: "ETIMEDOUT" }))
+    return run(cmd, args, opts, done)
+  })
+  syncBuiltinESMExports()
+  try {
+    const [page] = await readFiles([{ path: root, fetched: { head, target } }], { kind: "task", query: "plan" })
+    assert.equal(page.result.results[0].snippet, "Published")
+    assert.equal(history.mock.calls.some(call => call.arguments[1].includes("log")), false, "a dated card need not wait on history")
+    const [undated] = await readFiles([{ path: root, fetched: { head, target: head } }], { kind: "task", query: "plan", filters: { since: "2020-01-01" } })
+    assert.deepEqual(undated.result.results, [])
+    assert.match(undated.target.dateWarning, /date filters/u)
+  } finally {
+    history.mock.restore()
+    syncBuiltinESMExports()
+  }
+  const read = () => desk_search({ ...fixture, input: { query: "plan", scope: "all", desks: ["field"] }, statusContext: { waitedMs: 44_000 }, othersWithinMs: 0 })
+  const result = await read()
+  assert.deepEqual(result.results.map(hit => [hit.source, hit.snippet]), [["origin/main", "Published"]])
+  assert.match(result.note, /origin\/main/u)
+  await writeFile(root, file, "In progress")
+  const updated = await read()
+  assert.deepEqual(updated.results.map(hit => [hit.source, hit.snippet]), [["origin/main", "Published"], ["local", "In progress"]])
+  assert.equal(updated.query, "plan")
+  assert.deepEqual(updated.desks_searched, [])
 })
 
 test("newest orders matching documents before limiting, including a file with many matching sections", async () => {

@@ -6,6 +6,7 @@ import { parseCrewRoster, readCrewRoster } from "../desk/crew-roster.js"
 import { logArgs, parseGitLogTimestamps } from "../desk/freshness.js"
 import { inWalk, isIndexable, memberReads, memberRoots } from "../indexer/discover.js"
 import { loadExclusionRules, parseGitignore } from "../indexer/exclusions.js"
+import { runGitRead } from "../runtime/git-read-worker.js"
 
 export const readEnv = () => ({
   ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
@@ -85,14 +86,13 @@ export async function fetchedView({ path: root, person, fetched: { head, target 
     }
     return !matches(raw) && !(raw.includes("\r\n") && matches(raw.replaceAll("\r\n", "\n")))
   }
-  // A fetched blob has no filesystem date to fall back on beyond the checkout's history window.
-  let commitTimes, dateWarning
-  try {
-    commitTimes = parseGitLogTimestamps(git([...logArgs({ full: true }), target, "--", ...roots]).toString())
-  } catch {
-    // History is optional: a timeout or output limit must not discard readable blobs.
-    commitTimes = new Map()
-    dateWarning = `Check the history of origin/main at ${target} before relying on dates. Desk could not read commit times, so date filters can miss files.`
+  // Dated cards need no history. When one does, let the other desks finish their folder lookups meanwhile.
+  let history, dateWarning
+  async function readHistory() {
+    const { status, stdout } = await runGitRead({ root, args: [...logArgs({ full: true }), target, "--", ...roots], env: readEnv(), timeoutMs: 10_000 })
+    if (status !== 0) dateWarning = `Check the history of origin/main at ${target} before relying on dates. Desk could not read commit times, so date filters can miss files.`
+    return { commitTimes: status === 0 ? parseGitLogTimestamps(stdout) : new Map(), dirty: new Set() }
   }
-  return { snapshot: { files, read, gitContext: { commitTimes, dirty: new Set() } }, local, dateWarning }
+  const gitContext = () => history ??= readHistory()
+  return { snapshot: { files, read, gitContext }, local, get dateWarning() { return dateWarning } }
 }

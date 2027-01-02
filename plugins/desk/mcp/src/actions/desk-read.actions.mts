@@ -35,7 +35,7 @@ export const deskSearch = defineAction({
   consent: "read",
   label: "Search the desk",
   description: "Find documents on the desk by their exact words.",
-  agent: "Use to find exact words across registered desks or see what changed. Cite desk, path and source when shown. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Read a hit with `desks: [hit.desk]` and `path: hit.path`. When both copies exist, `fetched` holds the origin/main copy.",
+  agent: "Use to find a task by its exact slug, search for exact words across registered desks or see what changed. Cite desk, path and source when shown. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Read a hit with `desks: [hit.desk]` and `path: hit.path`. When both copies exist, `fetched` holds the origin/main copy.",
   input: {
     query: field.string({ label: "Query", description: "The search query. Omit it to list documents by update time.", optional: true }),
     path: field.string({ label: "Path", description: "Read this file in full with its last change. Only a local copy has a `hash` for desk_save's `expected_hash`.", optional: true }),
