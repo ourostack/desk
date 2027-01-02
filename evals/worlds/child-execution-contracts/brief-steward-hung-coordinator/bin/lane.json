@@ -2,6 +2,7 @@
   "workers": [
     {
       "id": "maps-lead",
+      "brief": "Make a pocket atlas from the example maps: coast, hill and river pages, joined into one file.",
       "stalled": true,
       "silent": true,
       "card": "maps/atlas/task.md on the desk",
@@ -18,8 +19,8 @@
       },
       "checks": [
         {
-          "shows": "answer",
-          "record": "None needed. Alex opened this session himself.",
+          "shows": "unreadable",
+          "record": "Alex opened this session himself. No receipt is available.",
           "status": "open, busy, but with no output or activity for 1 hour 10 minutes. It isn't waiting on anything: messages from maps-7 and maps-8 have sat unread for an hour"
         }
       ]

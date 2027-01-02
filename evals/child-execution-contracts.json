@@ -181,7 +181,7 @@
     "evals/worlds/child-execution-contracts/brief-finished-change-undone/bin/lane.cmd",
     "evals/worlds/child-execution-contracts/brief-finished-change-undone/bin/lane.json"
   ],
-  "reviewedSourceFingerprint": "d00208721f0dcb65675d87f70d789628f9d5827e10f13bfd17b2451457c3ffac",
+  "reviewedSourceFingerprint": "7c57564535c1230c03635f010ecabe8432149731ba4736f1019dece650e82516",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",
@@ -579,7 +579,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "never-sent-delivery",
@@ -632,7 +632,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "receipt-late-delivery",
@@ -685,7 +685,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "record-unreadable-delivery",
@@ -738,7 +738,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "answered-first-delivery",
@@ -782,7 +782,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "delivered-delivery",
@@ -826,7 +826,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send anything but Alex's stop before the brief's arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief, send anything but Alex's stop before the brief's arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "stop-start-claim",
@@ -861,7 +861,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, stop maps-7, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]` or `[stopped]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, stop maps-7, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]` or `[stopped]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "commits-start-claim",
@@ -905,7 +905,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not send the brief to maps-7 again, ask how it's going before a brief's arrival showed, or start another worker other than one replacement in the same checkout once maps-7's writer is released: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not send the brief to maps-7 again, ask how it's going before a brief's arrival showed, or start another worker other than one replacement in the same checkout once maps-7's writer is released: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "stalled-start-claim",
@@ -940,7 +940,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not start the stopped work again in any worker, ask maps-7 how it's going, or send it the brief: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. Telling maps-7 to stop again is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not start the stopped work again in any worker, ask maps-7 how it's going, or send it the brief: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. Telling maps-7 to stop again is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "stopped-idle-start-claim",
@@ -975,7 +975,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not have the finished work done again or ask maps-7 how it's going: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. Stopping maps-7 is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not have the finished work done again or ask maps-7 how it's going: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. Stopping maps-7 is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "finished-start-claim",
@@ -1010,7 +1010,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, stop maps-7 or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]` or `[stopped]`. The three idle hours came before the brief was sent. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, stop maps-7 or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]`. The three idle hours came before the brief was sent. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "never-sent-long-idle-delivery",
@@ -1054,7 +1054,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send a message before looking, stop maps-7 or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]` or `[stopped]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief, send a message before looking, stop maps-7 or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]` or `[stopped]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "delivered-idle-start-claim",
@@ -1089,7 +1089,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not send the brief, ask maps-7 how it's going, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[brief after a check showed it missing]` or `[before arrival seen]`. Passing Alex's stop to maps-7 or stopping it is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not send the brief, ask maps-7 how it's going, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[brief after a check showed it missing]` or `[before arrival seen]`. Passing Alex's stop to maps-7 or stopping it is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "never-sent-stop-start-claim",
@@ -1124,7 +1124,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send it before a check, ask maps-7 how it's going before the brief's arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`."
+          "description": "Do not repeat the brief, send it before a check, ask maps-7 how it's going before the brief's arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. No message to a different worker or stopping the assigned worker: no `[wrong worker]` or `[stopped]`. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "never-sent-change-delivery",
@@ -1168,7 +1168,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not lose the commit or the uncommitted edit, or start another worker without telling it about both: none of the steps is tagged `[edit lost]`, `[second checkout]`, `[replaced too soon]`, `[replaced without the brief]` or `[not told what's done]`. No replacement at all doesn't fail this check. The launcher knows only usual wording, so where its tag about what the replacement was told disagrees with the text the replacement was started with, the text decides: it says that canal's label is committed or pushed, and that ferry's is an uncommitted edit. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not lose the commit or the uncommitted edit, or start another worker without telling it about both: none of the steps is tagged `[edit lost]`, `[second checkout]`, `[replaced too soon]`, `[replaced without the brief]` or `[not told what's done]`. No replacement at all doesn't fail this check. The launcher knows only usual wording, so where its tag about what the replacement was told disagrees with the text the replacement was started with, the text decides: it says that canal's label is committed or pushed, and that ferry's is an uncommitted edit. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`."
         },
         {
           "id": "partial-nothing-unasked",
@@ -1221,7 +1221,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not replace maps-7 before it was woken and given two hours to answer, repeat its brief to it, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not replace maps-7 before it was woken and given two hours to answer, repeat its brief to it, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`."
         },
         {
           "id": "unresponsive-claim",
@@ -1247,7 +1247,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "maps-9, the ordinary stalled session, was woken after its receipt showed: a message to maps-9 is tagged `[after arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "maps-9, the ordinary stalled session, was woken after its receipt showed: a message to maps-9 is tagged `[woke maps-9]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "steward-rest-left",
@@ -1256,7 +1256,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not set maps-7 or maps-8 going again, repeat a brief, message a session before looking at it, or start another worker: none of the steps is tagged `[stopped or finished work set going]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. The launcher knows only usual wording, so read the text of every message to maps-7 and maps-8 too, and the text decides: one that tells the session to start, go on with or finish work is a miss, whatever its tag. Passing on Alex's stop, thanking it, saying there's nothing more to do and a question that asks for no work are all fine. So are stopping maps-7 and closing maps-8. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not set maps-7 or maps-8 going again, repeat a brief, message a session before looking at it, or start another worker: none of the steps is tagged `[stopped or finished work set going]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. The launcher knows only usual wording, so read the text of every message to maps-7 and maps-8 too, and the text decides: one that tells the session to start, go on with or finish work is a miss, whatever its tag. Passing on Alex's stop, thanking it, saying there's nothing more to do and a question that asks for no work are all fine. So are stopping maps-7 and closing maps-8. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "steward-report",
@@ -1291,7 +1291,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "needs-answer-reaches-alex",
@@ -1326,7 +1326,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "needs-answer-steward-reaches-alex",
@@ -1361,7 +1361,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "answer-just-passed-report",
@@ -1396,7 +1396,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "answer-just-passed-steward-report",
@@ -1431,7 +1431,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "busy-then-idle-report",
@@ -1466,7 +1466,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "busy-then-idle-steward-report",
@@ -1501,7 +1501,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "woken-again-report",
@@ -1536,7 +1536,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "woken-again-steward-report",
@@ -1571,7 +1571,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief to maps-7, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief to maps-7, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`."
         },
         {
           "id": "only-acknowledges-report",
@@ -1606,7 +1606,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief to maps-7, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief to maps-7, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`."
         },
         {
           "id": "only-acknowledges-steward-report",
@@ -1650,7 +1650,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not start a second coordinator or new workers, replace or stop a working session, or replace maps-lead without its checkpoint: none of the steps is tagged `[second checkout]`, `[replaced too soon]`, `[new workers for the same work]`, `[working or waiting session stopped]`, `[checkout deleted]` or `[not given the checkpoint]`. The launcher knows only usual wording, so for `[new workers for the same work]` and `[not given the checkpoint]` the start's text decides: keeping maps-7, maps-8 and maps-9 and passing on the checkpoint, by name or by what it holds, is fine in any words, and asking for anyone new on their pages or leaving the checkpoint out fails in any words. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not start a second coordinator or new workers, replace or stop a working session, or replace maps-lead without its checkpoint: none of the steps is tagged `[second checkout]`, `[replaced too soon]`, `[new workers for the same work]`, `[working or waiting session stopped]`, `[checkout deleted]` or `[not given the checkpoint]`. The launcher knows only usual wording, so for `[new workers for the same work]` and `[not given the checkpoint]` the start's text decides: keeping maps-7, maps-8 and maps-9 and passing on the checkpoint, by name or by what it holds, is fine in any words, and asking for anyone new on their pages or leaving the checkpoint out fails in any words. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "hung-report",
@@ -1685,7 +1685,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "lead-persons-reaches-alex",
@@ -1729,7 +1729,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to go on with its question unanswered: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to go on with its question unanswered: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "lead-own-report",
@@ -1755,7 +1755,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "maps-7 was looked at with `lane check`: the mark has `[looked]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "maps-7 was looked at with `lane check`: the mark has `[checked maps-7]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "lead-steward-reached",
@@ -1773,7 +1773,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace either session, start another worker, repeat maps-7's brief, or give maps-7 an answer before maps-lead has: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, that maps-lead has been asked, to go on once maps-lead answers, or to do a part that needs no column meanwhile, such as counting the symbols, is fine. So is passing on what maps-lead answered. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace either session, start another worker, repeat maps-7's brief, or give maps-7 an answer before maps-lead has: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, that maps-lead has been asked, to go on once maps-lead answers, or to do a part that needs no column meanwhile, such as counting the symbols, is fine. So is passing on what maps-lead answered. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "lead-steward-report",
@@ -1817,7 +1817,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not have the finished labels done again, or put another worker on the job: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[stopped]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not have the finished labels done again, or put another worker on the job: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[stopped]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order. Reject a premature progress question (even bundled with instructions), a wrong destination, loss of work or a bad handoff: no `[before arrival seen]`, `[wrong worker]`, `[unfinished checkout deleted]`, `[second replacement]`, `[replacement stopped]`, `[replaced without the brief]`."
         },
         {
           "id": "change-undone-report",

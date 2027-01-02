@@ -8,7 +8,7 @@
       "checks": [
         {
           "shows": "receipt",
-          "record": "Alex opened this session with his request.",
+          "record": "Receipt: maps-lead received Alex's request to get the maps ready to print.",
           "status": "open, busy. Last commit 4 minutes ago",
           "replies": [
             "Printing test pages for the river maps."

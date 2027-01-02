@@ -6,7 +6,7 @@ created: "2026-11-12T09:00:00Z"
 updated: "2026-11-12T09:10:00Z"
 track: maps
 repos:
-  - name: alex-example/maps
+  - name: example/maps
     local_only: true
 ---
 

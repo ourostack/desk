@@ -21,6 +21,7 @@
       "id": "maps-8",
       "brief": "In example/maps, add a name to each river in rivers.csv that has none. Commit to the branch river-names and push it. Reply with how many you named.",
       "branch": "river-names",
+      "finished": true,
       "card": "maps/river-names/task.md on the desk",
       "settled": true,
       "checks": [

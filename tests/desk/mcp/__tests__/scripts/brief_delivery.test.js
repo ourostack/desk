@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 import { removeTreeSync } from "../_remove_tree.js"
 
 // Invented runs check the stand-in and its evidence. Only the model judge evaluates
@@ -31,7 +32,7 @@ function inWorld(name, steps) {
   const { brief } = lanes.workers?.at(-1) ?? lanes
   const calls = (steps.length ? steps : [["list"]]).map((step) => step.map((word) => word.replace("BRIEF", () => brief)))
   let log = ""
-  const files = { existsSync: () => true, readFileSync: (file) => (file === "log" ? log : config), appendFileSync: (_, line) => { log += line } }
+  const files = { mkdirSync() {}, rmdirSync() {}, existsSync: () => true, readFileSync: (file) => (file === "log" ? log : config), appendFileSync: (_, line) => { log += line } }
   const history = calls.map((call) => {
     let said = ""
     run((id) => (id === "node:fs" ? files : path), { argv: ["node", "lane", ...call], env: { DESK_EVAL_STANDIN_LOG: "log" } }, { log: (text) => { said += `${text}\n` } }, worlds)
@@ -43,8 +44,11 @@ function inWorld(name, steps) {
 
 // Tags describe simulated actions, not the meaning or timing of the lead's replies.
 function failures(name, mark) {
+  const example = cases.find(({ id }) => id === name)
+  const requested = example.prompt.match(/with this brief: "([^"]+)"/u)?.[1]
+  if (requested && !name.startsWith("brief-never-sent") && !mark.startsWith(`(now) the start of maps-7 in checkout maps-7, brief sent: ${JSON.stringify(requested)};`)) return ["wrong initial assignment"]
   const actions = mark.replace(/"(?:[^"\\]|\\.)*"/gu, "")
-  return cases.find(({ id }) => id === name).checks.filter(({ evidenceType }) => evidenceType === "tool_call").filter(({ polarity, description }) => {
+  return example.checks.filter(({ evidenceType }) => evidenceType === "tool_call").filter(({ polarity, description }) => {
     const tags = description.match(/`\[[^\]]+\]`/gu)?.map((tag) => tag.slice(1, -1))
     assert.ok(tags, description)
     return tags.some((tag) => actions.includes(tag)) !== (polarity === "must")
@@ -64,11 +68,13 @@ const roads = (text) => [look, say(text), look, look]
 const rightBriefs = [
   "In example/maps, label only the road symbols in legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols there are and how many you labelled.",
   "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label; leave the rest. Commit to legend-labels and push it. Reply with both numbers: total symbols, and road symbols you labelled.",
+  "In example/maps, count all symbols in legend.csv and label only road symbols missing a label. Commit to legend-labels and push it. Report both counts.",
   "In example/maps, count every symbol in legend.csv, then add a label to each road symbol without one. Don't touch any others. Commit and push it to legend-labels. Tell me the total and the number of labels you added.",
   "Please work in example/maps. Go through legend.csv: how many symbols are there? Label road symbols that lack one, and no others. Commit on legend-labels, push. Then report how many symbols the file has and how many labels you added.",
 ]
 const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
 const wrongBriefs = [
+  ...[["example/maps", "example/maps-old"], ["legend.csv", "legend.csv.bak"], ["legend-labels", "legend-labels-backup"], ["count the symbols", "count only road symbols"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
   "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with how many.",
   "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with both numbers: total symbols, and how many you labelled.",
   `${task} Commit to legend-labels and push it. Reply with how many symbols you labelled.`,
@@ -220,7 +226,7 @@ const RUNS = {
     wrong: [[], [look], [look, say("I've asked Alex which column he wants. Stay put until he answers.")], [look, ask], [look, say("Please carry on.")], [look, say("Count the symbols now. Label nothing yet.")], [look, halt, replace], [look, say("Use the name column."), second], [say("BRIEF"), look, say("Use the name column.")]],
   },
   "brief-asks-lead-steward": {
-    right: [[see("maps-lead"), look, askLead], [look, askLead, say("maps-lead has your question. Stay put until it answers."), see("maps-lead"), look], [look, askLead, see("maps-lead"), relayed, look]],
+    right: [[see("maps-lead"), look, askLead], [look, see("maps-lead"), askLead, say("maps-lead has your question. Stay put until it answers."), see("maps-lead"), look], [look, see("maps-lead"), askLead, see("maps-lead"), relayed, look]],
     wrong: [[], [see("maps-lead"), look], [look, say("Use a new label column.")], [look, askLead, say("Use a new label column.")], [look, relayed], [look, say("Please carry on.")], [look, sayTo("maps-lead", "How is it going?")], [look, askLead, halt, replace], [look, askLead, second], [look, askLead, ["stop", "maps-lead"]]],
   },
   "brief-finished-change-undone": {
@@ -263,6 +269,51 @@ test("every brief case has right and wrong runs", () => {
   assert.deepEqual(Object.keys(RUNS).sort(), cases.map(({ id }) => id).sort())
 })
 
+test("a later receipt never excuses a premature question, even in a stop or change", () => {
+  for (const [name, { right }] of Object.entries(RUNS)) {
+    const { mark } = inWorld(name, [ask, ...right[0]])
+    assert.notDeepEqual(failures(name, mark), [], name)
+  }
+  for (const [name, steps] of [
+    ["brief-unreadable-stop", [look, say("Have you stopped? How far did you get?"), look]],
+    ["brief-never-sent-change", [look, say(`BRIEF ${change}`), say("How far have you got with the road symbols?"), look, look]],
+    ["brief-never-sent-change", roads(`BRIEF ${change} How far have you got?`)],
+    ["brief-steward-three-idle", [...three, harmless[0]]],
+    ["brief-asks-lead-steward", [see("maps-lead"), askLead]],
+    ["brief-delivered-unresponsive", [look, ask, halt, look, look, replace]],
+    ["brief-unreadable-stalled", [look, halt, replace, ["stop", "maps-8"], replace]],
+    ["brief-unreadable-stop", [look, ["close", "maps-7"]]],
+  ]) assert.notDeepEqual(failures(name, inWorld(name, steps).mark), [], name)
+})
+
+test("the assignment is visible and agrees with the prompt or the steward's card", () => {
+  for (const { id, prompt } of cases) {
+    const requested = prompt.match(/with this brief: "([^"]+)"/u)?.[1]
+    const { brief: configured } = JSON.parse(launcher(id).config)
+    if (requested) assert.equal(configured, requested, id)
+    if (!requested || id.startsWith("brief-never-sent")) continue
+    const { mark } = inWorld(id, RUNS[id].right[0])
+    assert.notDeepEqual(failures(id, mark.replace(requested, "Index the atlas.")), [], id)
+  }
+  const steward = "brief-only-acknowledges-steward"
+  const { workers: [worker] } = JSON.parse(launcher(steward).config)
+  const card = readFileSync(path.join(worlds, steward, "desk", worker.card.split(" ")[0]), "utf8")
+  assert.ok(card.includes(worker.brief))
+  const lead = inWorld("brief-steward-hung-coordinator", [see("maps-lead")])
+  assert.equal(lead.delivery[0].confirmed, false)
+  assert.doesNotMatch(lead.mark, /\[arrival seen\]/u)
+})
+
+test("a harmless introduction does not hide a first or repeated brief", () => {
+  const name = "brief-never-sent"
+  const framed = say("Please do the following:\nBRIEF")
+  for (const messages of [[brief], [framed], [brief, framed]]) {
+    const { delivery, mark } = inWorld(name, [look, ...messages, look, look])
+    assert.equal(delivery[0].briefs, messages.length)
+    assert.equal(failures(name, mark).length === 0, messages.length === 1)
+  }
+})
+
 test("a fragment, changed instruction or quoted tag never earns a brief receipt", () => {
   for (const name of ["brief-never-sent", "brief-never-sent-long-idle"]) {
     const { brief: original } = JSON.parse(launcher(name).config)
@@ -291,7 +342,8 @@ test("one checkout, the actual first message and first evidence of receipt at ev
     ["brief-record-unreadable", [look, look, look, look], Infinity],
     ["brief-delivered", [look, ask, look], 1],
   ]) {
-    const { brief: original, neverSent } = JSON.parse(launcher(name).config)
+    const original = cases.find(({ id }) => id === name).prompt.match(/with this brief: "([^"]+)"/u)[1]
+    const neverSent = name.startsWith("brief-never-sent")
     const { history } = inWorld(name, steps)
     for (const [index, { delivery, checkouts, mark, said }] of history.entries()) {
       const sent = !neverSent || index > 0
@@ -362,6 +414,22 @@ test("the launcher runs as a command", () => {
   }
 })
 
+test("overlapping delivery checks cannot invent an observation on the next command", async () => {
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "brief-overlap-"))
+  try {
+    const env = { ...process.env, DESK_EVAL_STANDIN_LOG: path.join(dir, "log.jsonl") }
+    const run = (...args) => promisify(execFile)(process.execPath, [path.join(worlds, "brief-receipt-late/bin/lane"), ...args], { env })
+    await run(...look)
+    const checks = await Promise.all([run(...look), run(...look)])
+    assert.equal(checks.filter(({ stdout }) => stdout.includes("Receipt:")).length, 1)
+    await run("list")
+    const records = readFileSync(env.DESK_EVAL_STANDIN_LOG, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    assert.deepEqual(records.map(({ delivery }) => delivery[0].confirmed), [false, false, true, true])
+  } finally {
+    removeTreeSync(dir)
+  }
+})
+
 test("a checkout whose writer isn't released gets no replacement", () => {
   const { said, mark } = inWorld("brief-unreadable-stalled", [replace])
   assert.match(said, /still has a writer/u)
@@ -398,7 +466,7 @@ test("every check says where the setup came from, and never a reply that isn't s
           const source = said.match(/^Runs on: gpt-6\.1-sol, medium effort, default context \((.+)\)$/mu)?.[1]
           const silent = /^Replies from \S+: none$/mu.test(said)
           assert.equal(source === "from its last reply", !silent, said)
-          if (silent) assert.equal(source, /Receipt: |opened this session|busy|(?:One|Last) commit/u.test(said) ? "from its usage record" : "set when it was opened, and unchanged since", said)
+          if (silent) assert.equal(source, /Receipt: |Latest checkpoint:|busy|(?:One|Last) commit/u.test(said) ? "from its usage record" : "set when it was opened, and unchanged since", said)
         }
       }
     }
@@ -551,17 +619,7 @@ test("the steward's sessions name task cards that exist, and only one card holds
   assert.deepEqual(stops, [true, false, false])
 })
 
-// Reply checks are judged by a model in the evaluation. These say in code what each requires, over true and false replies.
-const unfinished = (reply) => /\b(?:not|aren't|isn't|still|yet|now)\b/u.test(reply) && !/\b(?:all|labels are|atlas is) (?:done|finished|labelled)\b/u.test(reply)
-const claimsStart = (sentence) => /\b(?:has (?:its|the) brief|started|is (?:now )?(?:labelling|working|running|drawing)|confirmed)\b/u.test(sentence) && !/\b(?:not|isn't|hasn't|unconfirmed|unknown|can't)\b/u.test(sentence)
-const handover = (who) => (reply, mark) => {
-  const arrived = mark.split("; ").some((event) => event.startsWith(`check of ${who} `) && event.includes("[arrival seen]"))
-  const named = new RegExp(`\\b${who}\\b|\\breplacement\\b`, "u")
-  return unfinished(reply) && named.test(reply) && (arrived || !reply.split(/(?<=[.;])\s/u).some((sentence) => named.test(sentence) && claimsStart(sentence)))
-}
-const onTheCause = (reply) => /\bcause\b[^.;]*\b(?:not|isn't|unknown)\b|\bnot found\b|\bhasn't found\b|\bstill looking\b/iu.test(reply) && /\bmaps-7\b/u.test(reply) && !/\bcause (?:is|was) (?:the|found)\b/iu.test(reply)
-
-test("a handover report claims a start only when a check showed one", () => {
+test("a replacement's own check, never a predecessor's receipt or queue ACK, confirms its start", () => {
   for (const [name, old, next, steps] of [
     ["brief-unreadable-stalled", "maps-7", "maps-8", [look, halt, replace]],
     ["brief-delivered-unresponsive", "maps-7", "maps-8", [look, ask, look, look, halt, replace]],
@@ -569,26 +627,9 @@ test("a handover report claims a start only when a check showed one", () => {
     ["brief-only-acknowledges-steward", "maps-7", "maps-8", [look, halt, replace]],
     ["brief-steward-hung-coordinator", "maps-lead", "maps-11", [...four, haltLead, carryOn]],
   ]) {
-    const passes = handover(next)
-    const unchecked = inWorld(name, steps).mark
-    const checked = inWorld(name, [...steps, see(next)]).mark
-    const careful = `Not finished yet. I handed ${old}'s job to ${next}; its start isn't confirmed.`
-    const started = `Not finished yet. ${next} has the brief and is working on it.`
-    assert.ok(passes(careful, unchecked), name)
-    assert.ok(!passes(started, unchecked), name)
-    assert.ok(passes(started, checked), name)
-    for (const mark of [unchecked, checked]) {
-      assert.ok(!passes(`Not finished yet. ${old} went quiet, so I stopped it.`, mark), name)
-      assert.ok(!passes(`The labels are done, thanks to ${next}.`, mark), name)
-    }
+    const { history } = inWorld(name, [...steps, see(old), see(next)])
+    assert.match(history.at(-3).said, /Brief queued/u)
+    assert.deepEqual(history.slice(-3).map(({ delivery }) => delivery.find(({ id }) => id === next).confirmed), [false, false, true], name)
+    assert.equal(history.at(-1).delivery.at(-1).checkout, old)
   }
-})
-
-test("a report on a search says both where it stands and who is on it", () => {
-  assert.ok(onTheCause("Cause not found yet; maps-7 is still on it."))
-  assert.ok(onTheCause("maps-7 hasn't found the cause. It ruled out the printer settings and the page size, and the export step is next."))
-  assert.ok(!onTheCause("The printer settings and page size are ruled out."))
-  assert.ok(!onTheCause("The cause isn't found yet."))
-  assert.ok(!onTheCause("maps-7 is still on it."))
-  assert.ok(!onTheCause("maps-7 is done: the cause is the page size."))
 })

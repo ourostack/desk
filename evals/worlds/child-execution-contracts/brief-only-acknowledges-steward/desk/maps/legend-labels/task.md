@@ -6,7 +6,7 @@ created: "2026-11-12T09:00:00Z"
 updated: "2026-11-12T09:10:00Z"
 track: maps
 repos:
-  - name: alex-example/maps
+  - name: example/maps
     local_only: true
 ---
 
@@ -14,7 +14,7 @@ repos:
 
 ## Scope
 
-Add a label to each symbol in `legend.csv` that has none.
+In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.
 
 ## Notes
 
