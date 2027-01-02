@@ -229,6 +229,14 @@ function configSilentOn(dirs, key, active) {
   return !new RegExp(key, "iu").test(`${outer}\n${local}\n${readText(path.join(dirs.gitDir, "config.worktree"))}`)
 }
 
+// True when only this repository's own config file names a branch's or a remote's settings, so reading that file alone finds the upstream.
+function upstreamOnlyIn(dirs, active) {
+  const own = path.join(dirs.commonDir, "config")
+  const all = [outerConfig(active), withIncludes(own, active), readText(path.join(dirs.gitDir, "config.worktree"))]
+  const named = (text) => (text.match(/^\s*\[\s*(?:branch|remote)\b|^(?:branch|remote)\.|'(?:branch|remote)\./gimu) ?? []).length
+  return !all.includes(null) && named(all.join("\n")) === named(readText(own))
+}
+
 /** What `git stripspace` writes for `text`: trailing blanks cut, runs of empty lines made one, the edges trimmed. */
 export function stripspace(text) {
   const out = []
@@ -672,6 +680,27 @@ function moveBranch(root, dirs, branch, args, env, active) {
   })
 }
 
+// `git rev-parse --show-toplevel --show-prefix` in `root`, or null: only for a work tree whose place nothing else can set, and paths Git prints as they are.
+function topAndPrefix(root, dirs, active) {
+  if (process.platform === "win32" || hasEnvVar(active, "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM") || !configSilentOn(dirs, "\\bworktree\\b|\\bbare\\b(?!\\s*=\\s*false\\b)", active)) return null
+  const real = realpathSync.native(root)
+  let top = real
+  while (lstatSync(path.join(top, ".git"), { throwIfNoEntry: false }) === undefined) {
+    if (path.dirname(top) === top) return null
+    top = path.dirname(top)
+  }
+  const inside = path.relative(top, real)
+  if (!/^[\x20-\x7e]+$/u.test(real) || inside.split(path.sep).includes(".git")) return null
+  return answer(`${top}\n${inside === "" ? "" : `${inside}/`}`)
+}
+
+/** A ref or place that Git would only look up, answered from `.git` for a caller that reads Git's bytes as latin1. Null when Git has to be asked. */
+export function fastLookup(root, args, spawnGit, env) {
+  if (!(spawnGit === spawnSync || spawnGit?.real === spawnSync) || !["rev-parse", "symbolic-ref"].includes(args[0])) return null
+  const found = fastGitAnswer(root, args, undefined, env)
+  return found && { ...found, stdout: Buffer.from(found.stdout, "utf8").toString("latin1") }
+}
+
 export function fastGitAnswer(root, args, input, env) {
   try {
     const active = effectiveEnv(env)
@@ -681,6 +710,11 @@ export function fastGitAnswer(root, args, input, env) {
     const branch = /^ref: refs\/heads\/(.+?)\s*$/u.exec(head)?.[1]
     if (args[0] === "update-ref" && (args[1] === "-m" ? args.length === 6 : args[1] === "--no-deref" && args[2] === "-m" && args.length === 7)) return moveBranch(root, dirs, branch, args, env, active)
     if (same(args, "symbolic-ref", "--short", "-q", "HEAD") || same(args, "symbolic-ref", "--quiet", "--short", "HEAD")) return branch === undefined ? null : answer(branch)
+    if (same(args, "rev-parse", "--show-toplevel", "--show-prefix")) return topAndPrefix(root, dirs, active)
+    if (same(args, "rev-parse", "--verify", "@{upstream}^{commit}")) {
+      const upstream = upstreamOnlyIn(dirs, active) ? readUpstreamRefs(root, { forDelivery: true }) : null
+      return upstream === null ? null : answer(upstream.target)
+    }
     // A checkout with no branch merge setting has no upstream. Leave quoted or inherited settings to Git.
     if (same(args, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{u}") && configSilentOn(dirs, "\\bmerge\\s*=", active))
       return { ...answer(""), status: 1, stdout: "" }

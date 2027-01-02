@@ -1,0 +1,1 @@
+- Saving a log entry starts Git fewer times. Desk reads the branch, its upstream and the checkout's folder from `.git` itself, as it already did for card saves, and still asks Git wherever the files don't plainly say. On a busy computer each of those starts could take seconds. (#4405)

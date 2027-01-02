@@ -15,6 +15,7 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, lstatSyn
 import * as path from "node:path"
 
 import { gitEnv } from "../runtime/deliver.js"
+import { fastLookup } from "../runtime/fast-refs.js"
 import { detailsAndPath, treeLines } from "./cas-commit.js"
 import { renameWithRetry } from "./rename-retry.js"
 import { lessonEntries, withLesson, withoutLesson } from "../runtime/lesson-section.js"
@@ -26,7 +27,7 @@ const TIMEOUT_MS = 10_000
 
 function gitIn(spawnGit, top) {
   return (args, input) => {
-    const run = spawnGit("git", ["-C", top, ...args], { windowsHide: true, encoding: "latin1", timeout: TIMEOUT_MS, env: gitEnv(), input, maxBuffer: 64 * 1024 * 1024 })
+    const run = fastLookup(top, args, spawnGit, gitEnv()) ?? spawnGit("git", ["-C", top, ...args], { windowsHide: true, encoding: "latin1", timeout: TIMEOUT_MS, env: gitEnv(), input, maxBuffer: 64 * 1024 * 1024 })
     return { status: run.error ? null : run.status, out: String(run.stdout ?? ""), said: String(run.stderr ?? "").trim() || run.error?.message || "Git gave no reason" }
   }
 }

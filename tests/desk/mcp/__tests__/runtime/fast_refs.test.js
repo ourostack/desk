@@ -12,7 +12,7 @@ import { deflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { fastGitAnswer, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
+import { fastGitAnswer, fastLookup, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { commitPaths, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -1387,3 +1387,86 @@ test("fastGitAnswer serves loose cat-file blobs and enforces the pre-commit done
   })
 })
 
+test("the place of a folder and its upstream commit are answered as Git answers them, or left to Git", () => {
+  const base = mkTempRoot("fast-place-")
+  const home = path.join(base, "home")
+  mkdirSync(home)
+  const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, "global"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" }
+  for (const name of Object.keys(env)) if (/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|CONFIG_COUNT|CONFIG_PARAMETERS|CEILING_DIRECTORIES)$/u.test(name)) delete env[name]
+  writeFileSync(env.GIT_CONFIG_GLOBAL, "")
+  const git = (root, ...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env })
+  const does = (root, ...args) => assert.equal(git(root, ...args).status, 0, args.join(" "))
+  const PLACE = ["rev-parse", "--show-toplevel", "--show-prefix"]
+  const UPSTREAM = ["rev-parse", "--verify", "@{upstream}^{commit}"]
+  const repo = (name) => {
+    const root = path.join(base, name)
+    does(base, "init", "-q", "-b", "main", root)
+    put(path.join(root, "work", "a b", "x.md"), "x\n")
+    does(root, "add", "-A")
+    does(root, "commit", "-qm", "one")
+    does(root, "remote", "add", "origin", "https://example.invalid/x.git")
+    does(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    does(root, "commit", "-q", "--allow-empty", "-m", "two")
+    does(root, "config", "branch.main.remote", "origin")
+    does(root, "config", "branch.main.merge", "refs/heads/main")
+    return root
+  }
+  /** Git's own answer and the quick one agree; `quick` says whether there has to be a quick one. */
+  const agrees = (root, args, quick, label) => {
+    const fast = fastGitAnswer(root, args, undefined, env)
+    const real = git(root, ...args)
+    assert.equal(fast !== null, quick, `${label}: ${args.join(" ")}`)
+    if (fast !== null) assert.deepEqual([fast.status, fast.stdout], [real.status, real.stdout], `${label}: ${args.join(" ")}`)
+  }
+  const windows = process.platform === "win32"
+  const plain = repo("plain")
+  for (const folder of [".", "work", "work/a b"]) agrees(path.join(plain, folder), PLACE, !windows, folder)
+  agrees(plain, UPSTREAM, true, "plain")
+
+  const linked = path.join(base, "linked")
+  does(plain, "worktree", "add", "-q", "-b", "side", linked)
+  agrees(path.join(linked, "work"), PLACE, !windows, "linked worktree")
+  agrees(linked, UPSTREAM, false, "a branch with no upstream")
+
+  const named = repo("n\u00e4me")
+  agrees(named, PLACE, false, "a name outside ASCII")
+  agrees(path.join(plain, ".git"), PLACE, false, "inside the Git folder")
+
+  for (const [label, file, text] of [
+    ["a work tree set elsewhere", "config", "[core]\n\tworktree = ../elsewhere\n"],
+    ["a bare repository", "config", "[core]\n\tbare = true\n"],
+  ]) {
+    const root = repo(label.replaceAll(" ", "-"))
+    writeFileSync(path.join(root, ".git", file), `${readFileSync(path.join(root, ".git", file), "utf8")}${text}`)
+    agrees(root, PLACE, false, label)
+  }
+
+  // Settings that only an included or a global file holds decide the upstream too.
+  for (const text of ['[branch "main"]\n\tmerge = refs/heads/other\n', '[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/else/*\n']) {
+    writeFileSync(env.GIT_CONFIG_GLOBAL, text)
+    agrees(plain, UPSTREAM, false, "a global setting")
+    writeFileSync(path.join(home, "more"), text)
+    writeFileSync(env.GIT_CONFIG_GLOBAL, "[include]\n\tpath = more\n")
+    agrees(plain, UPSTREAM, false, "an included setting")
+  }
+  writeFileSync(env.GIT_CONFIG_GLOBAL, '[include]\n\tpath = more\n')
+  writeFileSync(path.join(home, "more"), '[user]\n\tname = Somebody\n[credential "https://example.invalid"]\n\thelper = none\n')
+  agrees(plain, UPSTREAM, true, "an include that says nothing of branches")
+  agrees(plain, PLACE, !windows, "an include that says nothing of work trees")
+  for (const extra of [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "branch.main.merge", GIT_CONFIG_VALUE_0: "refs/heads/other" }]) {
+    assert.equal(fastGitAnswer(plain, UPSTREAM, undefined, { ...env, ...extra }), null)
+  }
+  assert.equal(fastGitAnswer(plain, PLACE, undefined, { ...env, GIT_CEILING_DIRECTORIES: base }), null)
+})
+
+test("a quick lookup is only for the real Git and only for refs and places, and keeps Git's bytes", () => {
+  const { root, git } = checkout()
+  put(path.join(git, "HEAD"), "ref: refs/heads/caf\u00e9\n")
+  const name = ["symbolic-ref", "--quiet", "--short", "HEAD"]
+  const wrapped = (...args) => spawnSync(...args)
+  assert.equal(fastLookup(root, name, wrapped), null)
+  wrapped.real = spawnSync
+  for (const spawn of [spawnSync, wrapped]) assert.equal(Buffer.from(fastLookup(root, name, spawn).stdout, "latin1").toString("utf8"), "caf\u00e9\n")
+  assert.equal(fastLookup(root, ["stripspace"], spawnSync), null)
+  assert.equal(fastLookup(root, ["rev-parse", "--verify", "no-such-thing"], spawnSync), null)
+})
