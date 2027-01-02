@@ -4,7 +4,8 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { drainsHome, readStates, writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
-import { asksOf, cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName } from "../../../../../plugins/desk/mcp/src/desk/held.js"
+import { asksOf, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, reportBrief, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -975,7 +976,7 @@ test("a card that gets no agent holds no issue, nor does a step that only names 
   github({ issues, pulls: [stopped], refs: Object.fromEntries([...issues, stopped].map((node) => [`o/r#${node.number}`, node])), claims: { "o/r#4": claim } })
   publish({
     paused: card("paused", { status: "paused", next: "Once it rains, the newest build must have o/r#1. Then https://github.com/o/r/pull/5." }),
-    passing: card("passing", { steps: [["a", "pending", "Waits for o/r#2 to close"], ["b", "pending", "Keep the hose out until o/r#2 is live"], ["c", "pending", "Fix o/r#3"]] }),
+    passing: card("passing", { steps: [["a", "pending", "Waits for o/r#2 to close"], ["b", "pending", "Keep the hose out until o/r#2 is live"], ["c", "pending", "Fix o/r#3"], ["d", "pending", "Waits for o/r#3 to close", "c"]] }),
     // Somebody's claim still keeps an agent off the step that names the issue, so that two never do the same work.
     claimed: card("claimed", { steps: [["a", "pending", "Fix o/r#4"], ["b", "pending", "Waits for o/r#4 to close"]] }),
   })

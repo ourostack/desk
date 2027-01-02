@@ -5,7 +5,8 @@ import { once } from "node:events"
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
-import { cardName, noteFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName } from "../../../../../plugins/desk/mcp/src/desk/held.js"
+import { noteFile, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, until, world } from "./_work_helpers.js"
 
 const count = (text, what) => text.split(what).length - 1

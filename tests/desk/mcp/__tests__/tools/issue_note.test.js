@@ -2,6 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { cardName } from "../../../../../plugins/desk/mcp/src/desk/held.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
@@ -11,6 +12,9 @@ const GITHUB = {
   "o/r#2": { __typename: "Issue", state: "OPEN" },
   "o/r#3": { __typename: "Issue", state: "CLOSED" },
   "o/r#11": { __typename: "PullRequest", state: "OPEN", headRefName: "topic", closingIssuesReferences: fixes(1) },
+  // The branches `work` gives to issue 1 and to some card.
+  "o/r#12": { __typename: "PullRequest", state: "OPEN", headRefName: cardName("o/r#1"), closingIssuesReferences: fixes(1) },
+  "o/r#13": { __typename: "PullRequest", state: "OPEN", headRefName: cardName("home/t/dig"), closingIssuesReferences: fixes(1) },
 }
 
 async function desk() {
@@ -62,11 +66,18 @@ test("an issue whose pull request a step waited for is the card's once that wait
   assert.match((await update("dig", { step: { id: "a", evidence: "Fix o/r#1" } })).issue_note, /This card has o\/r#1 now/u)
 })
 
+test("a wait for a pull request that may be the card's own says so, unless it is that of the issue's own worker", async () => {
+  const { create, update } = await desk()
+  assert.equal((await create("dig", { steps: [{ id: "a", evidence: "Like o/r#1. Waits for o/r#12 to merge" }] })).issue_note, undefined)
+  assert.match((await update("dig", { step: { id: "a", evidence: "Fix o/r#1. Waits for o/r#13 to merge" } })).issue_note, /^If the pull request a step waits for is this card's own, this card has o\/r#1 now/u)
+})
+
 test("when GitHub doesn't answer, the note says so and the card is saved, without a word about a link to a pull request", async () => {
   const { create, update, github } = await desk()
   github.down = true
   const made = await create("dig", { steps: [{ id: "a", evidence: "Fix o/r#1" }, { id: "b" }] })
   assert.equal(made.status, "created")
   assert.match(made.issue_note, /GitHub didn't say what o\/r#1 is\. If it's an open issue, it belongs to this card now/u)
-  assert.equal((await update("dig", { step: { id: "b", state: "in review", evidence: "https://github.com/o/r/pull/11" } })).issue_note, undefined)
+  assert.equal((await update("dig", { step: { id: "b", state: "in review", evidence: "https://github.com/o/r/pull/21" } })).issue_note, undefined)
+  assert.match((await update("dig", { step: { id: "a", evidence: "Fix o/r#2" } })).issue_note, /what o\/r#2 is/u, "pull request 21 isn't issue 2")
 })

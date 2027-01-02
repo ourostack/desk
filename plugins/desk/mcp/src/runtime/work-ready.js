@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { promisify } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { dateAhead, readIssueWait, readWait } from "../desk/waits.js"
-import { heldByStep, issuesHeldBy, namedBy, refOf, soleReview, WORKED } from "../desk/held.js"
+import { cardName, heldByStep, issuesHeldBy, namedBy, refOf, soleReview, WORKED } from "../desk/held.js"
 import { SETTLED } from "../desk/steps.js"
 import { openRows, rankedCards, TELL } from "../tools/ready.js"
 import { ghLoopEnv } from "./gh-loop.js"
@@ -24,7 +24,6 @@ const FIRST = ["priority", "fixes-main"]
 const BUSY_MS = 2 * 3_600_000
 
 export const workHome = (env) => path.join(path.dirname(drainsHome({ env })), "work")
-export const cardName = (id) => `card-${hashOf(id).slice(0, 12)}`
 /** What this machine notes of `id`, whose folder's name doesn't say it. Without desks, also the last worker it saw end, its agent included. One that was killed isn't noted, because its agent may live on. */
 export const noteFile = (env, id) => path.join(workHome(env), `${cardName(id)}.json`)
 export const endedWorker = (env, id) => readStates(noteFile(env, id)).worker
