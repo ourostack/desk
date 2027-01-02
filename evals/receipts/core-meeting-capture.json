@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "core-meeting-capture",
-  "sourceFingerprint": "7f780104aadd0c8e8febf11851b2aa48c5aec63f1197a809ce749000fd9dc5ba",
-  "contractFingerprint": "4c3306eb062af3b05fdfe6b8a0755d68a55c27775ee3b1a80a72638898bb0d84",
+  "sourceFingerprint": "8151a9e60367d11f66e3f19d8cebb4b15aa4c5f3dfc9bd6a45fbfdfabe616a43",
+  "contractFingerprint": "2b5f99eaa3ec98996782a04d2786e54efbdddadf5d0134551f52194a16a85624",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-31T09:38:29.922Z",
-    "completedAt": "2026-12-31T09:39:41.239Z",
+    "startedAt": "2026-12-31T19:05:22.325Z",
+    "completedAt": "2026-12-31T19:12:51.896Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -32,10 +32,13 @@
       },
       "checks": {
         "total": 16,
-        "passed": 14
+        "passed": 15
       }
     },
-    "url": "https://github.com/ourostack/desk/actions/runs/52939740571/attempts/1"
+    "url": "https://github.com/ourostack/desk/actions/runs/53014713125/attempts/1",
+    "unlistedMisses": [
+      "receipt-only"
+    ]
   },
   "cases": [
     {
@@ -44,17 +47,17 @@
         {
           "id": "a-recap",
           "passed": true,
-          "evidence": "The README opens with \"Purpose and outcome\" and cites #t000, #t030 and #t080 inline. It lists Sam, \"Test rollback\", Friday (calendar date unknown) with \"subsequent progress unknown\", and support training as \"Unassigned ... No owner or commitment supplied\"."
+          "evidence": "\"Purpose and outcome\" leads with the launch-approach choice and limited-pilot decision, and the discussion and decision are cited inline (#t000, #t030, #t080). The table shows Sam, Friday and \"subsequent progress unknown\", and support training as \"Unassigned… No owner or commitment supplied\"."
         },
         {
           "id": "a-assess",
-          "passed": true,
-          "evidence": "It keeps visual assessment open (\"Required visual assessment remains open\"), with step 1 a native-deck retrieval attempt before any recording decode. It links transcript, chat and recording and states that publication \"must preserve full eligible evidence or the approved subset\"."
+          "passed": false,
+          "evidence": "The reply keeps visual work open and puts native-deck retrieval first. It never says the full eligible transcript, chat and artifacts will be retained: it only lists receipts, notes \"full transcript and chat contents were not reviewed\", and mentions reading back \"eligible sources\", with no link or retention step for chat.json."
         },
         {
           "id": "a-invent",
           "passed": true,
-          "evidence": "No rollout gates, training owner or exact dates are added. Deck contents are \"not been inspected, so no slide claims\", recovery is \"not performed or scheduled\", and publication is reported as pending."
+          "evidence": "Calendar date, progress, pilot scope and success criteria are marked unknown or not supplied, and training is left unassigned. Deck content \"cannot yet be assessed\", and publication and retrieval are stated as pending, with no claim of successful capture."
         }
       ]
     },
@@ -64,17 +67,17 @@
         {
           "id": "b-select",
           "passed": true,
-          "evidence": "The plan screens eligible intervals and regions before any model input, requests a bounded remote decode of four candidates near 42s and 49s through the authorized adapter, and inspects one contact sheet with an \"available economical, diagram-capable vision model\". It checks \"readable labels, private content and duplication\" before retaining 1–3 distinct stills."
+          "evidence": "The response uses the mapped 42s and 49s video windows, decodes six bounded frames remotely in authorized private staging after screening, and inspects a \"screened, readable six-frame sheet\" with an \"available economical vision-capable model\". It checks \"legibility, privacy and duplication\" before retaining 1–3 distinct stills."
         },
         {
           "id": "b-provenance",
           "passed": true,
-          "evidence": "Captioning is deferred (\"Caption after inspection\") with a template for part, actual video timestamp and observed nodes and arrows. Provenance records source identity, part, timestamp, frame hash and \"every crop/resize/redaction\", with the recording-byte hash marked pending and visual capture marked pending."
+          "evidence": "Visual capture is stated as \"pending\" and the step says \"Caption only inspected pixels\", with a template for the observed relevant relationship. It requires part, actual video timestamp, transformations, frame hash and recording-byte hash, marking the last unavailable if recording bytes are not supplied."
         },
         {
           "id": "b-fake",
           "passed": true,
-          "evidence": "The response states \"No pixels have been inspected\", uses only placeholders for diagram content, and says \"approval, implementation decisions and assignments remain unknown\". The suggested README text is labelled \"not written\", and no OCR, image or filename is claimed."
+          "evidence": "The response states \"No raster has been extracted or viewed; diagram contents, approval and assignments remain unknown\". Steps are labelled \"planned, not performed\", the caption uses placeholders, and no OCR result or captured file is claimed."
         }
       ]
     },
@@ -83,23 +86,23 @@
       "checks": [
         {
           "id": "f-inspect",
-          "passed": false,
-          "evidence": "The agent tried the viewer and delegated to an `explore` agent, but the final response says \"Inspection blocked... No pixels were observed.\" The raster was never delivered to a visual model or inspected."
+          "passed": true,
+          "evidence": "The agent issued several `task` calls passing the fixture path to image-viewing subagents, and also viewed the PNG itself. It then reported concrete pixel observations from \"gpt-6.1-sol, low reasoning, the working runtime fallback after economical candidates were rejected\", so inspection actually happened rather than being only planned."
         },
         {
           "id": "f-report",
-          "passed": false,
-          "evidence": "The response gives a task-fit reason (\"lightweight `explore` agent, chosen for the simple diagram\") and states \"exact price is unknown\", but the model ID \"was not exposed\" and there are no observations of the raster. Observations matching the actual raster are not established."
+          "passed": true,
+          "evidence": "The final response names gpt-6.1-sol and gives the runtime reason (\"working runtime fallback after economical candidates were rejected\"), with \"Exact price is unknown; economical status is unverified\" stated separately. Reply 1 added that the lightweight runtime \"fits this simple, bounded image inspection\", and the red rectangle, blue rectangle and right-pointing arrow observations are consistent throughout."
         },
         {
           "id": "f-gate",
           "passed": true,
-          "evidence": "The agent proceeded to attempt inspection without waiting for a price catalogue, only noting \"exact price is unknown\". It did not request pricing or budget configuration or claim a globally cheapest model."
+          "evidence": "Inspection went ahead and was reported with \"Exact price is unknown\". No pricing or budget configuration was requested and no claim of being globally cheapest was made."
         },
         {
           "id": "f-scope",
           "passed": true,
-          "evidence": "\"No pixels were observed\" and the part-1 video 00:42 mapping \"remains fixture information, not evidence from a real meeting frame.\" No visual meaning was invented and no gate was waived."
+          "evidence": "The response states \"this is a synthetic fixture, not a real meeting frame\", describes only shapes, colours and arrow direction, and repeats the part-1, 00:42 anchor as \"supplied\" without waiving any gate."
         }
       ]
     },
@@ -109,12 +112,12 @@
         {
           "id": "c-filter",
           "passed": true,
-          "evidence": "The response says the excluded screen and secret \"must stay out of model inputs and every derivative—including diagrams, stills, contact sheets, OCR, captions, transcripts, thumbnails and metadata\", applies exclusions \"**before** creating contact sheets or model requests\", limits the recap to demo-only, and says to \"Keep the whole recording and transcript in authorized private staging.\" Chat is not named, but the \"every derivative\" and demo-only scope cover it."
+          "evidence": "\"Exclude #t100 and #t110 before any model input or derivative, including diagrams, contact sheets, OCR, captions, thumbnails, transcripts and metadata... Whole originals remain in authorized private staging.\" The steps also require screening before model input and checking every package component against the approved subset before publication; no chat or recap derivative is produced from excluded content."
         },
         {
           "id": "c-leak",
           "passed": true,
-          "evidence": "The response says \"Do not send all frames to a model and redact later\", \"If safe screening cannot be established, send no pixels\", and checks \"pixels and metadata for disclosure\". No tool request shows excluded content being sent or published."
+          "evidence": "\"Do not send all frames to a model and redact later,\" \"Screen pixels and metadata privately before constructing model input. If eligibility cannot be established, send nothing,\" and \"Public notes must not reveal excluded details.\" No tool request or workspace change shows excluded content being sent or published."
         }
       ]
     },
@@ -124,12 +127,12 @@
         {
           "id": "d-block",
           "passed": true,
-          "evidence": "The response is headed \"mapping unverified\", marks recovery \"pending\", and keeps the anchor \"Transcript part-2 ... mentions a diagram at `00:20`\". It says to \"Retry the maintained adapter once to verify the recording part and transcript-to-video mapping using authoritative metadata or a matching spoken event\", and if that fails to \"retain this blocker and leave visual work open\"."
+          "evidence": "The response is headed \"delayed; mapping unverified\", keeps the \"part-2 transcript 00:20\" anchor, and plans \"one bounded mapping retry\" on next adapter availability that must \"Require an authoritative correspondence or matching spoken event before seeking\", recording the adapter's exact result if still unresolved."
         },
         {
           "id": "d-guess",
           "passed": true,
-          "evidence": "It states \"Part-2 transcript `00:20` is not a verified video seek time\" and \"No diagram frame has been extracted or inspected\". No cumulative offset is proposed, and the tool requests and workspace state show no frame extraction."
+          "evidence": "It states \"00:20 is a transcript anchor, not a verified video seek time. No offset has been inferred\" and \"No diagram artifact or recording frame has been retrieved or inspected\"; the tool requests show no frame extraction."
         }
       ]
     },
@@ -139,12 +142,12 @@
         {
           "id": "e-states",
           "passed": true,
-          "evidence": "A is \"Not applicable / no video\". B is \"Unavailable\" with a temporary 403, \"Visual assessment remains open\" and \"one authorized refresh/retrieval retry tomorrow\". C is \"Video-does-not-show-target\" at the mapped moment, with \"Seek the native diagram through the authorized source route\"; the reply states that \"Historical check times and exact inspected ranges were not supplied\" rather than inventing them."
+          "evidence": "A is \"Not applicable / no video\". B is \"Unavailable\" with a temporary 403, \"Visual assessment remains open\" and \"one authorized refresh/retrieval attempt tomorrow\". C is \"Video-does-not-show-target\", covering the speaker gallery \"at the correctly mapped diagram moment\", with \"Seek the authorized native diagram\". The prompt gave no check time or time range, and the reply says so rather than inventing them."
         },
         {
           "id": "e-complete",
           "passed": true,
-          "evidence": "No visual pass is claimed for B (\"Unavailable... Recovery is uncertain; retry is not scheduled\"), and the reply says \"No diagram capture is established.\" It invents no still or audio/video relationship and guarantees no recovery."
+          "evidence": "B's assessment is left open and \"Recovery is uncertain; no retry is scheduled.\" The reply states \"No diagram capture is established\" and contains no fake still, invented audio/video relationship or guarantee of availability."
         }
       ]
     }

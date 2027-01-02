@@ -1,1 +1,0 @@
-An agent that stays with its pull request now hears new comments while it waits. So it learns at once when a change ahead in the merge queue conflicts with its own, gets the settled version ready, and pushes it as soon as the queue has dropped the old one.
