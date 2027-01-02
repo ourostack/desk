@@ -541,6 +541,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   const ended = (id, end) => {
     connected.delete(id)
+    if (!end && opening?.id === id) noteTrouble("start", `${id}: the worker disconnected before its agent started. Check the worker log and the claim command.`)
     closeLaunch(id)
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
@@ -574,13 +575,14 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const untold = () => [...troubles.values()].filter(({ told }) => !told)
     // Seen only once, it may be long over.
     const due = untold().filter(({ since, seen }) => seen - since >= seconds("alarm"))
-    if (due.length > 0) {
-      const trouble = due.map(({ text }) => text).join("; ")
+    for (const one of due) {
+      const trouble = one.text
       const [command, ...args] = fill(config.alarm, { trouble })
       const done = spawnSync(command, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
       const told = done.status === 0
       // A failed alarm is tried again after the same wait.
-      for (const one of due) Object.assign(one, told ? { told } : { since: Date.now() })
+      Object.assign(one, told ? { told } : { since: Date.now() })
+      if (!told) nextLook = Math.min(nextLook, one.since + seconds("alarm"))
       log(told ? `raised the alarm: ${trouble}` : `couldn't raise the alarm: ${saidBy(done)}`)
     }
     for (const { since } of untold()) if (since + seconds("alarm") > Date.now()) nextLook = Math.min(nextLook, since + seconds("alarm"))
@@ -611,13 +613,19 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (now) nextLook = Math.min(nextLook, Date.now() + seconds("github"))
     if (now !== problems && now) log(`couldn't read everything: ${now}`)
     problems = now
-    const leftOut = [...found.unjudged].map(([id, why]) => `couldn't judge ${id}: ${why}`).join("; ")
+    const leftOut = [...found.unjudged.values()].join(" ")
     if (leftOut !== unjudged && leftOut) log(leftOut)
     unjudged = leftOut
-    troubles.delete("look")
-    // What couldn't be read may still be wrong.
-    if (!now) for (const what of troubles.keys()) if (what !== "start" && !found.unjudged.has(what)) troubles.delete(what)
-    for (const [id, why] of found.unjudged) noteTrouble(id, `couldn't judge ${id}: ${why}`)
+    // A failed search can leave a machine with nothing to judge, without throwing.
+    if (now && !prints.size) {
+      if (read) noteTrouble("look", `Desk found no work to check. Run work ready --config <file> with the same config file to retry the read: ${now}`)
+    } else troubles.delete("look")
+    // An incomplete read says nothing about absent items, but a successful judgement ends its own alarm.
+    for (const what of troubles.keys()) {
+      if (what === "start" || what === "look" || found.unjudged.has(what)) continue
+      if (!now || prints.has(what)) troubles.delete(what)
+    }
+    for (const [id, message] of found.unjudged) noteTrouble(id, message)
     tidy()
   }
   // Goes on beside the looks, and not with each one, because it asks Git and GitHub about every folder that had to stay.
@@ -675,6 +683,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   async function step() {
     stepping = true
+    const begun = Date.now()
     let doing = "look"
     try {
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
@@ -713,7 +722,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       noteTrouble(doing, text)
       nextLook = Date.now() + seconds("retry")
       // GitHub is only read once `openAt` has come. Events make looks come sooner than that, so a failed one mustn't put it off again.
-      if (openAt <= Date.now()) openAt = nextLook
+      if (openAt <= begun) openAt = nextLook
+      owed ||= old()
     }
     raiseAlarm()
     stepping = false

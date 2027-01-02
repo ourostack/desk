@@ -867,7 +867,7 @@ const cloudFor = (id, pull) => pull && startedOn(pull).some((named) => refOf(nam
 
 function latestClaim(claim, node) {
   const nodes = node?.comments?.nodes ?? []
-  const at = nodes.findLastIndex(({ body, viewerDidAuthor }) => viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(body)))
+  const at = nodes.findLastIndex((comment) => comment?.viewerDidAuthor && /^\s*<!-- ouro-claim(-release)?: \S+ -->\s*$/mu.test(unfenced(comment.body)))
   const said = nodes[at]
   if (!said || Date.parse(claim?.committedDate) > Date.parse(said.updatedAt)) return claim
   const message = unfenced(said.body)
@@ -969,23 +969,40 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)
     await attempt(async () => { github.saved = await savedBranches(github.issues, env, github.problems) })
   }
-  const { issues, refs, problems } = github
+  const { refs, problems } = github
+  const unjudged = new Map()
+  const leaveOut = (id, error) => {
+    const waits = `Desk left this item waiting. The readiness check failed: ${error.message}. To check again, run work ready --config <file> with the same config file.`
+    unjudged.set(id, `${id}: ${waits}`)
+    return { waits }
+  }
   const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id) })
   // What cards name is read as soon as a card names it, and again with the rest.
-  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)]), ...github.pulls.flatMap(waitRefs)])].filter((ref) => !refs.has(ref))
+  const needed = new Set(cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs))
+  // Reading an item's waits can fail before we even know which references to ask for.
+  const skipped = []
+  const collect = (nodes, names) => nodes.filter((node) => {
+    try {
+      for (const ref of names(node)) needed.add(ref)
+      return true
+    } catch (error) {
+      const id = refOf(node)
+      skipped.push({ id, title: node.title, ...leaveOut(id, error) })
+      return false
+    }
+  })
+  const issues = collect(github.issues, (issue) => [...fixes(issue), ...waitRefs(issue)])
+  const listed = collect(github.pulls, waitRefs)
+  const unread = [...needed].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt, { now, seconds: config.undecidedSeconds })
   // One can be merged or closed while GitHub is asked about it again.
-  const pulls = github.pulls.filter(({ state }) => state === "OPEN")
+  const pulls = listed.filter(({ state }) => state === "OPEN")
 
   // An issue's cached Git ref alone doesn't tell us whether somebody claimed it in a comment.
   const cardClaims = await readCardClaims(cards.filter((card) => WORKED.includes(card.status)).flatMap(held), config.claims, env, attempt, github.cardClaims)
-  const unjudged = new Map()
   // One that can't be judged mustn't keep everybody else waiting.
   const orLeftOut = async (id, judge) => {
-    try { return await judge() } catch (error) {
-      unjudged.set(id, error.message)
-      return { waits: `Desk couldn't judge it: ${error.message}` }
-    }
+    try { return await judge() } catch (error) { return leaveOut(id, error) }
   }
   const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await orLeftOut(card.id, () => judgeCard(card, { refs, claims: cardClaims, now, env, branch: cardName(card.id) }))])))
   const nearest = (a, b) => a.group - b.group || a.place - b.place
@@ -1020,7 +1037,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
 
   const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
   const taken = (node) => onCards.has(refOf(node).toLowerCase())
-  const branches = new Set([...cards.map(({ id }) => id), ...issues.map(refOf)].map(cardName))
+  const branches = new Set([...cards.map(({ id }) => id), ...github.issues.map(refOf)].map(cardName))
   // An issue an asked-for card waits for is free though another card mentions it.
   const free = (node) => {
     const ref = refOf(node).toLowerCase()
@@ -1047,6 +1064,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }).find(Boolean)
   const itemOf = async (node, judge) => ({ id: refOf(node), title: node.title, ...await orLeftOut(refOf(node), () => judge(node)) })
   const items = [
+    ...skipped,
     ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map((node) => itemOf(node, async (issue) => {
       const id = refOf(issue)
@@ -1064,7 +1082,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
     }))),
-    ...await Promise.all(pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((node) => itemOf(node, async (pull) => {
+    ...await Promise.all(pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || github.issues.some((one) => refOf(one) === refOf(issue))))).map((node) => itemOf(node, async (pull) => {
       const stopped = stoppedBy(pull)
       const judged = await judgePull(pull, { refs, now, env, branch: cardName(refOf(pull)) })
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, ""), ...(issueWaits(pull) ?? [])]), ...((judged.reason && (claimed(refOf(pull), withIssues(pull)) || busy(pull))) || judged) }
