@@ -638,15 +638,19 @@ test("C1: renewed is reported only when the provider, read back, shows the new K
 });
 
 test("Apple renewal reports local authentication and DNS failures as unsent", async (t) => {
-  for (const failure of [
-    "ERROR: AADSTS700024: client assertion is not within its valid time range",
-    "ERROR: User 'x' does not exist in MSAL token cache",
-    "ERROR: Failed to resolve graph.microsoft.com",
+  for (const [failure, host] of [
+    ["ERROR: AADSTS700024: client assertion is not within its valid time range", "login.microsoftonline.com"],
+    ["ERROR: User 'x' does not exist in MSAL token cache", "login.microsoftonline.com"],
+    ["ERROR: Please run 'az login' to setup account.", "login.microsoftonline.com"],
+    ["ERROR: Failed to resolve graph.microsoft.com", "graph.microsoft.com"],
+    ["ERROR: HTTPSConnectionPool(host='graph.microsoft.com', port=443): NameResolutionError: getaddrinfo failed", "graph.microsoft.com"],
   ]) {
-    const { go, cloud } = setup(t);
+    const { go, cloud, logs } = setup(t);
     cloud.patchFailure = failure;
     const run = await go({ renewApple: true });
     assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unreached");
+    assert.ok(logs.some((line) => line.includes("wasn't sent") && line.includes(host) && line.includes("--renew-apple")));
+    assert.deepEqual(cloud.sets, []);
   }
 });
 

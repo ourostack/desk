@@ -845,7 +845,7 @@ test("a vault write that lands before a socket hang up keeps its credential", as
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
 });
 
-test("a lost vault answer that mentions Forbidden is not retried and cannot lose the saved credential", async (t) => {
+test("a service error that mentions Forbidden cannot repeat a vault write or leak its input", async (t) => {
   const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
   let sets = 0;
   const runner = async (cmd, args, options) => {
@@ -853,18 +853,36 @@ test("a lost vault answer that mentions Forbidden is not retried and cannot lose
       sets += 1;
       if (sets === 1) {
         await context.fake.runner(cmd, args, options);
-        throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Forbidden\nConnection reset" });
+        throw Object.assign(new Error(`HTTP 503 ${options.input}`), { stderr: `ERROR: (ServiceUnavailable) Forbidden ${options.input}` });
       }
       throw Object.assign(new Error("Forbidden"), { stderr: "ERROR: Forbidden" });
     }
     return context.fake.runner(cmd, args, options);
   };
-  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  await assert.rejects(context.go({}, { runner }), (error) => {
+    assert.match(error.message, /credential is kept.*az keyvault secret show.*--query tags/);
+    assertNoneOf(`${error.message}\n${error.stderr}\n${everythingShown(context)}`, [context.cloud.lastGatewaySecret]);
+    return true;
+  });
   const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
   assert.equal(sets, 1);
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
   await context.go();
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
+test("a genuine vault role propagation refusal still waits before writing", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let attempts = 0;
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set" && ++attempts === 1) {
+      throw Object.assign(new Error("Authorization failed"), { stderr: "ERROR: (Forbidden) Role assignment is not in effect. Status: 403 (Forbidden)" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await context.go({}, { runner });
+  assert.equal(attempts, 2);
+  assert.equal(context.cloud.vault.secrets["entra-client-secret-test"].value, context.cloud.lastGatewaySecret);
 });
 
 test("a refused vault write never deletes another run's credential", async (t) => {
@@ -888,7 +906,7 @@ test("a refused vault write never deletes another run's credential", async (t) =
   assert.equal(context.cloud.vault.secrets["entra-client-secret-test"].value, app.passwordCredentials[0].secretText);
 });
 
-for (const command of ["ad app create", "ad sp create", "ad app credential reset"]) {
+for (const [command, check] of [["ad app create", "az ad app list --display-name"], ["ad sp create", "az ad sp show --id"], ["ad app credential reset", "az ad app credential list --id"]]) {
   test(`an uncertain ${command} warns before another run`, async (t) => {
     const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
     const runner = async (cmd, args, options) => {
@@ -898,7 +916,11 @@ for (const command of ["ad app create", "ad sp create", "ad app credential reset
       }
       return context.fake.runner(cmd, args, options);
     };
-    await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
+    await assert.rejects(context.go({}, { runner }), (error) => {
+      assert.match(error.message, /may have been created.*Check before running this again/s);
+      assert.ok(error.message.includes(check));
+      return true;
+    });
   });
 
   test(`an uncertain ${command} is not called a refusal when the error also mentions Bad Request`, async (t) => {
@@ -1603,6 +1625,83 @@ for (const [what, fail] of [
 }
 
 const restPost = (args, path) => args[0] === "rest" && args[2] === "post" && args[4].endsWith(path);
+test("a partial permission read never resends a scope, and a later missing scope is added alone", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  const batches = [];
+  let behind = false;
+  const runner = async (cmd, args, options) => {
+    const result = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app permission add") && args.some((arg) => arg.endsWith("=Scope"))) {
+      batches.push(args.slice(args.indexOf("--api-permissions") + 1));
+      behind = batches.length === 1;
+    }
+    if (behind && isCall(args, "ad app list") && args.includes("ouro-desk-hosted")) {
+      behind = false;
+      const apps = JSON.parse(result.stdout);
+      apps[0].access[0].resourceAccess.pop();
+      return { stdout: JSON.stringify(apps) };
+    }
+    return result;
+  };
+  await context.go({}, { runner });
+  assert.equal(behind, false);
+  assert.equal(batches.length, 1);
+  const gateway = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  const missing = gateway.requiredResourceAccess[0].resourceAccess.pop();
+  await context.go({}, { runner });
+  assert.deepEqual(batches.slice(1), [[`${missing.id}=Scope`]]);
+});
+
+test("a 503 mentioning a missing resource does not repeat a permission add that arrived", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let attempts = 0;
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app permission add")) {
+      attempts += 1;
+      throw Object.assign(new Error("HTTP 503"), { stderr: "ERROR: Service Unavailable (Request_ResourceNotFound)" });
+    }
+    return answer;
+  };
+  await assert.rejects(context.go({}, { runner }), /may or may not have been made.*Check/);
+  assert.equal(attempts, 1);
+});
+
+test("stale app and email reads do not repeat updates, but distinct updates both land", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  await context.go();
+  const gateway = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  gateway.web.redirectUris = [];
+  gateway.api.requestedAccessTokenVersion = null;
+  context.cloud.graph.email.state = "disabled";
+  let appWrites = 0;
+  let patches = 0;
+  let staleReads = 0;
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app update")) appWrites += 1;
+    if (appWrites && isCall(args, "ad app list") && args.includes("ouro-desk-hosted") && !staleReads++) {
+      return { stdout: JSON.stringify(JSON.parse(answer.stdout).map((app) => ({ ...app, tokenVersion: null }))) };
+    }
+    return answer;
+  };
+  const fetch = async (url, options) => {
+    const answer = await context.fake.fetch(url, options);
+    if (!url.endsWith("/email")) return answer;
+    if (options.method === "PATCH") patches += 1;
+    else if (patches && staleReads === 1) return Response.json({ state: "disabled" });
+    return answer;
+  };
+  // Keep a third, independent step in the first pass so the transient stale reads can settle.
+  context.cloud.graph.grants[0].scope = "openid";
+  await context.go({}, { runner, fetch });
+  assert.equal(appWrites, 2);
+  assert.equal(patches, 1);
+  assert.ok(staleReads >= 2);
+  assert.ok(gateway.web.redirectUris.length);
+  assert.equal(gateway.api.requestedAccessTokenVersion, 2);
+});
+
 for (const [what, makes, reads, behind] of [
   ["the gateway's permissions", (args) => isCall(args, "ad app permission add"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, access: [] })))],
   ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
@@ -1906,7 +2005,7 @@ for (const [answer, stderr, stops] of [["a 503", 'ERROR: Service Unavailable({"m
   });
 }
 
-for (const [status, added] of [[503, 0], [401, 1]]) {
+for (const [status, added] of [[503, 0], [408, 0], [429, 0], [403, 0], [400, 1], [401, 1]]) {
   test(`invalid_client with HTTP ${status} ${added ? "replaces" : "doesn't replace"} the admin app's secret`, async (t) => {
     const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
     const context = setup(t, { cloud });

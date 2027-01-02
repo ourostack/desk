@@ -40,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { APPLE_RENEWED_TAG, KEY_ID_TAG, SUBSCRIPTION, VAULT, appleActiveSecretName, appleActiveSetArgs, appleCertificateData, appleKeyProblem, appleKeySecretName, entraSecretName, environment, isRevoked, loadRecord } from "./identity-record.mjs";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
-import { adminKeychainService, createAdminGraph, mayHaveWorked, readAdminSecret } from "./admin-graph.mjs";
+import { adminKeychainService, azFailure, createAdminGraph, mayHaveWorked, readAdminSecret } from "./admin-graph.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GRAPH = "https://graph.microsoft.com/v1.0/";
@@ -367,15 +367,15 @@ async function renewApple(ctx) {
     try {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
-      const stderr = String(error?.stderr ?? "");
-      const uncertainTransport = /reset|socket hang up|timed? out|timeout|broken pipe|closed|while (?:sending|reading)|serviceunavailable|internalservererror/i.test(`${stderr}\n${error?.message ?? ""}`);
-      if (error?.unsent || error?.code === "no-connection" || (!error?.status && !uncertainTransport && !/\b(?:HTTP\s*)?[45]\d\d\b/i.test(stderr) && /^ERROR: (?:AADSTS\d+|User '[^'\n]*' does not exist in MSAL token cache|.*(?:failed to resolve|name resolution|nodename nor servname provided)[^\n]*graph\.microsoft\.com)/im.test(stderr))) {
-        const host = String(error?.message ?? "").includes("login.microsoftonline.com") ? "login.microsoftonline.com" : "graph.microsoft.com";
-        ctx.log(`apple-renewal: the update to slot ${send} wasn't sent. Check the connection and sign-in to ${host}, then run this again.`);
+      const failure = ctx.admin ? null : azFailure(error);
+      if (error?.unsent || error?.code === "no-connection" || failure === "sign-in" || failure === "dns") {
+        const login = failure === "sign-in" || error?.unsent;
+        const check = login ? "Check sign-in to login.microsoftonline.com" : "Check the connection to graph.microsoft.com";
+        ctx.log(`apple-renewal: the update to slot ${send} wasn't sent. ${check}, then retry --renew-apple.`);
         return result("apple-renewal", "unreached");
       }
       // The message could be Graph's own words, so it isn't shown.
-      if (uncertainTransport || mayHaveWorked(error)) {
+      if (mayHaveWorked(error)) {
         ctx.log(`apple-renewal: the PATCH of slot ${send} to graph.microsoft.com failed${error?.status ? ` with HTTP ${error.status}` : " without a clear answer"}, so it may or may not have worked. Run --show-apple-key to see which slot is in use.`);
         return result("apple-renewal", "unclear");
       }

@@ -95,12 +95,13 @@ test("a host that can't be looked up isn't reported as something Graph doesn't h
   await assert.rejects(graph.call("GET", graphUrl), (error) => error.code === "no-connection" && !/not.?found|404/i.test(`${error.message} ${error.stderr}`));
 });
 
-test("a real redirect does not forward either POST", async (t) => {
+test("a real redirect forwards only reads, never token requests, POSTs or PATCHes", async (t) => {
   const arrived = [];
   let target = "token";
   const server = createServer((request, response) => {
     arrived.push(request.url);
-    if (request.url === "/token" && target === "graph") {
+    if (request.url === "/forwarded") response.end("{}");
+    else if (request.url === "/token" && target === "graph") {
       response.end(JSON.stringify({ access_token: `h.${claims}.t` }));
     } else {
       response.writeHead(307, { location: "/forwarded" }).end();
@@ -116,6 +117,12 @@ test("a real redirect does not forward either POST", async (t) => {
   target = "graph";
   await assert.rejects(graph.call("POST", graphUrl, "{}"));
   assert.deepEqual(arrived, ["/token", "/graph"]);
+  arrived.length = 0;
+  await assert.rejects(graph.call("PATCH", graphUrl, "{}"), /may or may not have been made/);
+  assert.deepEqual(arrived, ["/graph"]);
+  arrived.length = 0;
+  await graph.call("GET", graphUrl);
+  assert.deepEqual(arrived, ["/graph", "/forwarded"]);
 });
 
 test("only wholly unconnected address failures are retried", async () => {
