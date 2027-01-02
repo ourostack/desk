@@ -165,6 +165,8 @@ When the operator has recorded a model preference for a kind of work (for exampl
 
 A brief gives the goal and why, acceptance evidence and real limits (time, permissions, concurrent changes). Leave the method open except where order matters. Pass the original drawing, screenshot or sketch by attachment or accessible path; ask the child to open it and flag conflicts, not rely on a description. Include root-cause fixes within the authorized repositories.
 
+Pass on the whole deliverable the person asked for, not a full version for their review and a smaller version for its recipient. "Show me before sending" limits delivery, not the contents: prepare the one whole package for their review and send nothing onward before it. Raise your own concern as a question to them alongside the work; keep reversible preparation going, without leaving out, redacting or selecting material on their behalf. A person's instructions, an applicable rule and tool safeguards still stand.
+
 Say how much checking the work needs:
 
 - **Ordinary:** targeted tests once, full suite once at the end (both in CI on a shared machine, `git-hygiene`); rerun only for changes, failures or unresolved concerns.
