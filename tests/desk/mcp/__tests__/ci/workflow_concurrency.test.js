@@ -541,7 +541,7 @@ test("main's tests, releases and the jobs that add up results don't wait in line
   }
 })
 
-test("main's test groups share machines, except in the runs that time each file, and every count is made the way its tests then run", () => {
+test("main's Linux test groups share machines, except in the runs that time each file, and every count is made the way its tests then run", () => {
   const { base, linux } = read("main-tests.yml").jobs
   assert.equal(base.outputs.share, "${{ steps.base.outputs.share }}")
   assert.equal(linux.with["share-machines"], "${{ needs.base.outputs.share == 'true' }}", "without an answer each group has its own machine")
@@ -552,7 +552,7 @@ test("main's test groups share machines, except in the runs that time each file,
   const { jobs } = suite
   const choice = "${{ github.event_name == 'pull_request' || inputs.share-machines || false }}"
   for (const id of ["shards", "windows-shards"]) assert.equal(jobs["quick-checks"].steps.find((step) => step.id === id).env.SHARE_MACHINES, choice, id)
-  assert.equal(jobs["main-windows"].with["share-machines"], "${{ inputs.share-machines }}")
+  assert.equal(jobs["main-windows"].with["share-machines"], false, "a red main holds every release, so its Windows groups never share")
   assert.equal(jobs.windows.with["share-machines"], true)
   const windows = read("desk-windows-suite.yml")
   for (const { on } of [suite, windows]) assert.equal(on.workflow_call.inputs["share-machines"].default, false)
