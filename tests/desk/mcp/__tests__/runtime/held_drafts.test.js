@@ -187,6 +187,24 @@ test("the successor waits while somebody else holds a live claim, and not once i
   assert.deepEqual(await w.offers("03:31"), [DRAIN.session])
 })
 
+test("the merge keeper's merge into the branch doesn't keep somebody else's claim", async () => {
+  const keeper = "ouro-merge-keeper[bot]"
+  for (const [author, name, committer, offered] of [
+    [undefined, keeper, "GitHub", [DRAIN.session]],
+    [{ login: keeper }, "Merge keeper", "GitHub", [DRAIN.session]],
+    [undefined, keeper, "A worker", []],
+  ]) {
+    const w = await heldDraft()
+    const merge = { ...commit(null, "03:20"), author }
+    merge.commit.author.name = name
+    merge.commit.committer.name = committer
+    w.commits = [commit(null, "00:20"), merge]
+    w.comments[7] = [claim("worker-9", "00:10", 3), claim("worker-9", "01:30", 4)]
+    w.end("h7:build", "h8:review")
+    assert.deepEqual(await w.offers("03:31"), offered, `${name}, committed by ${committer}`)
+  }
+})
+
 test("a claim that stood when the author began doesn't stop the offer, and any other does", async () => {
   const own = await heldDraft()
   own.comments[7] = [claim("worker-1", "00:10", 3), claim("worker-1", "01:50", 4)]

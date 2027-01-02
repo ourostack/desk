@@ -1,5 +1,6 @@
 // What a step or a next step waits for, in the words cards use. The last sentence says it: `Waits for owner/repo#12 to merge` (or `to close`,
 // or `to be released in v2-*`), `Waits for https://github.com/owner/repo/actions/runs/34` to end, `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
+// A note in brackets may follow each: `Waits for #12 to merge (the API change) and #13 (its docs)`.
 // A wait Desk can't read is no wait: the work is ready, and whoever takes it does it or puts the wait in words Desk can read.
 
 import { linkTargets, withoutPullRequestCitations } from "./card-links.js"
@@ -16,6 +17,10 @@ const RUN = /^<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/actions\/runs\/\d+)(?:
 const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
 const plain = (text) => linkTargets(text.replace(/\s*\(was: .*\)$/su, ""))
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
+// A note stays, and makes the wait unreadable, when dropping it could end the wait too early: it names an issue, link, date or time, or may add a condition or a next action.
+const NOTE = /(?<![.!?;])\s+\(([^()]*)\)/gu
+const NOTE_COUNTS = /#\d|https?:|\d{4}-\d\d-\d\d|\d:\d\d|(?:^|[.!?;])\s*(?:and|but|to)\b|\b(?:or|if|when|once|after|before|unless|until|only|plus|as well|whichever|then|closed?|released?)\b/iu
+const withoutNotes = (text) => text.replace(NOTE, (note, said) => (NOTE_COUNTS.test(said) ? note : ""))
 const refsOf = (text, repo) => {
   const refs = githubRefs(withoutPullRequestCitations(text))
   return [...refs.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
@@ -36,7 +41,7 @@ function lookAgain(text) {
  */
 export function readWait(text, repo) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
-  const words = plain(text ?? "")
+  const words = withoutNotes(plain(text ?? ""))
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
   const waitsFor = (said) => {
     const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((part) => {
@@ -61,17 +66,34 @@ export function readWait(text, repo) {
   return { waits, names: refsOf(waits ? words.slice(0, from) : words, own) }
 }
 
-/** The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Pass comments as separate bodies. Null without a time. */
-export function readIssueWait(text, repo) {
-  const bodies = (Array.isArray(text) ? text : [text]).map((body) => plain((body ?? "").replace(/\s*\n\s*/gu, ". ")))
-  const words = bodies.findLast((body) => lookAgain(body))
-  if (words === undefined) return null
+/** What the newest body waits for that has a readable `Waits for` line, read as in a card's step. In a body the last such line counts. */
+function ownLine(bodies, repo) {
+  for (const body of bodies.toReversed()) {
+    const line = (body ?? "").split("\n").map(plain).findLast((one) => /^waits for /iu.test(one))
+    const waits = line && readWait(line, repo).waits
+    if (waits) return waits
+  }
+  return null
+}
+
+/**
+ * The last `Look again by:` and its adjacent `Waits for`, in either order in the same body. Without a time in any body, a line of its own says it. Pass comments as separate bodies.
+ * Such a line in a newer body replaces an older `Waits for` together with its time, and a time that had passed when that body was `written` (milliseconds, one for each body).
+ */
+export function readIssueWait(text, repo, written = []) {
+  const said = [text].flat()
+  const bodies = said.map((body) => withoutNotes(plain((body ?? "").replace(/\s*\n\s*/gu, ". "))))
+  const last = bodies.findLastIndex((body) => lookAgain(body))
+  if (last === -1) return ownLine(said, repo)
+  const words = bodies[last]
   const again = lookAgain(words)
   const before = words.slice(0, again.start).replace(/[\s.,;(]*(?:\bor\s+)?$/iu, "")
   const prior = before.split(/[.!?;]\s+/u).at(-1)
   const after = words.slice(again.end).replace(/^[\s.,;]+/u, "").split(/[.!?;]\s+/u)[0]
-  const said = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
-  return readWait(said, repo).waits
+  const wait = /^waits for /iu.test(prior) && readWait(prior, repo).waits ? words.slice(0, again.end) : `${after}. ${words.slice(again.start, again.end)}`
+  const { waits } = readWait(wait, repo)
+  const named = waits.some(({ ref }) => ref) || ownLine([said[last]], repo) !== null
+  return ownLine(said.filter((_, index) => index > last && (named || written[index] > again.at)), repo) ?? waits
 }
 
 /** When the last date in `waits` comes, if that is after `now`, or null. */

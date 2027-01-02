@@ -2,6 +2,9 @@
 // when main moved meanwhile until main's own runs passed on the commit, and holds while a "main is red" issue is open.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
@@ -21,7 +24,8 @@ const prRun = (base) => run("success", { id: 70, run_attempt: 1, path: ".github/
 
 let sequence = 0
 const job = (name, extra = {}) => ({ id: ++sequence, name, run_id: 70, run_attempt: 1, head_sha: prHead, status: "completed", conclusion: "success", ...extra })
-const windowsJob = (conclusion) => job("Windows suite", { conclusion })
+const windowsVerdict = { name: "Fail unless every shard reported and every file passed", status: "completed", conclusion: "success" }
+const windowsJob = (conclusion) => job("Windows suite", { conclusion, steps: [windowsVerdict] })
 const marker = { name: `Tested pull request 7 on main at merge ${tested}`, conclusion: "success", status: "completed" }
 const ci = job("CI gate", { steps: [marker] })
 const merge = { sha: tested, parents: [{ sha: parent }, { sha: prHead }], commit: { tree: { sha: tree } } }
@@ -75,6 +79,18 @@ test("a pull request run counts only when its Windows suite passed, so a draft's
   assert.equal(judge([...others, { name: "Windows suite starts when this is ready", conclusion: "success" }]), false)
   for (const conclusion of ["failure", "cancelled", "skipped", null]) assert.equal(judge([windowsJob(conclusion)]), false, String(conclusion))
   assert.equal(judge([]), false)
+})
+
+test("a docs exemption above an untested merge cannot release the combination as a full Windows pass", () => {
+  const docs = { ...windowsJob("success"), steps: [{ ...windowsVerdict, conclusion: "skipped" }] }
+  const jobs = [ci, docs, job("Windows", { conclusion: "skipped" })]
+  const placeholder = run("skipped", { id: 69, head_sha: parent, run_attempt: 1 })
+  const mainRuns = { "main-tests.yml": [placeholder, run("success", { id: 68, head_sha: "e".repeat(40) })] }
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, jobs, mainRuns }) }).release, false)
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, jobs, mainRuns: green }) }).release, true)
+  for (const steps of [undefined, [], [windowsVerdict, windowsVerdict], [{ ...windowsVerdict, conclusion: "failure" }]]) {
+    assert.equal(decide({ api: fakeApi({ prs: mergedPr, jobs: [ci, { ...docs, steps }] }) }).release, false)
+  }
 })
 
 // After #4766 merged, run 53119913153 still had both verdicts and the tested merge still existed, but pull_requests was [].
@@ -156,6 +172,139 @@ test("a moved base can ship after both suites, before the Mac and its dependent 
   const tip = "8".repeat(40)
   assert.equal(early({}, { head: tip, candidates: () => [SHA] }).sha, SHA, "release the tested ancestor, not a newer untested merge")
   assert.equal(early({}, { current: SHA, event: "confirm" }).release, true, "post-build confirmation")
+})
+
+test("confirmation accepts a newly scheduled Mac or follow-up job only while it has no verdict", () => {
+  for (const status of ["waiting", "pending", "requested"]) {
+    const report = mainJob("Linux / Report main health", { status, conclusion: null })
+    const jobs = [ready, win, { ...mac, status: "completed", conclusion: "success" }, report]
+    assert.equal(early({ jobs }, { event: "confirm" }).release, true, status)
+    assert.equal(early({ jobs: [ready, win, { ...mac, status }] }).release, true, status)
+    for (const patch of [{ conclusion: "cancelled" }, { conclusion: "failure" }, { conclusion: undefined }, { status: "unknown" }, { name: "Linux / other" }]) {
+      assert.equal(early({ jobs: [...jobs.slice(0, -1), { ...report, ...patch }] }).release, false)
+    }
+  }
+})
+
+// #4852: the PR passed, but Windows and then the Mac added jobs to its parent's still-running attempt.
+test("an exact PR needs one complete read of the changing parent attempt, including a fresh first page", () => {
+  const prior = { ...running, head_sha: parent, id: 61 }
+  const api = fakeApi({ prs: mergedPr, mainRuns: { "main-tests.yml": [prior] } })
+  const jobs = Array.from({ length: 51 }, (_, i) => mainJob(`Shard ${i}`, { head_sha: parent, run_id: 61 }))
+  const judge = (change = {}, unstable = false, initial = {}) => {
+    let reads = 0
+    return decide({ api: route => {
+      if (!route.includes("/runs/61/attempts/2/jobs?")) return api(route)
+      if (route.endsWith("page=1")) {
+        assert.ok(++reads <= 3, "do not wait indefinitely for a stable job list")
+        const first = jobs.slice(0, 50)
+        first[0] = { ...first[0], ...(reads === 1 ? initial : change) }
+        return { total_count: unstable || reads === 1 ? 51 : 52, jobs: first }
+      }
+      return { total_count: 52, jobs: [jobs[50], mainJob("Linux / CI gate", { run_id: 61, head_sha: parent })] }
+    } })
+  }
+  assert.equal(judge().release, true)
+  assert.equal(judge({}, true).release, false)
+  for (const change of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { run_attempt: 3 }, { head_sha: SHA },
+    { id: jobs[50].id }, { name: undefined }, { status: "unknown" }]) {
+    assert.equal(judge(change).release, false)
+    assert.equal(judge({}, false, change).release, false, "a changed count cannot erase a refusal")
+  }
+})
+
+for (const pr of [true, false]) {
+  test(`a changing ${pr ? "PR" : "main"} job list preserves refusals and allows expected skips`, () => {
+    const checks = pr ? [ci, windowsJob("success"), job("macOS checks", { conclusion: "skipped" }), job("Quick checks")] :
+      [...passed, mainJob("Linux / Windows", { conclusion: "skipped" }), mainJob("Linux / CI gate")]
+    const jobs = [...checks, ...Array.from({ length: 52 - checks.length }, (_, i) => (pr ? job : mainJob)(`Shard ${i}`))]
+    const api = fakeApi({ prs: pr ? mergedPr : [], mainRuns: pr ? {} : { "main-tests.yml": [running] }, jobs })
+    const judge = (skip, final = {}) => {
+      let first = true
+      return decide({ api: route => {
+        const result = api(route)
+        if (first && result.jobs) {
+          first = false
+          result.total_count--
+          if (skip) result.jobs = result.jobs.map(job => job.name === skip ? { ...job, conclusion: "skipped" } : job)
+        } else if (result.jobs) {
+          result.jobs = result.jobs.map(job => job.name === "Quick checks" ? { ...job, ...final } : job)
+        }
+        return result
+      } }).release
+    }
+    assert.equal(judge(), true)
+    for (const name of checks.slice(0, 2).map(check => check.name)) assert.equal(judge(name), false, name)
+    if (!pr) assert.equal(judge("Linux / CI gate"), false)
+    else {
+      assert.equal(judge("Quick checks"), false)
+      for (const conclusion of ["failure", "cancelled", "skipped"]) assert.equal(judge(null, { conclusion }), false)
+      for (const status of ["unknown", "requested", "pending", "waiting", "queued", "in_progress"]) {
+        assert.equal(judge(null, { status, conclusion: null }), false, "a successful PR run must have finished its jobs")
+      }
+    }
+  })
+}
+
+const hasShell = process.platform !== "win32" && ["bash", "jq"].every(tool => spawnSync(tool, ["--version"]).status === 0)
+test("the push rechecks the whole watched attempt after jobs appear and still refuses bad evidence", {
+  skip: !hasShell && "needs bash and jq, as on the release runner",
+}, () => {
+  const { load } = createRequire(import.meta.url)("js-yaml")
+  const workflow = load(readFileSync(path.join(scripts, "../workflows/desk-release.yml"), "utf8"))
+  const push = workflow.jobs.push.steps.find(step => step.name === "Verify and push the release").run
+  const check = push.match(/^check_pending\(\) \{[\s\S]*?^\}/mu)[0]
+  const script = `set -euo pipefail
+    gh() {
+      case "$2" in
+        */runs/70/attempts/2/jobs*) IFS= read -r pages && printf '%s\\n' "$pages" ;;
+        */runs/70) printf '%s\\n' "$RUN" ;;
+        *) return 1 ;;
+      esac
+    }
+    ${check}
+    check_pending || exit 1`
+  const first = [...passed, ...Array.from({ length: 47 }, (_, i) => mainJob(`Shard ${i}`))]
+  const pages = (status, count = 52, patch = {}, report = {}) => [
+    { total_count: count, jobs: [{ ...first[0], ...patch }, ...first.slice(1)] },
+    { total_count: 52, jobs: [mainJob("Linux / CI gate"), mainJob("Linux / Report main health", { status, conclusion: null, ...report })] },
+  ]
+  const judge = (reads, run = running, kind = "ready") => {
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8", timeout: 10000, input: reads.map(data => JSON.stringify(data) + "\n").join(""),
+      env: { ...process.env, GITHUB_REPOSITORY: REPO, WATCH: `70:2:${SHA}:${kind}`, RUN: JSON.stringify(run) },
+    })
+    assert.ifError(result.error)
+    assert.ok(result.status === 0 || result.status === 1, result.stderr)
+    return result.status
+  }
+  const changing = pages("queued", 51)
+  const stable = pages("queued")
+  assert.equal(judge([stable]), 0)
+  assert.equal(judge([changing, stable]), 0)
+  for (const status of ["waiting", "pending", "requested"]) assert.equal(judge([pages(status)]), 0, status)
+  assert.equal(judge([changing, changing, changing, stable]), 1)
+  assert.equal(judge([changing, stable], { ...running, run_attempt: 3 }), 1)
+  assert.equal(judge([pages("pending", 51, { conclusion: "failure" }), stable]), 1)
+  for (const name of [ready.name, win.name]) {
+    const skipped = pages("queued", 51)
+    skipped[0].jobs = skipped[0].jobs.map(job => job.name === name ? { ...job, conclusion: "skipped" } : job)
+    assert.equal(judge([skipped, stable]), 1, name)
+  }
+  for (const report of [{ name: "Linux / other" }, { conclusion: undefined }, { conclusion: "cancelled" }]) {
+    assert.equal(judge([pages("pending", 52, {}, report), stable]), 1)
+  }
+  for (const patch of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { run_attempt: 1 }, { id: first[1].id }, { name: undefined }]) {
+    assert.equal(judge([changing, pages("queued", 52, patch), stable]), 1)
+  }
+  assert.equal(judge([pages("unknown"), stable]), 1)
+  for (const [kind, workflow, name] of [["linux", "desk-mcp-tests", "CI gate"], ["windows", "desk-windows-suite", "Windows suite"]]) {
+    const dispatch = { ...running, event: "workflow_dispatch", path: `.github/workflows/${workflow}.yml` }
+    const jobs = [mainJob("macOS checks"), mainJob("Report main health", { conclusion: "skipped" }), mainJob(name)]
+    assert.equal(judge([[{ total_count: 3, jobs }]], dispatch, kind), 0)
+    jobs[2].conclusion = "skipped"
+    assert.equal(judge([[{ total_count: 3, jobs }]], dispatch, kind), 1)
+  }
 })
 
 test("a missing or mixed verdict, a bad last page, or anything but the Mac still pending blocks early release", () => {
@@ -261,6 +410,7 @@ test("a newer passing Windows dispatch does not delay a ready run, but a failed 
     return decide({ api: route => route.includes("/runs/60/") ? { total_count: jobs.length, jobs } : api(route) }).release
   }
   assert.equal(check("failure", "queued"), false)
+  assert.equal(check("skipped", "queued"), false)
   for (const mac of [null, "skipped", "failure", "queued", "success"]) assert.equal(check("success", mac), mac === "queued" || mac === "success")
 })
 

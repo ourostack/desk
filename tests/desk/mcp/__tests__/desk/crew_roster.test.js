@@ -1,17 +1,20 @@
-// The crew roster (`_meta/desks.md`'s alias/identity table) is the only thing
-// that makes a desk a crew workspace. A hub's routing registry and a spoke's
+// The crew roster (`_meta/desks.md`'s alias/identity table) binds people to
+// their own desks. A hub's routing registry and a spoke's
 // pointer share the file name but are single-owner desks. Fixtures are
 // synthetic and live in temporary folders only.
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { promises as fs } from "node:fs"
+import nativeFs, { promises as fs } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import {
   CREW_ROSTER_FILE,
   CREW_ROSTER_KEY_COLUMNS,
   crewWorkspace,
+  crewEvidence,
+  isCrewWorkspace,
   markdownTables,
   parseCrewRoster,
   readCrewRoster,
@@ -133,6 +136,45 @@ test("crewWorkspace fails closed when a crew workspace cannot be ruled out", asy
 
   assert.deepEqual(crewWorkspace(null), { crew: false, roster: null })
   assert.deepEqual(crewWorkspace(""), { crew: false, roster: null })
+})
+
+test("a precaution against writing at a possible crew root is not proof of a crew", async () => {
+  const root = await deskWith("| alias | identity |\n|---|---|\n")
+  await fs.mkdir(path.join(root, "desks", "_template"), { recursive: true })
+  await fs.writeFile(path.join(root, "desks", "_template", "AGENTS.md"), "Furniture dimensions\n")
+  assert.equal(crewWorkspace(root).crew, true)
+  assert.equal(crewEvidence(root).crew, false)
+  await fs.writeFile(path.join(root, CREW_ROSTER_FILE), ROSTER)
+  assert.deepEqual(crewEvidence(root), { crew: true, roster: readCrewRoster(root) })
+  assert.equal(isCrewWorkspace(root), true)
+})
+
+test("a declaration can stand alone, but unrelated or broken JSON is not a declaration", async () => {
+  const root = await deskWith(HUB)
+  await fs.mkdir(path.join(root, "desks"))
+  const file = path.join(root, "_meta", "crew.json")
+  for (const text of ["{", "null", "[]", "7", '{"note":"other"}', '{"schema_version":0}', '{"tooling":null}', '{"tooling":[]}']) {
+    await fs.writeFile(file, text)
+    assert.equal(crewEvidence(root).crew, false, text)
+  }
+  for (const text of ["{}", '{"schema_version":1}', '{"tooling":{"repo":"example/team"}}']) {
+    await fs.writeFile(file, text)
+    assert.deepEqual(crewEvidence(root), { crew: true, roster: [] }, text)
+    assert.equal(isCrewWorkspace(root), true)
+  }
+})
+
+test("a metadata read failure names the path instead of claiming a crew", async (t) => {
+  const root = await deskWith(ROSTER)
+  const file = path.join(root, CREW_ROSTER_FILE)
+  const { readFileSync } = nativeFs
+  t.mock.method(nativeFs, "readFileSync", (target, ...args) => {
+    if (target === file) throw Object.assign(new Error("cannot read roster"), { code: "EACCES", path: file })
+    return readFileSync(target, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.deepEqual(crewEvidence(root), { crew: false, roster: null, obstacle: CREW_ROSTER_FILE })
 })
 
 test("crewWorkspace counts a roster path it cannot check, or desks/ without a roster file, as crew", { skip: process.platform === "win32" && "symlinks and permission bits differ on Windows" }, async () => {

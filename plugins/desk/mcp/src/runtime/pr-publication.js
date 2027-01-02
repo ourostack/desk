@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { ghEnvFor } from "./remote-identity.js"
+import { runGhFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { redactCredentialLikeText } from "../util/redact.js"
@@ -201,9 +201,10 @@ export const confirmedUnpublishedError = (error) => error?.pushRefused === true 
 export function publicationClient({ repo, root, spawnGit }) {
   const [owner, repoName] = repo.name.split("/")
   const loopEnv = ghLoopEnv(process.env, "desk-publication")
-  const ghEnv = spawnGit === spawnSync ? ghEnvFor({ host: repo.host, owner, repo: repoName, env: loopEnv, spawn: spawnSync }) : loopEnv
   return (args, json = true) => {
-    const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: 60_000, env: ghEnv })
+    const run = (env) => spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: 60_000, env })
+    /* istanbul ignore next -- only the real spawnSync asks gh which account can push; tests inject a fake. */
+    const result = spawnGit === spawnSync ? runGhFor({ host: repo.host, owner, repo: repoName, env: loopEnv, spawn: spawnSync, run }) : run(loopEnv)
     if (result.status !== 0) throw ghFailure(args, result, repo.host)
     if (!json) return result.stdout
     try { return JSON.parse(result.stdout) } catch { throw Object.assign(new Error("Run it again: GitHub CLI returned invalid publication JSON"), { code: "pr_publication_run_it_again_github_cli" }) }

@@ -8,11 +8,13 @@ import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { overtakePushes, watchPushes } from "../../../../../plugins/desk/mcp/src/runtime/work-push.js"
 import { openDesk, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { removeTreeSync } from "../_remove_tree.js"
-import { addGitConfig, card, issue, localGarden, read, until, world } from "./_work_helpers.js"
+import { addGitConfig, card, issue, localGarden, read, readBrief, reportBrief, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
 const ID = "home/garden/shed"
 const HAND = "Hand this branch to its next worker"
+const pause = '[ -d "$DESK_TEST_WORK_PROCESSES" ] || exit 1; sleep 0.1'
+const stay = 'i=0; while [ "$i" -lt 60 ] && [ -d "$DESK_TEST_WORK_PROCESSES" ]; do sleep 1; i=$((i+1)); done'
 
 /** A desk with one open card, and a repository `app` with the branches main, old and gone. */
 function shed(name = "app.git") {
@@ -42,7 +44,7 @@ test("once another machine has the card, no push of the worker before changes a 
   const first = host("oak").start("run", ID, ...script(`
 late() {
   make $1
-  printf '#!/bin/sh\\ntouch ${dir}/at-%s\\nwhile [ ! -e ${dir}/go ]; do sleep 0.1; done\\n' $1 > $1/.git/hooks/pre-push
+  printf '#!/bin/sh\\ntouch ${dir}/at-%s\\nwhile [ ! -e ${dir}/go ]; do ${pause}; done\\n' $1 > $1/.git/hooks/pre-push
   chmod +x $1/.git/hooks/pre-push
   git -C $1 push $2 origin HEAD:refs/heads/$3 > said-$1 2>&1; echo $? > code-$1
 }
@@ -52,7 +54,7 @@ make again
 cd again
 git push --force origin HEAD:refs/heads/old > ../said-again 2>&1; echo $? > ../code-again
 git fetch -q; git push --force-with-lease origin HEAD:refs/heads/new > ../said-lease 2>&1; echo $? > ../code-lease
-sleep 60
+${stay}
 `))
   const all = ["plain", "forced", "fresh", "freshforced", "merged"]
   await until(() => all.every((name) => read(path.join(dir, `said-${name}`)) !== "" || spawnSync("test", ["-e", path.join(dir, `at-${name}`)]).status === 0), { say: () => first.text })
@@ -60,7 +62,7 @@ sleep 60
   // The machine sleeps, and its agent wakes up before its supervisor.
   first.child.kill("SIGSTOP")
   remove("gone")
-  const elm = host("elm", { agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const elm = host("elm", { agent: reportBrief })
   let next
   await until(() => (next = elm.work("run", ID)).status === 0, { say: () => next.stderr })
   assert.match(next.stdout, /\*\*Why you were opened:\*\*.*went silent/u)
@@ -101,13 +103,13 @@ git --git-dir=${desk} for-each-ref --format='then %(subject)' refs/pushes/
 
 test("a takeover that can't reach a branch opens no agent and says which, and the next one goes on; main is left alone, and a refused push takes no note away", { skip }, async () => {
   const { dir, app, host, script, tops, notes } = shed()
-  const first = host("oak").start("run", ID, ...script(`make work\ngit -C work push -q origin HEAD:refs/heads/new HEAD:refs/heads/main\ntouch pushed\nwhile [ ! -e try ]; do sleep 0.1; done\ngit -C work push --force origin HEAD:refs/heads/new > said 2>&1; echo $? > code; sleep 60`))
+  const first = host("oak").start("run", ID, ...script(`make work\ngit -C work push -q origin HEAD:refs/heads/new HEAD:refs/heads/main\ntouch pushed\nwhile [ ! -e try ]; do ${pause}; done\ngit -C work push --force origin HEAD:refs/heads/new > said 2>&1; echo $? > code; ${stay}`))
   await until(() => spawnSync("test", ["-e", path.join(dir, "pushed")]).status === 0, { say: () => first.text })
   first.child.kill("SIGSTOP")
   const closed = path.join(app, "hooks", "pre-receive")
   writeFileSync(closed, "#!/bin/sh\nexit 1\n")
   chmodSync(closed, 0o755)
-  const elm = host("elm", { agent: ["node", "-e", "console.log('ran', process.argv[1])", "{brief}"] })
+  const elm = host("elm", { agent: ["node", "-e", `${readBrief} console.log('ran', brief)`, "{brief}"] })
   let refused
   await until(() => (refused = elm.work("run", ID)).stderr.includes("app.git"), { say: () => refused.stderr })
   assert.equal(refused.status, 1)
@@ -132,7 +134,7 @@ test("a takeover that can't reach a branch opens no agent and says which, and th
 test("a push is refused while the seat can't be read, and a Git that leaves the hook out opens no agent", { skip }, async () => {
   const { dir, bin, desk, host, script, branches } = shed()
   const oak = host("oak", { staleSeconds: 60 })
-  const first = oak.start("run", ID, ...script(`make work\ntouch made\nwhile [ -e ${desk} ]; do sleep 0.1; done\ngit -C work push origin HEAD:refs/heads/new > said 2>&1; echo $? > code; sleep 60`))
+  const first = oak.start("run", ID, ...script(`make work\ntouch made\nwhile [ -e ${desk} ]; do ${pause}; done\ngit -C work push origin HEAD:refs/heads/new > said 2>&1; echo $? > code; ${stay}`))
   await until(() => spawnSync("test", ["-e", path.join(dir, "made")]).status === 0, { say: () => first.text })
   renameSync(desk, `${desk}.away`)
   await until(() => read(path.join(dir, "code")), { say: () => first.text })
@@ -203,6 +205,10 @@ test("on every system, Git runs the check before a push: a worker's own goes thr
   const late = inClone("push", "--force", "origin", "HEAD:refs/heads/new")
   assert.equal(late.status, 1)
   assert.match(late.stderr, /another worker has home\/garden\/shed now/u)
+  // An already running worker has the old hook command until it ends.
+  const old = spawnSync(process.execPath, [path.join(import.meta.dirname, "../../../../../plugins/desk/mcp/src/runtime/work-push.js"), agent.DESK_WORK_PUSH, "origin", app], { env, input: "", encoding: "utf8" })
+  assert.equal(old.status, 1)
+  assert.match(old.stderr, /another worker has home\/garden\/shed now/u)
   assert.deepEqual(tops("new"), [HAND, "more work", "first"])
   assert.equal(execFileSync("git", ["--git-dir", empty, "log", "--format=%s", "first"], { encoding: "utf8" }).trim(), HAND)
   assert.deepEqual(notes(), [])
@@ -306,7 +312,7 @@ while (!existsSync("end")) {
   // Two pushes stand still after Desk's check, until `go` is there.
   const hook = at("clone/.git/hooks/pre-push")
   mkdirSync(path.dirname(hook), { recursive: true })
-  writeFileSync(hook, `#!/bin/sh\necho x >> '${slashes(at("at"))}'\nwhile [ ! -e '${slashes(at("go"))}' ]; do sleep 0.1; done\n`)
+  writeFileSync(hook, `#!/bin/sh\necho x >> '${slashes(at("at"))}'\nwhile [ ! -e '${slashes(at("go"))}' ]; do ${pause}; done\n`)
   chmodSync(hook, 0o755)
   const frozen = [push("frozen", "--no-progress", "origin", "HEAD:refs/heads/old"), push("frozenfresh", "--force", "origin", "HEAD:refs/heads/new2")]
   await until(() => read(at("at")).split("\n").length === 3, { ms: 60_000, say })

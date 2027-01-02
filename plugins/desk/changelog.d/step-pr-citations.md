@@ -1,1 +1,0 @@
-Citing a pull request comment, discussion thread or review now leaves a step in the state you set. Desk no longer starts work on that pull request just because you cited it. Links to the pull request itself, its files or its commits still track delivery.

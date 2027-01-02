@@ -2,7 +2,7 @@
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -167,6 +167,15 @@ function withDesk(result, { script, env, launcher = refreshLauncher(env) }) {
   return { ...result, desk, status: [line, ...result.status], launcher }
 }
 
+/** Ends a pass that is still running when its lease ends: a newer pass may already own the state. */
+/* istanbul ignore next -- it ends the process; tests pass their own */
+function outlivedLease(thing) {
+  const stop = { code: "relays_lease_outlived", message: `Wait for the next poll, which carries on from what each relay saved: this ${thing} outlived its lease, so it stopped` }
+  // Written at once: an ordinary stderr write to a pipe can be lost when the process exits straight after.
+  writeSync(2, `${stop.message} (${stop.code})\n`)
+  process.exit(1)
+}
+
 /** The github.com logins signed in to the GitHub CLI, active first; empty when it cannot be asked. */
 function ghSignedIn(env) {
   const result = spawnSync("gh", ["auth", "status", "--hostname", "github.com"], { encoding: "utf8", timeout: 10_000, env: ghCliEnv(env), windowsHide: true })
@@ -177,7 +186,7 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
+function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes, outlived }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
   const scheduleArgs = input => {
@@ -358,7 +367,17 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
-        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env }), { script, env })
+        // A pass whose runner was restarted keeps running under launchd; it stops when its lease ends, so it never runs beside the next one.
+        let stop
+        try {
+          return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env, startedAt: Number(env.DESK_DRAINS_POLL_STARTED_AT) || undefined,
+            onLease: (until) => {
+              stop = setTimeout(() => outlived("relays poll"), Math.max(0, until - Date.now()))
+              stop.unref()
+            } }), { script, env })
+        } finally {
+          clearTimeout(stop)
+        }
       }),
       command("relays status", { effect: "private", summary: "List the relays and refresh the local launcher without acting on relays.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
@@ -412,8 +431,8 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
   })
 }
 
-export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }) }) {
+export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }), outlived = outlivedLease }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes, outlived }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }

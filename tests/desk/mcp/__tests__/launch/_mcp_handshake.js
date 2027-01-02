@@ -103,7 +103,11 @@ export function runHandshake({ command, args = [], env, cwd, timeoutMs = 20000 }
       clearTimeout(timer)
       const done = () => {
         // The session has ended, but its controller may still be shutting down with its owner record not yet removed.
-        recordControllers(cwd, env?.HOME)
+        try {
+          recordControllers(cwd, env?.HOME)
+        } catch (recordError) {
+          error ??= recordError
+        }
         return error ? reject(error) : resolve(value)
       }
       if (child.exitCode !== null || child.signalCode !== null) {
@@ -149,7 +153,12 @@ export function runHandshake({ command, args = [], env, cwd, timeoutMs = 20000 }
           send(child, 3, "tools/call", { name: "desk_status", arguments: { detail: true } })
         } else if (message.id === 3) {
           // The session is still alive here; a controller it started deletes its owner record as it ends.
-          recordControllers(cwd, env?.HOME)
+          try {
+            recordControllers(cwd, env?.HOME)
+          } catch (error) {
+            finish(error)
+            return
+          }
           finish(null, {
             initialize: responses.get(1),
             tools: responses.get(2),

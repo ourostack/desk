@@ -7,6 +7,10 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { pollRelays, readRelayConfig, readRelayStates, whyRelay } from "../../../../../plugins/desk/mcp/src/runtime/relays.js"
 
+// One host's polls take a lease and never overlap (relay_lease.test.js). These cases run one poll inside another on purpose, to keep
+// what protects a shared record if two writers ever meet on one state file, so their lease never refuses.
+const overlapping = (file, { until }) => ({ until: new Date(until).toISOString(), holds: () => true, release: () => {} })
+
 const first = { generation: 1, artifact: "amber", runId: 100, headSha: "a".repeat(40) }
 const latest = { generation: 3, artifact: "blue", runId: 103, headSha: "c".repeat(40) }
 const late = { generation: 2, artifact: "green", runId: 102, headSha: "b".repeat(40) }
@@ -64,7 +68,7 @@ async function fixture({ workflow = false, settleSeconds = 0, git = false } = {}
     }
     return {
       client,
-      poll: (seconds, api = client) => pollRelays({ paths, drainFiles: {}, now: Date.UTC(2000, 0, 1) + seconds * 1000, connect: async () => api }),
+      poll: (seconds, api = client) => pollRelays({ paths, drainFiles: {}, now: Date.UTC(2000, 0, 1) + seconds * 1000, connect: async () => api, lease: overlapping }),
       state: () => readRelayStates(paths.state)[relay.name],
       why: () => whyRelay(readRelayConfig(config), readRelayStates(paths.state), relay.name),
     }

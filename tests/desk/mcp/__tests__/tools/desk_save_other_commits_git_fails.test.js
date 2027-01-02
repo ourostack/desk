@@ -81,7 +81,10 @@ for (const [name, { change, input, when, after, land, holds = {}, ours, runners 
         for (const [file, text] of Object.entries(holds)) assert.equal(committed(root, file), text, said)
         const made = git(root, ["log", "--format=%s"]).split("\n").some((subject) => subject.startsWith("ours"))
         if (made) assert.match(answer.status, /^(?:committed|commit_unknown)$/u, said)
-        else {
+        else if ((name === "a deletion they committed first" || name === "a tidy's deletion they committed first") && answer.status === "committed") {
+          assert.match(answer.desk_note, /Another session committed.*That commit already held exactly these changes/u, said)
+          assert.equal(await onDisk(root, "notes/a.md"), null, said)
+        } else {
           assert.notEqual(answer.status, "committed", said)
           if (ours) assert.ok(answer.commit?.reason, said)
         }
