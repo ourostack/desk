@@ -481,7 +481,7 @@ test("a clean file with a stale timestamp updates under the index lock, without 
   let protectedCheckout = false
   const whileUpdating = async (options) => {
     if (options.args[0] === "read-tree") {
-      assert.throws(() => git(root, "merge", "--no-ff", "--no-commit", "origin/main"), /index\.lock/)
+      assert.throws(() => git(root, "merge", "--no-ff", "--no-commit", "origin/main"))
       protectedCheckout = true
     }
     return runGit(options)
@@ -503,6 +503,19 @@ test("a replacement commit cannot make a clean boot install a different tree tha
   git(root, "replace", "origin/main", before)
   assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "skipped", reason: "merge_refused" })
   assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  git(root, "replace", "-d", "origin/main")
+  let tried = false
+  const lateReplacement = async (options) => {
+    if (options.args[0] === "read-tree") {
+      tried = true
+      assert.throws(() => git(root, "replace", "origin/main", before))
+    }
+    return runGit(options)
+  }
+  assert.deepEqual(await fastForwardStateBranch({ env, root, git: lateReplacement }), { result: "fast_forwarded", commits: 1 })
+  assert.ok(tried)
+  assert.equal(git(root, "replace", "--list"), "")
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 

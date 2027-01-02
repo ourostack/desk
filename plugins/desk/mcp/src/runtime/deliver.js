@@ -1750,7 +1750,11 @@ export function updateUnderHeadLock({ root, local, backup, tracking, head, targe
       clearTimeout(timer)
       resolve(!failed && committing && code === 0 && reply === "start: ok\nprepare: ok\ncommit: ok\n")
     })
-    const verify = backup ? `option no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\n` : ""
+    // A boot update installs original objects. Keep the two commits from
+    // acquiring replacement views between the history check and checkout.
+    const verify = backup
+      ? `option no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\n`
+      : `option no-deref\nverify refs/replace/${head}\noption no-deref\nverify refs/replace/${target}\n`
     child.stdin.write(`start\n${verify}update HEAD ${target} ${head}\nprepare\n`)
   })
 }

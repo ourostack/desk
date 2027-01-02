@@ -74,8 +74,8 @@ export function bootStagedEntries({ root, spawnGit, remaining }) {
   return entries
 }
 
-// A nonempty diff can only be attributed to a base that stayed put across
-// the read. Missing or inconsistent evidence never cancels the warning.
+// Even an empty diff can belong to a newer base. Bracket the baseline
+// and every observed change; uncertainty never cancels a warning.
 export function traceBootIndex(options) {
   const { root, spawnGit, remaining } = options
   const head = () => {
@@ -85,7 +85,7 @@ export function traceBootIndex(options) {
   const initial = head()
   const before = bootStagedEntries(options)
   if (!before) return null
-  const beforeHead = before.size && initial !== head() ? null : initial
+  const beforeHead = initial === head() ? initial : null
 
   return () => {
     const observed = head()

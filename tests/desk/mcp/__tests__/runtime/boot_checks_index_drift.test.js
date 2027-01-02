@@ -191,19 +191,20 @@ test("a different blob on the same path and an unmerged entry are not mistaken f
 })
 
 test("a clean fast-forward between the HEAD and diff reads neither invents nor hides staging", async (t) => {
-  for (const advanceAt of [1, 2]) {
+  for (const scenario of ["empty", "prior", "clean"]) {
     const { repo, env, git } = fixture(t)
     const file = path.join(repo, "committed.md")
     git("switch", "-qc", "ahead")
     writeFileSync(file, "incoming\n")
     git("commit", "-qam", "next")
     git("switch", "-q", "main")
-    if (advanceAt === 1) {
+    if (scenario === "prior") {
       writeFileSync(path.join(repo, "prior"), "already staged\n")
       git("add", "prior")
     }
     const run = untimedGit(t, env)
     let reads = 0
+    const advanceAt = scenario === "clean" ? 2 : 1
     const line = await runBootChecks({
       ...quiet, env, spawnGit(command, args) {
         if (args.includes("--cached") && ++reads === advanceAt) git("merge", "-q", "--ff-only", "ahead")
@@ -219,7 +220,7 @@ test("a clean fast-forward between the HEAD and diff reads neither invents nor h
     if (advanceAt === 1) {
       assert.match(line, /could not compare HEAD/)
       assert.doesNotMatch(line, /prior|index changed between/)
-      assert.equal(git("show", ":prior").toString(), "already staged\n")
+      if (scenario === "prior") assert.equal(git("show", ":prior").toString(), "already staged\n")
       assert.equal(git("show", ":committed.md").toString(), "manual\n")
     } else assert.equal(line, "")
   }
@@ -465,7 +466,7 @@ test("snapshots longer than a check allowance preserve its line when they fit th
     checks: [{ id: "quiet-check", budgetMs: 20, run: async () => ({ line: "fine" }) }],
   })
   assert.equal(line, "Desk boot pre-checks: fine")
-  assert.equal(now, 240)
+  assert.equal(now, 260)
   for (const call of calls) {
     assert.ok(call.timeout > 0 && call.timeout <= 300 - call.now)
     if (call.head) assert.ok(call.timeout < 300 - call.now, "the HEAD read must leave time for the snapshot")

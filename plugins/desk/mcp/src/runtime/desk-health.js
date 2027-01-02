@@ -250,7 +250,7 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     if (!counts.ok || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return { result: "skipped", reason: "no_upstream" }
     if (ahead > 0) return { result: "skipped", reason: "diverged" }
     if (behind === 0) return { result: "up_to_date" }
-    if (["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]))
+    if (["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_REPLACE_REF_BASE"].some(key => process.env[key]))
       return { result: "skipped", reason: "not_a_checkout" }
     if (historyRewritten(runner(spawnSync, toplevel))) return { result: "skipped", reason: "merge_refused" }
     const reason = await advance({
