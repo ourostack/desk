@@ -124,6 +124,20 @@ async function cardWith(body) {
   return { deskRoot, file, card, input: { track: "water", slug: "new-pump" } }
 }
 
+test("a save checks both joined waits before reporting a new step ready, even with a reason", async () => {
+  const evidence = `Waits for ${runUrl(1)} and Waits for ${runUrl(2)}`
+  for (const pending of [1, 2, null]) {
+    const { deskRoot, input } = await cardWith("## Outcome\n\nA working pump.")
+    const gh = async (args) => {
+      const id = Number(args.at(-1).split("/").at(-1))
+      return id === pending ? runReply(id, null, "queued") : runReply(id, "success")
+    }
+    const answer = await task_update({ deskRoot, input: { ...input, step: { id: "ship", evidence, reason: "Verify both" } }, gh })
+    assert.equal(answer.step_note, pending ? undefined : "now ready: ship")
+    assert.deepEqual(answer.next_step_gaps?.ready, pending ? undefined : ["ship"])
+  }
+})
+
 test("a new session sees both finished runs on a queued step when opening the card or editing a different step", async () => {
   const queued = `| compare | — | pumps | in progress | queued: [first](${runUrl(71)}), ${runUrl(72)}?check_suite_focus=true |`
   const { deskRoot, file, card, input } = await cardWith(`${steps(queued, "| manual | — | pumps | pending | — |")}\n\n**Next step:** Both runs are queued.`)

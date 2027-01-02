@@ -13,6 +13,7 @@
 
 import { scan } from "../tools/task-body.js"
 import { isDerivable } from "./step-delivery.js"
+import { readWait } from "./waits.js"
 import { findPullRequests } from "../tools/delivery-gate.js"
 import { extractMarkdownLinks } from "../util/markdown-links.cjs"
 
@@ -183,7 +184,7 @@ export function readyOf(rows) {
 }
 
 // Evidence may change during refresh. Only apply a delivery check to the exact reference it checked.
-export function stepAdvice(rows, { deliveredCards, blocks }) {
+export function stepAdvice(rows, { deliveredCards, blocks }, repo, runs = []) {
   const known = byId(rows)
   const unconfirmed = (row) => {
     if (row.state === "delivered" && blocks.get(row.id) === row.evidence) return true
@@ -192,9 +193,14 @@ export function stepAdvice(rows, { deliveredCards, blocks }) {
   }
   const ready = new Set(readyOf(rows))
   const waiting = []
+  const now = Date.now()
+  // A cancelled run may have a replacement. Only count fresh answers for the whole run.
+  const finished = new Set(runs.filter(run => run.status === "completed" && run.conclusion !== "cancelled" && !run.note && !run.kind).map(run => run.url))
+  const outstanding = ({ ref, at, by }) => (at ?? by ?? Infinity) > now && (!ref || !finished.has(`https://github.com/${ref.toLowerCase()}`))
   for (const row of rows) {
     if (row.state !== "pending") continue
-    if (unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
+    const { waits } = readWait(row.evidence, row.repo ?? repo)
+    if (waits?.some(outstanding) || unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
       ready.delete(row.id)
       continue
     }
@@ -381,6 +387,9 @@ export function applyStep(body, input, tool, repos, prVerdict) {
   let repo = existing?.repo ?? null
   if (input.repo !== undefined) repo = NONE.test(String(input.repo).trim()) ? null : String(input.repo).trim()
   repo = cardRepoName(repo, repos, prVerdict)
+  if (state === "blocked" && given && !evidenceSaysWhy && evidence !== given && readWait(given, repo ?? repos[0]).waits) {
+    notes.push(`For ${named}, put the \`Waits for\` sentence in \`reason\` with task_update. Desk saved this evidence as history, not as a wait.`)
+  }
   if (repo !== null && repo !== existing?.repo && !repos.includes(repo)) notes.push(`Add ${JSON.stringify(repo)} to the card's \`frontmatter.repos\` if this work happens there: ${named} names it, and the card lists ${repos.join(", ") || "no repos"}.`)
   // A PR outside the step's repo is usually a copied link (the match `done-evidence.js` makes for done evidence: the repo's recorded name or its clone's remotes). A repo with no GitHub identity Desk can match says nothing.
   if (repo !== null && (given !== "" || repo !== existing?.repo) && !waits) {

@@ -510,6 +510,27 @@ test("an issue that a step filed elsewhere and waits for stays ready", { skip },
   assert.match(why(waiting, "home/garden/a"), /waits for o\/r#4/u)
 })
 
+test("a wait before the next action leaves the issue ready and holds the card until both runs finish", { skip }, () => {
+  const { host, github, publish } = world()
+  const oak = host("oak", { issues: "org:o" })
+  const runs = "Waits for https://github.com/o/r/actions/runs/1 and Waits for https://github.com/o/r/actions/runs/2"
+  publish({
+    start: card("start", { steps: [["test", "pending", "Waits for o/r#4 to close. Then test it."]] }),
+    middle: card("middle", { steps: [["ship", "blocked", "Built. Waits for o/r#5 to merge. Check the release."]] }),
+    both: card("both", { steps: [["check", "merged", runs]] }),
+    prose: card("prose", { next: "Row 21 waits for group 18. Paint it." }),
+  })
+  const state = { issues: [issue("o/r#4")], refs: { "o/r#4": issue("o/r#4"), "o/r#5": pull("o/r#5") } }
+  github({ ...state, runs: { 1: "completed", 2: "queued" } })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/prose", "o/r#4"])
+  assert.match(why(waiting, "home/garden/start"), /o\/r#4/u)
+  assert.match(why(waiting, "home/garden/middle"), /o\/r#5/u)
+  assert.match(why(waiting, "home/garden/both"), /runs\/2/u)
+  github({ ...state, refs: { ...state.refs, "o/r#5": pull("o/r#5", { state: "MERGED" }) }, runs: { 1: "completed", 2: "completed" } })
+  assert.deepEqual(ids(oak.ready().ready).sort(), ["home/garden/both", "home/garden/middle", "home/garden/prose", "o/r#4"])
+})
+
 test("a card goes on when its date has come, its card is done or what it names is over or doesn't exist, and waits for what can't be read", { skip }, () => {
   const { host, publish, github } = world()
   const merged = pull("o/r#1", { state: "MERGED", mergeCommit: { oid: "b".repeat(40) } })

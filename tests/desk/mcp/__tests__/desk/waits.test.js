@@ -5,7 +5,7 @@ import { dateAhead, readIssueWait, readWait } from "../../../../../plugins/desk/
 
 const at = (text) => ({ at: Date.parse(text) })
 
-test("a wait is the last sentence, in the words cards use", () => {
+test("a card waits for a complete sentence, not a mention or half a condition", () => {
   const cases = {
     "Built. Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
     "Waits for acme/shop#12.": [{ ref: "acme/shop#12" }],
@@ -30,7 +30,15 @@ test("a wait is the last sentence, in the words cards use", () => {
     "Waits for 2027-01-05 (14:00 UTC)": null,
     "Waits for #7 to merge. (Then paint it.)": null,
     "Look again by: 2027-01-05. Then paint it.": null,
-    "Waits for acme/shop#12 to merge. Then paint it.": null,
+    "Waits for acme/shop#12 to merge. Then paint it.": [{ ref: "acme/shop#12" }],
+    "Built. Waits for #12 to merge. (Tests passed.) Deploy.": [{ ref: "acme/shop#12" }],
+    "Waits for #12 to merge. (Only when Robin agrees.) Deploy.": null,
+    "Remove the example “Built. Waits for #12 to merge. Then ship.” from the docs.": null,
+    'Read "Built. Waits for #12. Then ship." instead. Waits for #8. Test.': [{ ref: "acme/shop#8" }],
+    "Row 21 waits for group 18. It waits for #12 to merge. Then paint it.": null,
+    "An example (not a request. Waits for #7. Not this time.)": null,
+    "Waits for #7 (only when Robin agrees). Then paint it.": null,
+    "Waits for #7 and Waits for Robin. Then paint it.": null,
     "Waits for Robin to answer": null,
     "Waits for acme/shop#12 and Robin": null,
     "Waits for 2027-13-45": null,
@@ -39,6 +47,23 @@ test("a wait is the last sentence, in the words cards use", () => {
   }
   for (const [text, waits] of Object.entries(cases)) assert.deepEqual(readWait(text, "acme/shop").waits, waits, text)
   assert.equal(readWait("Waits for #7", "shop").waits, null, "a bare number needs a full repository name")
+})
+
+test("a card keeps work on either side of a wait and waits for every named dependency", () => {
+  assert.deepEqual(readWait("Fix #4. Waits for #6 to close (the pump). Report on #8.", "acme/shop"), {
+    waits: [{ ref: "acme/shop#6", closes: true }], names: ["acme/shop#4", "acme/shop#8"],
+  })
+  const run = "https://github.com/o/r/actions/runs/"
+  for (const join of [" and ", ", ", ", and ", "; "]) {
+    assert.deepEqual(readWait(`Waits for ${run}1${join}Waits for ${run}2`), {
+      waits: [{ ref: "o/r/actions/runs/1" }, { ref: "o/r/actions/runs/2" }], names: [],
+    })
+  }
+  const by = Date.parse("2027-01-05")
+  assert.deepEqual(readWait("Waits for #6. Fix #4. Waits for #7 to close. Look again by: 2027-01-05", "acme/shop"), {
+    waits: [{ ref: "acme/shop#6", by }, { ref: "acme/shop#7", closes: true, by }], names: ["acme/shop#4"],
+  })
+  assert.deepEqual(readIssueWait("Waits for #6. Fix #4. Look again by: 2027-01-05", "acme/shop"), [{ at: by }])
 })
 
 test("what a card names is not what it only waits for", () => {
