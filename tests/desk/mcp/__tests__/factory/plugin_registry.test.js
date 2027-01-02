@@ -34,6 +34,22 @@ test("a Claude Code plugin takes the source of the one marketplace whose cache h
   assert.deepEqual(backfillPluginSources("claude-code", [{ name: "old", version: "1.0.0" }], { env: ctx.env }), [{ name: "old", version: "1.0.0", source: "ourostack/desk" }])
 }))
 
+test("a Claude marketplace added by its full GitHub HTTPS address keeps the dependency's source", () => scratch(async (ctx) => {
+  await claudeRegistry(ctx, [["ourostack", "superpowers", "7.0.0"]], { listed: ["superpowers"] })
+  const installLocation = path.join(ctx.base, "market", "ourostack")
+  for (const [url, expected] of [
+    ["https://github.com/ourostack/desk.git", "ourostack/desk"],
+    ["https://github.com.example.org/ourostack/desk.git", null],
+    ["ourostack/desk", null],
+    [null, null],
+  ]) {
+    await json(path.join(ctx.env.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json"), {
+      ourostack: { source: { source: "git", url }, installLocation },
+    })
+    assert.equal(registrySource("claude-code", "superpowers", "7.0.0", { env: ctx.env }), expected)
+  }
+}))
+
 test("a missing cache folder, a version held by two marketplaces, a non-GitHub marketplace and an unlisted plugin leave the source absent", () => scratch(async (ctx) => {
   await claudeRegistry(ctx, [["ourostack", "desk", "3.2.0"], ["ourostack", "twice", "1.0.0"], ["other", "twice", "1.0.0"], ["local", "old", "1.0.0"], ["ourostack", "unlisted", "1.0.0"]], { nonGithub: ["local"] })
   const plugins = [{ name: "desk", version: "3.3.0" }, { name: "twice", version: "1.0.0" }, { name: "old", version: "1.0.0" }, { name: "unlisted", version: "1.0.0" }, { name: "absent", version: "1.0.0" }, { name: "../x", version: "1.0.0" }, { name: "desk", version: "../3" }]
