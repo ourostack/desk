@@ -189,7 +189,7 @@ Tool requests retain their complete arguments in the transcript and judge eviden
 
 In cases with a `timing` check, `[replies at request: 1; at completion: 2]` means the runner saw one nonempty reply by the request, including any text in that message, and two by the matching `tool.execution_complete` event. Only reply 3 onward can report that result. The runner marks `[completed before final reply]` only when a distinct nonempty reply followed the completion. A missing match reads `unobserved`. Completion alone says nothing about success; check the resulting state too.
 
-When requests overlap, `[requests through #3 already made before this result]` means the first three requests in the tool list were made before the result arrived. None of them could act on it, even if the commands finished in the right order. Timing counts only the lead's replies and requests. A child's private tool result is not evidence the lead received it.
+When requests overlap, `[requests through #3 already made before this result]` means the first three requests in the tool list were made before the result arrived. None of them could act on it, even if the commands finished in the right order. Delegated requests stay in order and are marked as such. A child's private replies and results don't count as the lead's replies or observations.
 
 Add scenarios from observed regressions, not to inflate counts.
 
