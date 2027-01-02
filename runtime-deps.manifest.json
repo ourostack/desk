@@ -1,0 +1,677 @@
+{
+  "schema_version": 1,
+  "created_at": "2027-01-01T02:09:22.236Z",
+  "plugin": {
+    "name": "@ourostack/desk-mcp",
+    "version": "1.4.0-alpha.6"
+  },
+  "platform": {
+    "os": "any",
+    "arch": "any",
+    "node_abi": "any"
+  },
+  "package_lock": {
+    "path": "plugins/desk/mcp/package-lock.json",
+    "sha256": "a81bb8947e759b908653b13c64228b2d0be8f620fa6bf236a19f18d4b22d9181",
+    "prod_dependency_lock_hash": "465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4"
+  },
+  "archive": {
+    "file": "runtime-deps.tgz",
+    "sha256": "<archive-sha256-recorded-in-sidecar>",
+    "root_entries": [
+      "node_modules/",
+      "package.json",
+      "package-lock.json",
+      "runtime-deps.manifest.json"
+    ],
+    "contains_server_source": false
+  },
+  "production_dependencies": [
+    {
+      "name": "@adraffy/ens-normalize",
+      "version": "1.11.1",
+      "lock_path": "node_modules/@adraffy/ens-normalize",
+      "native": false
+    },
+    {
+      "name": "@hono/node-server",
+      "version": "2.1.13",
+      "lock_path": "node_modules/@hono/node-server",
+      "native": false
+    },
+    {
+      "name": "@modelcontextprotocol/sdk",
+      "version": "1.32.3",
+      "lock_path": "node_modules/@modelcontextprotocol/sdk",
+      "native": false
+    },
+    {
+      "name": "accepts",
+      "version": "2.0.0",
+      "lock_path": "node_modules/accepts",
+      "native": false
+    },
+    {
+      "name": "ajv",
+      "version": "8.20.0",
+      "lock_path": "node_modules/ajv",
+      "native": false
+    },
+    {
+      "name": "ajv-formats",
+      "version": "3.0.1",
+      "lock_path": "node_modules/ajv-formats",
+      "native": false
+    },
+    {
+      "name": "argparse",
+      "version": "1.0.10",
+      "lock_path": "node_modules/argparse",
+      "native": false
+    },
+    {
+      "name": "body-parser",
+      "version": "2.4.0",
+      "lock_path": "node_modules/body-parser",
+      "native": false
+    },
+    {
+      "name": "content-type",
+      "version": "2.1.0",
+      "lock_path": "node_modules/body-parser/node_modules/content-type",
+      "native": false
+    },
+    {
+      "name": "bytes",
+      "version": "3.1.2",
+      "lock_path": "node_modules/bytes",
+      "native": false
+    },
+    {
+      "name": "call-bind-apply-helpers",
+      "version": "1.0.2",
+      "lock_path": "node_modules/call-bind-apply-helpers",
+      "native": false
+    },
+    {
+      "name": "call-bound",
+      "version": "1.0.4",
+      "lock_path": "node_modules/call-bound",
+      "native": false
+    },
+    {
+      "name": "content-disposition",
+      "version": "2.0.1",
+      "lock_path": "node_modules/content-disposition",
+      "native": false
+    },
+    {
+      "name": "content-type",
+      "version": "1.0.5",
+      "lock_path": "node_modules/content-type",
+      "native": false
+    },
+    {
+      "name": "cookie",
+      "version": "0.7.2",
+      "lock_path": "node_modules/cookie",
+      "native": false
+    },
+    {
+      "name": "cookie-signature",
+      "version": "1.2.2",
+      "lock_path": "node_modules/cookie-signature",
+      "native": false
+    },
+    {
+      "name": "cors",
+      "version": "2.8.6",
+      "lock_path": "node_modules/cors",
+      "native": false
+    },
+    {
+      "name": "cross-spawn",
+      "version": "7.1.2",
+      "lock_path": "node_modules/cross-spawn",
+      "native": false
+    },
+    {
+      "name": "debug",
+      "version": "4.4.3",
+      "lock_path": "node_modules/debug",
+      "native": false
+    },
+    {
+      "name": "depd",
+      "version": "2.0.0",
+      "lock_path": "node_modules/depd",
+      "native": false
+    },
+    {
+      "name": "dunder-proto",
+      "version": "1.0.1",
+      "lock_path": "node_modules/dunder-proto",
+      "native": false
+    },
+    {
+      "name": "ee-first",
+      "version": "1.1.1",
+      "lock_path": "node_modules/ee-first",
+      "native": false
+    },
+    {
+      "name": "encodeurl",
+      "version": "2.0.3",
+      "lock_path": "node_modules/encodeurl",
+      "native": false
+    },
+    {
+      "name": "es-define-property",
+      "version": "1.0.1",
+      "lock_path": "node_modules/es-define-property",
+      "native": false
+    },
+    {
+      "name": "es-errors",
+      "version": "1.3.0",
+      "lock_path": "node_modules/es-errors",
+      "native": false
+    },
+    {
+      "name": "es-object-atoms",
+      "version": "1.1.2",
+      "lock_path": "node_modules/es-object-atoms",
+      "native": false
+    },
+    {
+      "name": "escape-html",
+      "version": "1.0.3",
+      "lock_path": "node_modules/escape-html",
+      "native": false
+    },
+    {
+      "name": "esprima",
+      "version": "4.0.1",
+      "lock_path": "node_modules/esprima",
+      "native": false
+    },
+    {
+      "name": "etag",
+      "version": "1.8.1",
+      "lock_path": "node_modules/etag",
+      "native": false
+    },
+    {
+      "name": "eventsource",
+      "version": "3.0.7",
+      "lock_path": "node_modules/eventsource",
+      "native": false
+    },
+    {
+      "name": "eventsource-parser",
+      "version": "3.1.1",
+      "lock_path": "node_modules/eventsource-parser",
+      "native": false
+    },
+    {
+      "name": "express",
+      "version": "5.3.0",
+      "lock_path": "node_modules/express",
+      "native": false
+    },
+    {
+      "name": "express-rate-limit",
+      "version": "8.7.6",
+      "lock_path": "node_modules/express-rate-limit",
+      "native": false
+    },
+    {
+      "name": "content-type",
+      "version": "2.1.0",
+      "lock_path": "node_modules/express/node_modules/content-type",
+      "native": false
+    },
+    {
+      "name": "extend-shallow",
+      "version": "2.0.1",
+      "lock_path": "node_modules/extend-shallow",
+      "native": false
+    },
+    {
+      "name": "fast-deep-equal",
+      "version": "3.1.3",
+      "lock_path": "node_modules/fast-deep-equal",
+      "native": false
+    },
+    {
+      "name": "fast-uri",
+      "version": "3.1.9",
+      "lock_path": "node_modules/fast-uri",
+      "native": false
+    },
+    {
+      "name": "finalhandler",
+      "version": "2.1.1",
+      "lock_path": "node_modules/finalhandler",
+      "native": false
+    },
+    {
+      "name": "forwarded",
+      "version": "0.2.0",
+      "lock_path": "node_modules/forwarded",
+      "native": false
+    },
+    {
+      "name": "fresh",
+      "version": "2.0.0",
+      "lock_path": "node_modules/fresh",
+      "native": false
+    },
+    {
+      "name": "function-bind",
+      "version": "1.1.2",
+      "lock_path": "node_modules/function-bind",
+      "native": false
+    },
+    {
+      "name": "get-intrinsic",
+      "version": "1.3.0",
+      "lock_path": "node_modules/get-intrinsic",
+      "native": false
+    },
+    {
+      "name": "get-proto",
+      "version": "1.0.1",
+      "lock_path": "node_modules/get-proto",
+      "native": false
+    },
+    {
+      "name": "gopd",
+      "version": "1.2.0",
+      "lock_path": "node_modules/gopd",
+      "native": false
+    },
+    {
+      "name": "gray-matter",
+      "version": "4.0.3",
+      "lock_path": "node_modules/gray-matter",
+      "native": false
+    },
+    {
+      "name": "has-symbols",
+      "version": "1.1.0",
+      "lock_path": "node_modules/has-symbols",
+      "native": false
+    },
+    {
+      "name": "hasown",
+      "version": "2.0.4",
+      "lock_path": "node_modules/hasown",
+      "native": false
+    },
+    {
+      "name": "hono",
+      "version": "4.13.28",
+      "lock_path": "node_modules/hono",
+      "native": false
+    },
+    {
+      "name": "http-errors",
+      "version": "2.0.1",
+      "lock_path": "node_modules/http-errors",
+      "native": false
+    },
+    {
+      "name": "iconv-lite",
+      "version": "0.7.3",
+      "lock_path": "node_modules/iconv-lite",
+      "native": false
+    },
+    {
+      "name": "inherits",
+      "version": "2.0.4",
+      "lock_path": "node_modules/inherits",
+      "native": false
+    },
+    {
+      "name": "ip-address",
+      "version": "10.7.8",
+      "lock_path": "node_modules/ip-address",
+      "native": false
+    },
+    {
+      "name": "ipaddr.js",
+      "version": "1.9.1",
+      "lock_path": "node_modules/ipaddr.js",
+      "native": false
+    },
+    {
+      "name": "is-extendable",
+      "version": "0.1.1",
+      "lock_path": "node_modules/is-extendable",
+      "native": false
+    },
+    {
+      "name": "is-promise",
+      "version": "4.0.0",
+      "lock_path": "node_modules/is-promise",
+      "native": false
+    },
+    {
+      "name": "isexe",
+      "version": "2.0.0",
+      "lock_path": "node_modules/isexe",
+      "native": false
+    },
+    {
+      "name": "jose",
+      "version": "6.3.1",
+      "lock_path": "node_modules/jose",
+      "native": false
+    },
+    {
+      "name": "js-yaml",
+      "version": "3.15.3",
+      "lock_path": "node_modules/js-yaml",
+      "native": false
+    },
+    {
+      "name": "json-schema-traverse",
+      "version": "1.0.0",
+      "lock_path": "node_modules/json-schema-traverse",
+      "native": false
+    },
+    {
+      "name": "json-schema-typed",
+      "version": "8.0.2",
+      "lock_path": "node_modules/json-schema-typed",
+      "native": false
+    },
+    {
+      "name": "kind-of",
+      "version": "6.0.3",
+      "lock_path": "node_modules/kind-of",
+      "native": false
+    },
+    {
+      "name": "math-intrinsics",
+      "version": "1.1.0",
+      "lock_path": "node_modules/math-intrinsics",
+      "native": false
+    },
+    {
+      "name": "media-typer",
+      "version": "1.1.1",
+      "lock_path": "node_modules/media-typer",
+      "native": false
+    },
+    {
+      "name": "merge-descriptors",
+      "version": "2.0.0",
+      "lock_path": "node_modules/merge-descriptors",
+      "native": false
+    },
+    {
+      "name": "mime-db",
+      "version": "1.54.0",
+      "lock_path": "node_modules/mime-db",
+      "native": false
+    },
+    {
+      "name": "mime-types",
+      "version": "3.0.2",
+      "lock_path": "node_modules/mime-types",
+      "native": false
+    },
+    {
+      "name": "ms",
+      "version": "2.1.3",
+      "lock_path": "node_modules/ms",
+      "native": false
+    },
+    {
+      "name": "negotiator",
+      "version": "1.1.0",
+      "lock_path": "node_modules/negotiator",
+      "native": false
+    },
+    {
+      "name": "content-type",
+      "version": "2.1.0",
+      "lock_path": "node_modules/negotiator/node_modules/content-type",
+      "native": false
+    },
+    {
+      "name": "object-assign",
+      "version": "4.1.1",
+      "lock_path": "node_modules/object-assign",
+      "native": false
+    },
+    {
+      "name": "object-inspect",
+      "version": "1.14.0",
+      "lock_path": "node_modules/object-inspect",
+      "native": false
+    },
+    {
+      "name": "on-finished",
+      "version": "2.4.2",
+      "lock_path": "node_modules/on-finished",
+      "native": false
+    },
+    {
+      "name": "once",
+      "version": "1.4.0",
+      "lock_path": "node_modules/once",
+      "native": false
+    },
+    {
+      "name": "parseurl",
+      "version": "1.3.3",
+      "lock_path": "node_modules/parseurl",
+      "native": false
+    },
+    {
+      "name": "path-key",
+      "version": "3.1.1",
+      "lock_path": "node_modules/path-key",
+      "native": false
+    },
+    {
+      "name": "path-to-regexp",
+      "version": "8.4.2",
+      "lock_path": "node_modules/path-to-regexp",
+      "native": false
+    },
+    {
+      "name": "pkce-challenge",
+      "version": "5.0.2",
+      "lock_path": "node_modules/pkce-challenge",
+      "native": false
+    },
+    {
+      "name": "proxy-addr",
+      "version": "2.0.8",
+      "lock_path": "node_modules/proxy-addr",
+      "native": false
+    },
+    {
+      "name": "qs",
+      "version": "6.17.2",
+      "lock_path": "node_modules/qs",
+      "native": false
+    },
+    {
+      "name": "range-parser",
+      "version": "1.3.0",
+      "lock_path": "node_modules/range-parser",
+      "native": false
+    },
+    {
+      "name": "raw-body",
+      "version": "3.0.2",
+      "lock_path": "node_modules/raw-body",
+      "native": false
+    },
+    {
+      "name": "require-from-string",
+      "version": "2.0.2",
+      "lock_path": "node_modules/require-from-string",
+      "native": false
+    },
+    {
+      "name": "router",
+      "version": "2.3.0",
+      "lock_path": "node_modules/router",
+      "native": false
+    },
+    {
+      "name": "safer-buffer",
+      "version": "2.1.2",
+      "lock_path": "node_modules/safer-buffer",
+      "native": false
+    },
+    {
+      "name": "section-matter",
+      "version": "1.0.0",
+      "lock_path": "node_modules/section-matter",
+      "native": false
+    },
+    {
+      "name": "send",
+      "version": "1.2.1",
+      "lock_path": "node_modules/send",
+      "native": false
+    },
+    {
+      "name": "serve-static",
+      "version": "2.2.1",
+      "lock_path": "node_modules/serve-static",
+      "native": false
+    },
+    {
+      "name": "setprototypeof",
+      "version": "1.2.0",
+      "lock_path": "node_modules/setprototypeof",
+      "native": false
+    },
+    {
+      "name": "shebang-command",
+      "version": "2.0.0",
+      "lock_path": "node_modules/shebang-command",
+      "native": false
+    },
+    {
+      "name": "shebang-regex",
+      "version": "3.0.0",
+      "lock_path": "node_modules/shebang-regex",
+      "native": false
+    },
+    {
+      "name": "side-channel",
+      "version": "1.1.1",
+      "lock_path": "node_modules/side-channel",
+      "native": false
+    },
+    {
+      "name": "side-channel-list",
+      "version": "1.0.1",
+      "lock_path": "node_modules/side-channel-list",
+      "native": false
+    },
+    {
+      "name": "side-channel-map",
+      "version": "1.0.1",
+      "lock_path": "node_modules/side-channel-map",
+      "native": false
+    },
+    {
+      "name": "side-channel-weakmap",
+      "version": "1.0.2",
+      "lock_path": "node_modules/side-channel-weakmap",
+      "native": false
+    },
+    {
+      "name": "sprintf-js",
+      "version": "1.0.3",
+      "lock_path": "node_modules/sprintf-js",
+      "native": false
+    },
+    {
+      "name": "statuses",
+      "version": "2.0.2",
+      "lock_path": "node_modules/statuses",
+      "native": false
+    },
+    {
+      "name": "strip-bom-string",
+      "version": "1.0.0",
+      "lock_path": "node_modules/strip-bom-string",
+      "native": false
+    },
+    {
+      "name": "toidentifier",
+      "version": "1.0.1",
+      "lock_path": "node_modules/toidentifier",
+      "native": false
+    },
+    {
+      "name": "type-is",
+      "version": "2.1.0",
+      "lock_path": "node_modules/type-is",
+      "native": false
+    },
+    {
+      "name": "content-type",
+      "version": "2.1.0",
+      "lock_path": "node_modules/type-is/node_modules/content-type",
+      "native": false
+    },
+    {
+      "name": "unicode-case-folding",
+      "version": "1.1.1",
+      "lock_path": "node_modules/unicode-case-folding",
+      "native": false
+    },
+    {
+      "name": "unpipe",
+      "version": "1.0.0",
+      "lock_path": "node_modules/unpipe",
+      "native": false
+    },
+    {
+      "name": "vary",
+      "version": "1.1.2",
+      "lock_path": "node_modules/vary",
+      "native": false
+    },
+    {
+      "name": "which",
+      "version": "2.0.2",
+      "lock_path": "node_modules/which",
+      "native": false
+    },
+    {
+      "name": "wrappy",
+      "version": "1.0.2",
+      "lock_path": "node_modules/wrappy",
+      "native": false
+    },
+    {
+      "name": "zod",
+      "version": "4.6.7",
+      "lock_path": "node_modules/zod",
+      "native": false
+    },
+    {
+      "name": "zod-to-json-schema",
+      "version": "3.25.2",
+      "lock_path": "node_modules/zod-to-json-schema",
+      "native": false
+    }
+  ],
+  "provenance": {
+    "builder": "runtime:deps-pack:build",
+    "source": "runtime dependency pack build script"
+  }
+}
