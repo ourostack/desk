@@ -394,10 +394,10 @@ test("an explicit binding whose folder is not a folder or cannot be read is root
         },
       )
     }
-    // A path under a file does not exist either.
+    // A path under a file cannot be created.
     assert.throws(
       () => resolveDeskRootWithSource({ explicitRoot: path.join(file, "desk"), homeDir: fixture.home }),
-      (err) => err.code === pathsModule.DESK_ROOT_UNAVAILABLE && err.problem === "does not exist",
+      (err) => err.code === pathsModule.DESK_ROOT_UNAVAILABLE && err.problem === "runs through a file",
     )
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
       // A folder Desk cannot list, and a folder inside a parent Desk cannot search.
