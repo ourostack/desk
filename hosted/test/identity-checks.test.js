@@ -657,6 +657,7 @@ test("Apple renewal reports local authentication and DNS failures as unsent", as
 test("Apple renewal does not mistake Graph's answers for local authentication failures", async (t) => {
   for (const [failure, expected] of [
     ['ERROR: Bad Request({"message":"AADSTS700024"})', "refused"],
+    ['ERROR: Bad Request({"message":"The limit is 512 characters."})', "refused"],
     ['ERROR: Service Unavailable({"message":"AADSTS700024"}) HTTP 503', "unclear"],
     ["ERROR: (ServiceUnavailable) Trace ID AADSTS50196", "unclear"],
     ["ERROR: AADSTS700024\nERROR: Connection reset while sending to graph.microsoft.com", "unclear"],

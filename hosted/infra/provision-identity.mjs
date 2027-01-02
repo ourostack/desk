@@ -140,7 +140,7 @@ const GRAPH_LAG_TRIES = 12;
 const GRAPH_LAG_MS = 5_000;
 // A role assignment takes minutes to reach a data plane (Key Vault, Table Storage).
 const PROPAGATION_TRIES = 20;
-const FORBIDDEN = /Forbidden|AuthorizationFailed|AuthorizationPermissionMismatch|HTTP 403|\(403\)/i;
+const FORBIDDEN = /Forbidden|AuthorizationFailed|AuthorizationPermissionMismatch|HTTP(?:\/[\d.]+)? 403|\(403\)/i;
 
 // Ends a run on purpose, with what the operator does next.
 export class Stop extends Error {}
@@ -504,7 +504,7 @@ function roleSteps({ label, app, appId, roleNames, graphSp, extra = {} }) {
   // A grant that exists already (a stale read planned it) is done, not an error.
   const grants = ungranted.map((name) => ({ ...graphCall("post", `servicePrincipals/${spId}/appRoleAssignments`, { principalId: spId, resourceId: graphSp.id, appRoleId: roleId(name) }), role: { principalId: spId, appRoleId: roleId(name) }, doneIf: /already exists/i }));
   // A service principal made seconds ago may be unknown to the replica that takes the grant.
-  const retry = { pattern: /does not exist|Request_ResourceNotFound|NotFound|HTTP 404|\(404\)/i, tries: GRAPH_LAG_TRIES, ms: GRAPH_LAG_MS, what: `Graph doesn't know the ${label}'s new service principal yet` };
+  const retry = { pattern: /does not exist|Request_ResourceNotFound|NotFound|HTTP(?:\/[\d.]+)? 404|\(404\)/i, tries: GRAPH_LAG_TRIES, ms: GRAPH_LAG_MS, what: `Graph doesn't know the ${label}'s new service principal yet` };
   return [{ name: `${label} ${ungranted.join(", ")}`, retry, ...extra, calls: [...add, ...grants] }];
 }
 
@@ -770,15 +770,22 @@ async function withRetry(ctx, retry, stepCall) {
   }
 }
 
+// A timestamp alone can identify two runs. Only clean up a credential with this run's full name.
+function namedReset(ctx, reset) {
+  const args = [...reset.args];
+  const appId = args[args.indexOf("--id") + 1];
+  const index = args.indexOf("--display-name") + 1;
+  const displayName = `${args[index]}-${randomBytes(12).toString("hex")}`;
+  args[index] = displayName;
+  const ownKeyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", `[?displayName=='${displayName}'].keyId`, "-o", "tsv"]));
+  return { appId, displayName, ownKeyIds, resetCall: { ...reset, args } };
+}
+
 async function execStep(ctx, step) {
   if (step.gatewaySecret) {
     // The new password goes from az's stdout into Key Vault's stdin and nowhere else. If Key Vault refuses it,
     // the credential just added is deleted again, so reruns don't pile up credentials nobody holds (review m1).
-    const appId = step.calls[0].args[step.calls[0].args.indexOf("--id") + 1];
-    const displayName = `desk-gateway-${ctx.env}-${new Date(ctx.now()).toISOString().replace(/\.\d{3}Z$/, "Z")}-${randomBytes(3).toString("hex")}`;
-    const resetCall = { ...step.calls[0], args: [...step.calls[0].args] };
-    resetCall.args[resetCall.args.indexOf("--display-name") + 1] = displayName;
-    const ownKeyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", `[?displayName=='${displayName}'].keyId`, "-o", "tsv"]));
+    const { appId, displayName, ownKeyIds, resetCall } = namedReset(ctx, step.calls[0]);
     const password = secretFromAz(await execCall(ctx, resetCall), "The gateway's new client secret");
     ctx.created.gatewaySecret = true;
     // The Key Vault secret is tagged with the new credential's keyId, so the daily check judges the credential the
@@ -816,11 +823,8 @@ async function execStep(ctx, step) {
   if (step.adminSecret) {
     if (ctx.created.adminSecret) throw new Error(`The new ${ADMIN_APP_NAME} credential is not visible. Check the keychain before running this again.`);
     // A failed write or readback alone doesn't show that the keychain lacks the new secret.
-    const reset = step.calls[0].args;
-    const appId = reset[reset.indexOf("--id") + 1];
-    const displayName = reset[reset.indexOf("--display-name") + 1];
-    const ownKeyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", `[?displayName=='${displayName}'].keyId`, "-o", "tsv"]));
-    const password = secretFromAz(await execCall(ctx, step.calls[0]), `The ${ADMIN_APP_NAME} app's new client secret`);
+    const { appId, displayName, ownKeyIds, resetCall } = namedReset(ctx, step.calls[0]);
+    const password = secretFromAz(await execCall(ctx, resetCall), `The ${ADMIN_APP_NAME} app's new client secret`);
     try {
       await storeAdminSecret({ runner: ctx.runner, tenantId: ctx.tenantId, appId, secret: password });
     } catch {
@@ -846,7 +850,7 @@ async function execStep(ctx, step) {
       throw new Error(`security -i failed or the keychain item doesn't read back as the new secret. Check keychain access before running this again.`);
     }
     ctx.created.adminSecret = true;
-    ctx.log(`    stored the ${ADMIN_APP_NAME} app's new client secret (${displayName}) in the keychain as ${adminKeychainService(ctx.tenantId)} (fingerprint ${fingerprint(password)}, ends ${reset[reset.indexOf("--end-date") + 1]})`);
+    ctx.log(`    stored the ${ADMIN_APP_NAME} app's new client secret (${displayName}) in the keychain as ${adminKeychainService(ctx.tenantId)} (fingerprint ${fingerprint(password)}, ends ${resetCall.args[resetCall.args.indexOf("--end-date") + 1]})`);
     return;
   }
   if (step.appleProvider) {

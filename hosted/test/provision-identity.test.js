@@ -798,6 +798,7 @@ test("m1: a gateway secret that Key Vault refuses is removed from the app again"
 for (const [failure, untagged] of [
   ["Connection aborted", false],
   ["ERROR: Forbidden\nRemoteDisconnected: Remote end closed connection without response", false],
+  ["ERROR: HTTP 403 (Forbidden)\nConnection broken: IncompleteRead(0 bytes read, 250 more expected)", false],
   ["Connection aborted", true],
 ]) {
   test(`a lost vault reply keeps the saved credential on rerun (${untagged ? "untagged" : failure.split("\n")[0]})`, async (t) => {
@@ -835,7 +836,7 @@ test("a refusal with a numeric length limit does not leave a useless credential"
   const context = setup(t, { cloud });
   const runner = async (cmd, args, options) => {
     if (args.includes("entra-client-secret-test") && args[2] === "set") {
-      throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: Bad Request(The limit is 512 characters.)" });
+      throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: HTTP/1.1 400 Bad Request\nThe limit is 512 characters." });
     }
     return context.fake.runner(cmd, args, options);
   };
@@ -902,14 +903,14 @@ test("a genuine vault role propagation refusal still waits before writing", asyn
   const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
   let attempts = 0;
   const runner = async (cmd, args, options) => {
-    if (args.includes("entra-client-secret-test") && args[2] === "set" && ++attempts <= 2) {
-      const stderr = attempts === 1 ? "ERROR: HTTP 403 (Forbidden)" : "ERROR: (Forbidden) Role assignment is not in effect. Status: 403 (Forbidden)";
-      throw Object.assign(new Error("Authorization failed"), { stderr });
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      const stderr = ["ERROR: HTTP 403 (Forbidden)", "ERROR: HTTP/1.1 403 Forbidden", "ERROR: (Forbidden) Role assignment is not in effect. Status: 403 (Forbidden)"][attempts++];
+      if (stderr) throw Object.assign(new Error("Authorization failed"), { stderr });
     }
     return context.fake.runner(cmd, args, options);
   };
   await context.go({}, { runner });
-  assert.equal(attempts, 3);
+  assert.equal(attempts, 4);
   assert.equal(context.cloud.vault.secrets["entra-client-secret-test"].value, context.cloud.lastGatewaySecret);
 });
 
@@ -1857,6 +1858,38 @@ test("a lost keychain write reply does not discard the working admin credential"
   await context.go({}, { runner });
   assert.equal(admin.passwordCredentials.length, 2);
   assert.equal(credentialDeletes(context.fake).length, 0);
+});
+
+test("an inaccessible keychain after a write does not count as an absent item", async (t) => {
+  const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+  cloud.keychain = {};
+  const context = setup(t, { cloud });
+  let wrote = false;
+  const runner = async (cmd, args, options) => {
+    if (wrote && cmd === "security" && args[0] === "find-generic-password") {
+      throw Object.assign(new Error("security failed"), { stderr: "security: SecKeychainSearchCopyNext: User interaction is not allowed." });
+    }
+    if (cmd === "security" && args[0] === "-i") wrote = true;
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /could not be verified.*credential .* is kept/);
+  assert.equal(credentialDeletes(context.fake).length, 0);
+  assert.ok(admin.passwordCredentials.some(({ secretText }) => secretText === cloud.keychain[`ouro-identity-admin-${TEST_TENANT}`].password));
+});
+
+test("overlapping admin resets in one second clean up only the rejected run's credential", async (t) => {
+  const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+  cloud.keychain = {};
+  const first = setup(t, { cloud });
+  await first.go();
+  const working = cloud.keychain[`ouro-identity-admin-${TEST_TENANT}`].password;
+  const second = setup(t, { cloud });
+  cloud.keychain = {};
+  cloud.keychainWrite = "fail";
+  cloud.credentialListLag = 2;
+  await assert.rejects(second.go({}, { now: () => NOW + 500 }), /security -i failed/);
+  assert.equal(credentialDeletes(second.fake).length, 1);
+  assert.ok(admin.passwordCredentials.some(({ secretText }) => secretText === working));
 });
 
 test("round 2 I1: when the keychain refuses the admin secret, exactly the credential this run created is deleted, once Graph lists it", async (t) => {
