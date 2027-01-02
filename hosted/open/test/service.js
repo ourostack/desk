@@ -36,7 +36,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0, looks: [], slow: {} };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0, looks: [], slow: {} };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     // Without CONTENT_LENGTH, Git reads to the end. Told a length, it waits for the rest for ever, on a whole core, when this process dies halfway through a push.
@@ -68,7 +68,7 @@ function github(folder) {
       execFileSync("git", ["init", "-q", "--bare", "-b", "main", at]);
       // As GitHub: it takes pushes, can leave files out, and sends any object by its name.
       for (const may of ["http.receivepack", "uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"]) execFileSync("git", ["-C", at, "config", may, "true"]);
-      const one = { id: state.repositories.length + 100, full_name: name, private: true, size: 0, permissions: { push: true }, installation: 7, at, ...more };
+      const one = { id: state.repositories.length + 100, full_name: name, private: true, size: 0, permissions: { push: true }, installation: 7, at, sends: Infinity, ...more };
       state.repositories.push(one);
       return one;
     },
@@ -109,8 +109,8 @@ function github(folder) {
       if (rest === "/info/refs") state.looks.push(name);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
-      // It answers `sends` more downloads.
-      if (rest === "/git-upload-pack" && (state.sends -= 1) < 0) return json({}, 503);
+      // Other desks (including their alarms) cannot use up this repository's downloads.
+      if (rest === "/git-upload-pack" && (one.sends -= 1) < 0) return json({}, 503);
       // One that can't send only what is new.
       if (state.wholeOnly && rest === "/git-upload-pack" && body.includes("have ")) return json({}, 500);
       // What someone else does just before a save arrives, once each.
@@ -332,7 +332,7 @@ export async function startService({ signUps = "open", entry } = {}) {
     /** For before each test, so that one that failed halfway leaves nothing stopped or refused for the next. */
     async renew() {
       Object.assign(ouro.hub, { answer });
-      Object.assign(ouro.hub.state, { down: false, halfway: false, wholeOnly: false, sends: Infinity, slow: {} });
+      Object.assign(ouro.hub.state, { down: false, halfway: false, wholeOnly: false, slow: {} });
       await stopping?.catch(() => {});
       if (!child) await start();
     },
