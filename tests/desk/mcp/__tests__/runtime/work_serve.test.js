@@ -476,7 +476,6 @@ test("serve knows its worker while the worker is still claiming", { skip }, asyn
   await until(() => /ended o\/r#1: its worker is gone/u.test(serve.text), { say })
   assert.doesNotMatch(serve.text, /never started/u)
 })
-})
 
 test("a worker whose agent ends while serve is away tells the next serve how it went, and its work waits as it would have", { skip }, async (t) => {
   const { dir, host, publish } = world()

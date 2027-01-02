@@ -355,19 +355,29 @@ export function world(state = {}) {
   return { dir, bin, sit, git: bare, asked: () => read(`${file}.log`), github, publish, host, refs, desk }
 }
 
+/** How many times slower than usual this machine starts a process now: the work tests are mostly that. A quick one needs about 50 ms. */
+async function slowness() {
+  const begun = Date.now()
+  await once(spawn(process.execPath, ["-e", "0"], { stdio: "ignore", windowsHide: true }), "close")
+  return Math.min(20, Math.max(1, (Date.now() - begun) / 50))
+}
+
 /**
- * Waits for `what`, and gives up once `ms` have passed in which `say` told nothing new: a slow machine needs longer for each step, but steps still come.
+ * Waits for `what`, and gives up once `say` has told nothing new for `ms`, or for as much longer as the machine is slower than usual.
  * What keeps saying something and never gets there ends after six times that.
  */
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {
-  const last = Date.now() + 6 * ms
-  let said = say()
-  for (let end = Date.now() + ms; Date.now() < Math.min(end, last); await sleep(50)) {
+  const begun = Date.now()
+  let [said, news, patience] = [say(), begun, ms]
+  const over = () => Date.now() >= Math.min(news + patience, begun + 6 * patience)
+  for (; ; await sleep(50)) {
     const got = await what()
     if (got) return got
     const now = say()
-    if (now !== said) [said, end] = [now, Date.now() + ms]
+    if (now !== said) [said, news] = [now, Date.now()]
+    if (!over()) continue
+    patience = Math.max(patience, ms * await slowness())
+    if (over()) throw new Error(`it never happened: ${what}\n${say()}`)
   }
-  throw new Error(`it never happened: ${what}\n${say()}`)
 }
 export const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "")
