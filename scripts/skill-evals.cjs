@@ -761,6 +761,8 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     if (earlier !== undefined && (!Array.isArray(earlier) || earlier.length === 0 || !earlier.every(hasText) || testCase.verbatimPrompt !== true)) {
       fail(`${label}: case ${testCase.id}: earlierPrompts needs one or more prompts, on a case with verbatimPrompt`);
     }
+    // A silent earlier turn ends the session, and its silence would be judged as the answer to the measured prompt.
+    if (earlier !== undefined && testCase.finalReplyOnly) fail(`${label}: case ${testCase.id}: finalReplyOnly can't be combined with earlierPrompts`);
     let must = 0;
     let mustNot = 0;
     for (const check of testCase.checks) {
