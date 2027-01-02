@@ -128,14 +128,16 @@ async function readOwnedRecord(directory, keep) {
   const file = fs.lstatSync(recordPath);
   if (!folder.isDirectory() || !file.isFile()) return null;
   const retry = process.platform === "win32" ? windowsRecordRetry() : null;
+  const stillNamed = () => sameEntry(fs.lstatSync(recordPath), file) && sameEntry(fs.lstatSync(directory), folder);
   // Read only after checking ownership of the folder and the open record.
   const fd = retry === null ? null : await retry(() => fs.openSync(recordPath, "r"));
   try {
     if (!ownedScratch(directory, folder, file)) return null;
-    if (fd !== null && (!sameEntry(fs.fstatSync(fd), file) || !sameEntry(fs.lstatSync(recordPath), file) || !sameEntry(fs.lstatSync(directory), folder))) return null;
+    if (fd !== null && (!sameEntry(fs.fstatSync(fd), file) || !stillNamed())) return null;
     if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
     const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
-    return { folder, record: JSON.parse(text) };
+    if (fd !== null && !stillNamed()) return null;
+    return { folder, file, record: JSON.parse(text) };
   } finally {
     if (fd !== null) fs.closeSync(fd);
   }
@@ -152,7 +154,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
     try {
       const owned = await readOwnedRecord(directory, keep);
       if (owned === null) continue;
-      const { folder, record } = owned;
+      const { folder, file, record } = owned;
       if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || !validStart(record.start) || typeof record.isolated !== "boolean") continue;
       let dead = false;
       try {
@@ -167,6 +169,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
       await stop(directory, record.isolated);
       const current = fs.lstatSync(directory);
       if (!sameEntry(current, folder)) continue;
+      if (process.platform === "win32" && !sameEntry(fs.lstatSync(path.join(directory, marker)), file)) continue;
       if (record.isolated) removeIsolated(directory);
       else suiteScratch(directory).removeSuite();
     } catch (error) {

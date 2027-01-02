@@ -358,6 +358,7 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
   const readable = deadScratch(root, "readable", false)
   const busy = [deadScratch(root, "retain-one", false), deadScratch(root, "retain-two", false)]
   const live = deadScratch(root, "live", false)
+  const replaced = deadScratch(root, "replaced-record", false)
   const unrelated = path.join(root, "skill-eval-unrelated")
   fs.mkdirSync(unrelated)
   const recordPath = directory => path.join(directory, ".skill-eval-runner.json")
@@ -365,8 +366,10 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
   const lockedOpenRecord = recordPath(busy[0])
   const retryReadInode = fs.statSync(recordPath(read)).ino
   const lockedReadInode = fs.statSync(recordPath(busy[1])).ino
+  const replacedInode = fs.statSync(recordPath(replaced)).ino
   const livePid = process.pid + 1
-  fs.writeFileSync(path.join(live, ".skill-eval-runner.json"), JSON.stringify({ pid: livePid, start: deadStart, isolated: false }))
+  const liveRecord = JSON.stringify({ pid: livePid, start: deadStart, isolated: false })
+  fs.writeFileSync(recordPath(live), liveRecord)
   const { openSync, readSync } = fs
   const sharingViolation = syscall => Object.assign(new Error("sharing violation"), { code: "EBUSY", syscall })
   let brieflyBusyOpen = true
@@ -378,9 +381,16 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
     return openSync(file, ...args)
   })
   let brieflyBusyRead = true
+  let recordMoved = false
   t.mock.method(fs, "readSync", (fd, buffer, offset, length, position) => {
     const { ino } = fs.fstatSync(fd)
     if (ino === lockedReadInode) throw sharingViolation("read")
+    if (ino === replacedInode && !recordMoved) {
+      recordMoved = true
+      fs.renameSync(recordPath(replaced), path.join(replaced, "old-record.json"))
+      fs.writeFileSync(recordPath(replaced), liveRecord)
+      throw sharingViolation("read")
+    }
     if (ino === retryReadInode && brieflyBusyRead) {
       if (position === 0) return readSync(fd, buffer, offset, 5, position)
       brieflyBusyRead = false
@@ -404,9 +414,10 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
     stop: directory => { stopped.push(directory) },
   })
   assert.deepEqual(new Set(stopped), new Set([readable, opened, read]))
-  assert.equal(ownershipProbes, 5, "a busy record must not repeat ownership checks")
-  assert.deepEqual(fs.readdirSync(root).sort(), [...busy, live, unrelated].map(directory => path.basename(directory)).sort())
-  for (const directory of [...busy, live]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
+  assert.equal(ownershipProbes, 6, "a busy record must not repeat ownership checks")
+  assert.deepEqual(fs.readdirSync(root).sort(), [...busy, live, replaced, unrelated].map(directory => path.basename(directory)).sort())
+  for (const directory of [...busy, live, replaced]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
+  assert.equal(fs.readFileSync(recordPath(replaced), "utf8"), liveRecord)
 })
 
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })
