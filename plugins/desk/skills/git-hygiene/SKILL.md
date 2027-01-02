@@ -51,10 +51,10 @@ Desk shows this beside `git merge` and `git pull` when the queue rebases.
 
 If the push is rejected because the pull request is still queued, wait until it's out and push again with the same lease.
 
-If the lease is rejected as stale, and the pull request hasn't merged and your own push didn't land after all, somebody else has pushed, and their work stays:
+If the lease is rejected as stale, and the pull request hasn't merged and your own push didn't land after all, somebody else has pushed, and their work stays. Fetch it, then look who pushed and when:
 
-- **They're still on it** (somebody else's claim, or a comment from the last two hours says so): leave it to them. Save your work on another branch and say on the pull request where it is.
-- **They aren't:** fetch, settle the conflict again with what they pushed, check that all of their change is in the result, test, and push with the lease naming the exact commit you settled with. Write that commit down when you fetch, and don't look it up again: a newer one could be there by then.
+- **They're still working on it:** their claim on the pull request or its issue is live (`gh ouro-pr status`), or they pushed in the last hour and haven't released their claim since. A bot or Desk itself never is. Leave it to them, even with a conflict. Save your work on another branch and say on the pull request where it is.
+- **They aren't:** settle the conflict again with what they pushed, check that all of their change is in the result, test, and push with the lease naming the exact commit you settled with. Write that commit down when you fetch, and don't look it up again: a newer one could be there by then.
 - **Rejected a second time:** stop, save your work the same way and leave it, so that two agents don't keep settling over each other.
 
 If whoever claimed it only rebased your branch, keep the pull request: `git fetch origin`, then `git rebase --onto origin/<branch> <the commit you last pushed>` brings over what you hadn't pushed, and a normal push works.
@@ -337,7 +337,7 @@ Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `-
 Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
 
 1. Never force-push `main`, `master`, a shared feature branch, or a release branch.
-2. Use `git push --force-with-lease=<branch>:<sha> origin <branch>`, not bare `--force`. Name the commit you last pushed, the one the branch was at right after you claimed its pull request, or the one the operator approved replacing.
+2. Use `git push --force-with-lease=<branch>:<sha> origin <branch>`, not bare `--force`. Name the commit you last pushed, the one the branch was at right after you claimed its pull request, the one you settled with after a stale rejection, or the one the operator approved replacing.
 3. Confirm `git cherry origin/<branch>` shows no `+` line you did not mean to drop.
 4. For rewritten history (a mailmap rename, `git filter-repo`, an AI-attribution strip), confirm `git fetch origin && git log HEAD..origin/<branch>` is empty right before the push, because a rewrite silently drops commits that landed after your last fetch. Prefer rewriting in a fresh `git clone --mirror`. If commits were dropped, fetch the orphaned tip by its hash (GitHub keeps it for about 90 days), rebase the chain onto the rewritten base, and push again.
 

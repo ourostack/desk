@@ -3152,7 +3152,7 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
     if (!pushed) {
       const byUrl = /[:/]/u.test(pushRemote);
       return [
-        `Settle conflicts with ${pr.baseRefName} in a rebase, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. Claim #${pr.number} and settle it in place, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). If somebody else is on it, leave it to them. Only if GitHub won't let you push there at all:`,
+        `Settle conflicts with ${pr.baseRefName} in a rebase, not in this merge. ${why} Desk can't tell that the last push of ${head} came from this branch, so a force push could overwrite another agent's work. Claim #${pr.number} and settle it in place, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). If somebody else is on it, leave it to them. Only if GitHub won't let you push there at all, open a replacement:`,
         `git merge --abort   # discards anything settled so far\n` +
           `git fetch ${shellWord(remote)}\n` +
           (byUrl ? `git fetch ${shellWord(pushRemote)} ${shellWord(head)}\n` : pushRemote === remote ? "" : `git fetch ${shellWord(pushRemote)}\n`) +
