@@ -360,6 +360,15 @@ for (const [rel, status] of [["house/_archive/twin", "processing"], ["house/twin
   })
 }
 
+test("a fold refused after its ask is saved says the ask is there", async () => {
+  const here = await desk()
+  await card(here, "house/noise", { title: "Boiler is quiet" })
+  await card(here, "house/twin", { title: "Quiet boiler", status: "done" })
+  const fold = { track: "house", slug: "twin", into_task: "noise", asked: { words: "Is it fixed?", who: "Rosa" }, correct: [{ wrong: "not there", right: "y", checked: "c" }] }
+  await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: here, input: fold }), /without `asked`: noise already has the ask/u)
+  assert.equal(ASKS((await readFront(path.join(here, "house/noise/task.md"))).content).length, 1)
+})
+
 test("a name that begins with Am or Pm isn't read as the half of the day", () => {
   for (const name of ["Amy", "Pmela"]) assert.equal(askedFor(`## Asked for\n\n- [ ] **2026-01-02 12:30 UTC ${name}:** x\n`).on, Date.parse("2026-01-02T12:30Z"))
   assert.equal(askedFor("## Asked for\n\n- [ ] **2026-01-02 12:30 Amy:** x\n").on, Date.parse("2026-01-02 12:30"))

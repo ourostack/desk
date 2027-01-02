@@ -262,7 +262,12 @@ export async function moveTaskWith(update, args) {
     const asked = newAsk(rest.asked, planned.keeper.card.content)
     const kept = asked && hide(await update({ ...args, input: { track: toTrack, slug: intoTask, asked, ...(rest.content_home !== undefined && { content_home: rest.content_home }) } }))
     if (kept?.commit?.status) return { ...kept, next: `${kept.next} Then send the same call again: ${hide(slug)} is still a card of its own.` }
-    return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }) }
+    try {
+      return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }) }
+    } catch (error) {
+      if (kept && error.code !== "task_update_merge_interrupted" && !error.mergeOnly) error.message = `task_update: Put this right, then send the same call again without \`asked\`: ${intoTask} already has the ask, and ${hide(slug)} is still a card of its own. ${hide(error.message)}`
+      throw error
+    }
   }
   if (Object.keys(rest).length === 0) return moveTask(move)
   // A namesake can already occupy another archive location at either end of the move.
