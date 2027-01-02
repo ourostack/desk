@@ -911,11 +911,17 @@ function raceAt(when, { always = false } = {}) {
 }
 
 const publishing = (verb) => verb[0] === "commit" || verb[0] === "update-ref"
+
+// `commitIndexPaths` has ten seconds in all unless its caller gives it more, and starting over costs it dozens of Git calls. These cases are about
+// starting over, so time stands still in them unless a case moves it. On a slow machine they would otherwise run out of it first (#5033).
+const stopClock = (t) => t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+
 const afterSeeding = (verb, seeded) => seeded
 
 for (const [label, when] of [["after the tree is built", afterSeeding], ["at the call that would publish the commit", publishing]]) {
-  test(`#632: another writer's commit ${label} stands, and this call qualifies again on top of it by itself`, async () => {
+  test(`#632: another writer's commit ${label} stands, and this call qualifies again on top of it by itself`, async (t) => {
     const root = await stagedChange()
+    stopClock(t)
     const entries = indexEntries(root, ["a.txt"], spawnSync)
     const race = raceAt(when)
     const result = commitIndexPaths(root, ["a.txt"], entries, "save", race.spawn)
@@ -930,8 +936,9 @@ for (const [label, when] of [["after the tree is built", afterSeeding], ["at the
 }
 
 for (const [label, when] of [["after the tree is built", afterSeeding], ["at the call that would publish the commit", publishing]]) {
-  test(`#632: a branch another writer keeps moving ${label} is held after the retries, with the capture, and nothing is committed over it`, async () => {
+  test(`#632: a branch another writer keeps moving ${label} is held after the retries, with the capture, and nothing is committed over it`, async (t) => {
     const root = await stagedChange()
+    stopClock(t)
     const before = headOf632(root)
     const entries = indexEntries(root, ["a.txt"], spawnSync)
     const race = raceAt(when, { always: true })
@@ -941,11 +948,35 @@ for (const [label, when] of [["after the tree is built", afterSeeding], ["at the
     assert.equal(headOf632(root), theirs, "HEAD is the other writer's commit")
     assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n", "nothing of this call's is committed")
     assert.equal(result.ok, false)
-    assert.equal(result.readback, "absent")
+    assert.equal(result.readback, "absent", result.stderr)
     assert.equal(result.capture.expected[0], `100644 ${git(root, ["rev-parse", ":a.txt"]).trim()}\ta.txt`)
     assert.notEqual(result.capture.before, before, "the capture names the HEAD the last qualification read")
   })
 }
+
+test("#5033: a save whose time runs out while another writer keeps moving the branch says unknown, commits nothing over theirs, and can be finished later", async (t) => {
+  const root = await stagedChange()
+  const entries = indexEntries(root, ["a.txt"], spawnSync)
+  stopClock(t)
+  const race = raceAt(publishing, { always: true })
+  let updates = 0
+  // All ten seconds go by during the second try, before it gets to the branch.
+  const spawn = (command, args, options) => {
+    if (args[2] === "stripspace" && updates === 1) t.mock.timers.tick(10_000)
+    if (args[2] === "update-ref") updates += 1
+    return race.spawn(command, args, options)
+  }
+  const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn)
+  assert.equal(updates, 1)
+  assert.deepEqual([result.ok, result.readback, result.timedOut], [false, "unknown", true], result.stderr)
+  assert.equal(headOf632(root), race.theirs(), "HEAD is the other writer's commit")
+  assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n", "nothing of this call's is committed")
+  const { before, branch, expected } = result.capture
+  const finished = finishCommit({ root, paths: ["a.txt"], expected, before, branch, message: "save", commit: true, env: {} })
+  assert.equal(finished.state, "finished", finished.reason)
+  assert.equal(git(root, ["rev-parse", "HEAD^"]).trim(), race.theirs())
+  assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\n")
+})
 
 // The qualification's own read of HEAD after another writer moved it: cut short (unanswered), or answering the HEAD it had already.
 function racedThenReadAs(answer) {
@@ -958,8 +989,9 @@ function racedThenReadAs(answer) {
   return { spawn, theirs: race.theirs }
 }
 
-test("#632: a HEAD the qualification cannot read again after another writer moved it is held, not committed on", async () => {
+test("#632: a HEAD the qualification cannot read again after another writer moved it is held, not committed on", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const raced = racedThenReadAs(() => ({ status: 2, stdout: "", stderr: "" }))
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", raced.spawn)
@@ -968,8 +1000,9 @@ test("#632: a HEAD the qualification cannot read again after another writer move
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n")
 })
 
-test("#632: a HEAD that reads as the one already qualified is held after the move, not committed on", async () => {
+test("#632: a HEAD that reads as the one already qualified is held after the move, not committed on", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const before = headOf632(root)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const raced = racedThenReadAs(() => ({ status: 0, stdout: `${before}\n`, stderr: "" }))
@@ -978,8 +1011,9 @@ test("#632: a HEAD that reads as the one already qualified is held after the mov
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "one\n")
 })
 
-test("#632: another writer who committed the very change this call holds leaves nothing to commit, and the call says so", async () => {
+test("#632: another writer who committed the very change this call holds leaves nothing to commit, and the call says so", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   let done = false
   const spawn = (command, args, options) => {
@@ -995,8 +1029,9 @@ test("#632: another writer who committed the very change this call holds leaves 
   assert.match(result.stderr, /nothing to commit/u)
 })
 
-test("a commit that another writer's newer commit of the same file overtook leaves that commit in place", async () => {
+test("a commit that another writer's newer commit of the same file overtook leaves that commit in place", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   let theirs = null
   const spawn = (command, args, options) => {
@@ -1075,8 +1110,9 @@ test("a commit is refused, blaming nobody, when Git can't say what an older or a
   }
 })
 
-test("#632: a HEAD that moves before the private index is seeded is not committed on: the call reads again and commits on the HEAD it finds", async () => {
+test("#632: a HEAD that moves before the private index is seeded is not committed on: the call reads again and commits on the HEAD it finds", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const race = raceAt((verb) => verb[0] === "read-tree")
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", race.spawn)
@@ -1086,8 +1122,9 @@ test("#632: a HEAD that moves before the private index is seeded is not committe
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\n")
 })
 
-test("#632: the refused commit's capture finishes later on top of the other writer's commit, which stands", async () => {
+test("#632: the refused commit's capture finishes later on top of the other writer's commit, which stands", async (t) => {
   const root = await stagedChange()
+  stopClock(t)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
   const race = raceAt(publishing, { always: true })
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", race.spawn)
@@ -1240,7 +1277,7 @@ test("#632: hooks that together stay inside the one 10 s budget commit", async (
 // every call that reaches Git and whether it was given time past the end. No call may be, the branch is moved at most once, and an answer the
 // budget left unread is unknown, never absent or committed.
 function spendsTheBudget(t, spends, saw = () => {}) {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  stopClock(t)
   const end = Date.now() + 10_000
   const calls = []
   const toEnd = () => t.mock.timers.tick(Math.max(0, end - Date.now()))
