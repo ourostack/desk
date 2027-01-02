@@ -8,7 +8,7 @@
       "consent": "read",
       "label": "Search the desk",
       "description": "Find documents on the desk by their exact words.",
-      "agent": "Use to find exact words across registered desks or see what changed. Cite desk, path and source when shown. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Read a hit with `desks: [hit.desk]` and `path: hit.path`. When both copies exist, `fetched` holds the origin/main copy.",
+      "agent": "Use to find a task by its exact slug, search for exact words across registered desks or see what changed. Cite desk, path and source when shown. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Read a hit with `desks: [hit.desk]` and `path: hit.path`. When both copies exist, `fetched` holds the origin/main copy.",
       "input": {
         "query": {
           "label": "Query",
