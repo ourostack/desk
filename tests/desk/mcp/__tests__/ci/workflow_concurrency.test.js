@@ -113,10 +113,10 @@ test("every job that checks out the repository recovers from a stalled checkout 
 test("a coverage shard whose checkout stalls still leaves its watchdog time to report", () => {
   const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
   const spent = job.steps.slice(0, 6).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
-  assert.ok(job["timeout-minutes"] - spent >= 8, "leave seven minutes for the watchdog and one for setup and reporting")
+  assert.ok(job["timeout-minutes"] - spent >= 10, "leave nine minutes for the watchdog and one for setup and reporting")
   const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
   assert.equal(runs.length, 1)
-  assert.match(runs[0].run, /sleep 420\b/u)
+  assert.match(runs[0].run, /sleep 540\b/u)
   assert.equal(runs[0].if, undefined, "a failed recovery must stop the shard")
   assert.equal(runs[0]["continue-on-error"], undefined)
 })
@@ -518,4 +518,45 @@ test("the Windows suite starts only through the Linux workflow, main-tests.yml o
   const ciReport = read("desk-mcp-tests.yml").jobs["report-main-health"]
   assert.deepEqual(ciReport.permissions, { actions: "read", contents: "read", issues: "write" })
   assert.match(ciReport.steps.at(-1).run, /report-main-health\.sh "CI gate" "\$RESULT" "\$RUN_URL" "\$GITHUB_SHA" "main-tests\.yml" "\$BASE"/u)
+})
+
+// GitHub keeps one line per repository and runner name, oldest first, so main and its releases stood behind hundreds of pull request jobs
+// (ourostack/.github#922). `ubuntu-26.04` and `windows-2025` are the same machines as the `-latest` names, in a line no pull request joins.
+// A release has four short jobs in a row, so those have a third name and don't stand behind main's tests either.
+test("main's tests, releases and the jobs that add up results don't wait in line with a pull request's tests", () => {
+  const own = (linux) => `\${{ github.event_name == 'push' && 'ubuntu-26.04' || ${linux} }}`
+  const both = "${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}"
+  const shared = [own("'ubuntu-latest'"), own("matrix.runner"), both, "${{ github.event_name == 'push' && 'windows-2025' || 'windows-latest' }}"]
+  for (const file of ["desk-mcp-tests.yml", "desk-windows-suite.yml"]) {
+    for (const [id, job] of Object.entries(read(file).jobs)) {
+      if (job.uses || id === "macos-checks") continue
+      // These only add up what the others found, in under a minute. Behind the tests, a pull request that had failed waited half an hour more to say so.
+      if (file === "desk-mcp-tests.yml" && ["desk-mcp-tests", "ci-gate", "windows-suite-result"].includes(id)) assert.equal(job["runs-on"], own("'ubuntu-24.04'"), id)
+      else assert.ok(shared.includes(job["runs-on"]), `${file} ${id}: ${job["runs-on"]}`)
+    }
+  }
+  for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml", "rerun-lost-machine.yml"]) {
+    for (const [id, job] of Object.entries(read(file).jobs)) if (!job.uses) assert.equal(job["runs-on"], "ubuntu-24.04", `${file} ${id}`)
+  }
+})
+
+test("main's test groups share machines, except in the runs that time each file, and every count is made the way its tests then run", () => {
+  const { base, linux } = read("main-tests.yml").jobs
+  assert.equal(base.outputs.share, "${{ steps.base.outputs.share }}")
+  assert.equal(linux.with["share-machines"], "${{ needs.base.outputs.share == 'true' }}", "without an answer each group has its own machine")
+  const marks = base.steps.slice(-2)
+  for (const step of marks) assert.equal(step.if, "steps.base.outputs.share == 'false'", step.name)
+  assert.equal(marks[1].with.name, "main-timing-run")
+  const suite = read("desk-mcp-tests.yml")
+  const { jobs } = suite
+  const choice = "${{ github.event_name == 'pull_request' || inputs.share-machines || false }}"
+  for (const id of ["shards", "windows-shards"]) assert.equal(jobs["quick-checks"].steps.find((step) => step.id === id).env.SHARE_MACHINES, choice, id)
+  assert.equal(jobs["main-windows"].with["share-machines"], "${{ inputs.share-machines }}")
+  assert.equal(jobs.windows.with["share-machines"], true)
+  const windows = read("desk-windows-suite.yml")
+  for (const { on } of [suite, windows]) assert.equal(on.workflow_call.inputs["share-machines"].default, false)
+  const count = windows.jobs.scope.steps.find((step) => step.id === "shards")
+  const run = windows.jobs["windows-suite"].steps.find((step) => step.name === "Run the suite (standard user)")
+  for (const step of [count, run]) assert.equal(step.env.SHARE_MACHINES, "${{ inputs.share-machines || false }}", step.name)
+  assert.match(run.run, /if \(\$env:SHARE_MACHINES -eq 'true'\) \{ \$command \+= ' --share' \}/u)
 })
