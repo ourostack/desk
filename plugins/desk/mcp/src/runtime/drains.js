@@ -421,17 +421,19 @@ export function wakeMessage(repo, events, claimAs) {
   const release = ordinary.some(event => event.released)
     ? "Released issues are offers, not assignments. Check current claims, waits and stops, then claim available work and start its worker in one command. A delivery receipt proves no ownership. Leave another worker's issue to them."
     : ""
-  const handOnReview = stopped.filter(event => event.lookAgain && !event.localOnly)
+  const handOnReview = stopped.filter(event => (event.lookAgain || lookAsked(event)) && !event.localOnly)
+  const looks = stopped.filter(lookAsked).map(event => `#${event.number}`)
   // "Keep the source private" here made a drain tell a worker not to push a reviewed fix, though only a merge was waiting.
   const checkStopped = "A due time or hold notice is a reminder to check, not permission. If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized. Otherwise keep the hold and reschedule any due reminder in place. Waiting only for your own review has no source: do it now. Your own go-ahead isn't a hold either, once someone who didn't write the newest commit has reviewed it and every required check has passed on it. Before any push, read the issue, all its comments and the pull request. If any of them holds publication, or you can't read them all, push nothing and keep the source private. Otherwise, unless a person's stop, a written rule or a named risk covers it, a worker may push independently reviewed work to its draft's branch, without force and with auto-merge off. That ends no hold. Trace a stop on pushing to its source. Take it back, everywhere you wrote it, only if your own records show you set it just to await your review or go-ahead; a worker repeating it adds nothing. Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too. The same words from anyone else, or from a source you can't trace, still count. The account name proves nothing: agents and people share it. If it passes on a person's words, a rule or a risk, or you can't tell, keep it. If a worker's run has ended, have whoever started it check for a pushed branch and save unpushed work from its machine, and keep that checkout. Send another worker only once the run is confirmed over and its claim is released or has lapsed. Remake the fix only if it can't be recovered, and have it reviewed."
   const heldNews = stopped.length ? [
     `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that part of one is free or that one only waits for an agent who has stopped" : ""}.${stopped.some(event => !event.localOnly) ? " Opening a reviewed change's pull request, as said above, isn't starting its issue." : ""}`,
     stopped.some(event => event.localOnly) && `Publication is held on ${stopped.filter(event => event.localOnly).map(event => `#${event.number}`).join(", ")}: do not publish, and keep the source private.`,
-    stopped.some(hasReview) && checkStopped,
+    looks.length > 0 && `Look now at ${looks.join(", ")}: the comment says why nobody else would come back to ${looks.length > 1 ? "them" : "it"}. Read the whole issue and its last release. If nothing holds it, say so and take the \`waiting\` label off, then claim it or leave it free. If it still waits, say what for, with a new \`Look again by:\` time, in a comment of your own. A date or a stop that a person gave still stands.`,
+    stopped.some(event => hasReview(event) || lookAsked(event)) && checkStopped,
     handOnReview.length > 0 && `For ${handOnReview.map(event => `#${event.number}`).join(", ")}: ${PARTLY_HELD} ${REVIEW_HAND_ON}`,
     stopped.some(event => event.lookAgain) && REVIEW_ACTION,
   ].filter(Boolean).join(" ") : ""
-  const claimed = restricted.length > 0 || events.some(event => hasReview(event) || event.lapsed || event.carryOn)
+  const claimed = restricted.length > 0 || events.some(event => hasReview(event) || lookAsked(event) || event.lapsed || event.carryOn)
   const scope = (limited || waits || heldNews) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
   return [wakePrefix(repo), scope, first, news, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, claimed && HOLD_SOURCE, (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT, limited, waits, heldNews, status].filter(Boolean).join(" ")
 }
@@ -888,7 +890,11 @@ function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
 /** An issue the drain filed or already triaged: a label in its `drain:` namespace, or its status marker in the body, is there before the poll first sees it, so it is already seen. */
 const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || (issue.body ?? "").includes(DRAIN_STATUS_MARKER)
 
-const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
+// The hourly waiting-label check in ourostack/.github asks for a look at an issue whose wait nobody would come back to. That issue is held, so
+// without this the wake said only not to start it (ourostack/ouroboros#4461).
+const LOOK_ASKED = ", asking for a look"
+const lookAsked = event => event.why?.endsWith(LOOK_ASKED) ?? false
+const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}${isBot(entry) && entry.body?.includes("<!-- waiting-label: ") ? LOOK_ASKED : ""}`
 
 // Older markers had no per-comment clock. Bound the old cutoff to the prior count,
 // then use the recorded wake or peer to distinguish a replacement from a replay.
@@ -1912,7 +1918,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
     if (ownStatus(comment, api.login, rules.claimAs) || takesIssue(rules, comment) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) ||
           (!before?.snapshot?.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
-    changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id], comment.updated_at])
+    changes.push([saidBy(comment), marker.snapshot.comments[comment.id], comment.updated_at])
   }
   for (const event of evidence.newEvents) {
     const why = newsEvent(event, rules, [], api.login, Date.parse(issue.created_at), evidence.fieldChanges?.has(event.id))

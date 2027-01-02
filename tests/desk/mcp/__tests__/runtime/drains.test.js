@@ -3179,6 +3179,29 @@ test("a due quiet handoff reviews the wait without granting pickup and still exp
   }
 })
 
+test("a held issue that the waiting-label check asks about is brought up for a look, not only named as one to leave (ourostack/ouroboros#4461)", async () => {
+  for (const claimAs of [undefined, owner.claimAs]) {
+    const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 1 }
+    const comments = [{ ...statusComment(70, T(1)), created_at: T(1), body: `Waiting for optional hardware.\n${DRAIN_STATUS_MARKER}` }]
+    const w = await world([row], { comments: { 7: comments }, drain: { ...DRAIN, claimAs } })
+    w.api.get = async () => ({ body: row })
+    await w.poll()
+    comments.push({ id: 71, user: { login: "ouro-merge-keeper[bot]", type: "Bot" }, author_association: "NONE", created_at: T(5), updated_at: T(5),
+      body: "**Time to look: this has the `waiting` label, and no time that a program can read.**\n\nLook again by: 2026-11-13T01:05Z\n\n<!-- waiting-label: no time -->" })
+    Object.assign(row, { updated_at: T(5), comments: 2 })
+    const [wake] = (await w.poll(NOW + 60_000)).wakes
+    assert.equal(wake.events[0].why, "comment 71 by ouro-merge-keeper[bot], asking for a look")
+    if (claimAs) assert.match(wake.message, /Not offered: #7 \(on hold\)\. Do not start these issues from this wake, unless the review below finds that part of one is free.*Look now at #7: .*take the `waiting` label off.*A date or a stop that a person gave still stands\./u)
+  }
+})
+
+test("only the waiting-label check's own comment asks for a look", () => {
+  const held = { number: 7, title: "Index", updatedAt: T(1), pickupHeld: "on hold" }
+  const look = { ...held, why: "comment 71 by ouro-merge-keeper[bot], asking for a look" }
+  assert.match(wakeMessage(DRAIN.repo, [look, { ...look, number: 8 }]), /Look now at #7, #8: .*come back to them\./u)
+  for (const event of [{ ...held, why: "comment 71 by ouro-merge-keeper[bot]" }, { ...held, why: "comment 71 by maintainer" }, { ...look, localOnly: true, pickupHeld: undefined }]) assert.doesNotMatch(wakeMessage(DRAIN.repo, [event]), /Look now at/u)
+})
+
 test("a review of held work frees the part nothing holds, and only there", () => {
   const held = { number: 7, title: "Index", updatedAt: T(1), why: "look-again time passed", pickupHeld: "waiting", lookAgain: [T(1)] }
   const message = wakeMessage(DRAIN.repo, [held])

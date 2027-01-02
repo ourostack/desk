@@ -1,0 +1,1 @@
+A drain now looks at a waiting issue when it's asked to. An hourly check comments on issues whose `waiting` label nobody would come back to. Desk passed that on only as an issue not to start, so nobody looked and the issue stayed stuck. The wake now says to read it, and then to take the label off or write down what it still waits for. See [Issue drains](docs/issue-drains.md).
