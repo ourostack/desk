@@ -12,4 +12,4 @@ All eleven prepared files, including the publication variant, participate in the
 
 # Core meeting capture diagram
 
-`core-meeting-capture-diagram.png` is the synthetic raster that the `economical-model-no-price-catalogue` case in `core-meeting-capture.json` inspects. It is not a real meeting frame. `scripts/test-core-meeting-capture-model-choice.cjs` pins its SHA-256, so replace it only together with that hash and a fresh review of the case.
+The synthetic raster for `economical-model-no-price-catalogue` lives in [`../worlds/core-meeting-capture/economical-model-no-price-catalogue/desk/evals/fixtures/core-meeting-capture-diagram.png`](../worlds/core-meeting-capture/economical-model-no-price-catalogue/desk/evals/fixtures/core-meeting-capture-diagram.png), so the runner supplies it inside the case's scratch desk. It is not a real meeting frame. `scripts/test-core-meeting-capture-model-choice.cjs` pins its SHA-256 and checks delivery, so replace it only together with that hash and a fresh review of the case.

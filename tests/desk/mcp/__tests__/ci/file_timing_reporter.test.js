@@ -377,11 +377,11 @@ test("the isolated offline controller stages timings outside the runner home for
   const root = await mkTempRoot("controller-timings-")
   const home = path.join(root, "runner")
   const runnerTemp = path.join(home, "work", "_temp")
-  const shard = path.join(runnerTemp, "desk-coverage-shard")
+  const shard = path.join(runnerTemp, "desk-coverage-shards", "desk-coverage-shard-7-attempt-2")
   const workspace = path.join(root, "workspace")
   const tmp = path.join(root, "tmp")
   for (const dir of [shard, workspace, tmp]) mkdirSync(dir, { recursive: true })
-  const staged = path.join(workspace, "controller-failures.jsonl")
+  const staged = path.join(workspace, "controller-failures-7.jsonl")
   const retained = path.join(shard, "controller-failures.jsonl")
   const repo = path.resolve(path.dirname(ownFile), "../../../../..")
   const result = spawnSync(process.execPath, [
@@ -403,12 +403,12 @@ test("the isolated offline controller stages timings outside the runner home for
 
   const workflow = readFileSync(path.join(repo, ".github/workflows/desk-mcp-tests.yml"), "utf8")
   const step = workflow.split("      - name: Run desk MCP coverage shard\n")[1].split("\n      - name:")[0]
-  assert.ok(step.includes("DESK_CONTROLLER_FAILURES_OUTPUT: ${{ github.workspace }}/controller-failures.jsonl"))
+  assert.ok(step.includes('DESK_CONTROLLER_FAILURES_OUTPUT="$GITHUB_WORKSPACE/controller-failures-$n.jsonl"'))
   const retain = workflow.split("      - name: Retain controller failure timings\n")[1].split("\n      - name:")[0]
   assert.ok(retain.includes("if: ${{ !cancelled() }}"), "a failed shard must still retain its progress")
   const script = retain.split("        run: |\n")[1]
   const copied = spawnSync("bash", ["-e", "-c", script], {
-    encoding: "utf8", timeout: 5000, env: { PATH: process.env.PATH, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp },
+    encoding: "utf8", timeout: 5000, env: { PATH: process.env.PATH, SHARDS: "3 7", GITHUB_RUN_ATTEMPT: "2", GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp },
   })
   assert.equal(copied.status, 0, copied.stderr)
   assert.equal(readFileSync(retained, "utf8"), receipt)
@@ -418,7 +418,6 @@ test("the watchdog artifact retains the test argument after a long inline loader
   skip: process.platform === "win32",
 }, async () => {
   const root = await mkTempRoot("file-timing-process-dump-")
-  mkdirSync(path.join(root, "desk-coverage-shard"))
   const workflowPath = path.resolve(path.dirname(ownFile), "../../../../../.github/workflows/desk-mcp-tests.yml")
   const command = readFileSync(workflowPath, "utf8").split("\n")
     .find((line) => line.trimStart().startsWith("ps ") && line.includes("stuck-process-tree.txt"))
@@ -439,10 +438,10 @@ test("the watchdog artifact retains the test argument after a long inline loader
       : `ps() { printf '%s\\n' "$DUMP"; }\n${command}`
     const result = spawnSync("bash", ["-c", script], {
       encoding: "utf8",
-      env: { ...process.env, RUNNER_TEMP: root, DUMP: `123 123 1 10 S node --import ${loader} ${file}` },
+      env: { ...process.env, out: root, DUMP: `123 123 1 10 S node --import ${loader} ${file}` },
     })
     assert.equal(result.status, 0, result.stderr)
-    const dump = readFileSync(path.join(root, "desk-coverage-shard/stuck-process-tree.txt"), "utf8")
+    const dump = readFileSync(path.join(root, "stuck-process-tree.txt"), "utf8")
     const line = dump.split("\n").find((entry) => entry.includes(loader))
     assert.ok(line?.endsWith(file), "the retained process command must include the final test argument")
     if (process.platform === "linux") assert.match(dump.split("\n")[0], /\bTIME\b/u, "compare cumulative CPU time with the reporter's last sample")
