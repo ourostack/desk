@@ -1,1 +1,0 @@
-Desk's background update installs only the commit it checked for files in the way. If another session fetches a newer commit during the update, that commit waits for its own check instead of replacing an ignored file.
