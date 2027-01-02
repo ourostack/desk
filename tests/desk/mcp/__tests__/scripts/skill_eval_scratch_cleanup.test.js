@@ -353,24 +353,40 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
     syncBuiltinESMExports()
     removeTreeSync(root)
   })
-  const recovered = deadScratch(root, "recover", false)
+  const opened = deadScratch(root, "retry-open", false)
+  const read = deadScratch(root, "retry-read", false)
   const readable = deadScratch(root, "readable", false)
   const busy = [deadScratch(root, "retain-one", false), deadScratch(root, "retain-two", false)]
   const live = deadScratch(root, "live", false)
   const unrelated = path.join(root, "skill-eval-unrelated")
   fs.mkdirSync(unrelated)
-  const recoverRecord = path.join(recovered, ".skill-eval-runner.json")
-  const busyRecords = busy.map(directory => path.join(directory, ".skill-eval-runner.json"))
+  const recordPath = directory => path.join(directory, ".skill-eval-runner.json")
+  const retryOpenRecord = recordPath(opened)
+  const lockedOpenRecord = recordPath(busy[0])
+  const retryReadInode = fs.statSync(recordPath(read)).ino
+  const lockedReadInode = fs.statSync(recordPath(busy[1])).ino
   const livePid = process.pid + 1
   fs.writeFileSync(path.join(live, ".skill-eval-runner.json"), JSON.stringify({ pid: livePid, start: deadStart, isolated: false }))
-  const { openSync } = fs
-  let brieflyBusy = true
+  const { openSync, readSync } = fs
+  const sharingViolation = syscall => Object.assign(new Error("sharing violation"), { code: "EBUSY", syscall })
+  let brieflyBusyOpen = true
   t.mock.method(fs, "openSync", (file, ...args) => {
-    if (busyRecords.includes(file) || (file === recoverRecord && brieflyBusy)) {
-      if (file === recoverRecord) brieflyBusy = false
-      throw Object.assign(new Error("sharing violation"), { code: "EBUSY", syscall: "open" })
+    if (file === lockedOpenRecord || (file === retryOpenRecord && brieflyBusyOpen)) {
+      if (file === retryOpenRecord) brieflyBusyOpen = false
+      throw sharingViolation("open")
     }
     return openSync(file, ...args)
+  })
+  let brieflyBusyRead = true
+  t.mock.method(fs, "readSync", (fd, buffer, offset, length, position) => {
+    const { ino } = fs.fstatSync(fd)
+    if (ino === lockedReadInode) throw sharingViolation("read")
+    if (ino === retryReadInode && brieflyBusyRead) {
+      if (position === 0) return readSync(fd, buffer, offset, 5, position)
+      brieflyBusyRead = false
+      throw sharingViolation("read")
+    }
+    return readSync(fd, buffer, offset, length, position)
   })
   const { spawnSync } = childProcesses
   let ownershipProbes = 0
@@ -387,8 +403,8 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
     startOf: () => deadStart,
     stop: directory => { stopped.push(directory) },
   })
-  assert.deepEqual(new Set(stopped), new Set([readable, recovered]))
-  assert.equal(ownershipProbes, 3, "a busy record must not start more ownership checks")
+  assert.deepEqual(new Set(stopped), new Set([readable, opened, read]))
+  assert.equal(ownershipProbes, 5, "a busy record must not repeat ownership checks")
   assert.deepEqual(fs.readdirSync(root).sort(), [...busy, live, unrelated].map(directory => path.basename(directory)).sort())
   for (const directory of [...busy, live]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
 })

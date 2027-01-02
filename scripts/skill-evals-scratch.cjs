@@ -91,19 +91,35 @@ function ownedScratch(directory, folder, file) {
   }
 }
 
-async function openWindowsRecord(recordPath) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return fs.openSync(recordPath, "r");
-    } catch (error) {
-      if (error.code !== "EBUSY" || attempt >= 2) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+function windowsRecordRetry() {
+  let retries = 0;
+  return async (operation) => {
+    for (;;) {
+      try {
+        return operation();
+      } catch (error) {
+        if (error.code !== "EBUSY" || retries >= 2) throw error;
+        retries += 1;
+        await new Promise((resolve) => setTimeout(resolve, 100 * retries));
+      }
     }
-  }
+  };
 }
 
 function sameEntry(a, b) {
   return a.dev === b.dev && a.ino === b.ino;
+}
+
+function readWindowsRecord(fd) {
+  const bytes = Buffer.allocUnsafe(fs.fstatSync(fd).size);
+  let offset = 0;
+  // A byte-range lock can interrupt a read after some bytes. Each attempt starts at offset zero on the same record.
+  while (offset < bytes.length) {
+    const count = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+    if (count === 0) break;
+    offset += count;
+  }
+  return bytes.toString("utf8", 0, offset);
 }
 
 async function readOwnedRecord(directory, keep) {
@@ -111,13 +127,15 @@ async function readOwnedRecord(directory, keep) {
   const folder = fs.lstatSync(directory);
   const file = fs.lstatSync(recordPath);
   if (!folder.isDirectory() || !file.isFile()) return null;
-  // Open once the sharing violation clears, but read only after checking ownership of the folder and the open record.
-  const fd = process.platform === "win32" ? await openWindowsRecord(recordPath) : null;
+  const retry = process.platform === "win32" ? windowsRecordRetry() : null;
+  // Read only after checking ownership of the folder and the open record.
+  const fd = retry === null ? null : await retry(() => fs.openSync(recordPath, "r"));
   try {
     if (!ownedScratch(directory, folder, file)) return null;
     if (fd !== null && (!sameEntry(fs.fstatSync(fd), file) || !sameEntry(fs.lstatSync(recordPath), file) || !sameEntry(fs.lstatSync(directory), folder))) return null;
     if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
-    return { folder, record: JSON.parse(fs.readFileSync(fd ?? recordPath, "utf8")) };
+    const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
+    return { folder, record: JSON.parse(text) };
   } finally {
     if (fd !== null) fs.closeSync(fd);
   }
