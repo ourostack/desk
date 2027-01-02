@@ -170,7 +170,8 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   ].filter(Boolean).join("\n\n")
   // The person's words in this call stand for the ask, so the folded card's own are only used without them. Sent again, neither is added twice.
   const asked = newAsk(rest.asked, keeper.card.content)
-  const carriedAsks = rest.asked !== undefined ? [] : asksOf(card, redactTitle(String(card.data.title ?? slug))).map(hide).filter((line) => !keeper.card.content.includes(line))
+  const keptLines = keeper.card.content.split("\n").map((line) => line.trimEnd())
+  const carriedAsks = rest.asked != null ? [] : asksOf(card, redactTitle(String(card.data.title ?? slug))).map(hide).filter((line) => !keptLines.includes(line.trimEnd()))
   const oldNext = nextStepText(keeper.card.content)
   const nextStep = rest.next_step === undefined || rest.next_step?.trim?.() ? askedAgainStep(rest.next_step ?? oldNext, iterationDate(card.data.created)) : rest.next_step
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
@@ -246,8 +247,17 @@ export async function moveTaskWith(update, args) {
       throw error
     }
   }
+  const assertMergeStatus = () => {
+    if (planned.staysArchived && status !== undefined && LIFECYCLE_STATES.includes(status) && !TERMINAL_STATES.includes(status)) {
+      throw Object.assign(new Error(`task_update: Leave out the status, or pass a finished one: the merge puts this archived card in ${intoTask}'s history, where no work carries on, so it can't be ${status}. Nothing was changed. If work is left, set the status of ${intoTask}.`), { code: "task_update_merge_archived_with_live_status" })
+    }
+  }
   // A finished card takes no work along, but what a person asks in this call is still for the card that stays.
   if (intoTask !== undefined && !carried && rest.asked !== undefined) {
+    // Each would refuse the fold once the ask is saved, so they are said first.
+    assertOneStatus(rest.status, frontmatter)
+    if (status !== undefined) assertKnownStatus(status)
+    assertMergeStatus()
     const { asked: _asked, ...own } = input
     const asked = newAsk(rest.asked, planned.keeper.card.content)
     const kept = asked && hide(await update({ ...args, input: { track: toTrack, slug: intoTask, asked, ...(rest.content_home !== undefined && { content_home: rest.content_home }) } }))
@@ -259,9 +269,7 @@ export async function moveTaskWith(update, args) {
   const resourceTarget = given(rest, ["resource", "resources"]) ? { archived_track: false, archived_task: planned.staysArchived } : {}
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
-    if (planned.staysArchived && status !== undefined && LIFECYCLE_STATES.includes(status) && !TERMINAL_STATES.includes(status)) {
-      throw Object.assign(new Error(`task_update: Leave out the status, or pass a finished one: the merge puts this archived card in ${intoTask}'s history, where no work carries on, so it can't be ${status}. Nothing was changed. If work is left, set the status of ${intoTask}.`), { code: "task_update_merge_archived_with_live_status" })
-    }
+    assertMergeStatus()
     const spawnGit = args.spawnGit ?? spawnSync
     const root = personPrefix(deskRoot, person)
     const edit = { ...args, input: { ...rest, ...resourceTarget, track, slug } }

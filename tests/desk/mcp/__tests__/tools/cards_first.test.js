@@ -9,6 +9,7 @@ import { callTool, TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { cardsFirst } from "../../../../../plugins/desk/mcp/src/tools/cards-first.js"
 import { postCards, startReading } from "../../../../../plugins/desk/mcp/src/search/read-cards.js"
+import { askedFor } from "../../../../../plugins/desk/mcp/src/desk/card-text.js"
 import { mkTempDeskRoot, readFront, exists } from "./_helpers.js"
 
 const desk = async () => realpathSync(await mkTempDeskRoot())
@@ -337,6 +338,32 @@ for (const [name, status, extra] of [["a finished card", "done", {}], ["a card t
     assert.equal(await exists(path.join(here, "house/twin")), false)
   })
 }
+
+for (const asked of [undefined, null]) {
+  test(`a fold with asked ${asked} keeps an ask that only begins like one already there`, async () => {
+    const here = await desk()
+    await card(here, "house/noise", { title: "Boiler is quiet", body: "## Asked for\n\n- [ ] **2026-12-30, Rosa:** quiet nights\n" })
+    await card(here, "house/twin", { title: "Quiet boiler", body: "## Asked for\n\n- [ ] **2026-12-30, Rosa:** quiet\n" })
+    await TOOL_IMPLS.task_update({ deskRoot: here, input: { track: "house", slug: "twin", into_task: "noise", asked } })
+    assert.deepEqual(ASKS((await readFront(path.join(here, "house/noise/task.md"))).content), ["- [ ] **2026-12-30, Rosa:** quiet nights", "- [ ] **2026-12-30, Rosa:** quiet"])
+  })
+}
+
+for (const [rel, status] of [["house/_archive/twin", "processing"], ["house/twin", "bogus"]]) {
+  test(`a fold of ${rel} refused for the status ${status} saves no ask`, async () => {
+    const here = await desk()
+    await card(here, "house/noise", { title: "Boiler is quiet" })
+    await card(here, rel, { title: "Quiet boiler", status: "done" })
+    const before = await fs.readFile(path.join(here, "house/noise/task.md"), "utf8")
+    await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: here, input: { track: "house", slug: "twin", into_task: "noise", status, asked: { words: "Is it fixed?", who: "Rosa" } } }), /status/u)
+    assert.equal(await fs.readFile(path.join(here, "house/noise/task.md"), "utf8"), before)
+  })
+}
+
+test("a name that begins with Am or Pm isn't read as the half of the day", () => {
+  for (const name of ["Amy", "Pmela"]) assert.equal(askedFor(`## Asked for\n\n- [ ] **2026-01-02 12:30 UTC ${name}:** x\n`).on, Date.parse("2026-01-02T12:30Z"))
+  assert.equal(askedFor("## Asked for\n\n- [ ] **2026-01-02 12:30 Amy:** x\n").on, Date.parse("2026-01-02 12:30"))
+})
 
 test("a pause sent with a fold is kept with its reason on the card that stays", async () => {
   const here = await desk()
