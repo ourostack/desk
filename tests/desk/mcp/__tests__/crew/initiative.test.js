@@ -170,6 +170,12 @@ test("a repository that is not a Crew workspace is told how to start one", async
   const result = newInitiative({ repo: repo.clone, slug: "x", now: NOW })
   assert.equal(result.state, "not_crew")
   assert.match(result.message, /crew:start-crew/u)
+
+  // What a failed start left on disk is not a crew either.
+  await fs.mkdir(path.join(repo.clone, "desks", "_template"), { recursive: true })
+  await fs.writeFile(path.join(repo.clone, "desks", "_template", "AGENTS.md"), "# {{alias}}\n")
+  assert.equal(newInitiative({ repo: repo.clone, slug: "x", now: NOW }).state, "not_crew")
+  assert.equal(await exists(repo.clone, "_shared"), false)
 })
 
 test("check passes on the correct layout and on legacy cards", async () => {

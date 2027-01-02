@@ -115,6 +115,9 @@ test("a clone with no origin, or one not on GitHub", async () => {
   await fs.writeFile(path.join(dir, "desks", "_template", "AGENTS.md"), "x")
   await fs.mkdir(path.join(dir, "_meta"))
   await fs.writeFile(path.join(dir, "_meta", "crew.json"), "{\"schema_version\":1}\n")
+  git(dir, ["add", "-A"])
+  assert.equal((await crewStatus({ repo: dir })).state, "not_crew")
+  git(dir, ["-c", "user.email=m@example.com", "-c", "user.name=M", "commit", "-qm", "crew"])
   const status = await crewStatus({ repo: dir })
   assert.equal(status.state, "crew")
   assert.equal(status.origin, null)
@@ -144,4 +147,44 @@ test("status gives one line that installs Desk and Crew on their auto-updating c
   const { platform } = await crewStatus({ repo: repo.clone })
   const flags = "--engine copilot --cache-policy auto --cache-ttl 0"
   assert.equal(platform.install.copilot, `agency plugin install github:ourostack/desk:plugins/desk@release ${flags} && agency plugin install github:ourostack/desk:plugins/crew@main ${flags}`)
+})
+
+test("a differently capitalized desks directory or a linked registry alone is not a declaration", async () => {
+  const repo = await teamRepo({ "Desks/pat/AGENTS.md": "x\n" })
+  await fs.rename(path.join(repo.clone, "Desks"), path.join(repo.clone, "desks"))
+  git(repo.clone, ["config", "core.ignorecase", "true"])
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "not_crew")
+
+  const legacy = await teamRepo({ "Desks/_template/AGENTS.md": "# {{alias}}\n" })
+  await fs.rename(path.join(legacy.clone, "Desks"), path.join(legacy.clone, "desks"))
+  git(legacy.clone, ["config", "core.ignorecase", "true"])
+  assert.equal((await crewStatus({ repo: legacy.clone })).state, "crew")
+
+  if (process.platform === "win32") return
+  const linked = await teamRepo({ "docs/desks.md": ROSTER })
+  await fs.symlink("docs", path.join(linked.clone, "_meta"))
+  assert.equal((await crewStatus({ repo: linked.clone })).state, "refused")
+  git(linked.clone, ["add", "-A"])
+  git(linked.clone, ["commit", "-qm", "link"])
+  assert.equal((await crewStatus({ repo: linked.clone })).state, "refused")
+})
+
+test("status finds the workspace in a repository with over a megabyte of file names", async () => {
+  const repo = await teamRepo({ "_meta/desks.md": ROSTER, "desks/pat/AGENTS.md": "x\n" })
+  const blob = git(repo.clone, ["rev-parse", "HEAD:desks/pat/AGENTS.md"])
+  const names = Array.from({ length: 12_000 }, (_, i) => `100644 ${blob}\ta/${"n".repeat(100)}${i}\n`).join("")
+  assert.equal(spawnSync("git", ["-C", repo.clone, "update-index", "--index-info"], { input: names }).status, 0)
+  git(repo.clone, ["commit", "-qm", "many files"])
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+})
+
+test("a failed Git read is not evidence that a workspace exists or should be moved", async () => {
+  const repo = await teamRepo({ "_meta/crew.json": "{}\n" })
+  for (const command of ["ls-tree", "cat-file"]) {
+    const spawnGit = (cmd, args, options) => args.includes(command) ? { status: 128, stderr: "unreadable" } : repo.spawnGit(cmd, args, options)
+    const result = await crewStatus({ repo: repo.clone, spawnGit })
+    assert.equal(result.state, "refused")
+    assert.match(result.message, /run status again/u)
+    assert.doesNotMatch(result.message, /move|join-crew/u)
+  }
 })

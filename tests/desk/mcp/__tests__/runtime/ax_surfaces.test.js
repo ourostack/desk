@@ -33,7 +33,6 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/crew/workspace.js#add-the-plugin-there-first": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#name-the-team-s-plugin": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#pass-an-identity-the-stable": "a result whose `state` and `reason` are its stable status; the message is its guidance",
-  "plugins/desk/mcp/src/crew/workspace.js#add-the-missing-files-to": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-join-preview-again": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-join-preview-again~2": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#add-the-team-s-github": "a result whose `state` and `reason` are its stable status; the message is its guidance",

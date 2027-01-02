@@ -1,0 +1,1 @@
+`crew start` lists the files Git would ignore and stops before writing them. Correct the ignore rules and run the same command again. Files left by an earlier failed start no longer count as a Crew workspace. `crew join` checks both the new desk and the roster before publishing, and copies only files the team committed, not private files alongside them or behind links.

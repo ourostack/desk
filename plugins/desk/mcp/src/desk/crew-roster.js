@@ -151,7 +151,7 @@ function declaration(text) {
       (config.tooling !== null && typeof config.tooling === "object" && !Array.isArray(config.tooling)))
 }
 
-export function crewEvidence(root) {
+export function crewEvidence(root, read = plainText) {
   const absent = { crew: false, roster: null }
   const meta = path.join(root, "_meta")
   const desks = path.join(root, "desks")
@@ -167,14 +167,14 @@ export function crewEvidence(root) {
       const entry = lstatSync(file, { throwIfNoEntry: false })
       if (entry && !entry.isFile()) return { ...absent, obstacle: path.relative(root, file) }
     }
-    const roster = parseCrewRoster(plainText(registry))
-    if (declaration(plainText(config)) || roster?.some((row) => row.alias !== "")) {
+    const roster = parseCrewRoster(read(registry))
+    if (declaration(read(config)) || roster?.some((row) => row.alias !== "")) {
       return { crew: true, roster: roster ?? [] }
     }
     // Before declarations, a crew could be waiting for its first member and
     // first roster row. Don't mistake an arbitrary template for that desk.
     if (lstatSync(template, { throwIfNoEntry: false })?.isDirectory() &&
-        plainText(path.join(template, "AGENTS.md"))?.includes("{{alias}}")) return { crew: true, roster: [] }
+        read(path.join(template, "AGENTS.md"))?.includes("{{alias}}")) return { crew: true, roster: [] }
     return absent
   } catch (error) {
     return { ...absent, obstacle: path.relative(root, error.path) }
