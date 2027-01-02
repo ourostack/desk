@@ -1,1 +1,0 @@
-On a busy Mac, a session could start without its details or a turn could go unrecorded if Desk was still waiting for `cat` to start when the input deadline passed. Bash now saves small events itself. Large events still need `cat` to start in time to copy the rest ([#3989](https://github.com/ourostack/desk/issues/3989)).
