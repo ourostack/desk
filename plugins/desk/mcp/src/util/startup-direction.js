@@ -77,7 +77,7 @@ export function resolveStartupRoot(options) {
     return { root, source }
   } catch (error) {
     if (error.code === DESK_ROOT_NOT_FOUND) return { root: null }
-    if (error.code === DESK_ROOT_UNAVAILABLE) return { root: null, unavailable: { path: error.path, source: error.source, message: error.message } }
+    if (error.code === DESK_ROOT_UNAVAILABLE) return { root: null, unavailable: { path: error.path, source: error.source, problem: error.problem, message: error.message } }
     if (error.code === "project_unopenable") return { root: null, unopenable: error.message }
     return { root: null, error: error.message }
   }
@@ -97,9 +97,11 @@ function composeStartupDirection(bound) {
     return `Desk startup: Desk's root configuration could not be read (${bound.error}), so this hook cannot say which desk is bound. desk_status reports the actual state. ${START}`
   }
   if (bound?.unavailable) {
-    const remedy = bound.unavailable.source === "env:DESK"
-      ? "restore the desk there, or correct or unset DESK and reconnect the Desk MCP server"
-      : "restore the desk there, or rebind with desk:first-run-bootstrap"
+    let remedy = "restore the desk there, or rebind with desk:first-run-bootstrap"
+    if (bound.unavailable.source === "env:DESK") {
+      remedy = "restore the desk there, or correct or unset DESK and reconnect the Desk MCP server"
+      if (bound.unavailable.problem === "does not exist") remedy += "; to start a new desk there, follow desk:first-run-bootstrap, Entrance A"
+    }
     return `Desk startup: Desk cannot use the desk it is bound to (${bound.unavailable.message}) desk_status reports root_unavailable with the fix (${remedy}), and Desk recovers in place once the folder exists. ${START}`
   }
   if (bound?.unopenable) return `Desk startup: no desk is bound. ${bound.unopenable} ${START}`

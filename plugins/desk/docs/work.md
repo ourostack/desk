@@ -46,7 +46,7 @@ A JSON file on each machine:
 | `brief` | A file with what else your agents should know. |
 | `open` | A command that opens a terminal, with `{title}` (the `card-…` folder name) and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
 | `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. Without `takeOver`, the next agent waits until the earlier claim has lapsed. |
-| `release` | How to give back a claim when the issue no longer needs an agent. With `gh ouro-pr claim`, `run` uses `gh ouro-pr release` as the same worker automatically. For a custom claim command, give its counterpart here, with `{issue}` and `{worker}`. It must release only that worker's claim. |
+| `release` | How to give back a claim when the issue no longer needs an agent, or [its agent has ended](#when-an-agent-is-ended). With `gh ouro-pr claim`, `run` uses `gh ouro-pr release` as the same worker automatically. For a custom claim command, give its counterpart here, with `{issue}` and `{worker}`, and `{why}` if it takes a reason. It must release only that worker's claim. |
 | `holder` | A command that says who has the claim on an issue or pull request, in the words of `gh ouro-pr status`. With it and `claim`, a replaced agent is stopped and its pushes are refused on a machine without desks too. |
 | `reach` | An address that answers whenever GitHub can be reached, for a machine without desks where an agent [can't be paused](#when-an-agent-is-ended). Left out: `https://api.github.com/`. Behind a proxy or a company's own certificate, set `NODE_USE_ENV_PROXY=1` or `NODE_USE_SYSTEM_CA=1` for `work`, which needs Node 22.21 or 24.6 or newer. |
 
@@ -119,6 +119,16 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 An agent is told to stay with its own pull request until it has merged, and to fix what stops it on the way. Until then it keeps its work, and the memory it uses counts in `room`.
 
 `run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
+
+When the agent on an issue or pull request ends by itself, `run` gives its claim back with `release`, so that anybody else can go on at once, for example when the pull request conflicts again. The release names the machine and the `card-…` folder, where the next worker on that machine goes on. `run` keeps the claim, and its output says why, when:
+
+- the claim says `Waiting for` and `Look again by:`, or another worker has it by now
+- something the agent started may still be at work: it holds the agent's output or, except on Windows, still works in the folder ten seconds later
+- the folder has something that is nowhere else, by the same rules as for [folders of finished work](#folders-of-finished-work)
+- GitHub, the folder or one of its remotes can't be read
+- you gave your own command after `--`
+
+A claim it keeps lapses as usual. So does the claim of an agent that was ended or killed.
 
 A machine without desks asks `holder` instead who has the claim: as soon as it wakes up from a sleep of more than 30 seconds, and otherwise every `staleSeconds`. When another worker has it, or nobody, the agent is ended at once. One whose claim lapsed goes on while nobody else took it, and so does one whose issue or pull request was closed while the machine was awake, because its own work may have closed it. After a sleep nobody can tell whose work that was, so then it's ended. While GitHub can't be read, an agent that can be paused isn't ended, and after a sleep `run` asks again every 5 seconds.
 

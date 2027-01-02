@@ -57,8 +57,11 @@ function toolsLate() {
   try { return `${require("../mcp/src/runtime/tools-late.cjs").TOOLS_LATE} `; } catch { return ""; }
 }
 
-function contextJson(additionalContext) {
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+function contextJson(additionalContext, input) {
+  const systemMessage = input?.source === "startup" && !input.agent_type
+    ? 'Desk is loaded without a selected agent. Start with claude --agent desk:worker or set "agent": "desk:worker" in your Claude user settings.'
+    : undefined;
+  return JSON.stringify({ systemMessage, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
 }
 
 // How to keep Desk's own saves from being pushed, or that they already are kept (mcp/src/runtime/push-hold.js).
@@ -79,13 +82,13 @@ async function toolUpdateSection(input) {
   try { return await require("./lib/claude-tool-updates.cjs").toolUpdates(pluginRoot, input); } catch { return ""; }
 }
 
-function emit(additionalContext) {
+function emit(additionalContext, input) {
   // A host that closes its end of the pipe early would raise an uncaught EPIPE and fail the hook; the hook has nothing left to do then.
   process.stdout.on("error", () => {});
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
-  process.stdout.write(`${contextJson(additionalContext)}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  process.stdout.write(`${contextJson(additionalContext, input)}\n`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 // Claude Code saves a hook's additionalContext to a file and shows the agent only a 2 KB preview once it passes 10,000 characters, and the foundation alone is most of that budget; so the hook carries only the head of the boot (its status, what needs the operator, the notes) and the rest comes with the first Desk tool reply.
@@ -161,7 +164,7 @@ async function bootSection() {
     const closing = `\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`;
     const whole = `${opening}${foundation}${closing}`;
     // Past this length Claude Code shows only the first 2 KB, which would hide the foundation and everything after it. Pointing to the foundation keeps the rest in view.
-    emit(whole.length <= SHOWN_WHOLE_CHARS ? whole : `${opening}Read ${foundationPath} before anything else. It is Desk's foundation, left out here to keep this text short enough to show.${closing}`);
+    emit(whole.length <= SHOWN_WHOLE_CHARS ? whole : `${opening}Read ${foundationPath} before anything else. It is Desk's foundation, left out here to keep this text short enough to show.${closing}`, input);
   } catch {
     // Nothing may fail a session start.
   } finally {
