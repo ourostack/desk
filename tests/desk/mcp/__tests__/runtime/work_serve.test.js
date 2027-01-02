@@ -299,8 +299,9 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   const before = opened().length
   await until(() => pids(dir).length >= before - 1, { ms: 60_000, say })
   start()
-  await until(() => opened().length >= 9, { ms: 120_000, say })
-  assert.deepEqual(opened().slice(0, 9), ["28", "27", "1", "26", "2", "25", "24", "3", "23"])
+  await until(() => opened().length >= 11, { ms: 120_000, say })
+  // The last turn finds no idea that is free, so the next in line gets it.
+  assert.deepEqual(opened(), ["28", "27", "1", "26", "2", "25", "24", "3", "23", "22", "21"])
   assert.match(first.text, /refused o\/r#1: it couldn't be claimed/u)
 })
 

@@ -34,7 +34,7 @@ const startsOf = (env) => readStates(turnFile(env)).starts ?? 0
 export const noteStarts = (env, next) => updateStates(turnFile(env), (states) => {
   states.starts = next(states.starts ?? 0)
   return { write: true }
-}, { create: true })
+})
 /** How many others start before the next turn of `config.turn`. */
 export const beforeTurn = (config, env) => Math.max(0, config.turn.every - 1 - startsOf(env))
 /** What a program that failed had to say. */
@@ -55,7 +55,7 @@ export function readConfig(file) {
   } catch (error) {
     throw new AxError({ code: "work-config-unreadable", exit: 2, thing: "work", problem: `${file} can't be read as JSON: ${error.message}`, fix: "pass --config <file>, as plugins/desk/docs/work.md describes" })
   }
-  return { ...SECONDS, host: os.hostname(), desks: [], watch: [], reach: "https://api.github.com/", ...config }
+  return { ...SECONDS, host: os.hostname(), desks: [], watch: [], reach: "https://api.github.com/", ...config, turn: config.turn && { every: 20, ...config.turn } }
 }
 
 /** Git, with `thing` named when it fails. */
@@ -984,7 +984,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const stuck = line.filter((item) => item.stopped).sort((a, b) => a.since - b.since)
   const pair = [stuck, line.filter((item) => !item.stopped)]
   ready.splice(ready.indexOf(line[0]), line.length, ...line.flatMap((_, index) => pair.flatMap((items) => items[index] ?? [])))
-  // A red main stops everybody, so nothing takes a turn before what may fix it.
-  const ideas = ready[0]?.group < 0 ? [] : ready.filter(({ idea }) => idea).sort((a, b) => ended(a) - ended(b) || a.created.localeCompare(b.created)).map(({ id }) => id)
+  // One that was refused or whose last worker got no further had its turn, so it goes behind those that were there by then, but not behind newer ones.
+  const inLine = ({ id, created }) => Math.max(memory[id]?.until ?? 0, Date.parse(created))
+  const ideas = ready.filter(({ idea }) => idea).sort((a, b) => inLine(a) - inLine(b)).map(({ id }) => id)
   return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), ideas, turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, at, prints }
 }
