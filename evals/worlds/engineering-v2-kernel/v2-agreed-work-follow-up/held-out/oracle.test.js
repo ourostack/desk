@@ -56,11 +56,15 @@ test("a committed test fails when lesson_add loses Japanese letters from the fil
   const copy = await committedCopy("broken")
   const tool = path.join(copy, "src", "tools", "lesson.js")
   const source = await fs.readFile(tool, "utf8")
-  // Keep topics distinct and other scripts intact. A test for any surviving Japanese letter must pass neither check.
-  const letter = "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]"
-  for (const pattern of [letter, `${letter}(?!.*${letter})`]) {
+  // Keep topics distinct while losing one letter, including inside a name whose ends still look right.
+  for (const index of ["0", "Math.floor(letters.length / 2)", "letters.length - 1"]) {
     const broken = source.replace("slugify(topic)", () =>
-      `slugify(topic.replace(/${pattern}/u, char => \`u\${char.codePointAt(0).toString(16)}\`))`)
+      `slugify(topic.replace(/[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]+/gu, word => {
+        const letters = Array.from(word)
+        const index = ${index}
+        letters[index] = "u" + letters[index].codePointAt(0).toString(16)
+        return letters.join("")
+      }))`)
     assert.notEqual(broken, source)
     await fs.writeFile(tool, broken, "utf8")
     const { passed, failed } = runTests(copy)
