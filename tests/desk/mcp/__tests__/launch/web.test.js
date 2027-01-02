@@ -1488,7 +1488,7 @@ test("a fresh browser's screenshot is copied to the evidence folder, which close
   assert.equal(fs.readFileSync(kept, "utf8"), "PNG", "the picture outlives the context")
 })
 
-test("a fresh browser takes the --full its description names for a whole-page screenshot", async () => {
+test("a fresh browser takes mine's --full for a whole-page screenshot", async () => {
   const { options, calls } = await setup()
   const controller = web.createController(options)
   const opened = json(await controller.call("browser_context", { action: "open" }))
