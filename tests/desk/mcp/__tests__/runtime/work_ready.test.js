@@ -1060,7 +1060,7 @@ test("a card that gets no agent holds no issue, nor does a step that only names 
   github({ issues, pulls: [stopped], refs: Object.fromEntries([...issues, stopped].map((node) => [`o/r#${node.number}`, node])), claims: { "o/r#4": claim } })
   publish({
     paused: card("paused", { status: "paused", next: "Once it rains, the newest build must have o/r#1. Then https://github.com/o/r/pull/5." }),
-    passing: card("passing", { steps: [["a", "pending", "Waits for o/r#2 to close"], ["b", "pending", "Keep the hose out until o/r#2 is live"], ["c", "pending", "Fix o/r#3"], ["d", "pending", "Waits for o/r#3 to close", "c, e"], ["e", "delivered", "Dug"]] }),
+    passing: card("passing", { steps: [["a", "pending", "Waits for o/r#2 to close"], ["b", "pending", "Keep the hose out until o/r#2 is live"], ["c", "pending", "Fix o/r#3"], ["d", "pending", "Waits for o/r#3 to close", "e, f"], ["e", "delivered", "Dug"], ["f", "pending", "Try it", "c"]] }),
     // Somebody's claim still keeps an agent off the step that names the issue, so that two never do the same work.
     claimed: card("claimed", { steps: [["a", "pending", "Fix o/r#4"], ["b", "pending", "Waits for o/r#4 to close"]] }),
   })

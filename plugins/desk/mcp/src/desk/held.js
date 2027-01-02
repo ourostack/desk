@@ -40,9 +40,11 @@ export const namedBy = (card, known) => unfinished(card).flatMap((row) => heldBy
 export const issuesHeldBy = (card, known) => {
   if (!WORKED.includes(card.status)) return []
   const rows = unfinished(card)
-  const earlier = (row, seen = new Set()) => {
-    for (const id of row.after) if (!seen.has(id)) earlier(rows.find((one) => one.id === id) ?? { after: [] }, seen.add(id))
-    return seen
+  // The loop also goes through what it adds.
+  const earlier = (row) => {
+    const ids = new Set(row.after)
+    for (const id of ids) for (const before of rows.find((one) => one.id === id)?.after ?? []) ids.add(before)
+    return ids
   }
   return rows.flatMap((row) => {
     const awaited = new Set(rows.filter((one) => !earlier(one).has(row.id)).flatMap(({ waits }) => waits ?? []).flatMap(({ ref }) => ref?.toLowerCase() ?? []))
