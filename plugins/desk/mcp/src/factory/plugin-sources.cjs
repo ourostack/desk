@@ -36,6 +36,7 @@ const githubSource = (value, PATTERNS) => {
   const source = objectOf(value);
   return source?.source === "github" ? githubRepo(source.repo, PATTERNS) : null;
 };
+const githubHttps = (url) => typeof url === "string" ? /^https:\/\/github\.com\/(.+)\.git$/u.exec(url)?.[1] : null;
 
 // A marketplace manifest's plugins, as name -> the repository each is published from: the marketplace's own repository for a relative path inside it, the entry's own GitHub repository, and null for anything else or a name listed twice with different sources.
 function listedPlugins(manifest, marketplaceRepo, PATTERNS) {
@@ -51,8 +52,7 @@ function listedPlugins(manifest, marketplaceRepo, PATTERNS) {
       from = source.startsWith("./") && !source.split("/").includes("..") ? marketplaceRepo : null;
     } else if (source?.source === "git-subdir") {
       // The owner/repo shorthand or its exact HTTPS address on github.com. Any other URL can point to any host.
-      const url = typeof source.url === "string" ? source.url : "";
-      from = githubRepo(/^https:\/\/github\.com\/(.+)\.git$/u.exec(url)?.[1] ?? url, PATTERNS);
+      from = githubRepo(githubHttps(source.url) ?? source.url, PATTERNS);
     } else {
       from = githubSource(source, PATTERNS);
     }
@@ -68,7 +68,8 @@ function claudeSources(configDir, readSmallText, PATTERNS, late) {
   const listing = (marketplace) => {
     if (!listings.has(marketplace)) {
       const entry = Object.hasOwn(known, marketplace) ? objectOf(known[marketplace]) : null;
-      const repo = githubSource(entry?.source, PATTERNS);
+      const source = entry?.source;
+      const repo = source?.source === "git" ? githubRepo(githubHttps(source.url), PATTERNS) : githubSource(source, PATTERNS);
       const location = entry?.installLocation;
       listings.set(marketplace, repo === null || typeof location !== "string" || !path.isAbsolute(location)
         ? null
