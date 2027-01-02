@@ -1216,7 +1216,7 @@ async function readLeftovers(api, drain, state, listed, recorded, deferred, now,
       } catch (error) {
         if (error.code === "drains_gh_token_refused") throw error
         // An issue that was deleted or moved away has nothing left to read.
-        if ([404, 410].includes(error.status)) issues.push({ number, state: "closed", updated_at: state.seen[number]?.updatedAt ?? isoSeconds(now) })
+        if ([404, 410].includes(error.status)) issues.push({ number, state: "closed", missing: true, updated_at: state.seen[number]?.updatedAt ?? isoSeconds(now) })
         else deferred.push({ number, message: error.message, code: error.code })
       }
     })
@@ -1805,7 +1805,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       if (!state.leftovers.length) delete state.leftovers
       // The printed revision outlives `seen`. Check it at retention, not against an intervening inventory.
       const unread = new Set(deferred.map(item => item.number))
-      progress.closed = listed.issues.filter(issue => !issue.pull_request && issue.state === "closed" &&
+      progress.closed = listed.issues.filter(issue => !issue.pull_request && !issue.missing && issue.state === "closed" &&
         validTime(issue.updated_at) && !unread.has(issue.number) && !state.pending.some(event => event.number === issue.number))
     }
     progress.unread = [...deferred, ...activity].map(item => item.number)

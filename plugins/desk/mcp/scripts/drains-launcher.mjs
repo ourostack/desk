@@ -11,7 +11,7 @@
 // This file must stay standalone: the installed copy has no neighbours to import.
 import { spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, truncateSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -265,7 +265,8 @@ export function compactIssueReceipts(dir, state, before, now) {
       state.callbackCheckedAt >= before) return
   const needed = new Set()
   try {
-    for (const name of readdirSync(path.join(dir, "releases"))) {
+    const releases = path.join(dir, "releases")
+    for (const name of lstatSync(releases, { throwIfNoEntry: false }) ? readdirSync(releases) : []) {
       if (!COMMIT.test(name)) continue
       const history = path.join(snapshot(dir, name).root, CALLBACKS)
       if (!lstatSync(history, { throwIfNoEntry: false })?.isDirectory()) continue
@@ -283,17 +284,24 @@ export function compactIssueReceipts(dir, state, before, now) {
   } catch { /* An incomplete inventory cannot discard a receipt. */ }
 }
 
-// Shepherd reserves a local issue batch before dispatch and holds its lock through the callback.
-// Even an unreadable reservation is a hold. Losing or replacing the journal proves nothing.
-function unreserved(home, id) {
-  const dir = path.join(home, "Library", "Caches", "shepherd", "issue-wakes")
-  try {
-    const stat = lstatSync(dir, { throwIfNoEntry: false })
-    if (!stat?.isDirectory()) return null
-    if (lstatSync(path.join(dir, `${id}.lock`), { throwIfNoEntry: false }) ||
-        lstatSync(path.join(dir, id), { throwIfNoEntry: false })) return false
-    return digest(JSON.stringify([stat.dev, stat.ino, stat.birthtimeMs]))
-  } catch { return null }
+// Shepherd reserves a batch by id, not by executable, release or destination. Remember seeing
+// an attempt outside the release folders: even a read-only or currently running copy may own it.
+const attempt = (dir, id) => path.join(dir, "issue-attempts", id)
+function rememberAttempt(dir, id) {
+  mkdirSync(attempt(dir, id), { recursive: true })
+}
+
+function unreserved(dir, home, id) {
+  if (lstatSync(attempt(dir, id), { throwIfNoEntry: false })) return null
+  const journal = path.join(home, "Library", "Caches", "shepherd", "issue-wakes")
+  const stat = lstatSync(journal, { throwIfNoEntry: false })
+  if (!stat?.isDirectory()) return null
+  if (lstatSync(path.join(journal, `${id}.lock`), { throwIfNoEntry: false }) ||
+      lstatSync(path.join(journal, id), { throwIfNoEntry: false })) {
+    rememberAttempt(dir, id)
+    return null
+  }
+  return digest(JSON.stringify([stat.dev, stat.ino, stat.birthtimeMs]))
 }
 
 function issueMarker(dir, home, name, offer, { repo, session, events, id, replaces }, done, now) {
@@ -303,8 +311,7 @@ function issueMarker(dir, home, name, offer, { repo, session, events, id, replac
         exactTime(event.seenAt) && Number.isFinite(Date.parse(event.updatedAt))) ||
       id !== legacyKey([repo, events]) || done.length !== 12 || !path.isAbsolute(done[9]) || !path.isAbsolute(done[11]) ||
       JSON.stringify(done.slice(2)) !== JSON.stringify(["ack", "--repo", repo, "--wake", id, `--session=${session}`, "--config", done[9], "--state", done[11]])) return offer
-  const journal = unreserved(home, id)
-  if (journal === false) holdIssueCopies(dir, done)
+  const journal = unreserved(dir, home, id)
   if (!journal) return offer
   const paths = { config: done[9], state: done[11] }
   const key = event => issueKey(repo, session, paths, event)
@@ -332,23 +339,22 @@ function issueSettlements(dir, home, argv, now) {
         if (!Array.isArray(receipt?.keys)) continue
         const { id, at, keys, proof } = receipt
         if (!Number.isSafeInteger(at) || now - at < SETTLED_MS || proof !== receiptProof(repo, file, id, at, keys)) continue
-        for (const [key, revision] of keys) receipts.set(key, { id, at, revision })
+        for (const [key, revision] of keys) {
+          const matches = receipts.get(key) ?? []
+          matches.push({ id, at, revision })
+          receipts.set(key, matches)
+        }
       }
     }
   }
-  return (file, offer, batch) => {
+  return batch => {
     if (!home || !/^[0-9a-f]{16}$/u.test(batch.id) || !batch.journal) return false
-    if (unreserved(home, batch.id) !== batch.journal) {
-      // Never regain eligibility if a reservation or journal subsequently disappears.
-      holdIssue(file, offer)
-      return false
-    }
+    if (unreserved(dir, home, batch.id) !== batch.journal) return false
     if (!checked) read()
     return batch.events.length > 0 && batch.events.every(({ waiting, delivery, closure, revision }) => {
       if (pending.has(waiting)) return false
-      const delivered = receipts.get(delivery), closed = receipts.get(closure)
-      return (delivered?.at > batch.printed && delivered.id !== batch.id) ||
-        (closed?.at > batch.printed && closed.revision > revision)
+      return receipts.get(delivery)?.some(receipt => receipt.at > batch.printed && receipt.id !== batch.id) ||
+        receipts.get(closure)?.some(receipt => receipt.at > batch.printed && receipt.revision > revision)
     })
   }
 }
@@ -387,10 +393,10 @@ function markedOffer(file) {
 /** Allow a day for a runner to finish, whether the wake settled whole or event by event. */
 function settledElsewhere(file, now, settledIssue) {
   try {
-    const { kind, offer, settledAt, batch } = markedOffer(file)
+    const { kind, settledAt, batch } = markedOffer(file)
     if (kind !== "wake") return false
     if (batch) {
-      if (!settledIssue(file, offer, batch)) return false
+      if (!settledIssue(batch)) return false
       // Another print in this copy may belong to a different state file, checked on its own poll.
       rmSync(file)
       return true
@@ -399,36 +405,12 @@ function settledElsewhere(file, now, settledIssue) {
   } catch { return false }
 }
 
-// Downgrade to a whole-batch hold. Never report an error callback as recorded if both writes fail.
-function holdIssue(file, offer) {
-  try { truncateSync(file, offer.length) } catch (error) {
-    if (error.code !== "ENOENT") writeFileSync(file, offer)
-  }
-}
-
-function commandFiles(copy, done) {
-  const history = path.join(copy.root, CALLBACKS)
-  if (!lstatSync(history, { throwIfNoEntry: false })?.isDirectory()) return []
-  const prefix = `${commandKey(done)}.`
-  return readdirSync(history).filter(name => name.startsWith(prefix)).map(name => path.join(history, name))
-}
-
-// A reservation can first become visible during a reprint. It may belong to any earlier copy.
-function holdIssueCopies(dir, done) {
-  for (const name of readdirSync(path.join(dir, "releases"))) {
-    if (!COMMIT.test(name)) continue
-    const copy = snapshot(dir, name)
-    for (const file of commandFiles(copy, done.with(1, copy.script))) {
-      const mark = markedOffer(file)
-      if (mark?.batch) holdIssue(file, mark.offer)
-    }
-  }
-}
-
 /** This command's markers in one copy, or null when they can't be read or stand for more than one offer. */
 function commandMarkers(copy, done) {
+  const history = path.join(copy.root, CALLBACKS)
   try {
-    const files = commandFiles(copy, done)
+    const prefix = `${commandKey(done)}.`
+    const files = readdirSync(history).filter(name => name.startsWith(prefix)).map(name => path.join(history, name))
     const marks = files.map(markedOffer)
     return files.length && marks.every(mark => mark && mark.kind === marks[0].kind && mark.offer === marks[0].offer) ? { files, ...marks[0] } : null
   } catch { return null }
@@ -453,10 +435,9 @@ export async function withCallbackReceipt(done, run, now = () => new Date()) {
   const root = path.resolve(path.dirname(script), "../../../..")
   const dir = path.dirname(path.dirname(root))
   const copy = callbackCopy(dir, script)
-  const errorAt = done.findIndex(arg => arg === "--error" || arg.startsWith("--error="))
-  if (errorAt !== -1) {
+  if (done.some(arg => arg === "--error" || arg.startsWith("--error="))) {
     // A failure is not an abandoned print. Leave the original whole-batch hold in place.
-    if (copy && kind === "ack") holdIssueCopies(dir, done.slice(0, errorAt))
+    if (copy && kind === "ack" && done[5] === "--wake" && /^[0-9a-f]{16}$/u.test(done[6])) rememberAttempt(dir, done[6])
     return run()
   }
   const own = copy && commandMarkers(copy, done)
