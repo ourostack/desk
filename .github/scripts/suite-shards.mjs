@@ -80,7 +80,7 @@ export const windowsPullRequestJobs = (files, table) =>
   shareMachines(assignShards(files, shardsNeeded(files, table), table), group => group.files.some(file => isolated.has(file)))
 
 // The coverage shards each machine runs side by side, as the step outputs the coverage matrix is built from: every shard once, as "1 13 25". Off a pull request each has its own machine.
-// No shard needs one to itself: Linux counts up to millions before it gives a process number out again.
+// No shard has one to itself. The three Windows files above check for processes that had just ended; on Linux they run beside other shards until one is seen to fail for it.
 export function coverageMachines(files, table, { pullRequest = false } = {}) {
   const shards = Array.from({ length: shardsNeeded(files, table) }, (_, i) => i + 1)
   const machines = pullRequest ? shareMachines(shards) : shards.map(shard => [shard])

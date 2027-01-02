@@ -976,7 +976,7 @@ case "$5" in $STUCK/*) sleep 60 ;; $RED/*) exit 3 ;; esac
   const machine = (name, env) => {
     const temp = path.join(root, name)
     mkdirSync(temp)
-    const result = spawnSync("bash", ["-e", "-c", script.replace("sleep 420", "sleep 2").replace("sleep 10\n", "sleep 1\n")], {
+    const result = spawnSync("bash", ["-e", "-c", script.replace("sleep 540", "sleep 2").replace("sleep 10\n", "sleep 1\n")], {
       encoding: "utf8", timeout: 30000,
       env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_EVENT_NAME: "push", GITHUB_RUN_ATTEMPT: "2", GITHUB_WORKSPACE: "/ws", RUNNER_TEMP: temp, SHARDS: "1 13 25", TOTAL: "30", STUCK: "none", RED: "none", ...env },
     })

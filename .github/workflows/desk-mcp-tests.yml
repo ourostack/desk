@@ -525,16 +525,16 @@ jobs:
         shell: bash
         run: cat "$RUNNER_TEMP"/blackbox/*.md >> "$GITHUB_STEP_SUMMARY" || true
 
-  # The instrumented suite runs as parallel shards, each on its own runner so no timing-sensitive test competes with
-  # another shard for CPU. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
+  # The instrumented suite runs as parallel shards, each running one file at a time. On a pull request up to four
+  # share a machine; on main each has its own, so a file's time is measured without company. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
   # coverage gate once, over the combined result.
   desk-mcp-coverage-shards:
     name: desk MCP tests (shard ${{ matrix.shards }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    # Its stuck-shard watchdog fires at 7 minutes, so 20 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
-    timeout-minutes: 20
+    # Its stuck-shard watchdog fires at 9 minutes, so 23 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
+    timeout-minutes: 23
     permissions:
       actions: read
       contents: read
@@ -579,7 +579,7 @@ jobs:
           SHARDS: ${{ matrix.shards }}
           TOTAL: ${{ needs.quick-checks.outputs.shards }}
           DESK_STATUS_DIAGNOSTICS: "1"
-        # A shard that has not finished after 7 minutes is stuck, not slow. Each shard runs in its own process group so the watchdog can
+        # A shard that has not finished after 9 minutes is stuck, not slow. Each shard runs in its own process group so the watchdog can
         # stop exactly it and everything it started: it prints what is still running (the deepest node process names the test file that
         # is not finishing), then signals that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
         # Each has its own output folder, diagnostics and log, and the logs are printed one after another.
@@ -598,14 +598,14 @@ jobs:
             group[$n]=$!
           done
           (
-            sleep 420 & sleeper=$!
+            sleep 540 & sleeper=$!
             trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
             wait "$sleeper"
             for n in $SHARDS; do
               kill -0 "${group[$n]}" 2>/dev/null || continue
               touch "$RUNNER_TEMP/shard-$n-stuck"
               out="$(folder "$n")"
-              echo "::error title=Coverage shard $n/$TOTAL is stuck::still running after 7 minutes; the process tree follows."
+              echo "::error title=Coverage shard $n/$TOTAL is stuck::still running after 9 minutes; the process tree follows."
               # Kept in the shard's artifact too, because a stuck job's log has been lost before (#932).
               ps -ww -eo pid,pgid,ppid,etimes,stat,time,args --forest | tee "$out/stuck-process-tree.txt"
               echo "Coverage file timings and currently running file:"
