@@ -122,6 +122,12 @@ function sameRecord(a, b) {
   return sameEntry(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
+// Some Windows builds report dev 0 for a stat by name but the real volume for a stat of an open handle.
+function sameOpenRecord(open, named) {
+  const volume = open.dev === named.dev || open.dev === 0n || named.dev === 0n;
+  return volume && open.ino === named.ino && open.size === named.size && open.mtimeNs === named.mtimeNs && open.ctimeNs === named.ctimeNs;
+}
+
 function scratchEntry(target) {
   return fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
 }
@@ -150,7 +156,7 @@ async function readOwnedRecord(directory, keep) {
   const fd = retry === null ? null : await retry(() => fs.openSync(recordPath, "r"));
   try {
     if (!ownedScratch(directory, folder, file)) return null;
-    if (fd !== null && (!sameRecord(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
+    if (fd !== null && (!sameOpenRecord(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
     if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
     const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
     if (text === null) return null;
