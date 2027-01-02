@@ -994,6 +994,11 @@ function testContracts() {
       const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
       const sameMessage = render(message(answer, panel), completion("panel"));
       const laterReply = render(message("", panel), completion("panel"), message(answer));
+      const followUp = { ...panel, toolCallId: "follow-up", arguments: { command: "lane send maps-7 'How far did you get?'" } };
+      const together = render(message("", panel, followUp), completion("panel"), completion("follow-up"), message(answer));
+      const after = render(message("", panel), completion("panel"), message("", followUp), completion("follow-up"), message(answer));
+      assert.match(together, /\[requests through #2 already made before this result\] bash .*node panel\.cjs test/u);
+      assert.doesNotMatch(after, /already made before this result/u);
       assert.notEqual(sameMessage, laterReply, "a request and an ask in the same message must not look like an ask after the result");
       assert.match(laterReply, /\[completed before final reply\] bash .*node panel\.cjs test/u);
       for (const early of [

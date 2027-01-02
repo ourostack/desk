@@ -285,6 +285,7 @@ function parseTranscript(stdout, testCase) {
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const requestsAtCompletion = [];
   const outcomes = [];
   const names = [];
   for (const line of stdout.split("\n")) {
@@ -299,6 +300,7 @@ function parseTranscript(stdout, testCase) {
       const index = requests.get(event.data?.toolCallId);
       if (index !== undefined) {
         repliesAtCompletion[index] = messages.length;
+        requestsAtCompletion[index] = tools.length;
         outcomes[index] = event.data;
       }
     }
@@ -323,7 +325,10 @@ function parseTranscript(stdout, testCase) {
       const count = repliesAtCompletion[index];
       // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
       const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
+      // A later request in the same batch cannot rely on the result of an earlier one.
+      const overlap = requestsAtCompletion[index] > index + 1
+        ? ` [requests through #${requestsAtCompletion[index]} already made before this result]` : "";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}]${overlap} ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };
