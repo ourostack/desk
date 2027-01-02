@@ -16,6 +16,8 @@ on:
       - "docs/**"
       - "SETUP.md"
       - "LICENSE"
+      - ".github/hooks/cloud-session.json"
+      - ".github/hooks/cloud-session.sh"
 
 permissions: {}
 

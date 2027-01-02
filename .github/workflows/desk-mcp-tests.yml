@@ -208,11 +208,19 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
           set -euo pipefail
-          code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
+          code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE .github/hooks/cloud-session.json .github/hooks/cloud-session.sh)"
           evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-overlap.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-walls-linux.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-busy.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-scratch.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs .github/scripts/prepare-eval-walls.sh)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
+
+      # The session hook runs in agents' sessions, not in the suites, so a change to these two files alone skips them (the list above).
+      # Any other file in that folder runs everything.
+      - name: Check that the session hook parses
+        run: |
+          set -euo pipefail
+          node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' .github/hooks/cloud-session.json
+          bash -n .github/hooks/cloud-session.sh
 
       - name: Count the coverage shards the measured test times need
         id: shards
@@ -910,7 +918,7 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
           set -euo pipefail
-          code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
+          code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE .github/hooks/cloud-session.json .github/hooks/cloud-session.sh)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
