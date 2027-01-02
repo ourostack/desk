@@ -162,7 +162,8 @@ test("on every system, a machine without desks goes on with its own work once it
   const goesOn = async () => {
     const before = who()
     const next = run(7)
-    await until(() => who() !== before, { say: () => next.text })
+    // The file is empty for a moment while the claim is written.
+    await until(() => { const claim = read(file(7)); return claim && JSON.parse(claim).who !== before }, { say: () => next.text })
     await until(one.works, { say: () => next.text })
     return next
   }
