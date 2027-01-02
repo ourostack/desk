@@ -8,17 +8,17 @@ import { retry } from "./alarms.js";
 import { service, git, edit, add, big, lose, finds, within } from "./github.js";
 
 test("a note that isn't read yet isn't called missing, nor the desk empty", { timeout: 200_000 }, async (t) => {
-  const { desk } = await big(t, "sam/unread", 5);
-  service.github.state.sends = 1;
+  const { desk, repository } = await big(t, "sam/unread", 5);
+  repository.sends = 1;
   assert.match((await desk.save({ note: "nowhere.md", add: "- done" })).text, /there is no note called nowhere\.md here\. Desk is still reading the notes there/);
 });
 
 for (const refused of [false, true]) test(`two unread notes asked for by name don't wait for a push${refused ? " that is refused" : ""}`, { timeout: 200_000 }, async (t) => {
   const { desk, repository, id } = await big(t, refused ? "sam/refused" : "sam/accepted", 2, { files: 0 });
   const { github } = service;
-  const { answer, state } = github;
+  const { answer } = github;
   // Take the tree, but leave both tasks and the list unread.
-  state.sends = 1;
+  repository.sends = 1;
   assert.match((await desk.search({ words: "everywhere" })).text, /still reading 3 of/);
   const notes = ["track-0/task-0/task.md", "track-1/task-1/task.md"];
   const begun = Promise.withResolvers();
@@ -46,7 +46,7 @@ for (const refused of [false, true]) test(`two unread notes asked for by name do
   };
   const saving = desk.save({ title: "Meanwhile", text: "A capybara." });
   await within(20, begun.promise);
-  state.sends = Infinity;
+  repository.sends = Infinity;
   const found = await Promise.all(notes.map(async (note) => {
     const began = Date.now();
     const { text } = await desk.search({ note });
@@ -203,6 +203,7 @@ function refuseNote(response, oid) {
 }
 
 test("asking for the same missing note after 50 seconds doesn't postpone the other 17 notes or a waiting save", { timeout: 100_000 }, async (t) => {
+  const { desk: other } = await big(t, "sam/other-plan", 1, { files: 0 });
   const { desk, repository } = await big(t, "sam/plan", 16, { files: 0 });
   const note = "trips/plan.md";
   edit(t, repository, (copy) => {
@@ -212,9 +213,19 @@ test("asking for the same missing note after 50 seconds doesn't postpone the oth
   const oid = git(repository.at, "rev-parse", `main:${note}`);
   const { github } = service;
   const { answer } = github;
-  github.state.sends = 1;
-  assert.match((await desk.search({ words: "everywhere" })).text, /still reading 18/);
-  github.state.sends = Infinity;
+  repository.sends = 1;
+  // Make another desk fetch while this one has only one download left.
+  const elsewhere = await other.search({ words: "word0" });
+  const before = service.log().length;
+  const initial = await desk.search({ words: "everywhere" });
+  if (initial.isError) {
+    // Wrangler can deliver the Worker log after the MCP response.
+    await new Promise((done) => setTimeout(done, 750));
+    t.diagnostic(service.log().slice(before));
+  }
+  assert.match(initial.text, /still reading 18/);
+  assert.match(elsewhere.text, /word0 everywhere/);
+  repository.sends = Infinity;
   git(repository.at, "config", "http.receivepack", "false");
   assert.match((await desk.save({ title: "Waiting", text: "A saiga." })).text, /isn't safely saved yet/);
   git(repository.at, "config", "http.receivepack", "true");

@@ -112,8 +112,8 @@ async function big(t, name, many, { size = BIG.size, files = 40, bytes = 200_000
   add("list.md", "# List\n\n- [ ] milk\n")(copy);
   git(copy, "push", "-q", repository.at, "main");
   await server.rows(`UPDATE accounts SET github = '${JSON.stringify({ installation: 7, id: repository.id, name })}' WHERE id = '${id}'`);
-  Object.assign(server.github.state, { taken: [], sends: Infinity });
-  t.after(() => (server.github.state.sends = Infinity));
+  server.github.state.taken = [];
+  t.after(() => (repository.sends = Infinity));
   return { who, id, desk, repository };
 }
 /** Loses the folder `path`, as it is there, from the store of the one desk that has a note with `word`. The service must be stopped. */
