@@ -14,7 +14,7 @@ import { readSteps } from "../desk/steps.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
-import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
+import { isGitRepository, stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
@@ -34,6 +34,13 @@ export function commitDeskLogLocally(root, rel, spawnGit, env = process.env) {
 }
 
 const LOG_FILE = "log.md"
+/** Queues the commit of an entry an earlier call wrote to `file`, as the call that wrote it would have. */
+export function commitLogEntry({ deskRoot, file, spawnGit, schedulePush, env = process.env }) {
+  if (!isGitRepository(path.dirname(file), spawnGit)) return {}
+  if (publicationDeferred(env) && commitDeskLogLocally(deskRoot, deskRelativePath(deskRoot, file), spawnGit, env)) return { commit: "committed", desk_push: "deferred" }
+  return { commit: "queued", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) }
+}
+
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
 const OTHER_TEXT = "Save this log with desk_save `paths` if its other changes are yours: it also holds uncommitted text Desk did not write. Desk commits only its own entries and leaves that text in the file."
 const NOT_RECORDED = "Save this log with desk_save `paths`: the entry is in the file, but Desk could not write to the checkout's Git folder, so nothing will commit it by itself."
@@ -112,10 +119,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const place = await chatPlace(env, deskRoot)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
-  const entry = `\n## ${stamp(now)}\n\n<!-- desk-log-id: ${randomUUID()} -->\n\n${owner}${text.trim()}\n`
+  const id = randomUUID()
+  const entry = `\n## ${stamp(now)}\n\n<!-- desk-log-id: ${id} -->\n\n${owner}${text.trim()}\n`
   const header = logHeader(track, slug)
   worktreePublication()?.capture(file, `${existsSync(file) ? readFileSync(file, "utf8") : header}${entry}`)
-  return (expectedCard) => {
+  const write = (expectedCard) => {
     // A new live namesake can shadow an archive between selecting the card and preparing its log.
     if (expectedCard !== undefined && card !== expectedCard) {
       throw Object.assign(new Error("task_update: Remove `log` and put the readback in the card's `note` or resource `details`. The log would go to another card with the same name. Nothing was changed."), { code: "task_update_resource_log_target" })
@@ -179,6 +187,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
     return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
   }
+  return Object.assign(write, { entry: { part: "log", file, id } })
 }
 
 const ENTRY = /^## (\d{4}-\d\d-\d\d \d\d:\d\d)\s*$/u

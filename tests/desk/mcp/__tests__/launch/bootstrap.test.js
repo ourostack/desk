@@ -113,10 +113,15 @@ function collect(output) {
   return () => Buffer.concat(chunks).toString("utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
 }
 
+function copyIdleProxy(mcp) {
+  mkdirSync(path.join(mcp, "src", "runtime"), { recursive: true })
+  for (const file of ["idle-proxy.cjs", "call-outcomes.cjs", "src/runtime/late-answer.cjs"]) copyFileSync(path.join(mcpRoot, file), path.join(mcp, file))
+}
+
 // ---- it must run on very old Node ----
 
 test("the bootstrap, its idle proxy and its browser front use only syntax and built-ins that Node 8 has", () => {
-  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["./call-outcomes.cjs", "child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "call-outcomes.cjs"), ["child_process", "crypto", "fs", "os", "path"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "inspector", "path", "stream"]]]) {
+  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["./call-outcomes.cjs", "./src/runtime/late-answer.cjs", "child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "src", "runtime", "late-answer.cjs"), ["crypto", "fs", "path"]], [path.join(path.dirname(bootstrapPath), "call-outcomes.cjs"), ["child_process", "crypto", "fs", "os", "path"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "inspector", "path", "stream"]]]) {
     const source = readFileSync(file, "utf8")
     // Strings first (one holds a URL), then comments.
     const code = source.replace(/"(?:[^"\\]|\\.)*"/gu, "\"\"").replace(/\/\/.*$/gmu, "").replace(/\/\*[\s\S]*?\*\//gu, "")
@@ -936,8 +941,7 @@ test("the bootstrap passes the chosen Node's exit code through", {
   const mcp = path.join(root, "mcp")
   mkdirSync(mcp)
   copyFileSync(bootstrapPath, path.join(mcp, "bootstrap.cjs"))
-  copyFileSync(path.join(mcpRoot, "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
-  copyFileSync(path.join(mcpRoot, "call-outcomes.cjs"), path.join(mcp, "call-outcomes.cjs"))
+  copyIdleProxy(mcp)
   writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ version: "0.0.0", engines: { node: ">=30" } }))
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v30.1.0", "bin", "node"), "30.1.0", "999", { label: "nvm-v30", exitCode: 7 })
   const result = spawnSync(process.execPath, [path.join(mcp, "bootstrap.cjs"), "--root", "a b"], {
@@ -988,8 +992,7 @@ test("the Claude inline launcher finds the plugin through DESK_PLUGIN_ROOT or th
   const plugin = path.join(root, "plugin")
   mkdirSync(path.join(plugin, "mcp"), { recursive: true })
   copyFileSync(bootstrapPath, path.join(plugin, "mcp", "bootstrap.cjs"))
-  copyFileSync(path.join(mcpRoot, "idle-proxy.cjs"), path.join(plugin, "mcp", "idle-proxy.cjs"))
-  copyFileSync(path.join(mcpRoot, "call-outcomes.cjs"), path.join(plugin, "mcp", "call-outcomes.cjs"))
+  copyIdleProxy(path.join(plugin, "mcp"))
   writeFileSync(path.join(plugin, "mcp", "package.json"), JSON.stringify({ version: "0.0.0", engines: { node: ">=30" } }))
   fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v30.1.0", "bin", "node"), "30.1.0", "999", { label: "nvm-v30" })
   const env = { HOME: path.join(root, "home"), PATH: "/usr/bin:/bin", DESK_NODE_SYSTEM_PREFIX: path.join(root, "none"), DESK_MCP_IDLE_MS: "0", NODE_OPTIONS: "" }

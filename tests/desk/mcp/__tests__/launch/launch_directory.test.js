@@ -572,6 +572,25 @@ test("a server whose input has just closed still answers the idle proxy's questi
   assert.equal(sent.find((message) => message.op === "snapshot-result")?.id, 7)
 })
 
+test("a server that can't record its task_updates says so and leaves the idle proxy unable to call one not saved (#4405)", async (t) => {
+  const fixture = await makeGitDesk("desk-no-late-saves-")
+  const stateHome = join(fixture.root, "state")
+  mkdirSync(stateHome)
+  writeFileSync(join(stateHome, "late-saves"), "a file where the folder goes")
+  const sent = []
+  const stderr = []
+  const session = await startInProcess({
+    argv: [], cwd: fixture.desk, stateHome,
+    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_MCP_LAUNCH_CWD: fixture.desk, DESK_FOCUS_HANDOFF_TOKEN: "test", DESK_MCP_ANSWERS: "1" }),
+    stderr: { write: (text) => { stderr.push(String(text)); return true } },
+    handoffChannel: Object.assign(new EventEmitter(), { send(message, done) { sent.push(message); done?.() } }),
+  })
+  t.after(() => session.close())
+  await session.statusUntil(settled)
+  assert.equal(sent.some((message) => message.op === "updates"), false)
+  assert.match(stderr.join(""), /could not use .*late-saves, so what a late task_update saved is remembered only while this server runs/u)
+})
+
 test("a server stuck in its first step asks the idle proxy for a new one, after the longer limit a second replacement gets (#4199)", async (t) => {
   const fixture = await makeGitDesk("desk-stalled-start-")
   const sent = []

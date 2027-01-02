@@ -51,7 +51,7 @@ import { friction_rollup } from "./tools/friction-rollup.js"
 import { improvement_open, improvement_next, improvement_update } from "./tools/improvement.js"
 import { lesson_add } from "./tools/lesson.js"
 import { desk_save } from "./tools/desk-save.js"
-import { saveReceipt } from "./util/route-around.js"
+import { saveReceipt as queuedSaveAnswer } from "./util/route-around.js"
 import { note } from "./tools/note.js"
 import {
   desk_search,
@@ -72,6 +72,8 @@ import { withWorktreePublication } from "./runtime/worktree-publication.js"
 import { liftHoldHint, publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
+// task_update here says what it is about to write (`saveReceipt`), and from 2 on so does desk_save. A session can be running an older release that does not.
+export const SAVE_RECEIPT = 2
 
 markOwnCopy(fileURLToPath(import.meta.url))
 
@@ -90,6 +92,7 @@ export async function checkFocusCard({ deskRoot, person = null, track, slug }) {
 }
 import { searchRouter } from "./search/files-router.js"
 import { headlessRefusal } from "./factory/headless-flag.js"
+import { withSaveReceipt } from "./tools/task-late-save.js"
 import { NATIVE_STAGES, NATIVE_STAGE_MAX_US, nativeStageTraceEnabled, runWithNativeStageScope } from "./tools/native-stage-context.js"
 
 
@@ -99,7 +102,7 @@ const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "de
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
   task_create: (args) => task_create({ ...args, cardsFirst }),
-  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskWith(task_update, args) : task_update(args)),
+  task_update: (args) => withSaveReceipt(args, (call) => (taskMoveRequested(call.input) ? moveTaskWith(task_update, call) : task_update(call))),
   task_archive,
   task_focus: taskFocus,
   task_signoff: taskSignoff,
@@ -313,7 +316,7 @@ export function logConflictFields(options) {
  * exercise the dispatch table directly (no stdio transport needed).
  */
 export async function callTool({ deskRoot, name, input, person = null, statusContext = {}, signal, env = process.env,
-  traceRequestId = null, traceWrite = line => process.stderr.write(line, () => {}) }) {
+  traceRequestId = null, traceWrite = line => process.stderr.write(line, () => {}), saveReceipt }) {
   if (!TOOL_NAMES.includes(name)) {
     return {
       content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }],
@@ -370,7 +373,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     const targetPerson = target.person === undefined ? person : target.person
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: targetPerson, statusContext: target.statusContext, search: target.search,
-      queryRouter: searchRouter(target.search), signal, env,
+      queryRouter: searchRouter(target.search), signal, env, saveReceipt,
       session: { deskRoot, person, primary: statusContext.root?.worktree?.primary },
     })
     let stageStore = null
@@ -382,7 +385,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     const queued = sibling ? new Set() : null
     const dispatch = () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run()
     let result = await withPublicationMode(env, () => queued ? withQueuedLogs(queued, dispatch) : dispatch())
-    if (name === "desk_save" || name === "task_update") result = saveReceipt(result)
+    if (name === "desk_save" || name === "task_update") result = queuedSaveAnswer(result)
     const reportRoot = target.deskRoot !== deskRoot || (name === "desk_save" && desk !== undefined)
     if (reportRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {

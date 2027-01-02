@@ -53,6 +53,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { askedAgainStep } from "./task-body.js"
 import { nextStepText } from "../desk/card-text.js"
+import { fileHash } from "../runtime/save-receipt.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
 import { checkoutOf, logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
@@ -74,7 +75,7 @@ const SKIP_DIRS = new Set(["node_modules", ".git", ".state"])
 // module so a field added to either handler's reads is a field added here
 // in the same diff. __tests__/tool_schema_parity.test.js checks these
 // against each tool's declared schema in tool-schemas.js.
-const TASK_MOVE_FIELDS = ["track", "slug", "handle", "to_track", "to_slug", "unarchive", "into_task", "allow_dirty"]
+export const TASK_MOVE_FIELDS = ["track", "slug", "handle", "to_track", "to_slug", "unarchive", "into_task", "allow_dirty"]
 // What task_update and track_update add to their own fields for a move or a rename.
 export const TASK_UPDATE_MOVE_FIELDS = TASK_MOVE_FIELDS.filter((field) => field !== "track" && field !== "slug")
 export const TRACK_UPDATE_RENAME_FIELDS = ["handle", "rename_to", "allow_dirty"]
@@ -131,11 +132,19 @@ function stayedBehind({ card, words, rest, goesBack, status, where, into }) {
   }
 }
 
+// A commit that Desk makes later by itself gets its own advice (util/route-around.js), which must not hide that more is left of this call.
+export const stillToDo = (answer, text, then = "send exactly this call again: the card hasn't moved yet. That finishes the call and writes nothing twice.") => ({
+  ...answer, next: `${answer.next} ${text}`,
+  ...(answer.commit.retry_queued && { still_to_do: `Once desk_status no longer lists the file, ${then}` }),
+})
+
 /**
  * A live card folded into another takes its work along: its words and date go on the card that stays, and its steps if that one has none. That card says it was asked for again, and comes back if it was finished or archived.
  * That card is written first, so a call that stops halfway leaves the new card where it was and can be sent again.
  */
-async function carryOver(update, args, { planned, rest, status, hide }) {
+async function carryOver(update, call, { planned, rest, status, hide }) {
+  // The save record has one line for all of this, because the same call sent again does it again and adds only what is missing.
+  const { saveReceipt, ...args } = call
   const { deskRoot, person = null, input } = args
   const { track, slug } = taskMoveSource(deskRoot, person, input)
   const target = { track: input.to_track ?? track, slug: input.into_task }
@@ -174,15 +183,26 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     ...(nextStep !== oldNext && { next_step: nextStep }),
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
-  const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
+  const stopped = (answer) => stillToDo(answer, `Then send the same call again: ${hide(slug)} is still a card of its own.`)
+  // What the kept card's own update says of itself goes in that one line, so a resend can tell whether somebody has changed that card since.
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, before: fileHash(keeper.file) })
+  const nested = saveReceipt && {
+    begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, before: one.before, after: one.after } : { file: one.file }]))),
+    wrote: () => {}, step: (text) => saveReceipt.step(text), landed: () => false,
+  }
   try {
     if (keeper.archived) {
+      begin()
       const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
+      const file = path.join(path.dirname(keeper.file), "..", "..", path.basename(path.dirname(keeper.file)), "task.md")
+      saveReceipt?.note("kept_card", { card: { file, before: fileHash(file) } })
       if (back.commit?.status) return { stopped: stopped(back) }
     }
     if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) return { left, kept: notAdded.answer }
-    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps }))
+    if (!keeper.archived) begin()
+    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps, saveReceipt: nested }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
+    saveReceipt?.wrote("kept_card", "folding the card")
     return { left, kept: { ...kept, ...notAdded.answer } }
   } catch (error) {
     error.message = `task_update: Put this right, then send the same call again; ${hide(slug)} is still a card of its own. ${hide(error.message)}`
@@ -257,7 +277,7 @@ export async function moveTaskWith(update, args) {
     // The card leaves the archive with the merge, so the note that it stays there would be wrong by the time it is read.
     const { archived_note: _stays, ...updated } = hide(await (base === null ? update(edit) : prepareMoveEdit({ head: move.cardBase, base },
       () => update({ ...edit, schedulePush: () => "deferred" }))))
-    if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
+    if (updated.commit?.status) return stillToDo(updated, "The merge has not run.")
     try {
       return { ...hide(await moveTask(move)), update: updated }
     } catch (error) {
@@ -281,7 +301,10 @@ export async function moveTaskWith(update, args) {
     }
   }
   const moved = await moveTask(move)
-  if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
+  if (moved.commit) {
+    const own = `send the other fields as an update of their own, for the task at ${moved.to}`
+    return stillToDo(moved, `The accompanying update has not run. Once the move is in, ${own}.`, `${own}: this same call won't write them.`)
+  }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }
@@ -320,7 +343,7 @@ function shownPath(relative) {
   return relative.split(/[\\/]/u).map(redactName).join("/")
 }
 
-function shownRelPath(root, absPath) {
+export function shownRelPath(root, absPath) {
   return shownPath(relPath(root, absPath))
 }
 
@@ -1604,7 +1627,7 @@ function trueOrAbsent(tool, field, value) {
  *
  * Returns: { status, from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, merge_note?, commit?, desk_push? }
  */
-export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, saveReceipt }) {
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -1761,6 +1784,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     }
   }
   if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive, card: srcCard, keeper }
+  saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName, ...(linked ? { linked: [linked.file] } : {}) })
   const gitMerge = intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit)
   if (restore) {
     await restoreLeaves(effectiveRoot, restore, spawnGit)
@@ -1853,6 +1877,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const cited = await repointCitations({ root: effectiveRoot, move, pairs, written, spawnGit, unread })
   for (const file of cited.files) updatedFiles.push(relPath(deskRoot, file))
 
+  saveReceipt?.wrote("move", "committing the move")
   const { commit, published } = await commitMove({
     tool: "task_update",
     root: effectiveRoot,

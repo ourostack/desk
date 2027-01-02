@@ -16,7 +16,7 @@ const HEADING = /^#{1,6}\s/u
 const LABEL_LINE = /^\*\*[^*\n]+:\*\*/u
 
 /** One logical line: a note or next step never carries the line breaks that would split a bullet or paragraph. */
-function oneLine(text) {
+export function oneLine(text) {
   return text.trim().replace(/\s*\r?\n\s*/gu, " ")
 }
 
@@ -165,6 +165,18 @@ export function replaceSection(body, heading, markdown) {
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1
   const tail = end < lines.length ? ["", ...lines.slice(end)] : [""]
   return [...lines.slice(0, start), title === undefined ? lines[start] : `## ${title}`, "", ...text, ...tail].join(eol)
+}
+
+/** The text under the first `## <heading>` outside a fenced code block, or null. It finds the same section as `replaceSection`. */
+export function sectionText(body, heading) {
+  const name = heading.trim().replace(/^##\s+/u, "").trim()
+  const { eol, lines, fenced } = scan(body)
+  const headingAt = (matches) => lines.findIndex((line, index) => !fenced[index] && matches(line.trimEnd()))
+  const exact = headingAt((line) => line === `## ${name}`)
+  const start = exact !== -1 ? exact : headingAt((line) => line.toLowerCase() === `## ${name}`.toLowerCase())
+  if (start === -1) return null
+  const next = lines.findIndex((line, index) => index > start && !fenced[index] && /^## /u.test(line))
+  return lines.slice(start + 1, next === -1 ? undefined : next).join(eol).trim()
 }
 
 const CLOSERS = "[.,;:!?)\\]\"'`*_]*"

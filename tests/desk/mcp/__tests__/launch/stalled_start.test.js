@@ -39,9 +39,9 @@ test("a server stuck starting is replaced after it answers, and resending the re
   let saved = null
   for (const until = Date.now() + 120_000; saved === null && Date.now() < until;) {
     const reply = await session.call("task_update", call, SLOW_RUNNER)
-    if (reply.payload.code !== "admitting") saved = reply
+    if (reply.payload.code !== "admitting" && reply.payload.status !== "saved") saved = reply
   }
-  assert.equal(saved?.payload.status, "logged", JSON.stringify(saved?.payload))
+  assert.match(String(saved?.payload.status), /^(?:logged|already_saved)$/u, JSON.stringify(saved?.payload))
 
   assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
   assert.equal(servers(), 2)
@@ -68,9 +68,9 @@ test("a start slower than one call's wait finishes between tries, even when each
   for (let tries = 0; saved === null && tries < 4; tries += 1) {
     await delay(12_000)
     const reply = await session.call("task_update", call, SLOW_RUNNER)
-    if (reply.payload.code !== "admitting") saved = reply
+    if (reply.payload.code !== "admitting" && reply.payload.status !== "saved") saved = reply
   }
-  assert.equal(saved?.payload.status, "logged", "every try met a server starting from nothing")
+  assert.match(String(saved?.payload.status), /^(?:logged|already_saved)$/u, "every try met a server starting from nothing")
   assert.equal(readFileSync(`${file}.servers`, "utf8").trim().split("\n").length, 1)
   assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
 })
@@ -90,6 +90,8 @@ test("with a task in focus, a start slower than the restore goes on in one serve
   const untilServed = async (name, input) => {
     for (const until = Date.now() + 120_000; Date.now() < until;) {
       const reply = await session.call(name, input, SLOW_RUNNER)
+      // `saved`: the text is in, and the same call sent again brings the save's own answer.
+      if (reply.payload.status === "saved") continue
       if (reply.payload.code !== "admitting") return reply
       assert.equal(reply.payload.restarting, false)
     }
@@ -103,7 +105,7 @@ test("with a task in focus, a start slower than the restore goes on in one serve
 
   const call = { ...task, log: "Ferry departed late" }
   const saved = await untilServed("task_update", call)
-  assert.equal(saved.payload.status, "logged", JSON.stringify(saved.payload))
+  assert.match(saved.payload.status, /^(?:logged|already_saved)$/u, JSON.stringify(saved.payload))
   assert.equal(servers().length, 2, "the slow start was not thrown away")
   assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
   // No note means the card in focus is the one that was updated.

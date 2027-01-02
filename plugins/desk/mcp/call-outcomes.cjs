@@ -66,6 +66,8 @@ function turnedAway(message) {
   if (!result || result.isError !== true || !Array.isArray(result.content) || !result.content[0]) return null;
   try {
     var payload = JSON.parse(result.content[0].text);
+    // A save whose time ran out with nothing written, or with nobody able to say.
+    if (payload.status === "not_saved" || payload.status === "unknown") return "timeout";
     if (payload.code !== "admitting" && payload.code !== "cancelled") return null;
     return payload.state === "ready" ? "busy" : "starting";
   } catch (error) {

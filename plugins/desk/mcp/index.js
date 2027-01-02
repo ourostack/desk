@@ -15,7 +15,7 @@
 // Every module imported below must stay loadable on Node releases older than the engines floor (the Node 16 matrix test in __tests__/runtime/never_exit_before_handshake.test.js proves it), because ES module imports load before any code here runs. The version check itself is the first thing main() does.
 import { serveFocusHandoff } from "./src/runtime/focus-handoff.js"
 import { spawn } from "node:child_process"
-import { readFileSync, realpathSync } from "node:fs"
+import { accessSync, constants, mkdirSync, readFileSync, realpathSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import * as path from "node:path"
 import {
@@ -38,6 +38,7 @@ import { createResolveRunner, runInWorker } from "./src/runtime/admission-worker
 import { importInChunks } from "./src/runtime/chunked-import.js"
 import { watchCopilotSessionRecord } from "./src/runtime/copilot-session.js"
 import { createDeskSession, LAUNCHER_READ_ONLY_CODES } from "./src/runtime/desk-session.js"
+import lateAnswer from "./src/runtime/late-answer.cjs"
 import { startFrontDoor } from "./src/runtime/front-door.js"
 import { replaceAfterMs } from "./src/runtime/status-compact.js"
 import { withStartupBoot } from "./src/runtime/startup-boot.js"
@@ -184,11 +185,14 @@ export async function main({
   // The proxy says how many stuck servers it has replaced; an older one that cannot replace any says nothing.
   const stalls = proxied && hasText(env.DESK_MCP_STALLS) ? Number(env.DESK_MCP_STALLS) : null
   const owed = stalls !== null && hasText(env.DESK_MCP_OWED) ? JSON.parse(env.DESK_MCP_OWED) : null
+  // A newer proxy also answers for a task_update this process is too busy to answer, and says which answers it passed on.
+  const answersLate = proxied && env.DESK_MCP_ANSWERS === "1"
   const launch = { cwd, launchBinding: proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined }
   delete env.DESK_MCP_LAUNCH_BINDING
   delete env.DESK_MCP_LAUNCH_CWD
   delete env.DESK_MCP_STALLS
   delete env.DESK_MCP_OWED
+  delete env.DESK_MCP_ANSWERS
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
   if (!hasText(env.DESK_PLUGIN_ROOT)) env.DESK_PLUGIN_ROOT = path.resolve(mcpRoot, "..")
@@ -271,6 +275,8 @@ export async function main({
   // What a later check needs to load a newer runtime the way the first load did; set by the first load.
   const refreshLoad = { options: null, pinned: false }
   const log = (line) => stderr.write(`[desk-mcp] ${line}\n`)
+  const tellProxy = (message) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, ...message }, () => {})
+  const updates = answersLate ? shareLateSaves(path.join(stateHome ?? resolveDeskStateDir({ env, homeDir }), "late-saves"), { token: handoffToken, tellProxy, log }) : null
   // A long-running server (a host keeps one per project folder for days) loads the newest release again in the background and swaps it in between calls: see runtime-swap.js. Only the shipped importer takes part, and a pinned source is never swapped.
   const runtimeRefresher = injectedRefresher !== undefined ? injectedRefresher
     : runtimeImporter === importRuntimeServer || newestRelease !== undefined
@@ -290,6 +296,7 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
+    updates,
     replaceStalled: stalls === null ? null : {
       afterMs: replaceAfterMs(stalls),
       owed,
@@ -428,6 +435,22 @@ export async function main({
     onClosed(timedOut ? 1 : 0)
   })
   return { frontDoor, session, admission: session.admission, closed }
+}
+
+// Tells the proxy where each task_update records that it has begun writing. Null when nothing can be recorded there: this server then keeps its records in memory, and the proxy never says that nothing was written.
+function shareLateSaves(dir, { token, tellProxy, log }) {
+  try {
+    mkdirSync(dir, { recursive: true })
+    accessSync(dir, constants.W_OK)
+  } catch (error) {
+    log(`could not use ${dir}, so what a late task_update saved is remembered only while this server runs: ${error.message}`)
+    return null
+  }
+  tellProxy({ op: "updates", dir })
+  return {
+    keyFor: (callId) => lateAnswer.updateKey(token, callId),
+    report: (key, progress) => tellProxy({ op: "update", key, ...progress }),
+  }
 }
 
 // A cheap look at the runtime target before the handshake: the support matrix and the pack files, without hashing or unpacking the archive. Null when inspection itself fails (admission reports that later).

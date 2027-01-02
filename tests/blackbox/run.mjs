@@ -851,10 +851,12 @@ async function timedOutTaskUpdate(ctx, world, session) {
     let timed
     try {
       timed = await session.call("task_update", { track, slug, note }, 60000)
+      // `saved` comes while the commit still runs. The same call sent again brings the save's own answer.
+      for (let tries = 0; ["saved", "saving", "not_saved"].includes(timed.json?.status) && tries < 3; tries += 1) timed = await session.call("task_update", { track, slug, note }, 60000)
     } finally {
       fs.rmSync(slow, { force: true })
     }
-    assert(!timed.isError && timed.json?.status === "updated", `task_update did not record the note: ${timed.text.slice(0, 400)}`)
+    assert(!timed.isError && ["updated", "already_saved"].includes(timed.json?.status), `task_update did not record the note: ${timed.text.slice(0, 400)}`)
     const commit = timed.json.commit
     const unfinished = commit?.status === "failed" || commit?.status === "unknown"
     if (!unfinished) assert(git(desk, ["rev-parse", "HEAD"], env) !== headBefore, "the slow commit was reported finished but did not land")

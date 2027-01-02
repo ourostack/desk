@@ -26,6 +26,7 @@ import { otherDeskOwning, otherDeskContaining } from "../util/desk-owner.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
+import { fileHash } from "../runtime/save-receipt.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, saveIndexRefusal, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
@@ -183,6 +184,34 @@ async function checkShared({ deskRoot, person, absolute, resolved, existing, con
 const unreadShared = (relativePath, hidden) => Object.assign(new Error(`desk_save: Read the file ${hidden ? "in the repository, since desk_search skips its name" : `with desk_search {"path":${JSON.stringify(relativePath)}}`}, keep what others wrote, and pass its ${hidden ? "SHA-256" : "\`hash\`"} as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
+// The files where an earlier send of this same call may have been followed by somebody else's text: writing them again would lose it. A file with an expected revision is checked against that instead.
+// One that isn't there any more was moved, archived or deleted by somebody, unless that send stopped before it made it.
+function newerThanEarlierSave(prior, files) {
+  const step = prior?.steps.find(({ part }) => part === "files")
+  if (!step) return []
+  const before = new Map(step.files.map((one) => [one.file, one.before]))
+  return files.filter(({ file, written, guarded }) => !written && !guarded && (step.done || fileHash(file) !== before.get(file)))
+}
+
+function changedSince(files) {
+  const names = (list) => list.map((file) => file.path).join(", ")
+  const gone = files.filter(({ file }) => !existsSync(file))
+  const moved = gone.length === 0 ? "" : ` ${names(gone)} isn't there any more: it was moved, archived or deleted. To make it again, send another \`message\`.`
+  return Object.assign(new Error(`desk_save: Read ${names(files)} with desk_search \`path\`, keep what is newer, and send your text with each file's \`hash\` as its \`expected_hash\`: you sent this same call before, and the text there now isn't what it wrote.${moved} Somebody may have changed it since, so nothing was written`), { code: "desk_save_changed_since" })
+}
+
+// `accepted` is the hash each file had when the same call sent again was let through. Git calls since can have taken seconds, so each is looked at again, and written with nothing awaited between.
+function writeAgain(checked, deskRoot, search, accepted) {
+  for (const { absolute } of checked) beforeWrite(absolute, { rewrite: true })
+  const newer = checked.filter(({ absolute }, i) => fileHash(absolute) !== accepted[i])
+  if (newer.length > 0) throw changedSince(newer.map(({ relativePath, absolute }) => ({ path: relativePath, file: absolute })))
+  for (const { absolute, content } of checked) {
+    mkdirSync(path.dirname(absolute), { recursive: true })
+    writeFileSync(absolute, content, { flag: fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW })
+    search?.noteChange(path.relative(deskRoot, absolute))
+  }
+}
+
 async function writeFiles(checked, deskRoot, search) {
   for (const { absolute } of checked) beforeWrite(absolute, { rewrite: true })
   // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
@@ -766,7 +795,7 @@ function checkNestedDesks(deskRoot, env, paths) {
   }
 }
 
-async function saveDesk({ deskRoot, input, person = null, search = null, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+async function saveDesk({ deskRoot, input, person = null, search = null, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, saveReceipt }) {
   const values = input ?? {}
   if (values.paths === undefined && values.files === undefined) {
     throw Object.assign(new Error("desk_save: pass `paths` (a non-empty array of path strings), `files`, or both"), { code: "desk_save_pass_paths_a_non_empty" })
@@ -796,11 +825,13 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files, values, spawnGit) : []
   const expectedRevision = parseExpectedRevision({ tool: "desk_save", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
   checkNestedDesks(deskRoot, env, targets)
+  // The same call sent again after its answer was late finds its own text there, and then only the commit can be missing.
+  const written = files.map(({ content }, i) => existsSync(checked[i].absolute) && readFileSync(checked[i].absolute).equals(Buffer.from(content, "utf8")))
   if (expectedRevision.hash !== undefined || expectedRevision.mtime_ms !== undefined) {
     if (targets.length !== 1) {
       throw Object.assign(new Error("desk_save: Pass top-level `expected_hash` or `expected_mtime` with a single target path, or set them per entry in `files`: multiple paths cannot share one expected revision, so nothing was written or committed."), { code: "desk_save_expected_revision_single_path" })
     }
-    assertExpectedRevision({
+    if (!written[0]) assertExpectedRevision({
       tool: "desk_save",
       target: targets[0],
       expected: expectedRevision,
@@ -813,7 +844,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       expectedHash: files[i].expected_hash,
       expectedMtime: files[i].expected_mtime,
     })
-    if (entryExpected.hash !== undefined || entryExpected.mtime_ms !== undefined) {
+    if (!written[i] && (entryExpected.hash !== undefined || entryExpected.mtime_ms !== undefined)) {
       assertExpectedRevision({
         tool: "desk_save",
         target: files[i].path,
@@ -821,6 +852,12 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
         actual: await fileRevision(checked[i].absolute),
       })
     }
+  }
+  const guarded = (file) => [file.expected_hash, file.expected_mtime, values.expected_hash, values.expected_mtime].some((value) => value !== undefined)
+  const accepted = saveReceipt?.prior ? checked.map(({ absolute }) => fileHash(absolute)) : null
+  const newer = newerThanEarlierSave(saveReceipt?.prior, files.map((file, i) => ({ path: file.path, file: checked[i].absolute, written: written[i], guarded: guarded(file) })))
+  if (newer.length > 0) {
+    throw changedSince(newer)
   }
   const contentAdmission = admitContent({
     deskRoot,
@@ -850,9 +887,17 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
   paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
 
+  // Every write here is recorded first, so a caller is never told that nothing was written when it was.
+  const write = async () => {
+    saveReceipt?.begin({ part: "files", files: checked.map(({ absolute }, i) => ({ file: absolute, before: accepted ? accepted[i] : fileHash(absolute) })) })
+    if (accepted) writeAgain(checked, deskRoot, search, accepted)
+    else if (checked.length) await writeFiles(checked, deskRoot, search)
+    saveReceipt?.endsWith("files")
+    saveReceipt?.wrote("files", "committing the files")
+  }
   const repository = gitRepositoryState(deskRoot, spawnGit)
   if (repository.state !== "git") {
-    if (checked.length) await writeFiles(checked, deskRoot, search)
+    await write()
     if (repository.state === "unreadable") {
       const answer = { status: "commit_failed", commit: notCommitted(deskRoot, paths, message, repository.reason) }
       if (contentAdmission !== null) answer.content_admission = contentAdmission
@@ -867,9 +912,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     // target. Writing it now would make the authorized retry inadmissible.
     return { ...blockedSave(deskRoot, paths, message, tidy, blocked), unwritten: true }
   }
-  if (!tidy) {
+  if (tidy) saveReceipt?.begin({ part: "files", files: [] })
+  else {
     assertNoCardConflict(deskRoot, paths, spawnGit)
-    if (checked.length) await writeFiles(checked, deskRoot, search)
+    await write()
   }
   // Even a fully staged save or tidy can commit through a private index without ever running git add.
   if (blocked) return blockedSave(deskRoot, paths, message, tidy, blocked)

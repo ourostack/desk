@@ -17,6 +17,7 @@ var crypto = require("crypto");
 var path = require("path");
 var v8 = require("v8");
 var vm = require("vm");
+var lateAnswer = require("./src/runtime/late-answer.cjs");
 var callOutcomes = require("./call-outcomes.cjs");
 
 var DEFAULT_IDLE_MS = 180000;
@@ -50,6 +51,12 @@ function idleMs(env) {
 var LIST_ID = "desk-idle-proxy-list";
 // A host that was answered normally asks for the tools at once, and the first server starts after that. One that does not ask gets its server started after this long, or on its first call.
 var LIST_WAIT_MS = 10000;
+// The server answers a slow task_update itself after 45 s (runtime/save-receipt.js), but not while it is still starting or while a Git call holds its only thread, which a commit hook can do for 10 minutes. So this process, which does nothing else, answers after 50 s: an agent's choice of 28 December 2026 for #4405, between the server's 45 and the 60 that common clients wait.
+var UPDATE_WAIT_MS = 50000;
+// A restarting host gives a running call about 20 s, and most answers take longer than that on a busy computer. An agent's choice of 1 January 2027, for #4405.
+var WRITTEN_WAIT_MS = 12000;
+// As long as a server keeps its own record of a save (RECORD_MS in runtime/save-receipt.js), chosen with it.
+var UNSURE_MS = 86400000;
 
 function parse(line) {
   try {
@@ -90,6 +97,10 @@ function createIdleProxy(options) {
   var initialized = null;
   var logLevel = null;
   var clientCalls = {};
+  // Every task_update the host has not cancelled or had answered, and every desk_save, by its id: { id, tool, content, entry (its line), timer, gen (the server it was sent to), key, progress, unread, answered, earlier }.
+  var updates = {};
+  // task_updates sent to a server that keeps no records on the disk (an older Desk, or one that can't write its folder), whose caller has no final answer yet, by content. The same call sent again must not run twice, so it is answered from here: { gen, message (the answer, once it came), gone (it won't come), asked (the server itself said "saving", so it knows the call), at }.
+  var unsure = {};
   var inFlightToolsList = {};
   var serverCalls = {};
   var serverGens = {};
@@ -164,6 +175,11 @@ function createIdleProxy(options) {
     var message = entry.message;
     if (message !== null && hasId(message) && message.method !== undefined) {
       track(clientCalls, message.id);
+      var update = updates[JSON.stringify(message.id)];
+      if (update) {
+        update.gen = gen;
+        update.key = lateAnswer.updateKey(gen.token, message.id);
+      }
       if (message.method === "tools/call") gen.sawToolCall = true;
       if (message.method === "tools/list") inFlightToolsList[JSON.stringify(message.id)] = entry;
     }
@@ -181,6 +197,7 @@ function createIdleProxy(options) {
     if (finished !== null) return;
     finished = { code: code };
     clearTimer();
+    dropUpdates();
     options.exit(code);
   }
 
@@ -336,6 +353,7 @@ function createIdleProxy(options) {
     gen = null;
     finished = { code: 1 };
     clearTimer();
+    dropUpdates();
     detachListeners();
     calls.allLost();
     fn(arg, entries.filter(function (entry) { return !isListCheck(entry); }).map(function (entry) {
@@ -376,7 +394,8 @@ function createIdleProxy(options) {
       keepUntil: 0,
       ipcClosed: false,
       left: false,
-      snapId: null
+      snapId: null,
+      lateSaves: null
     };
     gen = g;
     stopping = false;
@@ -553,6 +572,23 @@ function createIdleProxy(options) {
       }
     } else if (message.op === "binding" && typeof message.binding === "string") {
       launchBinding = message.binding;
+    } else if (message.op === "updates" && typeof message.dir === "string") {
+      g.lateSaves = message.dir;
+      // This server keeps records from here on, so it answers the same call sent again itself.
+      Object.keys(unsure).forEach(function (content) {
+        if (unsure[content].gen !== g) return;
+        waitingFor(unsure[content]).forEach(function (update) {
+          update.earlier = null;
+          forward(update.entry);
+        });
+        delete unsure[content];
+      });
+    } else if (message.op === "update") {
+      Object.keys(updates).forEach(function (key) {
+        if (updates[key].gen === g && updates[key].key === message.key) updates[key].progress = { waiting_on: message.waiting_on, saved: message.saved, written: message.written === true };
+        else return;
+        answerWritten(updates[key]);
+      });
     } else if (message.op === "starting") {
       var longest = options.now() + STARTING_KEEP_MS;
       g.keepUntil = message.waiting !== true ? 0 : typeof message.until === "number" ? Math.min(message.until, longest) : longest;
@@ -624,6 +660,18 @@ function createIdleProxy(options) {
     var lost = Object.keys(clientCalls);
     clientCalls = {};
     lost.forEach(function (key) {
+      var update = updates[key];
+      if (update) {
+        dropUpdate(key);
+        if (update.answered) return;
+        if (update.gen.lateSaves === null) {
+          calls.lost(key);
+          // It may have written, so the same call is never run as new.
+          keepUnsure(update, {});
+          unsure[update.content].gone = true;
+          return answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool, update.repeatable));
+        }
+      }
       calls.lost(key);
       toClient(JSON.stringify({
         jsonrpc: "2.0",
@@ -651,6 +699,10 @@ function createIdleProxy(options) {
     hold = null;
     clearTimer();
     moveServerCalls(g);
+    releaseUpdates(g);
+    Object.keys(unsure).forEach(function (content) {
+      if (unsure[content].gen === g && unsure[content].message === null) lose(content);
+    });
     if (stopping) {
       stopping = false;
       if (!clientEnded && !signalled) Object.keys(clientCalls).forEach(calls.lost);
@@ -755,6 +807,14 @@ function createIdleProxy(options) {
         serverGens[JSON.stringify(message.id)] = g;
       } else {
         var key = JSON.stringify(message.id);
+        var update = updates[key];
+        if (update && update.gen === g) {
+          dropUpdate(key);
+          if (g.lateSaves !== null && settles(message)) endDoubt(update);
+          sendIpc(g, { op: "update-answer", key: update.key, heard: g.lateSaves === null ? takeAnswer(update, message) : !update.unread });
+        } else {
+          update = null;
+        }
         delete clientCalls[key];
         calls.answered(message);
         if (inFlightToolsList[key] && message.result && message.result.tools) toldTools = message.result.tools;
@@ -771,7 +831,7 @@ function createIdleProxy(options) {
         }
       }
     }
-    toClient(line);
+    if (!update || !update.answered) toClient(line);
     replaceStalled(g);
   }
 
@@ -811,6 +871,214 @@ function createIdleProxy(options) {
     return false;
   }
 
+  function watchUpdate(entry) {
+    var key = JSON.stringify(entry.message.id);
+    dropUpdate(key);
+    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), guard: lateAnswer.guardKey(entry.message.params.arguments), repeatable: lateAnswer.repeatable(entry.message.params.arguments, entry.message.params.name), doubt: null, entry: entry, timer: null, early: null, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
+    update.timer = options.setTimer(function () {
+      update.timer = null;
+      answerLate(update);
+    }, UPDATE_WAIT_MS);
+    update.early = options.setTimer(function () {
+      update.early = null;
+      answerWritten(update);
+    }, WRITTEN_WAIT_MS);
+    updates[key] = update;
+    return update;
+  }
+
+  function stopTimers(update) {
+    if (update.timer !== null) options.clearTimer(update.timer);
+    if (update.early !== null) options.clearTimer(update.early);
+    update.timer = update.early = null;
+  }
+
+  // Past WRITTEN_WAIT_MS, a call whose text is all in its files needs to wait no longer. The commit goes on behind the answer.
+  function answerWritten(update) {
+    if (update.early !== null || update.timer === null || update.progress === null || !update.progress.written) return;
+    stopTimers(update);
+    endDoubt(update);
+    update.answered = true;
+    update.unread = true;
+    answerUpdate(update.id, lateAnswer.written(update.tool));
+  }
+
+  function dropUpdate(key) {
+    if (updates[key]) stopTimers(updates[key]);
+    delete updates[key];
+  }
+
+  function dropUpdates() {
+    Object.keys(updates).forEach(dropUpdate);
+  }
+
+  // The server `g` has left. A call from before the handshake is sent again to the next one; of the rest, only those still owed an answer are kept, for failLostCalls.
+  function releaseUpdates(g) {
+    Object.keys(updates).forEach(function (key) {
+      var update = updates[key];
+      if (update.gen !== g) return;
+      if (!initAnswered && !update.answered) {
+        update.gen = null;
+        update.progress = null;
+      } else if (!initAnswered || stopping || clientCalls[key] === undefined) {
+        dropUpdate(key);
+      }
+    });
+  }
+
+  // Tries to stop a call that has not begun to write. True when it never will; false when it has begun, or when that can't be known.
+  function stopUpdate(update) {
+    try {
+      return lateAnswer.claim(update.gen.lateSaves, update.key, { v: 1, at: Date.now(), stopped: true });
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function answerUpdate(id, answer) {
+    var message = { jsonrpc: "2.0", id: id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: answer.status !== "saving" && answer.status !== "saved" } };
+    calls.answered(message);
+    toClient(JSON.stringify(message));
+  }
+
+  // Once answered or cancelled, a call is never sent to another server.
+  function withdraw(id) {
+    var key = JSON.stringify(id);
+    function others(entry) {
+      return entry.message === null || entry.message.method === undefined || JSON.stringify(entry.message.id) !== key;
+    }
+    queue = queue.filter(others);
+    pendingInitial = pendingInitial.filter(others);
+  }
+
+  function waitingFor(earlier) {
+    return Object.keys(updates).map(function (key) { return updates[key]; }).filter(function (update) { return update.earlier === earlier; });
+  }
+
+  function keepUnsure(update, fields) {
+    unsure[update.content] = { gen: update.gen, guard: update.guard, message: fields.message || null, gone: false, asked: fields.asked === true, at: options.now() };
+  }
+
+  // The answer to an earlier call won't come: says so to whoever asked for it, or to the next that does.
+  function lose(content) {
+    var earlier = unsure[content];
+    earlier.gone = true;
+    waitingFor(earlier).forEach(function (update) {
+      dropUpdate(JSON.stringify(update.id));
+      answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool, update.repeatable));
+    });
+  }
+
+  function passOn(message, id) {
+    var copy = JSON.parse(JSON.stringify(message));
+    copy.id = id;
+    calls.answered(copy);
+    if (copy.result && copy.result.content) copy.result.content.push({ type: "text", text: "This is the answer to the same call sent earlier. Desk did not run it twice." });
+    toClient(JSON.stringify(copy));
+  }
+
+  function statusOf(message) {
+    try {
+      return JSON.parse(message.result.content[0].text).status;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // Whether this answer ends the doubt about an earlier same call: it saved, or its server has a record of it.
+  function settles(message) {
+    return Boolean(message.result) && message.result.isError !== true && statusOf(message) !== "not_saved";
+  }
+
+  function endDoubt(update) {
+    if (update.doubt !== null && unsure[update.content] === update.doubt) delete unsure[update.content];
+  }
+
+  // The answer of a server without records. It goes to the calls that asked again, or is kept for the next. Returns whether a caller got it.
+  function takeAnswer(update, message) {
+    var earlier = unsure[update.content];
+    var waiting = earlier ? waitingFor(earlier) : [];
+    var status = statusOf(message);
+    delete unsure[update.content];
+    waiting.forEach(function (other) {
+      dropUpdate(JSON.stringify(other.id));
+      passOn(message, other.id);
+    });
+    if (status === "saving") keepUnsure(update, { asked: true });
+    else if (update.unread && waiting.length === 0 && status !== "not_saved") keepUnsure(update, { message: message });
+    if (update.doubt !== null && !settles(message)) unsure[update.content] = update.doubt;
+    return !update.unread || waiting.length > 0;
+  }
+
+  // Answers the same call sent again from what is known of the first, or lets it wait for that. False when it goes to the server like any other.
+  function answerFromEarlier(update) {
+    var earlier = unsure[update.content];
+    if (!earlier || update.repeatable) return false;
+    if (options.now() - earlier.at > UNSURE_MS) {
+      delete unsure[update.content];
+      return false;
+    }
+    if (earlier.message === null && !earlier.gone) {
+      if (earlier.asked) return false;
+      withdraw(update.id);
+      update.earlier = earlier;
+      return true;
+    }
+    // Its sender has read the card since, and says at which revision.
+    if (earlier.message === null && update.guard !== "" && update.guard !== earlier.guard) {
+      // The doubt stays until this call is known to have saved or to have a record.
+      update.doubt = earlier;
+      return false;
+    }
+    withdraw(update.id);
+    dropUpdate(JSON.stringify(update.id));
+    if (earlier.message !== null) {
+      delete unsure[update.content];
+      passOn(earlier.message, update.id);
+    } else answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool, update.repeatable));
+    return true;
+  }
+
+  function cancelUpdate(update) {
+    if (!update) return;
+    withdraw(update.id);
+    if (update.gen === null) return dropUpdate(JSON.stringify(update.id));
+    stopTimers(update);
+    update.unread = true;
+    if (update.gen.lateSaves !== null) return stopUpdate(update);
+    // A server sends no answer to a cancelled call.
+    if (!unsure[update.content]) keepUnsure(update, {});
+    lose(update.content);
+  }
+
+  // The time is up for a task_update: says whether it was saved.
+  function answerLate(update) {
+    var seconds = UPDATE_WAIT_MS / 1000;
+    withdraw(update.id);
+    if (update.earlier !== null) {
+      dropUpdate(JSON.stringify(update.id));
+      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool, update.repeatable));
+    }
+    if (update.gen === null) {
+      dropUpdate(JSON.stringify(update.id));
+      // The start goes on for the next try, even if that comes after the idle time.
+      if (gen !== null && !stopping) gen.keepUntil = Math.max(gen.keepUntil, options.now() + STARTING_KEEP_MS);
+      return answerUpdate(update.id, lateAnswer.notSaved(seconds, "the Desk server to start", update.tool));
+    }
+    // The server goes on with the call, so it stays in clientCalls and the server is not ended as idle.
+    update.answered = true;
+    update.unread = true;
+    if (update.gen.lateSaves === null) {
+      if (!unsure[update.content] || update.doubt !== null) keepUnsure(update, {});
+      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool, update.repeatable));
+    }
+    var progress = update.progress || { waiting_on: "the Desk server, which is busy with something else", saved: null };
+    if (stopUpdate(update)) return answerUpdate(update.id, lateAnswer.notSaved(seconds, progress.waiting_on, update.tool));
+    // It has begun, so its server has a record of it.
+    endDoubt(update);
+    answerUpdate(update.id, lateAnswer.saving(seconds, progress.waiting_on, progress.saved, update.tool));
+  }
+
   function fromClient(line) {
     if (line === "") return;
     touch();
@@ -839,6 +1107,7 @@ function createIdleProxy(options) {
         var cancelKey = JSON.stringify(message.params.requestId);
         delete clientCalls[cancelKey];
         calls.cancelled(message.params);
+        cancelUpdate(updates[cancelKey]);
         delete inFlightToolsList[cancelKey];
       }
       if (hasId(message) && message.method === undefined) {
@@ -857,6 +1126,10 @@ function createIdleProxy(options) {
         delete serverCalls[key];
         delete serverGens[key];
       }
+    }
+    if (message !== null && hasId(message) && message.method === "tools/call" && message.params && lateAnswer.savesLate(message.params.name)) {
+      var update = watchUpdate({ line: line, message: message });
+      if (answerFromEarlier(update)) return;
     }
     if (child === null || stopping || resuming) {
       if (!answerKnownList(message)) queue.push({ line: line, message: message, at: options.now() });
@@ -1028,6 +1301,7 @@ function runIdleProxy(o) {
       childEnv.DESK_FOCUS_HANDOFF_TOKEN = token;
       childEnv.DESK_MCP_LAUNCH_BINDING = binding;
       childEnv.DESK_MCP_STALLS = String(stalls);
+      childEnv.DESK_MCP_ANSWERS = "1";
       if (owed) childEnv.DESK_MCP_OWED = JSON.stringify(owed);
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);
