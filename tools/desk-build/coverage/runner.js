@@ -20,7 +20,7 @@ import {
   evaluateCoverageReport,
   isOfflineEvaluationScope,
 } from "./gate.js"
-import { assignShards, loadDurations } from "../../../.github/scripts/suite-shards.mjs"
+import { assignShards, inParts, loadDurations, partOf } from "../../../.github/scripts/suite-shards.mjs"
 import { removeWithRetry } from "../../../plugins/desk/mcp/src/util/remove-retry.js"
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -85,6 +85,7 @@ export function runCoverageCommand(options = {}) {
       const merged = mergeCoverageShards({
         repoRoot,
         request,
+        weights: loadDurations(paths.shardWeightsPath),
         requiredFiles,
         coverageIncludeFiles,
         offline,
@@ -278,7 +279,7 @@ function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFil
     return 1
   }
   mkdirSync(output, { recursive: true })
-  const { files: testFiles } = assignShards(collectCoverageTestFiles({ repoRoot, offline }), request.total, weights)[request.index - 1]
+  const { files: testFiles } = assignShards(inParts(collectCoverageTestFiles({ repoRoot, offline }), weights), request.total, weights)[request.index - 1]
   const rawDirectory = path.join(output, "raw")
   const started = Date.now()
   let status = 0
@@ -289,7 +290,8 @@ function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFil
       offline,
       reportDirectory,
       rawDirectory,
-      testFiles: testFiles.map((file) => path.join(repoRoot, file)),
+      testFiles: [...new Set(testFiles.map((name) => path.join(repoRoot, partOf(name).file)))],
+      fileParts: filePartsOf(testFiles, repoRoot),
       timingsPath: path.join(output, "timings.json"),
       fsOps,
       spawn,
@@ -328,6 +330,15 @@ function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFil
   }, null, 2)}\n`)
   io.stdout.write(`[coverage-gate] shard ${request.index}/${request.total} ran ${testFiles.length} test file(s) in ${seconds} s with status ${status}; the merge step owns admission\n`)
   return status
+}
+
+// For each file this shard runs only some parts of: which ones, for file-part.mjs.
+function filePartsOf(names, repoRoot) {
+  const fileParts = {}
+  for (const { file, part, of } of names.map(partOf)) {
+    if (of > 1) (fileParts[path.join(repoRoot, file)] ??= { parts: [], of }).parts.push(part)
+  }
+  return Object.keys(fileParts).length ? fileParts : undefined
 }
 
 // Best-effort naming for the warning above: the directory a failed removal left behind may itself be unreadable
@@ -384,7 +395,7 @@ function selectNewestShardAttempts(input) {
 /**
  * Report a complete split's raw coverage even when a shard failed; only a fully passing split can pass the gate.
  */
-function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, offline, reportDirectory, fsOps, spawn, env }) {
+function mergeCoverageShards({ repoRoot, request, weights, requiredFiles, coverageIncludeFiles, offline, reportDirectory, fsOps, spawn, env }) {
   const input = path.resolve(request.input)
   const { manifests, issues: selectionIssues } = selectNewestShardAttempts(input)
   if (selectionIssues.length) return { issues: selectionIssues }
@@ -405,7 +416,7 @@ function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageInclude
       issues.push(`coverage shard ${manifest.index}/${manifest.total} measured a different changed-file set than this merge`)
     }
   }
-  const expectedTests = collectCoverageTestFiles({ repoRoot, offline })
+  const expectedTests = inParts(collectCoverageTestFiles({ repoRoot, offline }), weights)
   const ranTests = manifests.flatMap((manifest) => manifest.test_files ?? [])
   const counts = new Map()
   for (const file of ranTests) counts.set(file, (counts.get(file) ?? 0) + 1)
@@ -476,6 +487,7 @@ function runInstrumentedTests({
   reportDirectory,
   rawDirectory = path.join(reportDirectory, "raw"),
   testFiles,
+  fileParts,
   timingsPath,
   fsOps,
   spawn,
@@ -497,6 +509,7 @@ function runInstrumentedTests({
     "--import", registrationUrl,
     // The global test setup: a temporary HOME and XDG folders for every test process, and a guard against writes under the real home.
     "--import", pathToFileURL(path.join(defaultTestRoot, "_isolated_env.mjs")).href,
+    ...(fileParts ? ["--import", new URL("./file-part.mjs", import.meta.url).href] : []),
     "--test",
     // Instrumented fixture children must not compete with other test files for their unchanged startup deadlines.
     "--test-concurrency=1",
@@ -522,6 +535,7 @@ function runInstrumentedTests({
       DESK_COVERAGE_RUNNER_CHILD: "1",
       // The reporter owns this file; a second destination stream would truncate or retain an old inode.
       DESK_COVERAGE_TIMINGS_PATH: timingsPath ?? "",
+      ...(fileParts ? { DESK_TEST_FILE_PARTS: JSON.stringify(fileParts) } : {}),
     },
   })
 }
