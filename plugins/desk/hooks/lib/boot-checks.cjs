@@ -350,9 +350,10 @@ async function runBootChecks(options = {}) {
   // Index tracing (spec.md §3): resolved once, the same way
   // `deskHealthCheck` resolves its own desk root, and only watched when it
   // is itself a Git repository.
-  const { traceBootIndex, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
+  const { traceBootIndex, bootStagedEntries, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
   const driftRoot = await boundRoot({ env, host: options.host, sessionFolder: options.sessionFolder, shared });
-  const tracksIndex = typeof driftRoot === "string";
+  const trace = typeof driftRoot === "string" ? { root: driftRoot, spawnGit, remaining } : null;
+  const drifts = [];
   // A failure's raw text (a staged path, an error message) never becomes an
   // argument on the detached filer's own command line unredacted -- `ps`
   // shows a process's argv to every account on the machine, not just this
@@ -386,7 +387,7 @@ async function runBootChecks(options = {}) {
     }
     const cancellation = new AbortController();
     // Snapshots share the registry deadline without consuming the check's own work allowance.
-    const finishTrace = tracksIndex ? traceBootIndex({ root: driftRoot, spawnGit, remaining }) : null;
+    const finishTrace = trace ? traceBootIndex(trace) : null;
     budget = Math.min(budget, remaining());
     if (budget < 1) {
       if (check.budgetLine) lines.push(oneLine(check.budgetLine));
@@ -411,7 +412,10 @@ async function runBootChecks(options = {}) {
     // snapshot itself succeeded: a failed or timed-out "before" makes any
     // diff meaningless, and trying again risks the same hang twice.
     const change = finishTrace?.();
-    if (change?.drift.length) lines.push(await formatIndexDriftProblem({ kind: "boot check", label: check.id, ...change, env, host: options.host, fileProblem: indexDriftFileProblem }));
+    if (change?.drift.length) {
+      drifts.push({ position: lines.length, label: check.id, change });
+      lines.push("");
+    }
     if (outcome.overrun || elapsed > budget || remaining() < 1) {
       cancellation.abort();
       if (check.budgetLine) lines.push(oneLine(check.budgetLine));
@@ -436,6 +440,12 @@ async function runBootChecks(options = {}) {
     const { line, repair } = outcome.value ?? {};
     if (typeof line === "string" && line.trim() !== "") lines.push(oneLine(line.trim()));
     if (validRepair(repair)) repairs.push(repair.command);
+  }
+  // Recheck once, after the other checks have had their time but before starting our repairs.
+  // Keep every warning in its original position even when the recheck fails or runs out of time.
+  const recheck = drifts.length ? bootStagedEntries(trace) : null;
+  for (const { position, label, change } of drifts) {
+    lines[position] = await formatIndexDriftProblem({ kind: "boot check", label, ...change, recheck, env, host: options.host, fileProblem: indexDriftFileProblem });
   }
   for (const command of repairs) {
     try {

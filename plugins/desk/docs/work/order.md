@@ -2,11 +2,11 @@
 
 First goes an open issue labelled `fixes-main`, asked for or not, or the card that has it once its step for it can be done now, because a red main or a release nobody can install stops everybody. So whatever files such an issue by itself sets that label.
 
-Then comes what [somebody asked for](asked-for.md), then, in this order:
+Then comes [what is hurting somebody](hurting.md), then what [somebody asked for](asked-for.md), then, in this order:
 
 - issues whose `Look again by:` has passed, because a look is quick
 
-- issues labelled `priority`
+- issues labelled `priority`, and cards that have one
 
 - finished pull requests that only have a conflict, by themselves or for their issue
 

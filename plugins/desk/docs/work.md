@@ -62,6 +62,8 @@ Each time a pull request's base branch moves, GitHub checks again whether it has
 
 Each rule has its own file in [`work/`](work/README.md). Start with [what makes a card wait](work/waits.md) and [the order work gets an agent in](work/order.md).
 
+An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, as does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
+
 ## Small ideas get a turn
 
 Something small that an agent thought of and nobody asked for would wait behind nearly all other work, and more of that keeps coming. Labelling it `asked-for` would move it, but then that label no longer says that a person asked. So give such issues a label of their own and name it in `turn`. With `every` at 20, one start in twenty goes to them, the oldest first, counted from when an issue was made or last reopened. One that was refused, or whose last agent got no further, lets those that were there by then go first.

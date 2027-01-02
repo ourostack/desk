@@ -21,7 +21,7 @@ import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { LATER, onlyIn, usedBy } from "./work-folders.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import * as rules from "./work-ready.js"
+import { asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -41,7 +41,7 @@ const minutes = (ms) => `${Math.round(ms / MINUTE)} min`
 
 /** Where `serve` listens. A socket's path has to be short, so a long one moves to the temp folder. */
 function socketPath(env) {
-  const home = rules.workHome(env)
+  const home = workHome(env)
   const short = `desk-work-${hashOf(home).slice(0, 12)}`
   /* istanbul ignore next -- Windows only, and coverage is measured on Linux */ 
   if (process.platform === "win32") return `\\\\.\\pipe\\${short}`
@@ -88,12 +88,12 @@ function guard() {
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
 
 const naming = { label: "work", subject: "worker brief" }
-const noteWork = (env, id, more) => writeStates(rules.noteFile(env, id), { ...readStates(rules.noteFile(env, id)), id, ...more })
+const noteWork = (env, id, more) => writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), id, ...more })
 
 async function workFolder(env, id, protect = true) {
-  const home = rules.workHome(env)
+  const home = workHome(env)
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  const folder = path.join(home, rules.cardName(id))
+  const folder = path.join(home, cardName(id))
   if (protect) {
     const { real } = await realpathExistingPrefix(folder)
     await assertOutsideGitWorkspace(real, naming)
@@ -122,7 +122,7 @@ async function privateFile(folder, name, contents) {
 }
 
 async function agentCommand({ config, folder, id, worker, checkReason }) {
-  const card = rules.cardName(id)
+  const card = cardName(id)
   const wantsBrief = config.agent.some((arg) => arg.includes("{brief}"))
   if (!wantsBrief && (ISSUE.test(id) || !config.agent.some((arg) => arg.includes("{id}")))) {
     await checkReason()
@@ -144,7 +144,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   const launch = /^(card-[0-9a-f]{12})\.([0-9a-f]{24})$/u.exec(id)
   let idea
   if (launch) {
-    const file = path.join(rules.workHome(env), launch[1], `.start-${launch[2]}.json`)
+    const file = path.join(workHome(env), launch[1], `.start-${launch[2]}.json`)
     ;({ id, reason, idea } = JSON.parse(readFileSync(file, "utf8")))
   }
   const issue = ISSUE.test(id)
@@ -152,7 +152,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
   const stale = config.staleSeconds * 1000
   // A name with the card in it says that a seat tells whether its worker is there. Without desks there are no seats.
-  const worker = `${config.host}-${config.desks.length > 0 ? rules.cardName(id) : rules.cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
+  const worker = `${config.host}-${config.desks.length > 0 ? cardName(id) : cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
   const serve = tellServe(env, id)
   const guarded = guard()
   // What follows blocks, and a slow claim must not look like a worker that never came.
@@ -167,7 +167,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   const limit = () => (still ? MINUTE : Math.min(MINUTE, Math.max(250, shown + 0.8 * stale - Date.now())))
   try {
     const folder = await workFolder(env, id, !command?.length)
-    const desks = config.desks.map((one) => rules.openDesk(one, env, limit))
+    const desks = config.desks.map((one) => openDesk(one, env, limit))
     const desk = desks[issue ? 0 : config.desks.indexOf(place)]
     const file = place && `${id.slice(place.name.length + 1)}/task.md`
     const nothing = (problem, fix) => { end = { idle: true }; return refused(id, problem, fix) }
@@ -175,7 +175,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       const text = desk.read(file)
       // A finished card may be archived already.
       const { data, content } = parseCard(text ?? desk.read(file.replace(/[^/]+\/task\.md$/u, "_archive/$&")) ?? "")
-      return { works: text !== null && rules.WORKED.includes(data.status), status: data.status ?? "not on the desk", asks: rules.asksOf(askedFor(content)) }
+      return { works: text !== null && WORKED.includes(data.status), status: data.status ?? "not on the desk", asks: asksOf(askedFor(content)) }
     }
     if (desk) {
       seat = startSeat({ seat: id, session: worker, host: config.host, deskBranch: "", pid: guarded.pid, git: desk.git, env, staleMs: stale })
@@ -185,13 +185,13 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       }
     }
     const mayStart = () => {
-      const halted = rules.stopOf(desks)
+      const halted = stopOf(desks)
       if (halted) throw refused(id, halted, "wait until _meta/work-stopped.md is gone from the desk")
     }
     mayStart()
     // Another machine may have no desk, so what guards an issue is its claim, and it's noted in its own repository. This comes before the claim, which would stay if it failed.
     const home = issue && config.claim && config.holder ? `https://github.com/${id.split("#")[0]}.git` : null
-    const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(rules.workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? rules.openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
+    const pushes = (home || seat) && { seat: id, worker, home, holder: home && fill(config.holder, { issue: id, worker }), log: path.join(workHome(env), "pushes.log"), desks: place ? [place, ...config.desks] : config.desks, git: home ? openRefs(home, env).git : desk.git, env, say: (line) => err.write(`${line}\n`) }
     const agentEnv = pushes ? watchPushes(pushes) : env
     const release = issue && config.claim && claim({ id, config, worker, folder, env, seat, err })
     if (release && !seat) idle = () => { try { noteWork(env, id, { worker }) } catch { /* the claim then has to lapse first */ } }
@@ -203,7 +203,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const checkWork = async () => {
       // Another worker may have finished or changed it since somebody looked.
       const selectedPull = issue && /^([\w.-]+\/[\w.-]+#\d+) for it /u.exec(reason)?.[1]
-      const judged = await rules.judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: rules.cardName(id), env, undecidedSeconds: config.undecidedSeconds })
+      const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env, undecidedSeconds: config.undecidedSeconds })
       if (judged && !judged.reason) {
         const problem = `there is nothing to do now: ${judged.waits}`
         const left = release && release("nothing was started")
@@ -217,7 +217,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     if (seat) {
       seat.record.asked = asked
       // How many before this one were cut off in a row at the same work: one that ends by itself takes its seat away.
-      if (seat.before && rules.sameWork(seat.before, asked)) seat.record.cuts = (seat.before.cuts ?? 0) + 1
+      if (seat.before && sameWork(seat.before, asked)) seat.record.cuts = (seat.before.cuts ?? 0) + 1
     }
     const here = () => {
       shown = Date.now()
@@ -259,7 +259,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     idle = noop
     const posix = process.platform !== "win32"
     guarded.watch(child.pid)
-    if (launch && config.turn) try { rules.noteStarts(env, (starts) => (idea ? 0 : starts + 1)) } catch { /* then the next turn comes one start later */ }
+    if (launch && config.turn) try { noteStarts(env, (starts) => (idea ? 0 : starts + 1)) } catch { /* then the next turn comes one start later */ }
     serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
@@ -366,14 +366,14 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
           let halt = null
           try {
             card = issue ? null : readCard()
-            halt = rules.stopOf(desks)
+            halt = stopOf(desks)
           } catch { /* the next beat reads it again */ }
           if (halt) return stop(halt, true)
           if (card && !card.works) {
             done = card.status === "done"
             return stop(`the published card is ${card.status}`)
           }
-          if (card && !rules.sameWork(seat.record, card.asks)) return stop("what the card asks for changed", true)
+          if (card && !sameWork(seat.record, card.asks)) return stop("what the card asks for changed", true)
         }
         late()
       }
@@ -433,7 +433,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     for (const name of names) signals.off(name, told)
     const ms = over - started
     if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
-    if (gives && !kept && !lost) kept = release(`The agent has ended, and everything it committed is pushed. Its folder ${rules.cardName(id)} stays on ${config.host}, and the next worker there goes on from it.`)?.why
+    if (gives && !kept && !lost) kept = release(`The agent has ended, and everything it committed is pushed. Its folder ${cardName(id)} stays on ${config.host}, and the next worker there goes on from it.`)?.why
     if (kept) err.write(`${worker} keeps its claim on ${id}: ${kept}\n`)
     if (!left) ended()
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
@@ -463,8 +463,8 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   }
   let done = run(config.claim)
   const named = done.said.match(/[\w.-]+-(?:card|alone)-[0-9a-f]{12}-[0-9a-f]{4}(?![\w-])/gu) ?? []
-  const ended = seat ? null : rules.endedWorker(env, id)
-  const holder = named.find((name) => (seat ? name !== worker && name.includes(rules.cardName(id)) : name === ended))
+  const ended = seat ? null : endedWorker(env, id)
+  const holder = named.find((name) => (seat ? name !== worker && name.includes(cardName(id)) : name === ended))
   if (!done.ok && holder && config.takeOver) done = run(config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
@@ -481,7 +481,7 @@ function claim({ id, config, worker, folder, env, seat, err }) {
 /** Why an issue or pull request keeps the claim of its worker, whose agent ended by itself, in words, or null. */
 async function keptClaim({ id, config, worker, folder, env }) {
   try {
-    const kept = await rules.claimKept(id, { prefix: config.claims ?? (standardClaim(config) ? "refs/ouro-claims/" : undefined), worker, env })
+    const kept = await claimKept(id, { prefix: config.claims ?? (standardClaim(config) ? "refs/ouro-claims/" : undefined), worker, env })
     if (kept) return kept
     let used
     for (const end = Date.now() + LINGER_MS; (used = usedBy(folder, env)) && Date.now() < end;) await sleep(1000)
@@ -493,16 +493,16 @@ async function keptClaim({ id, config, worker, folder, env }) {
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
 async function serveWork({ config, file, script, env, log, exit = process.exit }) {
-  const home = rules.workHome(env)
+  const home = workHome(env)
   mkdirSync(home, { recursive: true })
   const memoryFile = path.join(home, "serve.json")
   const memory = readStates(memoryFile)
   const seconds = (name) => config[`${name}Seconds`] * 1000
-  const wait = (fails) => rules.waitMs(config, fails)
+  const wait = (fails) => waitMs(config, fails)
   const connected = new Set()
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
-  const github = rules.notRead()
+  const github = notRead()
   const asks = () => config.issues || github.refs.size > 0 || github.cardClaims.size > 0
   const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
@@ -577,7 +577,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
-    const found = await rules.lookAt({ config, env, memory, judge, github, read })
+    const found = await lookAt({ config, env, memory, judge, github, read })
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
@@ -608,17 +608,17 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   // Chosen only now, because whoever was refused or already runs has left the queue since it was made.
   const next = () => {
-    const idea = config.turn && rules.beforeTurn(config, env) === 0 ? queue.findIndex(({ id }) => id === ideas.find((one) => queue.some((item) => item.id === one))) : -1
+    const idea = config.turn && beforeTurn(config, env) === 0 ? queue.findIndex(({ id }) => id === ideas.find((one) => queue.some((item) => item.id === one))) : -1
     if (idea >= 0) {
       // If it's refused, somebody else goes before the next idea is tried.
-      rules.noteStarts(env, () => config.turn.every - 2)
+      noteStarts(env, () => config.turn.every - 2)
       return queue.splice(idea, 1)[0]
     }
     const others = turns.has(queue[0].id) ? queue.findIndex(({ id }) => turns.get(id) === !stuckWent) : 0
     return queue.splice(Math.max(others, 0), 1)[0]
   }
   const open = async ({ id, reason }) => {
-    const card = rules.cardName(id)
+    const card = cardName(id)
     const token = randomBytes(12).toString("hex")
     let launch
     try {
@@ -633,10 +633,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (config.open) {
       const [opener, ...args] = fill(config.open, { title: card, id: card, command: quoted(command) })
       const done = spawnSync(opener, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
-      if (done.status !== 0) ended(id, { failed: true, refused: `its terminal didn't open: ${rules.saidBy(done)}` })
+      if (done.status !== 0) ended(id, { failed: true, refused: `its terminal didn't open: ${saidBy(done)}` })
       return
     }
-    const output = openSync(path.join(home, `${rules.cardName(id)}.log`), "a")
+    const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
     spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", noop).on("exit", () => {
       // What it said before it ended may still be on its way.
       setTimeout(() => { if (opening === mine && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
@@ -666,8 +666,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (!fits) openAt = Date.now() + seconds("roomRetry")
         else {
           // The last look may be minutes old, and another machine may have taken some of it since.
-          rules.seatsNow({ desks: config.desks.map((desk) => rules.openDesk(desk, env)), config, env, github })
-          const still = queue.filter(({ id }) => !rules.hadElsewhere(id, github))
+          seatsNow({ desks: config.desks.map((desk) => openDesk(desk, env)), config, env, github })
+          const still = queue.filter(({ id }) => !hadElsewhere(id, github))
           if (still.length < queue.length) event()
           queue = still
           if (queue.length > 0) await open(next())
@@ -735,18 +735,18 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         exit: ({ problems }) => (problems ? "error" : "ok"),
         text: ({ ready, waiting, problems = [] }) => [`${ready.length} ready${problems.length > 0 ? ", and there may be more:" : ""}`, ...problems.map((problem) => `  ${problem}`), ...ready.map(({ id, reason }) => `  ${id}: ${reason}`), `${waiting.length} waiting`, ...waiting.map(({ id, reason }) => `  ${id}: ${reason}`)].join("\n"),
         run: async (input) => {
-          const config = rules.readConfig(input.config)
-          const { ready, ideas, waiting, problems } = await rules.lookAt({ config, env, memory: readStates(path.join(rules.workHome(env), "serve.json")) })
+          const config = readConfig(input.config)
+          const { ready, ideas, waiting, problems } = await lookAt({ config, env, memory: readStates(path.join(workHome(env), "serve.json")) })
           // The next idea stands where its turn comes, unless it has a better place already.
           const at = ready.findIndex(({ id }) => id === ideas[0])
-          if (at >= 0) ready.splice(Math.min(at, rules.beforeTurn(config, env)), 0, ...ready.splice(at, 1))
+          if (at >= 0) ready.splice(Math.min(at, beforeTurn(config, env)), 0, ...ready.splice(at, 1))
           return { ready, waiting, ...(problems.length > 0 && { problems }) }
         },
       }),
       defineCommand({
         name: "serve", effect: "private", flags: CONFIG, output: "one line for each worker opened, refused, ended or stopped",
         summary: "Keep opening workers while something is ready and this machine has room. Runs until it is stopped, or Desk or the config changes.",
-        run: (input) => serveWork({ config: rules.readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
+        run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
         name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why the worker was opened. Before starting the agent, run checks the card or issue again." } }, output: "what the agent prints",
@@ -754,7 +754,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),
         exit: ({ code }) => (code === 0 ? "ok" : "error"),
-        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, config: rules.readConfig(input.config), env, out: io.stdout, err: io.stderr }),
+        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, config: readConfig(input.config), env, out: io.stdout, err: io.stderr }),
       }),
     ],
   })
