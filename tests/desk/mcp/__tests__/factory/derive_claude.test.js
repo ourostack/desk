@@ -1194,7 +1194,7 @@ test("withRequestedModel sets the key only for a valid id that differs from the 
 
 function focusSession() {
   let second = 0
-  const line = (extra) => ({ sessionId: GIT_SESSION_ID, version: "2.1.282", cwd: "/w", timestamp: `2026-09-25T08:00:${String(second++).padStart(2, "0")}.000Z`, ...extra })
+  const line = (extra) => ({ sessionId: GIT_SESSION_ID, version: "2.1.282", cwd: "/work", timestamp: `2026-09-25T08:00:${String(second++).padStart(2, "0")}.000Z`, ...extra })
   const call = (id, name, input, extra = {}) => line({ type: "assistant", message: { id: `m-${id}`, model: "claude-opus-5-5", content: [{ type: "tool_use", id, name, input }] }, ...extra })
   const result = (id, isError = false, extra = {}) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: isError, content: `done ${SENTINEL}` }] }, toolUseResult: { stdout: "", stderr: "" }, ...extra })
   return { line, call, result }
@@ -1371,11 +1371,11 @@ test("a Bash git add and commit gives shellGitCommits paths, and a Bash redirect
     result("g4"),
   ])
   assert.deepEqual(events.shellGitCommits.map(spellCommit), [
-    { cwd: "/w", paths: ["/w/t/s/task.md"] },
-    { cwd: "/w", paths: [] },
+    { cwd: "/work", paths: ["/work/t/s/task.md"] },
+    { cwd: "/work", paths: [] },
   ])
   assert.deepEqual(events.fileWrites.map(({ at, path: written, agent }) => ({ at, path: posixSpelling(written), agent })), [
-    { at: "2026-09-25T08:00:03.000Z", path: "/w/out.txt", agent: 0 },
+    { at: "2026-09-25T08:00:03.000Z", path: "/work/out.txt", agent: 0 },
   ])
   assert.equal(JSON.stringify(facts).includes("task.md"), false)
 })
@@ -1441,7 +1441,7 @@ test("two commits in one directory give one shellGitCommits entry with every pat
     result("m1"),
   ])
   assert.deepEqual(events.shellGitCommits.map(spellCommit), [
-    { cwd: "/w", paths: ["/w/a.md", "/w/b.md"] },
+    { cwd: "/work", paths: ["/work/a.md", "/work/b.md"] },
     { cwd: "/elsewhere", paths: [] },
   ])
 })

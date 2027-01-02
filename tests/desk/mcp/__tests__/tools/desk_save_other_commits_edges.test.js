@@ -176,9 +176,14 @@ test("a file the caller made into a folder while another commit edited it is not
   git(root, ["add", "-A"])
   const answer = await savedAround(root, { paths: ["thing", "thing/x.md"] }, () => landElsewhere(root, { thing: THEIRS }), readsStaged)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.equal(stepSaying(stepsOf(answer), /Another commit added thing/u), undefined, JSON.stringify(answer))
+  assert.equal(stepSaying(stepsOf(answer), /Another commit changed thing/u), undefined, JSON.stringify(answer))
   assert.equal(git(root, ["show", "HEAD:thing"]), THEIRS.trim())
   assert.equal(await onDisk(root, "thing/x.md"), "ours\n")
+  const steps = stepsOf(answer).map(({ step }) => step)
+  const [ours, move, theirs] = [/^To save yours as well/u, /first move everything of yours at thing /u, /still only to keep the other version/u].map((words) => steps.findIndex((step) => words.test(step)))
+  assert.ok(ours >= 0 && ours < move && move < theirs, JSON.stringify(answer))
+  assert.equal((await save(root, { paths: ["thing", "thing/x.md"] })).status, "committed")
+  assert.equal(git(root, ["show", "HEAD:thing/x.md"]), "ours")
 })
 
 for (const [what, act] of [
@@ -220,11 +225,11 @@ test("a conflict that another session's merge leaves during a save is never comm
   assert.ok(stopped > 0)
 })
 
-// Git before 2.36, which has no `git hook run`. It fails when asked where the hook `broken` is, and with `older` it is one before 2.31, which prints `--path-format=absolute` back.
-async function withOldGit(root, { broken, older = false }, act) {
+// Git before 2.36, which has no `git hook run`. It fails when asked where the hook `broken` is, with `older` it is one before 2.31, which prints `--path-format=absolute` back, and with `german` it says so in German unless asked for English.
+async function withOldGit(root, { broken, older = false, german = false }, act) {
   const real = realSpawn("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
   const bin = await fs.mkdtemp(path.join(root, ".git", "old-"))
-  writeFileSync(path.join(bin, "git"), `#!/bin/sh\nfor word in "$@"; do\n  [ "$word" = hook ] && { echo "git: 'hook' is not a git command. See 'git --help'." >&2; exit 1; }\n  ${broken ? `[ "$word" = hooks/${broken} ] && { echo 'fatal: no answer' >&2; exit 128; }` : ":"}\ndone\n${older ? "for word do\n  shift\n  [ \"$word\" = --path-format=absolute ] && { echo \"$word\"; continue; }\n  set -- \"$@\" \"$word\"\ndone\n" : ""}exec "${real}" "$@"\n`, { mode: 0o755 })
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\nfor word in "$@"; do\n  [ "$word" = hook ] && { ${german ? `[ "$LC_ALL" = C ] || { echo "git: 'hook' ist kein Git-Befehl. Siehe 'git --help'." >&2; exit 1; }; ` : ""}echo "git: 'hook' is not a git command. See 'git --help'." >&2; exit 1; }\n  ${broken ? `[ "$word" = hooks/${broken} ] && { echo 'fatal: no answer' >&2; exit 128; }` : ":"}\ndone\n${older ? "for word do\n  shift\n  [ \"$word\" = --path-format=absolute ] && { echo \"$word\"; continue; }\n  set -- \"$@\" \"$word\"\ndone\n" : ""}exec "${real}" "$@"\n`, { mode: 0o755 })
   const before = process.env.PATH
   process.env.PATH = `${bin}${path.delimiter}${before}`
   try {
@@ -257,22 +262,45 @@ for (const broken of [undefined, "pre-commit", "post-commit"]) {
   })
 }
 
+test("on an old Git that answers in German, a deletion runs the repository's hooks and commits, and an edit is told to update Git", { skip: windows ? "the stand-in for an old Git is a shell script" : false }, async () => {
+  const root = await deskHolding({ "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": "base\n" })
+  git(root, ["config", "core.hooksPath", ".husky"])
+  await fs.mkdir(path.join(root, ".husky"))
+  const attempt = (file) => withOldGit(root, { german: true }, () => save(root, { paths: [file] }))
+  git(root, ["rm", "-q", "notes/a.md"])
+  const unhooked = await attempt("notes/a.md")
+  assert.equal(unhooked.status, "committed", JSON.stringify(unhooked))
+  const hooks = ["pre-commit", "prepare-commit-msg", "commit-msg"]
+  for (const hook of hooks) writeFileSync(path.join(root, ".husky", hook), `#!/bin/sh\necho ${hook} >> .git/hook-ran\n`, { mode: 0o755 })
+  git(root, ["rm", "-q", "notes/b.md"])
+  const hooked = await attempt("notes/b.md")
+  assert.equal(hooked.status, "committed", JSON.stringify(hooked))
+  assert.equal(readFileSync(path.join(root, ".git/hook-ran"), "utf8"), `${hooks.join("\n")}\n`)
+  write(root, { "notes/c.md": "mine\n" })
+  const edit = await attempt("notes/c.md")
+  assert.equal(edit.status, "commit_failed", JSON.stringify(edit))
+  assert.match(edit.commit.reason, /needs Git 2\.36 or later/u)
+})
+
 const HOOK_HOMES = {
   "the default folder": { folder: ".git/hooks" },
   "a relative `core.hooksPath`": { folder: ".husky", hooksPath: ".husky" },
   "an absolute `core.hooksPath`": { folder: ".husky", hooksPath: (root) => path.join(root, ".husky") },
   "a relative `core.hooksPath` and a desk inside the repository": { folder: ".husky", hooksPath: ".husky", desk: "desk" },
   "a linked worktree": { folder: ".git/hooks", linked: true },
+  "a linked worktree with a relative `core.hooksPath`": { folder: ".husky", hooksPath: ".husky", linked: true },
+  "a `core.hooksPath` with a line break in its name": { folder: "hu\nsky", hooksPath: "hu\nsky" },
 }
 for (const [name, { folder, hooksPath, desk = "", linked }] of Object.entries(HOOK_HOMES)) {
   test(`on a Git older than 2.31, a hook in ${name} still stops the commit, and with no hook it is made`, { skip: windows ? "the stand-in for an old Git is a shell script" : false }, async () => {
     const root = await deskHolding({ [path.posix.join(desk, "notes/a.md")]: "base\n", "other.md": "base\n" })
     if (hooksPath) git(root, ["config", "core.hooksPath", typeof hooksPath === "string" ? hooksPath : hooksPath(root)])
-    await fs.mkdir(path.join(root, folder), { recursive: true })
-    const hook = path.join(root, folder, "pre-commit")
-    writeFileSync(hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n", { mode: 0o755 })
     const checkout = linked ? path.join(root, ".git", "linked") : root
     if (linked) git(root, ["worktree", "add", "-q", "-b", "linked", checkout])
+    const home = path.join(hooksPath === undefined ? root : checkout, folder)
+    await fs.mkdir(home, { recursive: true })
+    const hook = path.join(home, "pre-commit")
+    writeFileSync(hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n", { mode: 0o755 })
     git(checkout, ["rm", "-q", path.posix.join(desk, "notes/a.md")])
     await fs.mkdir(path.join(checkout, desk), { recursive: true })
     const attempt = () => withOldGit(root, { older: true }, () => save(path.join(checkout, desk), { paths: ["notes/a.md"] }))

@@ -2,7 +2,7 @@
 # Deploys the commit checked out here to hooks.ouro.bot, desk.ouro.bot and crew.ouro.bot, and fails unless that commit is what answers at each afterwards.
 # The new version stays only if it can sign in, save and read a desk (../infra/save-check.mjs). If that or any step before it fails, whatever
 # had changed goes back to the version it ran before. Going back restores the code and settings, not the container's image or a D1 migration.
-# With CLOUDFLARE_LOGS_TOKEN (Workers Observability), it waits before each change until nobody is connected.
+# With CLOUDFLARE_LOGS_TOKEN (../infra/connected.mjs says what it needs), it waits before each change until nobody is connected.
 # Needs CLOUDFLARE_API_TOKEN with Workers Scripts Edit, plus D1 Edit when the commit brings a new D1 migration. The gateway's code travels as
 # a Worker asset, so the container's image (hosted/Dockerfile: Node, Git, gh) is published only when it changes (README.md).
 set -euo pipefail
@@ -38,14 +38,17 @@ ship() {
   done
 }
 
-# Waits, for 20 minutes at most, until nobody is connected. Not being able to tell counts as somebody.
+# Waits, for about 20 minutes, until nobody is connected. Not being able to tell counts as somebody.
 quiet() {
   if [ -z "${CLOUDFLARE_LOGS_TOKEN:-}" ]; then echo "CLOUDFLARE_LOGS_TOKEN is not set, so this does not look whether someone is connected"; return 0; fi
+  local until=$((SECONDS + 20 * 60))
   for _ in $(seq 20); do
     if node hosted/infra/connected.mjs; then return 0; fi
+    # One look can take two minutes when Cloudflare is slow to answer.
+    [ "$SECONDS" -lt "$until" ] || break
     sleep 60
   done
-  echo "someone-is-connected: after 20 minutes someone still uses hosted Desk, or its log can't be read" >&2
+  echo "someone-is-connected: after 20 minutes someone still uses hosted Desk, or that can't be told" >&2
   exit 1
 }
 

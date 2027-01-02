@@ -10,6 +10,7 @@ import {
 import { archiveFixture,commitOutside,git } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
+import { realGit } from "./_real_git.js"
 
 const prepare = (f,extra = {}) => prepareArchiveState({
   effectiveRoot:f.root,srcDir:f.source,archiveDir:f.destination,srcFile:path.join(f.source,"task.md"),
@@ -18,7 +19,7 @@ const prepare = (f,extra = {}) => prepareArchiveState({
 const sourceRelative = "t/mode-proof"
 const archiveRelative = "t/_archive/mode-proof"
 const failedGit = (matches,answer) => (command,args,options) =>
-  matches(args) ? answer : spawnSync(command,args,options)
+  matches(args) ? answer : realGit(command,args,options)
 const failed = { status:128,stdout:"",stderr:"CONTROLLED_GIT_FAILURE" }
 
 async function plainFixture() {
@@ -48,7 +49,7 @@ test("an initially untracked companion cannot disappear between sequential Git p
   await fs.writeFile(note,"OWNED_OUTSIDE_WRITER_PAYLOAD\n")
   let injected = false, expectedIndex = f.index, result, failure
   const spawnGit = (command,args,options) => {
-    const answer = spawnSync(command,args,options)
+    const answer = realGit(command,args,options)
     if (!injected && args[2] === "diff" && args.includes("--cached") && args.at(-1) === "t/mode-proof") {
       git(f.root,"add","--","t/mode-proof/foreign-note.txt")
       expectedIndex = git(f.root,"ls-files","-s")
@@ -196,7 +197,7 @@ test("a branch Git cannot name after preflight is refused before the move",async
   let armed = false
   const state = await prepare(f,{spawnGit:(command,args,options) => armed && args.includes("symbolic-ref")
     ? { status:null,stdout:null,stderr:null,error:new Error("CONTROLLED_SPAWN_FAILURE") }
-    : spawnSync(command,args,options)})
+    : realGit(command,args,options)})
   armed = true
   await assert.rejects(state.atUse(),/HEAD changed/u)
   assert.ok(await fs.stat(f.source))
@@ -210,7 +211,7 @@ for (const when of ["while it is checked","after it is rewritten"])
     git(f.root,"commit","-q","-m","linked")
     let armed = when === "while it is checked"
     const state = await prepare(f,{spawnGit:(command,args,options) => {
-      const answer = spawnSync(command,args,options)
+      const answer = realGit(command,args,options)
       if (armed && args.includes("--others") && args.at(-1) === key) { armed = false; commitOutside(f,key) }
       return answer
     }})

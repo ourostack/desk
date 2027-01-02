@@ -366,6 +366,160 @@ test("desk_save reports nothing_to_commit on a non-Git desk", async () => {
   assert.equal(calls.length, 0, "schedulePush is never called on a non-Git desk")
 })
 
+for (const [name, failure, cause] of [
+  ["a Git error", () => ({ status: 128, stdout: "", stderr: "fatal: detected dubious ownership" }), /dubious ownership/u],
+  ["an exit without stderr", () => ({ status: 1, stdout: "", stderr: "" }), /status 1/u],
+  ["a timeout", () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("query timed out"), { code: "ETIMEDOUT" }) }), /ETIMEDOUT/u],
+  ["missing Git", () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }) }), /ENOENT/u],
+  ["a signal", () => ({ status: null, stdout: "", stderr: "", signal: "SIGTERM" }), /SIGTERM/u],
+  ["an unexpected answer", () => ({ status: 0, stdout: "maybe\n", stderr: "" }), /unexpected.*maybe/u],
+  ["a thrown error", () => { throw new Error("query failed to start") }, /query failed to start/u],
+]) {
+  test(`desk_save reports a failed repository query caused by ${name}`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    await fs.writeFile(path.join(root, "notes.md"), "Hand-written notes.\n")
+    const calls = []
+    let queried = 0
+    const spawnGit = (cmd, args, opts) => {
+      calls.push(args)
+      if (args.includes("--is-inside-work-tree")) {
+        queried += 1
+        return failure()
+      }
+      return spawnSync(cmd, args, opts)
+    }
+    const pushes = []
+    const result = await desk_save({
+      deskRoot: root,
+      input: { paths: ["notes.md"], message: "save notes" },
+      spawnGit,
+      schedulePush: (opts) => pushes.push(opts),
+    })
+    assert.ok(queried > 0)
+    assert.equal(result.status, "commit_failed", JSON.stringify(result))
+    assert.equal(result.commit.status, "failed")
+    assert.match(result.commit.reason, /repository/u)
+    assert.match(result.commit.reason, cause)
+    assert.ok(result.next, "the failure gives recovery guidance")
+    assert.equal(calls.some((args) => args.includes("add") || args.includes("commit")), false)
+    assert.equal(commitCount(root), 0)
+    assert.equal(gitStatus(root).trim(), "?? notes.md")
+    assert.equal(await fs.readFile(path.join(root, "notes.md"), "utf8"), "Hand-written notes.\n")
+    assert.equal(pushes.length, 0)
+  })
+}
+
+for (const input of [
+  { files: [{ path: "notes.md", content: "Hand-written notes.\n" }] },
+  { paths: ["notes.md"], tidy: true },
+]) {
+  test(`desk_save keeps ${input.files ? "supplied files" : "tidy changes"} on disk when the repository query fails`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    if (!input.files) await fs.writeFile(path.join(root, "notes.md"), "Hand-written notes.\n")
+    const result = await desk_save({
+      deskRoot: root,
+      input: { ...input, message: "save notes" },
+      spawnGit: (cmd, args, opts) => args.includes("--is-inside-work-tree")
+        ? { status: 128, stdout: "", stderr: "fatal: bad config" }
+        : spawnSync(cmd, args, opts),
+      schedulePush: () => assert.fail("a failed save must not push"),
+    })
+    assert.equal(result.status, "commit_failed", JSON.stringify(result))
+    assert.match(result.commit.reason, /bad config/u)
+    assert.equal(commitCount(root), 0)
+    assert.equal(gitStatus(root).trim(), "?? notes.md")
+    assert.equal(await fs.readFile(path.join(root, "notes.md"), "utf8"), "Hand-written notes.\n")
+  })
+}
+
+test("desk_save still writes supplied files on a non-Git desk", async () => {
+  const root = await mkTempDeskRoot()
+  const result = await desk_save({
+    deskRoot: root,
+    input: { files: [{ path: "notes.md", content: "Hand-written notes.\n" }], message: "save notes" },
+    schedulePush: () => assert.fail("a non-Git save must not push"),
+  })
+  assert.deepEqual(result, { status: "nothing_to_commit" })
+  assert.equal(await fs.readFile(path.join(root, "notes.md"), "utf8"), "Hand-written notes.\n")
+})
+
+test("desk_save keeps the non-Git answer when Git discovery stops at a filesystem boundary", async () => {
+  const root = await mkTempDeskRoot()
+  const result = await desk_save({
+    deskRoot: root,
+    input: { paths: ["notes.md"], message: "save notes" },
+    spawnGit: (cmd, args, opts) => args.includes("--is-inside-work-tree")
+      ? { status: 128, stdout: "", stderr: "fatal: not a git repository (or any parent up to mount point /mount)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n" }
+      : spawnSync(cmd, args, opts),
+    schedulePush: () => assert.fail("a non-Git save must not push"),
+  })
+  assert.deepEqual(result, { status: "nothing_to_commit" })
+})
+
+test("desk_save leaves a staged tidy move intact when the repository query fails", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await desk_save({ deskRoot: root, input: { files: [{ path: "notes.md", content: "notes\n" }], message: "seed" }, schedulePush: () => {} })
+  assert.equal(spawnSync("git", ["-C", root, "mv", "notes.md", "moved.md"]).status, 0)
+  const before = gitStatus(root)
+  const result = await desk_save({
+    deskRoot: root,
+    input: { paths: ["notes.md", "moved.md"], tidy: true, message: "move notes" },
+    spawnGit: (cmd, args, opts) => args.includes("--is-inside-work-tree")
+      ? { status: 128, stdout: "", stderr: "fatal: bad config" }
+      : spawnSync(cmd, args, opts),
+    schedulePush: () => assert.fail("a failed save must not push"),
+  })
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  assert.equal(gitStatus(root), before)
+  assert.equal(commitCount(root), 1)
+  assert.equal(await fs.readFile(path.join(root, "moved.md"), "utf8"), "notes\n")
+})
+
+test("desk_save reports an actual repository query failure instead of trusting cached Git metadata", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const config = await fs.readFile(path.join(root, ".git", "config"))
+  await fs.writeFile(path.join(root, ".git", "config"), "[broken\n")
+  const result = await desk_save({
+    deskRoot: root,
+    input: { files: [{ path: "notes.md", content: "Hand-written notes.\n" }], message: "save notes" },
+    schedulePush: () => assert.fail("a failed save must not push"),
+  })
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /bad config/u)
+  assert.ok(result.next)
+  assert.equal(await fs.readFile(path.join(root, "notes.md"), "utf8"), "Hand-written notes.\n")
+  assert.equal(existsSync(path.join(root, ".git", "index")), false, "nothing was staged")
+  await fs.writeFile(path.join(root, ".git", "config"), config)
+  assert.equal(commitCount(root), 0)
+  assert.equal(gitStatus(root).trim(), "?? notes.md")
+})
+
+for (const damage of ["HEAD", "gitfile"]) {
+  test(`desk_save does not call a damaged ${damage} a non-Git desk`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    if (damage === "HEAD") await fs.writeFile(path.join(root, ".git", "HEAD"), "broken\n")
+    else {
+      await fs.rename(path.join(root, ".git"), path.join(root, "git-metadata"))
+      await fs.writeFile(path.join(root, ".git"), "gitdir: missing-metadata\n")
+    }
+    await fs.writeFile(path.join(root, "notes.md"), "Hand-written notes.\n")
+    const result = await desk_save({
+      deskRoot: root,
+      input: { paths: ["notes.md"], message: "save notes" },
+      schedulePush: () => assert.fail("a failed save must not push"),
+    })
+    assert.equal(result.status, "commit_failed", JSON.stringify(result))
+    assert.match(result.commit.reason, damage === "HEAD" ? /not a git repository/u : /valid repository/u)
+    assert.ok(result.next)
+    assert.equal(await fs.readFile(path.join(root, "notes.md"), "utf8"), "Hand-written notes.\n")
+  })
+}
+
 test("desk_save schedules a push after a successful commit", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)

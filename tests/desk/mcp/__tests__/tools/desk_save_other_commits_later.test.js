@@ -127,6 +127,6 @@ test("a desk inside a bigger repository isn't confused by a file of the same nam
     assert.equal(await onDisk(root, "desk/notes/out/x.md"), "only here\n", JSON.stringify(answer))
     answers.push(steps.map(({ step }) => step.replace(/[0-9a-f]{40,}/gu, "")))
   }
-  assert.match(answers[0].join("\n"), /Another commit added notes\/out\/x\.md, and this checkout has its own/u)
+  assert.match(answers[0].join("\n"), /Another commit changed notes\/out\/x\.md, and this checkout has its own/u)
   assert.deepEqual(answers[1], answers[0])
 })

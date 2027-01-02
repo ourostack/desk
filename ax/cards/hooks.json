@@ -427,7 +427,7 @@
         },
         {
           "code": "payload-late",
-          "means": "The payload did not arrive within the hook's 150 ms wait, so no worker started and nothing was recorded.",
+          "means": "The payload did not arrive in time, so nothing was recorded: within 150 ms, or on Windows, where PowerShell reads it, within Copilot's 3 s limit.",
           "fix": "Check sync by hand next session with desk_status, and push any desk commits it lists."
         }
       ],

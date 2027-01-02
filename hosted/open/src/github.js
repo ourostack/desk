@@ -30,9 +30,9 @@ export async function chosen(env, code) {
 }
 
 /** The repository's address and a key to it alone. It is asked for again after ten minutes, so that a repository made public gets no notes for longer than that. Fails when Desk was taken off it, or when it is public. `part` says it is too big to hold whole. */
-export async function githubRemote(env, { installation, id }) {
+export async function githubRemote(env, { installation, id }, { readOnly = false } = {}) {
   const app = appJwt({ appId: env.GITHUB_CLIENT, privateKeyPem: env.GITHUB_KEY });
-  const { token, repositories } = await api(env, `/app/installations/${installation}/access_tokens`, app, { repository_ids: [id], permissions: { contents: "write" } });
+  const { token, repositories } = await api(env, `/app/installations/${installation}/access_tokens`, app, { repository_ids: [id], permissions: { contents: readOnly ? "read" : "write" } });
   const [repo] = repositories;
   if (!repo.private) throw new Error("That repository is public");
   return { url: `${env.GITHUB_URL}/${repo.full_name}.git`, authorization: `Basic ${btoa(`x-access-token:${token}`)}`, until: Date.now() + 600_000, part: repo.size * 1000 > FULL };

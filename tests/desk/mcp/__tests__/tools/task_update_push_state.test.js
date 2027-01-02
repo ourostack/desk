@@ -70,6 +70,7 @@ test("#3731: task_update warns about stale files separately from the new save", 
   const { root } = shared
   git(root, ["fetch", "-q", "origin"])
   const paths = ["notes.txt", "another draft.md"]
+  for (const name of paths) await fs.writeFile(path.join(root, name), "a draft\n")
   const blocked = age => updateSyncStatus(root, process.env, { blocked: false, unpushed: 0,
     checkout: { state: "behind", reason: "local_changes", paths, since: new Date(Date.now() - age).toISOString() } })
   blocked(5 * 60_000)
@@ -99,6 +100,7 @@ test("#3731: a stale checkout and an overdue outgoing save retain separate ages 
   assert.equal(save.status, 0, save.stderr)
   const head = git(root, ["rev-parse", "HEAD"])
   recordWaitingSaves({ root, env, commits: [head], head, branch: "main" })
+  await fs.writeFile(path.join(root, "notes.txt"), "a draft\n")
   updateSyncStatus(root, env, { checkout: { state: "behind", reason: "local_changes", paths: ["notes.txt"], since } })
   // The reply gives Git 1.5 seconds before it says "unknown". This test is about the age, so it waits for a slow Git.
   const spawnGit = (cmd, args, options) => spawnSync(cmd, args, { ...options, timeout: 120_000 })

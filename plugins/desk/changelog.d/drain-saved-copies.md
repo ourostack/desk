@@ -1,0 +1,1 @@
+**Issue drains distinguish saved work from work ready for review.** A drain records unfinished work as `Saved copy:` instead of calling it ready; older `Ready for review:` transfer lines are still read. A test that can only run after the release stays on the open issue and no longer holds the merge. See [issue drains](docs/issue-drains.md).

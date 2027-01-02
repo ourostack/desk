@@ -159,24 +159,64 @@ test("#4284: an ignored file the state branch would replace stops the switch and
   assert.equal((await repairStateBranch({ inspection })).repaired, true)
 })
 
+test("an ignored folder where the state branch has a file stops the switch and is kept", async () => {
+  const { desk } = await makeGitDesk("desk-state-branch-folder-")
+  git(desk, "checkout", "-q", "main")
+  writeFile(path.join(desk, "notes"), "theirs\n")
+  git(desk, "add", "notes")
+  git(desk, "commit", "-qm", "add notes")
+  git(desk, "checkout", "-q", "--detach", "HEAD~1")
+  writeFile(path.join(desk, ".git/info/exclude"), "/notes/\n")
+  writeFile(path.join(desk, "notes/mine.txt"), "mine\n")
+  const refused = await repairStateBranch({ inspection: await inspectStateBranch({ root: desk, branch: "main" }) })
+  assert.equal(refused.repaired, false)
+  assert.match(refused.message, /would replace notes/u)
+  assert.equal(readFileSync(path.join(desk, "notes/mine.txt"), "utf8"), "mine\n")
+})
+
+test("a state branch that moves while its files are checked aborts the repair, which would skip what it gained", async () => {
+  const { desk } = await makeGitDesk("desk-state-branch-moved-")
+  git(desk, "checkout", "-q", "main")
+  const checked = git(desk, "rev-parse", "HEAD")
+  writeFile(path.join(desk, "local.env"), "theirs\n")
+  git(desk, "add", "local.env")
+  git(desk, "commit", "-qm", "add local.env")
+  const moved = git(desk, "rev-parse", "HEAD")
+  git(desk, "checkout", "-q", "--detach", checked)
+  git(desk, "branch", "-f", "main", checked)
+  writeFile(path.join(desk, ".git/info/exclude"), "/local.env\n")
+  writeFile(path.join(desk, "local.env"), "mine\n")
+  const inspection = await inspectStateBranch({ root: desk, branch: "main" })
+  const result = await repairStateBranch({ inspection, filesInWay: ({ to }) => {
+    assert.equal(to, checked)
+    git(desk, "branch", "-f", "main", moved)
+    return []
+  } })
+  assert.equal(result.repaired, false)
+  assert.match(stateBranchProblem(inspection, { failedRepair: result }).fix, /HEAD moved, or main did, while Desk was checking them/u)
+  assert.equal(readFileSync(path.join(desk, "local.env"), "utf8"), "mine\n")
+})
+
 test("a HEAD that moves between the check and the switch aborts the repair", async () => {
   const fixtureState = { sha: "a".repeat(40) }
   const git = ({ args }) => {
     const key = args.join(" ")
     if (key.startsWith("symbolic-ref")) return { ok: false, stdout: "" }
+    if (key === "rev-parse --verify --quiet refs/heads/main") return { ok: true, stdout: "d".repeat(40) }
     if (key.startsWith("rev-parse --verify --quiet HEAD")) return { ok: true, stdout: fixtureState.sha }
     assert.fail(`unexpected git ${key}`)
   }
   const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", gitDir: "/repo/.git", head: { branch: null, sha: "b".repeat(40) }, blockers: [] }
   const moved = await repairStateBranch({ inspection, git })
   assert.equal(moved.reason, "head_moved")
-  assert.match(stateBranchProblem(inspection, { failedRepair: moved }).fix, /HEAD moved while Desk was checking it/u)
+  assert.match(stateBranchProblem(inspection, { failedRepair: moved }).fix, /HEAD moved, or main did, while Desk was checking them/u)
 })
 
 test("a switch that leaves commits off every local branch reports them", async () => {
   const git = ({ args }) => {
     const key = args.join(" ")
     if (key.startsWith("symbolic-ref")) return { ok: false, stdout: "" }
+    if (key === "rev-parse --verify --quiet refs/heads/main") return { ok: true, stdout: "d".repeat(40) }
     if (key.startsWith("rev-parse --verify --quiet HEAD")) return { ok: true, stdout: "c".repeat(40) }
     if (key === "switch --no-guess main") {
       return { ok: true, stdout: "", stderr: "Warning: you are leaving 2 commits behind, not connected to\nany of your branches:\n\n  1234567 first\n  89abcde second\n\nIf you want to keep them by creating a new branch, this may be a good time" }

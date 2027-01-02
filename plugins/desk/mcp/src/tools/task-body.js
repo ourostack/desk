@@ -114,6 +114,14 @@ export function reopenNextStep(body) {
   return lines.map((line, index) => (!fenced[index] && line === `${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}` ? `${NEXT_STEP_MARKER} ${REOPENED_NEXT_STEP}` : line)).join(eol)
 }
 
+const ASKED_AGAIN = /^Asked for again on \d{4}-\d\d-\d\d: see why it isn't done, or what didn't hold, before going on\.\s*/u
+
+/** A card's next step once somebody asks for its outcome again. Asked again later, the sentence is replaced, not stacked. */
+export function askedAgainStep(step, date) {
+  const rest = (step ?? "").trim().replace(ASKED_AGAIN, "")
+  return [`Asked for again on ${date}: see why it isn't done, or what didn't hold, before going on.`, rest === FINISHED_NEXT_STEP ? "" : rest].filter(Boolean).join(" ")
+}
+
 /**
  * The body with `- <date>: <note>` added at the end of its `## Progress log` section (the first such heading outside
  * a fenced code block); the section is created at the end of the card when it is missing.

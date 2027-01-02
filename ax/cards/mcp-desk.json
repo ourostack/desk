@@ -24,16 +24,6 @@
           "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
-          "code": "task-create-task-already-exists-at",
-          "means": "A live task with that track and slug already exists, so nothing was created.",
-          "fix": "Update the existing card with task_update, or choose another slug."
-        },
-        {
-          "code": "task-create-true-to-bring-it-back",
-          "means": "A task with that track and slug sits in the track's archive.",
-          "fix": "Bring it back with task_update and unarchive: true, or choose another slug."
-        },
-        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."

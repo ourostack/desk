@@ -161,8 +161,10 @@ async function clearNodeStatus(file) {
 // (`startRepair`). The launcher finds a compatible Node and re-executes the
 // repair in it.
 async function launchRepair(root, env, spawnImpl = spawn) {
-  await launchCommand([process.execPath, REPAIR_ENTRY_POINT, "--repair", root], env, spawnImpl);
+  await launchCommand(repairCommand(root), env, spawnImpl);
 }
+
+const repairCommand = (root) => [process.execPath, REPAIR_ENTRY_POINT, "--repair", root];
 
 // A command that runs `script` and its arguments in a compatible Node,
 // through the `--compatible` launcher started in this (possibly old) Node.
@@ -613,6 +615,6 @@ function main(argv = process.argv.slice(2)) {
 module.exports = {
   checks, deskHealthCheck, workspaceTidyCheck,
   runBootChecks, boundRoot, migrationLine, launchCommand,
-  runRepair, startRepair, launchRepair, runCompatible, compatibleCommand, acknowledgeRepair, reportPath, readReport, TOTAL_BUDGET_MS, REPAIR_NODE_ENV,
+  runRepair, startRepair, launchRepair, repairCommand, runCompatible, compatibleCommand, acknowledgeRepair, reportPath, readReport, TOTAL_BUDGET_MS, REPAIR_NODE_ENV,
   timing, main,
 };

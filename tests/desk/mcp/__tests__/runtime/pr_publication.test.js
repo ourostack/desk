@@ -830,6 +830,16 @@ test("a branch push cut off twice says it was cut off and shows no remote line",
   })
 })
 
+test("a branch push cut off twice that reached the remote publishes", () => {
+  const f = fixture({ create: true })
+  const git = f.request.git
+  const request = { ...f.request, git: (args, timeout) => {
+    if (args[0] === "push") return { status: null }
+    return args[0] === "ls-remote" && args.includes("--refs") ? { status: 0, stdout: `${head}\t${args.at(-1)}\n` } : git(args, timeout)
+  } }
+  assert.equal(publishPullRequest(request).receipt.merge, merged)
+})
+
 test("publishing a candidate does not enumerate or close other publication PRs by branch prefix", () => {
   const open = [
     { number: 7, headRefName: `desk/publish/${"d".repeat(40)}` },

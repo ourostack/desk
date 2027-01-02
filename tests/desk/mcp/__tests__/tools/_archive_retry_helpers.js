@@ -82,10 +82,10 @@ export async function elsewhereOn(f,mode) {
 }
 export const onMain = (f,file) => spawnSync("git",["-C",f.root,"show",`${git(f.root,"branch","--show-current").trim() === "main" ? "HEAD" : "origin/main"}:${file}`],{encoding:"utf8"})
 // Follows what the replies say, word for word, until the archive is no longer waiting. `asked` collects the replies.
-export async function follow(f,asked = [],calls = 6) {
+export async function follow(f,asked = [],calls = 6,extra = {}) {
   let input = CANCEL.input, result
   for (let i = 0; i < calls; i += 1) {
-    result = await retry(f,{input})
+    result = await retry(f,{...extra,input})
     if (result.status !== "archive_pending") return result
     asked.push(result.next)
     for (const step of result.route_around.steps) {

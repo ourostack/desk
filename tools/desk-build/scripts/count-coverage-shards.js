@@ -4,9 +4,10 @@
 
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
-import { loadDurations, shardOutputs } from "../../../.github/scripts/suite-shards.mjs"
+import { inParts, loadDurations, shardOutputs } from "../../../.github/scripts/suite-shards.mjs"
 import { collectCoverageTestFiles } from "../coverage/runner.js"
 
 const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const files = collectCoverageTestFiles({ repoRoot: path.resolve(toolRoot, "..", ".."), offline: { selected: true } })
-console.log(shardOutputs(files, loadDurations(path.join(toolRoot, "config", "coverage-shards.json"))))
+const table = loadDurations(path.join(toolRoot, "config", "coverage-shards.json"))
+console.log(shardOutputs(inParts(files, table), table))

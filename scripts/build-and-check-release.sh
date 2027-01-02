@@ -10,8 +10,8 @@
 #   - A release run leaves the release commit on the checked-out branch.
 #   - --skip-release-tests leaves out the release test step at the end. The release workflow passes it because the same step already ran in
 #     the pull request's dry run; a dry run and any other caller run it.
-#   - A --dry-run puts the same commit on a detached HEAD, runs the same checks, then restores the checked-out commit
-#     and tree, so nothing it built survives. A failed check fails the dry run, which fails the pull request.
+#   - A --dry-run checks a detached commit and restores the tree. The required Validate skills job checks the pull
+#     request's evaluation receipts once for all stages. A real release always checks them on the commit it ships.
 # Environment: RELEASE_RUN_URL (named in the commit message; default "a release dry run"),
 #   RELEASE_OUTPUT (a file that receives released=, summary=, sha= and base= lines; default none),
 #   RELEASE_JSON (where release-desk.cjs writes its result; default a temporary file).
@@ -82,6 +82,9 @@ sha="$(git rev-parse HEAD)"
 # The checks run on the commit that will be pushed: some list tracked files, which must not include the fragments the
 # release deleted. The release commit has no pull request base, so the integrity check sees only the manifests.
 test -z "$(git status --porcelain)"
+if [ "$dry_run" != true ]; then
+  node scripts/skill-evals.cjs validate
+fi
 env -u GITHUB_BASE_REF -u DESK_RELEASE_BASE node scripts/check-release-integrity.cjs
 for check in validate-skills test-desk-docs test-desk-host-manifests test-desk-generated-artifacts test-desk-contracts; do
   node "scripts/$check.cjs"

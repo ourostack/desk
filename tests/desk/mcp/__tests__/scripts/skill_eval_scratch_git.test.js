@@ -210,7 +210,7 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
 })
 
 test("an isolated kept attempt holds Desk's own boot result or says there is none, and the attempt's log lines never carry it", { skip: process.platform === "win32" }, async t => {
-  const { bootPaths, bootKey } = await import("../../../../../plugins/desk/mcp/src/runtime/startup-boot.js")
+  const { bootPaths, bootKey, startBoot } = await import("../../../../../plugins/desk/mcp/src/runtime/startup-boot.js")
   const { context, testCase, events, workspace, keep, file, state, sessionId } = await hookFixture(t)
   writeFileSync(file, events.map(line => JSON.stringify(line)).join("\n") + "\n")
   const kept = () => {
@@ -251,6 +251,16 @@ test("an isolated kept attempt holds Desk's own boot result or says there is non
   unlinkSync(own.text)
   symlinkSync(other.text, own.text)
   assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "a link could lead anywhere")
+  const options = { stateDir, key: bootKey({ sessionId }), env, spawn: () => ({}), hostOptions: { budgetMs: 0 } }
+  startBoot(options)
+  const retry = startBoot({ ...options, fresh: true })
+  writeFileSync(retry.paths.text, "new step")
+  writeFileSync(own.text, "old step")
+  assert.deepEqual(kept(), { status: "observed", delivered: false, text: "new step" })
+  renameSync(retry.paths.start, retry.paths.retired)
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" })
+  writeFileSync(`${own.base}.current`, "../other")
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "an invalid selector cannot redirect the reader to another attempt")
   mkdirSync(path.join(state, "33333333-3333-4333-8333-333333333333"))
   assert.deepEqual(kept(), { status: "unknown", reason: "multiple_state_entries" })
   renameSync(state, `${state}-before`)

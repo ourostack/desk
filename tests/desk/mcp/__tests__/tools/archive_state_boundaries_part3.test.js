@@ -12,6 +12,7 @@ import {
 import { archiveFixture,git } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
+import { realGit } from "./_real_git.js"
 
 const prepare = (f,extra = {}) => prepareArchiveState({
   effectiveRoot:f.root,srcDir:f.source,archiveDir:f.destination,srcFile:path.join(f.source,"task.md"),
@@ -20,7 +21,7 @@ const prepare = (f,extra = {}) => prepareArchiveState({
 const sourceRelative = "t/mode-proof"
 const archiveRelative = "t/_archive/mode-proof"
 const failedGit = (matches,answer) => (command,args,options) =>
-  matches(args) ? answer : spawnSync(command,args,options)
+  matches(args) ? answer : realGit(command,args,options)
 const failed = { status:128,stdout:"",stderr:"CONTROLLED_GIT_FAILURE" }
 
 async function plainFixture() {
@@ -105,7 +106,7 @@ test("the final preflight Git reads catch a companion write after byte admission
       assert.equal(write.status,0,write.stderr)
       injected = true
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }
   await assert.rejects(prepare(f,{spawnGit}),/dirty, staged, or untracked companion bytes/u)
   assert.equal(injected,true)

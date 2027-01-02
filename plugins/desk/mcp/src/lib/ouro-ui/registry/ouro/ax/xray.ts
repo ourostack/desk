@@ -8,9 +8,9 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import nodePath, { basename, isAbsolute, resolve, type PlatformPath } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { CLAIM_SET, claimSetText, type Claim, type ClaimSurface, isChecksReport, type ChecksReport, isReservedPersonOnly, type UiEntry, devCommandIn, devCommandsIn, sourceCheckoutTexts, checkFailureCopyAllow, vagueFailureIn, vagueFailuresIn, type FailureCopyAllow, isGenericAudience, isOutcome, OUTCOME_STATES, validateOutcome, hasAnsi, stripAnsi, isWait, validateWait, checkWorkEvent, quietPipes, runCli, defineCli, defineCommand, parse, type FlagSpec, type Input, defineExitCodes, AxError, isAxError, shellWord as typedWord } from "./xray.kit.mts";
+import nodePath, { basename, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CLAIM_SET, claimSetText, type Claim, type ClaimSurface, isChecksReport, type ChecksReport, isReservedPersonOnly, type UiEntry, devCommandIn, devCommandsIn, sourceCheckoutTexts, checkFailureCopyAllow, vagueFailureIn, vagueFailuresIn, wordsForPersonIn, wordsForPersonsIn, type FailureCopyAllow, isGenericAudience, isOutcome, OUTCOME_STATES, validateOutcome, hasAnsi, stripAnsi, isWait, validateWait, checkWorkEvent, quietPipes, runCli, defineCli, defineCommand, parse, type FlagSpec, type Input, defineExitCodes, AxError, isAxError, shellWord as typedWord } from "./xray.kit.mts";
 import { isGateSource } from "./xray.kit.mts";
 
 /**
@@ -32,7 +32,10 @@ import { isGateSource } from "./xray.kit.mts";
  * @claim "never by importing the interface's code" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::the kit's example tool conforms, and the X-ray acts on nothing)
  * @claim "only against a target that proves it is a mock" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::without proof of a mock, nothing other people see is called, and it does not conform)
  */
-const XRAY_VERSION = "1.13.0";
+const XRAY_VERSION = "1.13.1";
+
+/** Named here because newer `@types/node` releases no longer export `PlatformPath`. */
+type PlatformPath = typeof nodePath;
 
 type Verdict = "pass" | "fail" | "skip";
 
@@ -370,41 +373,53 @@ function wordProblems(cmd: CliCommand): { words: number; problems: string[] } {
   return { words, problems: [...problems] };
 }
 
+type StateEntry = { path: string; value: string; refusal: boolean };
+
 /**
- * What changed between two state snapshots, element by element: arrays compare by their members.
+ * Compares state snapshots by field; arrays compare by their members.
  *
- * @claim "What changed between two state snapshots" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::a refusal may leave only a record that says it was refused)
+ * @claim "Compares state snapshots by field" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::state delta reports values swapped between fields as an unplanned write)
  */
-function stateDelta(before: readonly string[], after: readonly string[]): { same: boolean; added: string[]; removed: string[] } {
+function stateDelta(before: readonly string[], after: readonly string[]): { same: boolean; added: StateEntry[]; removed: StateEntry[] } {
   const leaves = (snap: readonly string[]) => {
-    const out: string[] = [];
-    const walk = (v: unknown): void => {
-      if (Array.isArray(v)) for (const x of v) out.push(JSON.stringify(x));
-      else if (isRecord(v)) for (const x of Object.values(v)) walk(x);
-      else out.push(JSON.stringify(v));
+    const out: { key: string; entry: StateEntry }[] = [];
+    const saysRefusal = (v: unknown): boolean => typeof v === "string" ? /refus/i.test(v) : Array.isArray(v) ? v.some(saysRefusal) : isRecord(v) ? Object.values(v).some(saysRefusal) : false;
+    const walk = (v: unknown, path: string, index: number): void => {
+      if (Array.isArray(v)) for (const x of v) add(x, path, index);
+      else if (isRecord(v)) for (const [k, x] of Object.entries(v)) {
+        const part = /^[A-Za-z_$][\w$]*$/.test(k) ? `${path ? "." : ""}${k}` : `[${JSON.stringify(k)}]`;
+        walk(x, path + part, index);
+      }
+      else add(v, path, index);
     };
-    for (const s of snap) {
+    const add = (v: unknown, path: string, index: number, raw = false): void => {
+      const value = raw ? String(v) : JSON.stringify(v);
+      const entry = { path: before.length > 1 || after.length > 1 ? `state[${index}]${path && !path.startsWith("[") ? "." : ""}${path}` : path, value, refusal: saysRefusal(v) };
+      out.push({ key: JSON.stringify([index, path, value]), entry });
+    };
+    for (const [index, s] of snap.entries()) {
       const j = parseJson(s);
-      if (j.ok) walk(j.value);
-      else out.push(s);
+      if (j.ok) walk(j.value, "", index);
+      else add(s, "", index, true);
     }
     return out;
   };
-  const count = (xs: string[]) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>());
+  const count = (xs: ReturnType<typeof leaves>) => xs.reduce((m, x) => m.set(x.key, { entry: x.entry, count: (m.get(x.key)?.count ?? 0) + 1 }), new Map<string, { entry: StateEntry; count: number }>());
   const ca = count(leaves(before));
   const cb = count(leaves(after));
-  const added: string[] = [];
-  const removed: string[] = [];
-  for (const [k, n] of cb) for (let i = ca.get(k) ?? 0; i < n; i++) added.push(k);
-  for (const [k, n] of ca) for (let i = cb.get(k) ?? 0; i < n; i++) removed.push(k);
+  const added: StateEntry[] = [];
+  const removed: StateEntry[] = [];
+  for (const [k, { entry, count: n }] of cb) for (let i = ca.get(k)?.count ?? 0; i < n; i++) added.push(entry);
+  for (const [k, { entry, count: n }] of ca) for (let i = cb.get(k)?.count ?? 0; i < n; i++) removed.push(entry);
   return { same: added.length === 0 && removed.length === 0, added, removed };
 }
 
 /** A refusal's footprint: nothing, or only records that say they were refused. */
-function refusalVerdict(delta: { same: boolean; added: string[]; removed: string[] }): { ok: boolean; note: string } {
+function refusalVerdict(delta: { same: boolean; added: StateEntry[]; removed: StateEntry[] }): { ok: boolean; note: string } {
   if (delta.same) return { ok: true, note: "nothing changed" };
-  if (!delta.removed.length && delta.added.every((x) => /refus/i.test(x))) return { ok: true, note: `${delta.added.length} audit record${delta.added.length === 1 ? "" : "s"} of the refusal, nothing else` };
-  return { ok: false, note: `${delta.added.length} added, ${delta.removed.length} removed; first: ${clip((delta.added[0] ?? delta.removed[0])!, 200)}` };
+  if (!delta.removed.length && delta.added.every((x) => x.refusal)) return { ok: true, note: `${delta.added.length} audit record${delta.added.length === 1 ? "" : "s"} of the refusal, nothing else` };
+  const first = (delta.added.find((x) => !x.refusal) ?? delta.removed[0])!;
+  return { ok: false, note: `${delta.added.length} added, ${delta.removed.length} removed; first: ${clip(`${first.path ? `${first.path}: ` : ""}${first.value}`, 200)}` };
 }
 
 const placeholderKey = (p: string) => p.replace(/^<|>$/g, "").split(/[|\s.]/)[0]!.toLowerCase();
@@ -687,7 +702,7 @@ function contains(folder: string, path: string, paths: PlatformPath = nodePath):
 
 function insideRoots(real: string, roots: readonly string[]): boolean {
   return roots.some((root) => {
-    const base = realOrNull(root);
+    const base = systemPathOrNull(root);
     return base !== null && contains(base, real);
   });
 }
@@ -845,6 +860,8 @@ function mockFileProblem(opts: XrayOptions, name: string, guardPath?: string): s
   let path = value;
   if (value.startsWith("file:")) {
     if (!/^file:\/(?:\/{2})?[^/]/.test(value) || /[?#\\]/.test(value)) return invalid;
+    // Node collapses `..` in a file URL, and some servers, SQLite's own URLs among them, hand it to the system.
+    if (/\/(?:\.|%2e){2}(?:\/|$)/i.test(value)) return invalid;
     try {
       path = fileURLToPath(value);
     } catch {
@@ -853,9 +870,12 @@ function mockFileProblem(opts: XrayOptions, name: string, guardPath?: string): s
   }
   if (!isAbsolute(path) || /^[/\\]{2}/.test(path)) return invalid;
   const real = realOrNull(path);
-  if (!real || !insideRoots(real, [home, process.cwd()])) return invalid;
-  const file = statSync(real);
-  if (!file.isFile() || file.nlink !== 1) return invalid;
+  if (!real) return invalid;
+  const file = resolvedPath(real, nodePath);
+  // The server may follow `link/..` or collapse it, so both must lead to the file the guard confirms.
+  if (readings(path).some((read) => resolvedPath(read, nodePath) !== file) || !insideRoots(file, [home, process.cwd()])) return invalid;
+  const found = statSync(real);
+  if (!found.isFile() || found.nlink !== 1) return invalid;
   if (guardPath !== undefined && guardPath !== real) return "have --guard verify the synthetic database and print only its real absolute path";
   return null;
 }
@@ -874,9 +894,11 @@ async function checkSafety(opts: XrayOptions, guardPassed: boolean, guardPath?: 
   const far = urls.filter((u) => !isLoopback(u));
   // A stub is an --env value naming an executable file: a program the CLI is pointed at instead of the real service.
   // A data path is not a stub. Only --mock-file opts into a separate file check.
-  const stubs = Object.values(opts.env).filter((v) => isAbsolute(v) && isExecutableFileSync(v));
+  const stubs = Object.values(opts.env).filter((v) => isAbsolute(v) && readings(v).some(isExecutableFileSync));
   const roots = [opts.home, process.cwd()].flatMap((r) => (r ? [resolve(r)] : []));
-  const stubProblems = stubs.map((s) => realpathSync(s)).filter((real) => !insideRoots(real, roots)).map((real) => `${real} is outside the X-ray's home and the repository`);
+  // Node also collapses `link/..` inside a link's own target, and runs its main script from there.
+  const stubPaths = stubs.flatMap((s) => readings(s)).flatMap((path) => [path, realOrNull(path) ?? path]);
+  const stubProblems = [...new Set(stubPaths.map((path) => resolvedPath(path, nodePath)))].filter((real) => !insideRoots(real, roots)).map((real) => `${real} is outside the X-ray's home and the repository`);
   if (stubs.length) checks.push({ name: "stub", ok: stubProblems.length === 0, note: stubProblems.length ? stubProblems.join("; ") : `${stubs.length} stub(s) inside the home or the repository` });
   if (opts.mockFile !== undefined) {
     const problem = mockFileProblem(opts, opts.mockFile, guardPath ?? "");
@@ -1763,6 +1785,29 @@ async function checkCli(ctx: Context) {
     if (!found.size && !allowed.size) rec.add("copy.precise-failure", `all ${calls.length} calls`, "pass", "every failure in help, errors, refusals, outcomes and findings says what happened");
   }
 
+  // No message hands the agent a ready-made sentence for the person: read where copy.precise-failure reads.
+  {
+    const found = new Map<string, string>();
+    const allowed = new Map<string, string>();
+    for (const c of calls) {
+      const isHelp = c.args[0] === "help" || c.args.includes("--help");
+      const j = parseJson(c.stdout);
+      const say = (where: string, match: string, text: string, entry: FailureCopyAllow | null) => {
+        if (entry) allowed.set(entry.match, entry.reason);
+        else if (!found.has(text)) found.set(text, `\`${clip(c.shown, 80)}\` ${where}: ${JSON.stringify(clip(match, 120))} hands the agent words to repeat; give it what happened and what it can do next`);
+      };
+      if (j.ok) for (const f of wordsForPersonsIn(j.value, { messagesOnly: !isHelp, allow: ctx.allow })) say(f.where, f.match, f.text, f.allowed);
+      const text = [c.stderr, ...(!j.ok && (isHelp || c.code !== 0) ? [c.stdout] : [])];
+      for (const said of text) {
+        const match = wordsForPersonIn(said);
+        if (match) say("prints", match, match, ctx.allow.find((e) => said.includes(e.match)) ?? null);
+      }
+    }
+    for (const [text, note] of found) rec.add("copy.agents-own-words", clip(text, 60), "fail", note);
+    for (const [match, reason] of allowed) rec.add("copy.agents-own-words", clip(match, 60), "pass", `allowed: ${reason}`);
+    if (!found.size && !allowed.size) rec.add("copy.agents-own-words", `all ${calls.length} calls`, "pass", "no help, error, refusal, outcome or finding hands the agent a sentence to repeat to the person");
+  }
+
   // Across every call.
   const traced = calls.filter((c) => hasStack(c.stdout) || hasStack(c.stderr));
   if (traced.length) for (const c of traced) rec.add("cli.no-stack-trace", c.shown, "fail", clip(traceOf(`${c.stderr}\n${c.stdout}`), 600));
@@ -2594,9 +2639,9 @@ async function main(argv: readonly string[], io: Io = { stdout: process.stdout, 
   return runCli(tool, argv, io);
 }
 
-// Run as a program (`node xray.ts ...`); the tests import it instead.
+// Run as a program (`node xray.ts ...`), from a linked folder too; the tests import it instead.
 /* node:coverage disable */
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href && fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   quietPipes(process);
   process.exitCode = await main(process.argv.slice(2));
 }

@@ -284,6 +284,15 @@ for (const host of ["copilot", "claude"]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Done talking." }))).status, "no_open_job")
     }
   }))
+  test(`${host}: a create whose name was taken leaves the focus where it was`, () => scratch(async ctx => {
+    const steps = [FOCUS_STEP, ["task_create", { ...OTHER, title: "Other", focus: true }, { status: "created", path: "desk-plugin/other-card-2/task.md", focus_note: "Call task_focus" }]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
+    assert.equal((await ledger(ctx))[0].card, "desk-plugin/keep-moving")
+  }))
+  test(`${host}: a create sent again takes the status of the card that was there`, () => scratch(async ctx => {
+    const steps = [["task_create", { ...OTHER, title: "Other", focus: true }, { status: "already_there", path: "desk-plugin/other-card/task.md", focused: true, work_context: { status: "processing" } }]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
+  }))
   test(`${host}: an interrupted turn is never corrected`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Stopped.", edit(lines) {
       if (host === "copilot") lines.splice(2, 0, { type: "abort", timestamp: START, data: {} })
@@ -1815,7 +1824,7 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(t4NewTask)).status, "unverified")
 
     // task_create({ focus: true }) also never inherits the previous task's pause.
-    const createNewFocused = ["task_create", { track: OTHER.track, slug: "fresh-card", focus: true, status: "processing" }, { status: "created" }]
+    const createNewFocused = ["task_create", { track: OTHER.track, slug: "fresh-card", focus: true, status: "processing" }, { status: "created", focused: true }]
     const t4CreateTask = await fixture(ctx, host, {
       steps: [blockedCard, blockedClosure],
       reply: newTaskReply,
@@ -1991,7 +2000,7 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(pauseBeforeFocus)).status, "paused")
 
     const createPaused = await fixture(ctx, host, {
-      steps: [["task_create", { track: OTHER.track, slug: "held-card", focus: true, status: "paused" }, { status: "created" }]],
+      steps: [["task_create", { track: OTHER.track, slug: "held-card", focus: true, status: "paused" }, { status: "created", focused: true }]],
       reply: "Created paused card.",
       edit(lines) {
         if (host === "copilot") lines[1].data.content = "Create a parked card."

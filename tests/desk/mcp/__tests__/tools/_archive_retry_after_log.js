@@ -13,8 +13,9 @@ import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/a
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveAsTold, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
+import { realGit } from "./_real_git.js"
 
-// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_after_log_part1.test.js and on).
+// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_after_log_part1of12.test.js and on).
 export function tests(test) {
 const COMMITTERS = {
   "nobody has committed":() => {},
@@ -238,7 +239,7 @@ test("#4143: the old folder is only cleared of what the last commit holds",async
         if (during === "an empty folder" || during.startsWith("made anew")) mkdirSync(at(f,`${source}/new`),{recursive:true})
         if (during === "a file the system left") writeFileSync(at(f,`${source}/.DS_Store`),"x")
       }
-      return spawnSync(command,args,options)
+      return realGit(command,args,options)
     }
     let result
     try { result = await retry(f,{...CANCEL,spawnGit}) } catch (error) { assert.match(error.message,/other archive path appeared|destination already exists/u,during) }
@@ -459,7 +460,7 @@ test("#4143: a file written or edited here while the retry takes in the same one
     elsewhere(change)
     let done = false
     const result = await retry(f,{...CANCEL,spawnGit(command,args,options) {
-      const answer = spawnSync(command,args,options)
+      const answer = realGit(command,args,options)
       if (!done && when(args,sha)) { done = true; appendFileSync(at(f,`${destination}/${name}`),"my text\n") }
       return answer
     }})
@@ -480,7 +481,7 @@ test("#4143: a retry cut off while it takes a change in is finished by the next 
     await saveHere(f,"list.md")
     let done = false
     await retry(f,{...CANCEL,spawnGit(command,args,options) {
-      const answer = spawnSync(command,args,options)
+      const answer = realGit(command,args,options)
       if (!done && args.some(arg => arg.endsWith(cut)) && (cut !== "-next" || args.includes("update-ref"))) { done = true; throw new Error("cut off") }
       return answer
     }}).catch(error => assert.match(error.message,/cut off/u))
@@ -523,7 +524,7 @@ test("#4143: a change pushed while the archive runs is taken in by the next call
     let pushed = false
     const again = await retry(f,{...CANCEL,spawnGit(command,args,options) {
       if (!pushed && args.includes("--index-info")) { pushed = true; elsewhere(change) }
-      return spawnSync(command,args,options)
+      return realGit(command,args,options)
     }})
     assert.equal(again.status,"archive_pending")
     assert.match(again.next,/^Call task_archive again/u)
@@ -700,7 +701,7 @@ for (const mode of MODES) test(`#4143: a file already taken in when a retry stop
     elsewhere(other => { edits("list.md",text => `${text}theirs\n`)(other); edits("plan.md",text => `${text}theirs\n`)(other) })
     let stopped = false
     const spawnGit = (command,args,options) => {
-      const answer = spawnSync(command,args,options)
+      const answer = realGit(command,args,options)
       if (!stopped && args.includes("--filters") && args.some(arg => arg.endsWith("plan.md"))) {
         stopped = true
         if (killed) throw new Error("stopped here")

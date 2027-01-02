@@ -16,6 +16,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import {
   isGitRepository,
+  gitRepositoryState,
   hasUnstagedWork,
   stagePaths,
   commitPaths,
@@ -73,6 +74,37 @@ test("isGitRepository fails safe to false when the spawned command throws", asyn
   const throwing = () => { throw new Error("spawn ENOENT") }
   assert.equal(isGitRepository(root, throwing), false)
 })
+
+test("a successful Git query can confirm a folder is outside a work tree", async () => {
+  const root = await mkTempRoot("desk-git-stage-outside-")
+  assert.deepEqual(gitRepositoryState(root, () => ({ status: 0, stdout: "false\n", stderr: "" })), { state: "not_git" })
+})
+
+test("a failed repository query reports when its metadata cannot be inspected", { skip: process.platform === "win32" ? "Windows can report a missing path instead of ENOTDIR" : false }, async () => {
+  const root = await mkTempRoot("desk-git-stage-inaccessible-")
+  const file = path.join(root, "not-a-directory")
+  await fs.writeFile(file, "file")
+  const result = gitRepositoryState(file, () => ({
+    status: 128,
+    stdout: "",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git",
+  }))
+  assert.equal(result.state, "unreadable")
+  assert.match(result.reason, /ENOTDIR/u)
+})
+
+for (const [result, reason] of [
+  [{ status: null, error: { message: "process could not start" } }, /process could not start/u],
+  [{ status: null, error: {} }, /Git process failed/u],
+  [{ status: null, stdout: "", stderr: "" }, /status none without stderr/u],
+]) {
+  test(`a failed repository query reports ${reason}`, async () => {
+    const root = await mkTempRoot("desk-git-stage-failed-")
+    const answer = gitRepositoryState(root, () => result)
+    assert.equal(answer.state, "unreadable")
+    assert.match(answer.reason, reason)
+  })
+}
 
 test("a read-only repository observation retries a transient lock with the same bounded command", () => {
   const before = process.env[YIELD_ENV]
@@ -496,7 +528,7 @@ for (const indexed of [false, true]) {
     await staged(root)
     const counter = { commits: 0 }
     const result = commit(root, neverRanThenTimedOut(counter, before))
-    assert.deepEqual(said(withoutCapture(root, result), "timeout", /pre-commit hook was cut off/u), { ok: false, readback: "absent" })
+    assert.deepEqual(said(withoutCapture(root, result), "timeout", /pre-commit hook was cut off/u), { ok: false, readback: "absent", timedOut: true })
     assert.equal(counter.commits, indexed ? 1 : 2)
     assert.equal(commitCount(root), 1)
   })
@@ -1024,6 +1056,25 @@ test("entries read on an older HEAD are never committed over what a newer one ho
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\nthree\n")
 })
 
+test("a commit is refused, blaming nobody, when Git can't say what an older or a newer commit held", async () => {
+  for (const unread of ["older", "newer"]) {
+    const root = await stagedChange()
+    const head = headOf632(root)
+    const entries = indexEntries(root, ["a.txt"], spawnSync)
+    // An empty commit, made without the staged change.
+    const now = git(root, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "elsewhere"]).trim()
+    git(root, ["update-ref", "HEAD", now])
+    const spawn = (command, args, options) => {
+      if (args.includes("ls-tree") && args.includes(unread === "older" ? head : now)) return { status: 128, stdout: "", stderr: "boom" }
+      return spawnSync(command, args, options)
+    }
+    const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn, undefined, { head })
+    assert.deepEqual([result.ok, result.overtaken, result.comparisonFailed], [false, undefined, true], unread)
+    assert.match(result.stderr, /Git call.*failed/u)
+    assert.equal(headOf632(root), now)
+  }
+})
+
 test("#632: a HEAD that moves before the private index is seeded is not committed on: the call reads again and commits on the HEAD it finds", async () => {
   const root = await stagedChange()
   const entries = indexEntries(root, ["a.txt"], spawnSync)
@@ -1220,7 +1271,8 @@ test("#1734: the built-tree comparison that was cut off names diff-tree and the 
   const spawn = (command, args, options) => (args[2] === "diff-tree" ? cutOff() : spawnSync(command, args, options))
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", spawn)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /Git could not compare it with HEAD \(git diff-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.match(result.stderr, /Git could not compare the new tree with HEAD \(git diff-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.doesNotMatch(result.stderr, /does not match/u)
   assert.equal(headOf632(root), before)
 })
 
@@ -1231,7 +1283,9 @@ test("#1734: a budget spent before the built-tree comparison says the call was n
   const budget = spendsTheBudget(t, (verb) => (verb[0] === "ls-tree" && built !== null && verb.includes(built) ? "ran" : null), (verb, answer) => { if (verb[0] === "mktree") built = answer.stdout.trim() })
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", budget.spawn)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /Git could not compare it with HEAD \(git diff-tree: the time budget was spent before this step, so it was not run\)/u)
+  assert.match(result.stderr, /Git could not compare the new tree with HEAD \(git diff-tree: the time budget was spent before this step, so it was not run\)/u)
+  assert.equal(result.timedOut, true)
+  assert.doesNotMatch(result.stderr, /does not match/u)
   assert.doesNotMatch(result.stderr, /ETIMEDOUT/u)
   assert.equal(headOf632(root), before)
 })
@@ -1247,7 +1301,8 @@ test("#1734: a cut-off read of the built tree names ls-tree and the timeout", as
   }
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", spawn)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /Git could not read it \(git ls-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.match(result.stderr, /Git could not read the new tree \(git ls-tree: ETIMEDOUT: spawnSync git ETIMEDOUT\)/u)
+  assert.doesNotMatch(result.stderr, /does not match/u)
 })
 
 test("#632: a post-commit hook that spends the rest of the budget: HEAD is not read past the budget, and the commit is unknown, never committed", async (t) => {
@@ -1359,6 +1414,7 @@ test("#632: a branch update the budget left no room for says it was never dispat
   assert.deepEqual(budget.past(), [], "no Git call is given time past the one budget")
   assert.equal(budget.dispatched("commit-tree"), 1)
   assert.equal(budget.dispatched("update-ref"), 0, "the branch update was never dispatched")
+  assert.equal(result.timedOut, true)
   assert.equal(headOf632(root), before)
   assert.deepEqual([result.ok, result.readback], [false, "unknown"])
   assert.match(result.stderr, /the branch update was never dispatched/u)
@@ -1698,7 +1754,8 @@ echo theirs > a.txt && git add a.txt && git commit -q -m theirs && echo latest >
 `, { mode: 0o755 })
   await fs.writeFile(file, "ours\n")
   git(root, ["add", "a.txt"])
-  assert.deepEqual(commitPaths(root, ["a.txt"], "ours", spawnSync), { ok: true, stderr: "" })
+  const answer = commitPaths(root, ["a.txt"], "ours", spawnSync)
+  assert.deepEqual(answer, { ok: true, stderr: "", commit: git(root, ["rev-parse", "HEAD"]).trim() })
   assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nbase\n")
   assert.equal(git(root, ["show", "HEAD^:a.txt"]).trim(), "theirs")
   assert.equal(git(root, ["show", "HEAD:a.txt"]).trim(), "latest")

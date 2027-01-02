@@ -81,10 +81,12 @@ for (const [name, { change, input, when, after, land, holds = {}, ours, runners 
         for (const [file, text] of Object.entries(holds)) assert.equal(committed(root, file), text, said)
         const made = git(root, ["log", "--format=%s"]).split("\n").some((subject) => subject.startsWith("ours"))
         if (made) assert.match(answer.status, /^(?:committed|commit_unknown)$/u, said)
-        else {
+        else if ((name === "a deletion they committed first" || name === "a tidy's deletion they committed first") && answer.status === "committed") {
+          assert.match(answer.desk_note, /Another session committed.*That commit already held exactly these changes/u, said)
+          assert.equal(await onDisk(root, "notes/a.md"), null, said)
+        } else {
           assert.notEqual(answer.status, "committed", said)
-          // With a runner passed in, the second call asks whether this is a repository, and a save outside one answers with no reason.
-          if (ours && (when || own || nth !== 2)) assert.ok(answer.commit?.reason, said)
+          if (ours) assert.ok(answer.commit?.reason, said)
         }
         if (ours) assert.equal(await onDisk(root, ours), "base\nour line\n", said)
         await removeTree(root)

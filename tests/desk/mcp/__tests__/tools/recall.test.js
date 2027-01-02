@@ -23,6 +23,7 @@ test("desk_recall routes semantic recall requests through the public query route
     desk_searched: { root: "/tmp/desk", name: "desk" },
     routed: true,
     request: {
+      answerWithinMs: 20_000,
       deskRoot: "/tmp/desk",
       kind: "recall",
       limit: 3,

@@ -300,7 +300,7 @@ export function parseGitDirtyPaths(stdout, prefix = "") {
   return dirty
 }
 
-function logArgs() {
+export function logArgs({ full = false } = {}) {
   return [
     "log",
     "--format=%x1e%aI",
@@ -309,7 +309,7 @@ function logArgs() {
     "--no-renames",
     "--relative",
     "-z",
-    `--max-count=${GIT_LOG_MAX_COMMITS}`,
+    ...(full ? [] : [`--max-count=${GIT_LOG_MAX_COMMITS}`]),
   ]
 }
 

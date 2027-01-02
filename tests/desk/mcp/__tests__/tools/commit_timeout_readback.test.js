@@ -396,7 +396,7 @@ test("desk_save: written bytes whose commit timed out before landing are asked o
   assert.match(git(root, ["diff", "--cached", "--name-only"]), /^other\.md$/m, "the unrelated staged entry is still staged")
 })
 
-test("desk_save: a commit that timed out before landing is commit_failed, never nothing_to_commit, with the timeout and its route", async () => {
+test("desk_save keeps the internal recovery route and tells the MCP reply when the timeout has a queued retry", async () => {
   const root = await repo()
   await fs.writeFile(path.join(root, "notes.md"), "Hand-written notes.\n", "utf8")
   const result = await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save notes" }, spawnGit: timedOutBeforeCommit, schedulePush: () => assert.fail("no push") })
@@ -405,7 +405,7 @@ test("desk_save: a commit that timed out before landing is commit_failed, never 
   assert.match(next, /^The change is on disk but not committed or on the remote yet: run commit\.route_around\.steps now, in order, then read back the remote\.$/u)
   const { route_around: route, reason, meanwhile, ...commit } = answer.commit
   assert.match(reason, /^timeout: git commit was cut off by the clock \(ETIMEDOUT: .*; signal SIGTERM; exit status none\) after its 10000 ms attempt and its 60000 ms retry,/u)
-  assert.deepEqual({ ...answer, commit }, { status: "commit_failed", commit: { status: "failed" } })
+  assert.deepEqual({ ...answer, commit }, { status: "commit_failed", commit: { status: "failed", retry_queued: true } })
   assert.match(meanwhile, /tries this commit again/u)
   assertRoute(route)
 })

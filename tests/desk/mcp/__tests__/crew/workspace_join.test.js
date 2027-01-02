@@ -205,7 +205,7 @@ test("the template is copied whole: hidden and nested files, and only {{alias}} 
   assert.equal(onMain(repo.bare, "_meta/desks.md"), "# Desks\n\n| alias | identity | path |\n|---|---|---|\n| pat | pat_example | desks/pat |\n| newbie | newbie_example | desks/newbie |\n\nNotes after the table stay.\n")
 })
 
-test("a workspace whose desks/ folder has no roster file yet gets one with the first row", async () => {
+test("a legacy desk template without a declaration or roster gets its first row", async () => {
   const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n" })
   const result = await joinWorkspace(join(repo, { apply: true, gh: fakeGh(repo.bare).gh }))
   assert.equal(result.state, "joined", result.message)

@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { makeLegacyFixture } from "./helpers/legacy-fixture.mjs";
 import { repository, dataRoot, workRoot } from "./helpers/paths.mjs";
 
 const root = dataRoot;
@@ -44,7 +45,9 @@ test("malformed offline invocation returns structured exit four without the SDK"
 });
 
 test("legacy CLI remains usable without SDK loading", () => {
-  const result = run(cli, ["validate"]);
+  const fixture = join(scratch, "legacy");
+  makeLegacyFixture(fixture, "validate-ok");
+  const result = run(cli, ["validate", fixture]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /behavior: UNVERIFIED/u);
 });

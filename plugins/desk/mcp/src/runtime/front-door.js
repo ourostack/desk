@@ -32,6 +32,9 @@ function opaqueRequestId(id, env) {
   return on ? { requestId: id } : {}
 }
 
+// How long the idle proxy held the call before this server could take it.
+const heldBefore = (ms) => ms > 0 && Number.isFinite(ms) ? { heldMs: ms } : {}
+
 /**
  * Serve MCP on `input`/`output`. `callTool({ name, input, signal })` returns an MCP tool result (or a promise of one).
  * `onHandshake` fires once, after the first tools/list reply is written: hosts send tools/list after notifications/initialized, often as a separate write, and admission must not start before that list is answered.
@@ -92,7 +95,7 @@ export function startFrontDoor({
     const abort = new AbortController()
     let result
     try {
-      result = callTool({ name, input: request.params?.arguments ?? {}, signal: abort.signal, ...opaqueRequestId(id, env) })
+      result = callTool({ name, input: request.params?.arguments ?? {}, signal: abort.signal, ...heldBefore(request.params?._meta?.["desk/heldMs"]), ...opaqueRequestId(id, env) })
     } catch (error) {
       failCall(id, name, error)
       return

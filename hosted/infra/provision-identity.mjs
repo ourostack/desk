@@ -53,7 +53,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { fingerprint } from "../src/auth/seal.js";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
 import { issueInvite, seed } from "../src/accounts/invites.js";
@@ -1065,7 +1065,8 @@ async function seedAri(ctx) {
     ctx.log(`Ari's account ${known} exists; left as it is.`);
   } else {
     const binding = { kind: "github", repo: ctx.settings.repo, author: { name: ARI.displayName, email: ARI.authorEmail } };
-    const { accountId } = await propagated(ctx, () => seed({ store, displayName: ARI.displayName, binding, ...(known ? { accountId: known } : {}) }), "Writing to the accounts store");
+    const accountId = known ?? randomUUID();
+    await propagated(ctx, () => seed({ store, displayName: ARI.displayName, binding, accountId }), "Writing to the accounts store");
     ctx.record = { ...ctx.record, ari: { accountId, githubUserId: ARI.githubUserId, githubLogin: ARI.githubLogin } };
     saveRecord(ctx.record, ctx.recordDir);
     ctx.log(`Seeded Ari's account ${accountId}, bound to ${ctx.settings.repo}; recorded in identity-${ctx.env}.json.`);

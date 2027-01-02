@@ -18,7 +18,9 @@ function sessionInput() {
     let text = "";
     const finish = () => {
       clearInterval(timer);
-      stdin.destroy();
+      // Closing the shell's input file frees fd 0 for a child pipe, which aborts Node on Linux.
+      if (stdin instanceof fs.ReadStream) stdin.pause();
+      else stdin.destroy();
       try { resolve(JSON.parse(text)); } catch { resolve({}); }
     };
     // Wait 500 ms in short ticks: a hold-up on a busy machine then uses up one tick, not the time to read input that already arrived.

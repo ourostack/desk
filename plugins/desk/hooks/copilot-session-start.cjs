@@ -36,7 +36,9 @@ function readSessionInput() {
     let input = "";
     const finish = () => {
       clearTimeout(timer);
-      process.stdin.destroy();
+      // Closing the shell's input file frees fd 0 for a child pipe, which aborts Node on Linux.
+      if (process.stdin instanceof fs.ReadStream) process.stdin.pause();
+      else process.stdin.destroy();
       try {
         const { cwd, sessionId, source } = JSON.parse(input);
         resolve({ folder: typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd(), sessionId, source });
@@ -180,9 +182,11 @@ async function bootSection({ folder, sessionId, source }) {
     const key = boot.bootKey({ sessionId });
     if (key === null) return "";
     const { paths } = boot.startBoot({ key, folder, sessionId, env: process.env, fresh: source === "resume" });
-    if (paths === null || boot.wasDelivered(paths)) return "";
+    if (paths === null) return boot.BOOT_WARNING;
+    if (boot.wasDelivered(paths)) return "";
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, optionalLinesDeadlineMs() - performance.now()) });
     if (result.boot !== null) return require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths) ? boot.bootContext({ boot: result.boot }).text : "";
+    if (result.reason === "ended") return boot.CHECK_BOOT_LINE;
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";
@@ -209,9 +213,10 @@ async function startupDirection() {
     // add one line only when a migration is pending.
     // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
     const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
+    const launchers = require("./lib/queued-repairs.cjs").repairLaunchers();
     const optional = Promise.all([
-      runBootChecks({ host: "copilot", env, sessionFolder }),
-      migrationLine({ host: "copilot", env, sessionFolder }),
+      runBootChecks({ host: "copilot", env, sessionFolder, ...launchers }),
+      migrationLine({ host: "copilot", env, sessionFolder, ...launchers }),
     ]);
     // The awaits below must not leave a rejection here unhandled (it would end the hook with no output); the race still
     // rejects into this function's catch, as before.
@@ -253,6 +258,10 @@ function sharedComputerRule() {
   try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
 }
 
+function toolsLate() {
+  try { return `${require("../mcp/src/runtime/tools-late.cjs").TOOLS_LATE} `; } catch { return ""; }
+}
+
 function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
@@ -262,6 +271,7 @@ function emit(additionalContext) {
 }
 
 (async () => {
+  if (process.argv[2] === "--repairs") return require("./lib/queued-repairs.cjs").startQueuedRepairs();
   // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
   try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
   // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
@@ -275,7 +285,7 @@ function emit(additionalContext) {
   const settings = await hostSettingLines();
   // When the rest is late, the agent gets this much (session-start.sh).
   try {
-    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${toolsLate()}${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
   } catch { /* The whole answer names a foundation that can't be read. */ }
   try {
     const foundation = foundationText();

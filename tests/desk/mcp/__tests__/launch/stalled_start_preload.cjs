@@ -1,6 +1,6 @@
 // Test preload, with two modes.
 // DESK_TEST_SLOW_START (milliseconds): every server's first startup step takes that long, then goes on.
-// Otherwise the first Desk server to start never finishes its first startup step, and its clock reads a minute ahead of the step's start. Every later server starts normally.
+// Otherwise the first Desk server to start never finishes its first startup step, and its clock reads ten minutes ahead of the step's start. Every later server starts normally.
 // The hold is on the server's admission worker, so its main thread still answers the host, as a stalled server does.
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs")
 const { isMainThread } = require("node:worker_threads")
@@ -11,7 +11,7 @@ if (file && isMainThread && String(process.argv[1]).endsWith("index.js")) {
   if (slowMs === 0) try {
     writeFileSync(file, String(process.pid), { flag: "wx" })
     const now = Date.now
-    Date.now = () => now() + 61000
+    Date.now = () => now() + 601000
   } catch (error) {
     if (error.code !== "EEXIST") throw error
   }

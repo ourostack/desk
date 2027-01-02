@@ -5,7 +5,8 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
-import { NOT_HERE, TOO_BIG, TOO_LONG } from "./desk.js";
+import { inUse } from "./in-use.js";
+import { NOT_HERE, NOT_READY, TOO_BIG, TOO_LONG } from "./desk.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
 const schemas = new CfWorkerJsonSchemaValidator();
@@ -20,7 +21,7 @@ const LINK_INSTRUCTIONS = "Desk keeps this person's notes between chats, and the
 
 // The whole desk of someone who has the Desk plugin on their computers. What the plugin alone does is said here, so a chat never tries it another way or says it did it.
 const WHOLE_INSTRUCTIONS =
-  "Desk is this person's whole desk: the same notes, tracks and task cards the Desk plugin keeps on their computers. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and the work that changed last. When they ask what is going on or what is next, call desk_search with status open, and start with what changed last and what is waiting. When they ask you to remember something, save it with desk_save. Something to do goes in the track it belongs to, with that track as folder and a status, and is a task card there. When they drop one, set it to done and add a line saying it was dropped and why, so it isn't taken for finished. When they ask about something they may have told you before, look with desk_search before you say you don't know. Here you can find, save and change notes and cards. Moving or archiving work, checking the proof that work is done, friction, the improvement backlog, procedures, code and files that aren't notes are done with the Desk plugin on a computer: when they ask for one of those, say you can't do it here and offer to save it as a task. Talk about their notes in plain words, and give a note's name when it helps or they ask.";
+  "Desk is this person's whole desk: the same notes, tracks and task cards the Desk plugin keeps on their computers. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and the work that changed last. When they ask what is going on or what is next, call desk_search with status open, and start with what changed last and what is waiting. When they ask you to remember something, save it with desk_save. Something to do goes in the track it belongs to, with that track as folder and a status, and is a task card there. To put a finished task away, bring it back or move it to another track, find its task.md with desk_search and call desk_save with its note and version and either archive true, archive false or the new track as folder. Never copy and forget a task. When they drop one, set it to done and add a line saying it was dropped and why, so it isn't taken for finished. When they ask about something they may have told you before, look with desk_search before you say you don't know. Checking the proof that work is done, friction, the improvement backlog, procedures, code and files that aren't notes are done with the Desk plugin on a computer: when they ask for one of those, say you can't do it here and offer to save it as a task. Talk about their notes in plain words, and give a note's name when it helps or they ask.";
 
 const WHOLE = 5;
 const REPLY = 60_000;
@@ -129,6 +130,7 @@ async function withoutMadeUp({ note, ...args }, context) {
 }
 
 async function save(given, context) {
+  if (given.archive !== undefined || (context.account.whole && given.note && given.folder !== undefined)) return moveTask(given, context);
   const [args, madeUp] = await withoutMadeUp(given, context);
   const problem = wrong(args);
   if (problem) return refuse(...problem);
@@ -166,6 +168,8 @@ async function save(given, context) {
       };
     case "same":
       return { text: `Already saved, word for word. Nothing changed.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
+    case "retry":
+      return refuse("move_retry", "Nothing changed. Desk is checking where this task moved. Call desk_search in a minute, then try desk_save with the current name.");
     case "again":
       return { text: `Already done: the same change was made a moment ago, so it wasn't made twice. If they do want it twice, rewrite the note with its whole text.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
     case "waiting":
@@ -186,6 +190,37 @@ async function save(given, context) {
       return refuse("likes_too_long", `Nothing was changed. That note goes with every search, so it holds at most ${rest.most} characters. This is the note now. Make it shorter without losing what still matters, then call desk_save with this version and the whole new text.\n\n${whole(place, rest.note)}`);
     case "full":
       return refuse("desk_full", `Nothing was saved, because ${place.handle ? place.title : "their desk"} is full. Everything on it is still there to find. Removing notes doesn't make room, because it keeps its history.${place.handle || place.link || account.byKey ? "" : ` It saves again once they move it to an empty repository of their own on GitHub. They do that themselves: ${env.PUBLIC_URL}/account`}`);
+  }
+}
+
+async function moveTask(args, context) {
+  const { note, version, archive, folder, status } = args;
+  if (!context.account.whole) return refuse("task_blocked", "Nothing moved. Only a connection to the whole desk can update all the links. Ask the person who keeps it to move the task.");
+  if (!note || !version) return refuse("needs_version", "Nothing moved. Find the task with desk_search, then call desk_save with its task.md note and version.");
+  if (Object.keys(args).some((key) => !["note", "version", "archive", "folder", "status"].includes(key)) || (archive !== undefined && folder !== undefined) || (status && !(archive && status === "done"))) {
+    return refuse("mixed_change", "Nothing moved. Call desk_save with note, version and just one of archive or folder. Only archive true can go with status done. Make other changes separately.");
+  }
+  if (folder !== undefined && (!folder || folder !== folderIn(folder) || /^_|\/|^notes$/.test(folder))) return refuse("wrong_folder", "Nothing moved. Give one track name as folder, such as garden. Call desk_search to see their tracks.");
+  const result = await keep(context, context.account, { note, version, archive, folder, status });
+  switch (result.state) {
+    case "saved":
+    case "there": {
+      const action = folder ? `Moved to ${folder}` : archive ? "Archived" : "Restored";
+      const reply = result.state === "there" ? "Already there. Nothing changed." : `${action}. ${result.finished ? "Marked done" : `Still ${result.status}`}.`;
+      return { text: `${reply}\nnote: ${result.name}\nversion: ${result.version}` };
+    }
+    case "stale":
+      return refuse("note_changed", `Nothing moved. The task changed. Read this version before calling desk_save again.\n\n${whole(context.account, result.note)}`);
+    case "trackless":
+      return refuse("needs_track", `Nothing moved. Call desk_save again with an existing track as folder: ${result.tracks.join(", ")}.`);
+    case "retry":
+      return refuse("move_retry", "Desk couldn't confirm the move with the repository. Call desk_save again with the same inputs in a minute. The whole task moves together or stays where it was.");
+    case "full":
+      return refuse("desk_full", "Nothing moved. This desk is full. Use the Desk plugin to move the task on a computer.");
+    case "missing":
+      return refuse("note_missing", "Nothing moved. Call desk_search to check the task's current name.");
+    case "blocked":
+      return refuse("task_blocked", `Nothing moved. ${result.why}`);
   }
 }
 
@@ -220,6 +255,7 @@ async function search({ words, note, status, space: called }, context) {
     ...answers.filter(({ long }) => words?.trim() && long?.length).map(({ place, long }) => `Too long to look inside, or damaged, so these may have it too:\n${lines(place, long)}`),
     ...answers.filter(({ filling }) => filling).map(({ place, filling }) => `Desk is still reading ${filling} of the notes ${place.handle ? `in ${place.title}` : "on their desk"}, so it didn't look in all of them. Search again in a minute.`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
+    ...answers.flatMap(({ place, held = [] }) => held.map(({ name, version, superseded }) => `Desk couldn't send ${from(place, name)} (version ${version}) because it lost that save's text. Tell them which version is missing. ${superseded ? "A later change replaced it. Don't restore the old version." : "If they have a copy, save it as a new note with desk_save, with the title and text exactly as they were."}`)),
     ...forThem(answers),
   ];
   const say = (...parts) => [...parts, ...after].filter(Boolean).join("\n\n");
@@ -311,7 +347,9 @@ async function run({ name, arguments: args = {} }, context) {
   } catch (error) {
     console.error(error);
     if (error.message?.includes(TOO_BIG)) return refuse("desk_too_big", `Nothing was ${name === "desk_save" ? "saved" : "found"}, because Desk can't open their repository on GitHub: each time it tried, it was stopped before it had read all of it. Most likely the repository is too big. Everything in it is safe on GitHub. Tell them that many files, big ones and the earlier versions of a big one can each do that, that Desk can't tell which it is, and that deleting a file leaves its earlier versions there. Desk tries once a day, so don't try again now.`);
-    if (error.message?.includes(NOT_HERE)) return refuse("note_not_here", `Nothing was ${{ desk_save: "changed", space_share: "shared" }[name] ?? "found"}. That note is there, but Desk hasn't read it yet. It couldn't be fetched just now, and nothing is lost. Try again in a minute.`);
+    const nothing = `Nothing was ${{ desk_save: "changed", space_share: "shared" }[name] ?? "found"}.`;
+    if (error.message?.includes(NOT_READY)) return refuse("note_not_here", `${nothing} Desk hasn't read it yet. It's still checking which notes are there. Call desk_search again in a minute.`);
+    if (error.message?.includes(NOT_HERE)) return refuse("note_not_here", `${nothing} That note is there, but Desk hasn't read it yet. It couldn't be fetched just now, and nothing is lost. Try again in a minute.`);
     if (name === "space_share") return refuse("share_failed", "That may be only partly done. Something went wrong on Desk's side. Call space_share with nothing filled in to see their spaces before you try again.");
     if (name === "desk_save") return refuse("save_failed", "That may not be saved. Something went wrong on Desk's side. Look for it with desk_search before you try again.");
     return refuse("search_failed", "Desk couldn't look just now. Something went wrong on its side. Try once more.");
@@ -337,6 +375,7 @@ export const api = {
 /** Answers an MCP request from `account`. `spaces` gets the ones they are in, which only a tool needs. */
 export async function answer(request, env, ctx, account, spaces) {
   ctx.waitUntil(visited(env, account));
+  await inUse(env, request);
   // Every answer is one JSON reply, so there is no stream to open.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.whole ? WHOLE_INSTRUCTIONS : account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });

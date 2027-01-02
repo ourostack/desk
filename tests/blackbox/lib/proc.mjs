@@ -10,9 +10,9 @@ function listProcesses() {
     if (WINDOWS) {
       execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
         "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize / 1024))\" }"],
-      { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? [] : parse(stdout)))
+      { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : parse(stdout)))
     } else {
-      execFile("ps", ["-A", "-o", "pid=,ppid=,rss="], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? [] : parse(stdout)))
+      execFile("ps", ["-A", "-o", "pid=,ppid=,rss="], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : parse(stdout)))
     }
   })
 }
@@ -23,7 +23,7 @@ function parse(text) {
 
 /** RSS in KiB of `pid` and every descendant, or null when the process is gone. */
 export async function treeRssKiB(pid) {
-  const rows = await listProcesses()
+  const rows = await listProcesses() ?? []
   const children = new Map()
   let found = false
   for (const [child, parent] of rows) {
@@ -44,6 +44,13 @@ export async function treeRssKiB(pid) {
     for (const child of children.get(next) ?? []) stack.push(child)
   }
   return total
+}
+
+/** The pids of the processes `pid` started itself. */
+export async function childPids(pid) {
+  const rows = await listProcesses()
+  if (rows === null) throw new Error("the process table could not be read")
+  return rows.filter(([, parent]) => parent === pid).map(([child]) => child)
 }
 
 export class RssSampler {

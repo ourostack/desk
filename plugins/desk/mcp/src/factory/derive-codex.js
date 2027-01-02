@@ -70,7 +70,8 @@
 //     rollout stores the name joined or as namespace plus name),
 //     `fileWrites` (`*** Add File`, `*** Update File` and `*** Move to` paths
 //     of a successful `apply_patch`), `shellGitCommits` (successful
-//     `git … commit` commands, through `./shell-git.js`), `spawnTasks` (the
+//     `git … commit` commands, through `./shell-git.js`, using `shell` or
+//     the local argv executable to identify Bash), `spawnTasks` (the
 //     `Desk-Task:` line of the spawn prompt, else of the child's first three user
 //     messages, through `./desk-task-line.js`) and PR refs (only from a
 //     successful `gh pr create` whose output holds the PR URL, with
@@ -159,10 +160,12 @@ function exitCode(text) {
   return Number.isInteger(code) ? code : null
 }
 
+const isBash = (shell) => typeof shell === "string" && /^(?:ba|z)?sh(?:\.exe)?$/iu.test(path.win32.basename(shell))
+
 // A `local_shell_call` command is an argv array; `bash -lc "<script>"` runs its script.
 function argvCommand(argv) {
   if (!Array.isArray(argv) || !argv.every((word) => typeof word === "string")) return undefined
-  return argv.length === 3 && /^(?:ba|z)?sh$/u.test(path.basename(argv[0])) && /^-l?c$/u.test(argv[1]) ? argv[2] : argv.join(" ")
+  return argv.length === 3 && isBash(argv[0]) && /^-l?c$/u.test(argv[1]) ? argv[2] : argv.join(" ")
 }
 
 function messageText(content) {
@@ -373,7 +376,9 @@ function createThreadProcessor({ agentIndex, meta }) {
     const isSpawn = name === "spawn_agent"
     if (isSpawn) spawnByCall.set(callId, { at: ts, task: parseDeskTaskLine(args.message), agentType: matching(PATTERNS.agentType, args.agent_type), model: matching(PATTERNS.modelId, args.model) })
     // The command is matched here and dropped; only paths and directories are kept.
-    const shell = kind === "shell" && command !== undefined ? shellBinding({ command, cwd, home: os.homedir() }) : { commits: [], writes: [] }
+    // A command with no known Bash executable may be PowerShell. Keep native paths then.
+    const dialect = isBash(args.shell) ? "bash" : "native"
+    const shell = kind === "shell" && command !== undefined ? shellBinding({ command, cwd, home: os.homedir(), dialect }) : { commits: [], writes: [] }
     const deskVerb = DESK_CALL_PATTERN.exec(name)?.[1]
     const previous = lastFinishedByKind.get(kind)
     if (previous && previous.outcome !== "ok" && !previous.retried && ts > previous.end) {
@@ -432,7 +437,7 @@ function createThreadProcessor({ agentIndex, meta }) {
       startCall({ callId: payload.call_id, name: typeof payload.name === "string" ? payload.name : "", args: {}, input: payload.input, ts })
     } else if (type === "local_shell_call") {
       const action = payload.action
-      startCall({ callId: payload.call_id, name: "local_shell_call", args: { cmd: argvCommand(action?.command), workdir: action?.working_directory }, ts })
+      startCall({ callId: payload.call_id, name: "local_shell_call", args: { cmd: argvCommand(action?.command), shell: action?.command?.[0], workdir: action?.working_directory }, ts })
     } else if (type === "function_call_output" || type === "custom_tool_call_output") {
       if (typeof payload.call_id === "string") finishCall(payload.call_id, outputText(payload.output), ts)
     } else if (type === "message" && payload.role === "user" && userMessages < 3) {

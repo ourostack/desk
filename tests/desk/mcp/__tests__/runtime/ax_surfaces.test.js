@@ -16,7 +16,7 @@ const repoRoot = path.resolve(here, "../../../../..")
 
 // Strings the extractor reads as errors that are not: they stay in the manifest as texts, which are still checked for
 // scripts, but are not held to "lead with the fix". A carrier wraps a message whose call sites are checked themselves.
-const NOT_ERRORS_AT_MOST = 158
+const NOT_ERRORS_AT_MOST = 157
 const NOT_ERRORS = {
   "plugins/desk/hooks/copilot-session-start.cjs#desk-memory-set-memory-false": "a hook's stderr line",
   "plugins/desk/hooks/lib/copilot-intake-context.cjs#desk-intake-context-unavailable-check": "a hook's stderr line",
@@ -25,6 +25,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/crew/workspace.js#fix-what-the-parentheses-name": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#check-what-the-team-s": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#github-merged-the-pull-request": "a result whose `state` and `reason` are its stable status; the message is its guidance",
+  "plugins/desk/mcp/src/crew/workspace.js#then-to-add-the-roster": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-same-command-again": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#create-the-github-repository-empty": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#pass-a-valid-identity-is": "a result whose `state` and `reason` are its stable status; the message is its guidance",
@@ -137,7 +138,6 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/crew/workspace.js#started-committed-on-this-clone": "success",
   "plugins/desk/mcp/src/crew/workspace.js#started-this-repository-is-now": "success",
   "plugins/desk/mcp/src/crew/workspace.js#started-this-repository-is-now~2": "success",
-  "plugins/desk/mcp/src/crew/workspace.js#adopting": "commit message",
   "plugins/desk/mcp/src/crew/workspace.js#is-already-on-the-roster": "already done",
   "plugins/desk/mcp/src/crew/workspace.js#joined-is-on-the-roster": "success",
   "plugins/desk/mcp/src/crew/workspace.js#nothing-was-written": "carrier",

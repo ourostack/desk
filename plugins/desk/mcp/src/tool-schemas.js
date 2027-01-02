@@ -67,7 +67,7 @@ const TASK_MOVE = {
   to_track: text("Move the task to an existing track. Archived tasks stay archived unless you pass unarchive."),
   to_slug: text("Rename the task to this name, an outcome name."),
   unarchive: flag("Restore an archived task and its track row without changing its status. On Git desks, unrelated local files stay in place. If a path conflicts, inspect it or pass an unused to_slug. A conflict blocks the restore even with allow_dirty."),
-  into_task: text("Merge this duplicate task into the named keeper task, under the keeper's _iterations/ folder; nothing is deleted. Merging live work into a done or cancelled task takes it off the active list, so reopen that task if work is left."),
+  into_task: text("Fold this task into the named one, in `to_track` if that is another track; its folder goes under that task's _iterations/ folder and nothing is deleted. Merging live work into a done or cancelled task takes it off the active list, so reopen that task if work is left. This call does that itself: the named task comes back, archived or not, with this one's words and date on it, and its steps when it has none, and `step`, `status`, `next_step` and `return_reason` go to the named task. A `status` of done or cancelled closes this task instead, and only its history goes there."),
   allow_dirty: flag("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses."),
 }
 

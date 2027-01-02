@@ -54,6 +54,14 @@ test("initialize advertises configured icons only to icon-capable protocols", as
   for (const line of lines.slice(1)) assert.equal(Object.hasOwn(line.result.serverInfo, "icons"), false)
 })
 
+test("a call the idle proxy held reaches the session with the time it was held", async () => {
+  const held = []
+  const { send } = serve({ callTool: (call) => { held.push(call.heldMs); return { content: [] } } })
+  for (const _meta of [{ "desk/heldMs": 12_000 }, { "desk/heldMs": "soon" }, { "desk/heldMs": -5 }, undefined]) send({ id: held.length + 1, method: "tools/call", params: { name: "desk_recall", arguments: {}, _meta } })
+  await tick()
+  assert.deepEqual(held, [12_000, undefined, undefined, undefined])
+})
+
 test("the tool list is the canonical one, and desk_doctor takes a format and a repair", () => {
   assert.deepEqual(FRONT_DOOR_TOOLS.map((tool) => tool.name), TOOL_NAMES)
   const doctor = FRONT_DOOR_TOOLS.find((tool) => tool.name === "desk_doctor")

@@ -47,8 +47,19 @@ const STEP_WORDS = {
 // A minute in one startup step warrants a recovery option, not a claim that the work failed.
 const STARTUP_RECOVERY_AFTER_MS = 60000
 
-// How long one step may take before the idle proxy replaces this server: twice as long after each replacement, so a slow machine gets to finish, and never over 8 minutes, so a session open for days still recovers.
-export const replaceAfterMs = (stalls) => STARTUP_RECOVERY_AFTER_MS * 2 ** Math.min(stalls, 3)
+// How long one startup step may take before the idle proxy replaces this server. A replacement starts from nothing, so a step that is only slow must fit: #4474 asks for one of 5 minutes to finish. An agent chose twice that on 31 December 2026, as a judgement and not a measurement; a start that is really stuck costs its session that long.
+const REPLACE_AFTER_MS = 10 * 60_000
+
+// Twice as long after each replacement, and never over 30 minutes, which is as long as the proxy keeps a server for a call.
+export const replaceAfterMs = (stalls) => Math.min(REPLACE_AFTER_MS * 2 ** stalls, 30 * 60_000)
+
+// What happens to this server while a call waits to be sent again. `restarting` is undefined without the idle proxy, which is what keeps or replaces a server.
+export function serverNote(restarting) {
+  if (restarting === undefined) return ""
+  return restarting
+    ? " One startup step has taken too long, so Desk is replacing this server now and the call goes to a fresh one."
+    : " Desk keeps this server running for that call for up to 30 minutes, so nothing it has done so far is lost."
+}
 
 export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
@@ -62,7 +73,7 @@ export function startingStatus(admission) {
   if (admission.restarting === true) {
     return {
       summary: `${summary} That is too long for one step, so Desk is restarting itself now.`,
-      fix: `Send any refused call again now: it goes to a fresh Desk server. Your host stays connected and there is nothing for you to restart. If the fresh server is slow too, carry on with your work and send the call later. ${kept}`,
+      fix: `Send any refused call again now: it goes to a fresh Desk server, which starts by itself. Your host stays connected and there is nothing for you to restart. If the fresh server is slow too, carry on with your work and send the call later. ${kept}`,
     }
   }
   if (admission.restarting === undefined && elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
@@ -71,7 +82,7 @@ export function startingStatus(admission) {
       fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
     }
   }
-  return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }
+  return { summary: `${summary} Call desk_status again in about 10 s.`, fix: `${STARTING_FIX}${serverNote(admission.restarting)}` }
 }
 
 function line(value) {
@@ -125,7 +136,7 @@ const NAMED_SAVES = 5
 function waitingSavesNote(saves) {
   const names = saves.slice(0, NAMED_SAVES).map(({ path, since }) => `${path} (since ${since})`).join(", ")
   const more = saves.length > NAMED_SAVES ? ` and ${saves.length - NAMED_SAVES} more` : ""
-  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. They are safe on disk. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. If desk_status still names them in a few minutes, call desk_save with their paths.`
+  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. Do not repeat the write. Check desk_status again in a few minutes.`
 }
 
 function notesFor(payload) {
@@ -139,7 +150,7 @@ function notesFor(payload) {
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
     if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
-    if (sync.reason === "replay_failed") {
+    if (sync.reason === "replay_failed" || sync.retry_state) {
       const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
         : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
           : "Whether another attempt is running is unknown."
@@ -228,7 +239,7 @@ export function compactStatus(payload) {
   const statusError = state === "ready" && typeof payload.status_error === "string" ? errorLine(payload.status_error) : null
   const noDetail = state === "ready" && !detailPending && statusError === null && !payload.root?.path
   const readySummary = detailPending ? (payload.root?.path ? DETAIL_PENDING_ROOTED_SUMMARY : DETAIL_PENDING_SUMMARY) : statusError !== null ? statusErrorSummary(statusError) : noDetail ? NO_DETAIL_SUMMARY : "Desk is ready."
-  const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
+  const syncSummary = index ? `${index.detail}.` : stale ? (payload.sync.checkout?.level_at ? "Git was too slow for Desk to check this checkout." : "This checkout is out of date.") : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
   const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
   const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || payload.sync?.last_pull?.cause === "local_changes" ? `Review local edits with ${git} status --ignored. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)

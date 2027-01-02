@@ -183,10 +183,12 @@ export async function main({
   if (proxied) cwd = env.DESK_MCP_LAUNCH_CWD
   // The proxy says how many stuck servers it has replaced; an older one that cannot replace any says nothing.
   const stalls = proxied && hasText(env.DESK_MCP_STALLS) ? Number(env.DESK_MCP_STALLS) : null
+  const owed = stalls !== null && hasText(env.DESK_MCP_OWED) ? JSON.parse(env.DESK_MCP_OWED) : null
   const launch = { cwd, launchBinding: proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined }
   delete env.DESK_MCP_LAUNCH_BINDING
   delete env.DESK_MCP_LAUNCH_CWD
   delete env.DESK_MCP_STALLS
+  delete env.DESK_MCP_OWED
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
   if (!hasText(env.DESK_PLUGIN_ROOT)) env.DESK_PLUGIN_ROOT = path.resolve(mcpRoot, "..")
@@ -290,8 +292,9 @@ export async function main({
     launcher,
     replaceStalled: stalls === null ? null : {
       afterMs: replaceAfterMs(stalls),
-      ask: () => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled" }, () => {}),
-      keep: (waiting) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "starting", waiting }, () => {}),
+      owed,
+      ask: (owed) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled", owed }, () => {}),
+      keep: (until, owed) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "starting", waiting: until > 0, until, owed }, () => {}),
     },
     resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {

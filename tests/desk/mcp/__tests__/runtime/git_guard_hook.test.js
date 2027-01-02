@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { assertActionable } from "./_guard_text.js"
-import { decide, FORCE_PUSH_FIRST_SENTENCE, HELD_FIRST_TRY, SHOWN_LATE, ASSOC_ARRAY_NOTE, WATCH_INTERVAL_NOTE, CREDENTIAL_PRINT_NOTE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide, FORCE_PUSH_FIRST_SENTENCE, HELD_FIRST_TRY, SHOWN_LATE, ASSOC_ARRAY_NOTE, WATCH_INTERVAL_NOTE, CREDENTIAL_PRINT_NOTE, SHARED_DESK_NOTE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const hookScript = path.join(plugin, "hooks", "git-guard.cjs")
@@ -2425,4 +2425,43 @@ test("the force-push note on a queue that rebases keeps the PR first, not a merg
   assert.match(nextStep("REBASE"), /keep the PR: rebase on the base, .*the commit you last pushed.* If that push is rejected .*replacement PR/u)
   assert.doesNotMatch(nextStep("REBASE"), /merge the base branch/u)
   assert.match(nextStep("SQUASH"), /merge the base branch/u)
+})
+
+test("a pull, rebase or stash in a desk's shared checkout points to desk_save, and the command goes ahead", async () => {
+  const { root, dir } = await initRepo({ remoteUrl: "https://github.com/acme/desk.git", branch: "main" })
+  for (const folder of ["_meta", "_archive"]) {
+    mkdirSync(path.join(dir, folder))
+    writeFileSync(path.join(dir, folder, "keep.md"), "x\n")
+  }
+  okGit(dir, ["add", "_meta", "_archive"])
+  okGit(dir, ["commit", "-qm", "desk"])
+  const home = path.join(root, "home")
+  mkdirSync(path.join(home, ".config", "desk"), { recursive: true })
+  const ask = (command, { cwd = dir, env = { DESK: dir } } = {}) => decide(copilotCall(command, cwd), { phase: "pre", env, homeDir: home })
+
+  assertActionable(assert, SHARED_DESK_NOTE)
+  for (const command of [
+    "git pull --rebase --autostash", "git pull", "git stash", "git stash -u", "git stash push -m wip", "git stash -- _meta/keep.md", "git rebase origin/main",
+    "git rebase --abort", "git commit -m x && git pull --rebase --autostash -q", "cd _meta && git pull",
+  ]) {
+    assert.equal(noteOf(ask(command), command), SHARED_DESK_NOTE, command)
+  }
+  assert.equal(noteOf(decide(claudeCall("git pull --rebase", dir), { phase: "pre", env: { DESK: dir }, homeDir: home }), "claude"), SHARED_DESK_NOTE)
+  assert.equal(noteOf(ask("git stash && git pull --rebase && git stash pop")), SHARED_DESK_NOTE, "one note per command")
+
+  // A registry table names the desk when $DESK doesn't.
+  const registry = path.join(root, "desks.md")
+  writeFileSync(registry, `| desk | local path | repo |\n|---|---|---|\n| personal | \`${dir}\` | acme/desk |\n`)
+  writeFileSync(path.join(home, ".config", "desk", "registry-path"), `${registry}\n`)
+  assert.equal(noteOf(ask("git pull", { env: {} }), "registered"), SHARED_DESK_NOTE)
+
+  // The note's own recovery steps, reads, other commands, a lane's worktree and a desk-shaped folder nobody registered say nothing.
+  for (const command of ["git stash list", "git stash pop", "git stash pop stash@{1}", "git stash drop", "git stash show -p", "git rebase --continue", "git status", "git fetch origin", "git log"]) {
+    assert.deepEqual(ask(command), {}, command)
+  }
+  const lane = path.join(root, "lane")
+  okGit(dir, ["worktree", "add", "-q", "-b", "lane", lane])
+  assert.deepEqual(ask("git pull --rebase", { cwd: lane }), {}, "a lane worktree")
+  writeFileSync(path.join(home, ".config", "desk", "registry-path"), "")
+  assert.deepEqual(ask("git pull --rebase", { env: {} }), {}, "an unregistered clone")
 })

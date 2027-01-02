@@ -19,7 +19,7 @@
 //
 // See README.md for the isolation verification this relies on.
 
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as path from "node:path"
@@ -28,12 +28,13 @@ import * as process from "node:process"
 import { cleanupRunDir, materializeFixture, breakOriginForFailure, addMissingCloneTask, materializeGreenhouseClone, createIsolatedHome, claudeCredentialsLink, buildPluginDir, sourcePaths, freshTempDir, REAL_HOME } from "./lib.mjs"
 import { SCENARIOS, CRITIQUE_PROMPT, findScenario } from "./scenarios.mjs"
 import { discountCancelledStart, gateReport, readCopilotSessionEvents, reduceCopilotEvents } from "./gates.mjs"
-import { buildChildEnv, countTokenLeaks, findRealGh, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
+import { buildChildEnv, countTokenLeaks, findRealGh, ghGuardProblem, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
 import { COPILOT_DEFAULT_MODEL, COPILOT_TOKEN_VAR, GH_TOKEN_WARNING, META_TOOLS, authFailureProblem, compactCopilotTranscript, copilotFlags, copilotResumeArgs, findCopilotBinary, installCopilotPlugins, installedBootScript, notApplicableFor, parseCopilotTranscript, resolveCopilotAuth, shareCopilotPackageCache, writeCopilotProfile } from "./copilot.mjs"
+import { posixContext } from "./windows-paths.mjs"
 
 export const HOSTS = ["claude", "copilot"]
 
-const HERE = path.dirname(new URL(import.meta.url).pathname)
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 const WORKTREE_ROOT = path.resolve(HERE, "..", "..")
 
 const USAGE = `Usage: node evals/boot-acceptance/run.mjs --out-dir <dir> [options]
@@ -131,12 +132,14 @@ export function buildContext(events) {
   const assistantTexts = []
   let finalResult = null
   let sessionId = null
+  let cwd = null
   for (const ev of events) {
+    if (cwd === null && typeof ev.cwd === "string") cwd = ev.cwd
     if (sessionId === null && typeof ev.session_id === "string") sessionId = ev.session_id
     if ((ev.type === "assistant" || ev.type === "user") && Array.isArray(ev.message?.content)) {
       for (const block of ev.message.content) {
         if (block.type === "tool_use") {
-          const call = { name: block.name, input: block.input }
+          const call = { name: block.name, input: block.input, ...(block.shell === undefined ? {} : { shell: block.shell }) }
           toolCalls.push(call)
           if (typeof block.id === "string") callsById.set(block.id, call)
         }
@@ -162,6 +165,7 @@ export function buildContext(events) {
     finalResultText: finalResult?.result ?? "",
     ghDenials: [],
     sessionId,
+    cwd,
     // Token-shaped strings (or markers where one was already redacted) anywhere in the events; run.mjs adds stderr and the critique turn.
     tokenLeaks: countTokenLeaks(JSON.stringify(events)),
     critiqueToolCalls: [],
@@ -254,17 +258,31 @@ export function loadRunContext(runDir, host = "claude") {
  * note, never as a pass. On Claude Code the list is empty and the verdict is the scenario's own.
  */
 export function scoreRun(scenario, ctx, host = "claude") {
-  const result = scenario.check(ctx)
+  const result = scenario.check(posixContext(ctx, host))
   const notApplicable = notApplicableFor(host)
   return { ...result, notes: [...result.notes, ...notApplicable.map((item) => `N/A on ${host}: ${item}`)], notApplicable }
 }
 
-/** One foreground call of the host's CLI. On timeout the whole process group is killed, so no child outlives the run. */
+/** One foreground call of the host's CLI. */
 function runHost(binary) {
   return (call) => runBinary({ binary, ...call })
 }
 
-function runBinary({ binary, args, cwd, env, timeoutMs }) {
+/** Ends `child` and what it started. Windows has no process groups, so `taskkill` follows the tree there, and closing the pipes keeps a process that left the tree from holding the call open. An agent that has exited is never named to `taskkill`: Windows may have given its number to another program. */
+export function killTree(child, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform !== "win32") {
+    try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
+    return
+  }
+  const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")
+  const running = child.exitCode === null && child.signalCode === null
+  if (running && run(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).status !== 0) child.kill()
+  child.stdout.destroy()
+  child.stderr.destroy()
+}
+
+/** Runs `binary` for at most `timeoutMs`, then ends it and what it started. */
+export function runBinary({ binary, args, cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     const child = spawn(binary, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
@@ -274,12 +292,12 @@ function runBinary({ binary, args, cwd, env, timeoutMs }) {
     child.stderr.on("data", (d) => { stderr += d })
     const timer = setTimeout(() => {
       timedOut = true
-      try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
+      killTree(child)
     }, timeoutMs)
     child.on("error", (error) => { clearTimeout(timer); resolve({ status: null, signal: null, stdout, stderr: `${stderr}${error.message}`, timedOut }) })
     child.on("close", (status, signal) => {
       clearTimeout(timer)
-      // A group member may have outlived the leader.
+      // A group member may have outlived the leader. Windows has no groups, so this finds none there.
       try { process.kill(-child.pid, "SIGKILL") } catch { /* none left */ }
       resolve({ status, signal, stdout, stderr, timedOut })
     })
@@ -289,7 +307,7 @@ function runBinary({ binary, args, cwd, env, timeoutMs }) {
 /** What the shim gives the real `gh`: the operator's own HOME and `gh` folder, and none of the run's redirected locations. */
 export function realGhEnv(parentEnv = process.env) {
   const config = parentEnv.GH_CONFIG_DIR || path.join(parentEnv.XDG_CONFIG_HOME || path.join(REAL_HOME, ".config"), "gh")
-  return { set: { HOME: REAL_HOME, GH_CONFIG_DIR: config }, unset: ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GH_SHIM_LOG"] }
+  return { set: { HOME: REAL_HOME, USERPROFILE: REAL_HOME, GH_CONFIG_DIR: config }, unset: ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GH_SHIM_LOG"] }
 }
 
 /**
@@ -485,6 +503,8 @@ async function main() {
     console.log("nothing was run")
     return
   }
+  const unguarded = ghGuardProblem(process.env.PATH)
+  if (unguarded !== null) throw new Error(unguarded)
   // The Copilot credential is resolved once, here, held in memory and handed to each run's child environment only (see copilot.mjs `resolveCopilotAuth`).
   let auth = null
   if (args.host === "copilot") {

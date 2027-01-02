@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { archiveFixture, archiveWhileLocked, commitOutside, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
+import { realGit } from "./_real_git.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 // Files outside the task that link to it, and the text the archive leaves in each.
@@ -238,7 +239,7 @@ test("#3956: the returned steps finish an archive whose log another writer commi
       saved = true
       commitOutside(f,log,{sha})
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.ok(saved)
   git(f.root,"reset","-q","--",log)

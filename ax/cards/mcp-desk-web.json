@@ -2,8 +2,8 @@
   "errors": [
     {
       "code": "unknown-door",
-      "means": "desk-web serves only browser_context and browser_command, and the name called is neither.",
-      "fix": "Call tools/list on desk-web and use one of the two names it lists."
+      "means": "The browser process serves only browser_context and browser_command, and the name called is neither.",
+      "fix": "Call tools/list on the desk server and use browser_context or browser_command as it lists them."
     }
   ],
   "doors": [
@@ -25,13 +25,13 @@
         },
         {
           "code": "browser-home-unsafe",
-          "means": "On a Mac, desk-web's HOME has no keychain folder, so starting a browser can put a keychain reset dialog on the person's screen.",
-          "fix": "Have desk-web restarted with the account's normal HOME, or make the same call again to open the browser anyway."
+          "means": "On a Mac, Desk's HOME has no keychain folder, so starting a browser can put a keychain reset dialog on the person's screen.",
+          "fix": "Have Desk restarted with the account's normal HOME, or make the same call again to open the browser anyway."
         },
         {
           "code": "browser-debugging-on",
-          "means": "Opening mine, desk-web runs with Node options, an inspector or debug logging that can write signed-in pages to a log.",
-          "fix": "Open a fresh browser or have desk-web restarted without them, or make the same call again to open mine anyway."
+          "means": "Opening mine, Desk runs with Node options, an inspector or debug logging that can write signed-in pages to a log.",
+          "fix": "Open a fresh browser or have Desk restarted without them, or make the same call again to open mine anyway."
         },
         {
           "code": "auth-open-failed",
@@ -64,7 +64,7 @@
         {
           "code": "browser-home-unsafe",
           "means": "Desk can't verify the Mac Keychain folder under HOME. A fresh restart or an idle reopen of either fresh or mine can trigger a Keychain reset dialog.",
-          "fix": "Restart desk-web with the Mac account's normal HOME and use a fresh temporary browser profile."
+          "fix": "Restart Desk with the Mac account's normal HOME and use a fresh temporary browser profile."
         },
         {
           "code": "auth-snapshot-invalidated",

@@ -1,0 +1,13 @@
+/* Obsidian can't render nested properties. Keep the records in the card for Desk and Source mode. */
+.metadata-properties:has(> [data-property-key="schema_version"]):has(> [data-property-key="track"]):has(> [data-property-key="status"]) {
+  & > [data-property-key="flow"] { --desk-record: "Task history"; }
+  & > [data-property-key="signoff"] { --desk-record: "Delivery decision"; }
+
+  & > :is([data-property-key="flow"], [data-property-key="signoff"]) > [data-property-type="unknown"] {
+    & > .mod-unknown { display: none; }
+    &::before {
+      content: var(--desk-record) " (see Source mode)";
+      color: var(--text-muted);
+    }
+  }
+}

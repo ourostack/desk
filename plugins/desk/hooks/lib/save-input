@@ -4,6 +4,29 @@
 # saved input, or to nothing when Node must run in the foreground: on Windows, where a background process holds the host's pipe open, or
 # when Desk's state folder can't be written. `desk_umask` is the host's own umask, which this makes private.
 # A regular built-in such as `true` makes an empty file here, because dash ends the script when a redirection on `:` fails.
+desk_copy_prefix() {
+  # A host can leave the pipe open, and Bash 3 discards a timed-out read's buffer. Save each character as it arrives.
+  # Explicit -t overrides the host's TMOUT. The other side of the outer pipeline limits the whole copy.
+  desk_chars=0
+  while [ "$desk_chars" -lt 1024 ]; do
+    read -r -d '' -n 1 -t "$desk_read" desk_char || { echo >&5; return; }
+    printf '%s' "$desk_char" || return
+    desk_chars=$((desk_chars + 1))
+  done
+}
+
+desk_copy_input() {
+  # If the shell has fixed IFS, read could drop spaces in paths. Leave the whole copy to cat then.
+  if [ -n "$BASH_VERSION" ] && [ -d /dev/fd ] && local IFS= && [ -z "$IFS" ]; then
+    # Start cat in parallel so a late fragment doesn't have to wait for it to start. Its first file is an empty pipe
+    # that closes when Bash has finished the prefix. Both write to the same file offset. At EOF Bash signals the
+    # waiting shell directly on fd 5, so a small event never waits for cat.
+    { desk_copy_prefix <&3 6>&1 >&4 | cat /dev/fd/6 - 6<&0 <&3 >&4; } 4>"$desk_in" 5>&1
+  else
+    cat <&3 > "$desk_in"
+  fi
+}
+
 desk_in=
 desk_runs=
 desk_umask=$(umask)
@@ -19,9 +42,17 @@ if [ -n "$desk_runs" ]; then
       exec 3<&0
       # Whichever ends first lets `read` go on, so a host that leaves its input open doesn't hold this up.
       {
-        { cat <&3 > "$desk_in"; echo; } 2>/dev/null &
-        { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
-      } | { read -r desk_line; }
+        { desk_copy_input; echo; } 2>/dev/null &
+        if [ -z "$BASH_VERSION" ]; then
+          { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
+        fi
+      } | {
+        if [ -n "$BASH_VERSION" ]; then
+          read -r -t "$desk_read" desk_line || true
+        else
+          read -r desk_line
+        fi
+      }
       exec 3<&-
     fi
   else

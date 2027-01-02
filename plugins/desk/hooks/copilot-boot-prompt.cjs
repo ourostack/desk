@@ -65,19 +65,21 @@ process.stdin.on("end", async () => {
       answer(sessionId, [once("boot") ? boot.WINDOWS_BOOT_LINE : "", everySession()].filter(Boolean).join("\n\n"));
       return;
     }
-    const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
+    const { paths, state } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
     const parts = [];
-    let pending = false;
+    let notice = "";
     if (paths !== null && !boot.wasDelivered(paths)) {
       const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
-      if (result.boot !== null) {
+      if (result.reason === "ended" || (state === "already" && (payload.source === "resume" || !boot.promptCanDeliver(paths)))) {
+        notice = boot.CHECK_BOOT_LINE;
+      } else if (result.boot !== null) {
         if (boot.claimDelivery(paths, HOLD)) parts.push(boot.bootContext({ boot: result.boot }).text);
       } else if (result.reason === "running") {
-        pending = true;
+        notice = boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) });
       }
     }
     const first = once("boot");
-    if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
+    if (notice && first) parts.push(notice);
     answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
     try { require("../mcp/src/runtime/given-once.cjs").letGo(); } catch { /* It is offered again only if this hook ends badly. */ }

@@ -12,8 +12,12 @@
 //   4. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
 //   5. `git merge` or `git pull` of the base branch into a branch whose open PR lands through a merge queue that rebases. The
 //      queue drops that merge commit and the conflict fixes in it (four hours lost on ourostack/ouroboros#3762).
+//   6. `git pull`, `git rebase` or `git stash` in a desk's shared main checkout. Other sessions commit there at any moment, so a
+//      hand-run rebase has left `main` detached with their unsaved files in an autostash (2026-10-08, 2026-10-09, 2027-01-01).
+//      `desk_save` does the same job for named paths without touching anyone else's files.
 // Desk stops the first try per agent for credential prints, Mac Keychain risks, and (Claude Bash only) variable or
 // scripted removals and associative arrays. A permission prompt can stall a helper before it gets result context.
+// The first command of an issue drain Desk has replaced is stopped too, to say so (mcp/src/runtime/replaced-drain.cjs).
 // A repeat goes to the host's usual checks. Without tracking, the note can only accompany the result.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
@@ -23,6 +27,8 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+
+const { replacedNote, HELD } = require("../../mcp/src/runtime/replaced-drain.cjs");
 
 const MAX_STDIN = 262144;
 const MAX_HOSTS_BYTES = 64 * 1024;
@@ -103,6 +109,16 @@ const MERGE_VALUE_OPTS = new Set([
 // These don't make a merge commit on this branch: they finish or undo a merge, or squash, fast-forward or rebase.
 const NO_MERGE_COMMIT_OPTS = new Set(["--abort", "--continue", "--quit", "--squash", "--ff-only", "--dry-run"]);
 const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's commits.";
+const SHARED_DESK_NOTE =
+  "Use desk_save with your file paths to save desk files; don't pull, rebase or stash here by hand. This is a desk's shared " +
+  "checkout, and other sessions commit to it at any moment. A hand-run rebase has left main detached mid-rebase with their " +
+  "unsaved files in a stash. desk_save commits only the paths you name, catches up with origin and pushes. " +
+  "Check now. If git status says a rebase is in progress, finish it with git rebase --continue; Git puts the autostash back " +
+  "itself. If Git said applying the autostash caused conflicts, find that entry in git stash list and pop it by number " +
+  "(git stash pop stash@{N}), never just the top one, which may be another session's. Never drop a stash or reset. " +
+  "For code changes, work in your own worktree (git worktree add <dir> -b <branch> origin/main).";
+const SHARED_DESK_SUBCOMMANDS = new Set(["pull", "rebase", "stash"]);
+const STASH_OTHER = new Set(["list", "show", "pop", "apply", "drop", "branch", "clear", "create", "store"]);
 const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
 const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
@@ -3159,6 +3175,68 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
   return null;
 }
 
+function isDir(dir) {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function readSmall(file) {
+  try {
+    const stat = fs.statSync(file);
+    return stat.isFile() && stat.size <= MAX_HOSTS_BYTES ? fs.readFileSync(file, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a desk registry or pointer on this machine names `dir` as a desk folder: `$DESK`, `~/desk`, or a registry table cell. */
+function realOrSelf(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
+function isKnownDeskFolder(dir, ctx) {
+  const home = ctx.homeDir;
+  const same = (candidate) => typeof candidate === "string" && candidate.trim() !== "" &&
+    realOrSelf(path.resolve(candidate.trim().replace(/^~(?=$|[\\/])/u, home))) === dir;
+  if (same(envGet(ctx.env, "DESK", ctx.platform)) || same(path.join(home, "desk")) || same(path.join(home, "worker-workspace"))) return true;
+  const registries = [envGet(ctx.env, "DESK_REGISTRY", ctx.platform), readSmall(path.join(home, ".config", "desk", "registry-path")),
+    path.join(dir, "_meta", "desks.md")];
+  for (const file of registries) {
+    if (typeof file !== "string" || file.trim() === "") continue;
+    const raw = readSmall(path.resolve(file.trim().replace(/^~(?=$|[\\/])/u, home)));
+    if (raw === null) continue;
+    for (const line of raw.split(/\r?\n/u)) {
+      if (line.trimStart().startsWith("|") && line.split("|").some((cell) => same(cell.replace(/`/gu, "")))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether this pull, rebase or stash runs in a desk's shared checkout: the main worktree of a registered desk, where other
+ * sessions commit while it runs. A lane's own worktree or a private clone is left alone.
+ */
+function inSharedDeskCheckout(inv, ctx) {
+  if (!SHARED_DESK_SUBCOMMANDS.has(inv.subcommand)) return false;
+  // The note's own recovery steps, finishing a rebase and putting a stash back, get no note.
+  const { opts, words } = splitArgs(inv.subArgs);
+  if (inv.subcommand === "stash" && words.length > 0 && STASH_OTHER.has(words[0].value)) return false;
+  if (inv.subcommand === "rebase" && opts.some((opt) => opt === "--continue" || opt === "--show-current-patch")) return false;
+  const out = gitText(inv, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"], ctx);
+  const [top, gitDir, commonDir] = (out ?? "").split(/\r?\n/u);
+  if (!top || !gitDir || path.resolve(gitDir) !== path.resolve(commonDir ?? "")) return false;
+  const dir = realOrSelf(path.resolve(top));
+  if (!isDir(path.join(dir, "_meta")) || !(isDir(path.join(dir, "_archive")) || isDir(path.join(dir, "desks")))) return false;
+  return isKnownDeskFolder(dir, ctx);
+}
+
 /** Parses `git add` arguments to detect `-A` / `--all` / `--no-ignore-removal` (including bundled short flags) and scoped pathspecs. */
 function parseAddArgs(subArgs) {
   let isAddAll = false;
@@ -3390,6 +3468,11 @@ function noteSeen(payload, command, { env, homeDir }) {
   } catch (error) {
     return error?.code === "EEXIST" ? "seen" : "unknown";
   }
+}
+
+function drainsFolder(env, homeDir) {
+  const state = env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(homeDir, ".local", "state");
+  return path.join(state, "ouroboros-skills", "desk", "drains");
 }
 
 function shellSegments(command) {
@@ -4061,6 +4144,9 @@ function decide(payload, options = {}) {
     };
 
     if (phase === "pre") {
+      const replaced = replacedNote(payload, { home: drainsFolder(env, homeDir) });
+      if (replaced?.hold) return formatNoteFirst(host, replaced.note, HELD);
+      if (replaced) notes.push(replaced.note);
       if (/\bgh\b/iu.test(command) && hasFastGhWatch(command)) notes.push(WATCH_INTERVAL_NOTE);
 
       const first = [];
@@ -4116,6 +4202,7 @@ function decide(payload, options = {}) {
           const warning = inspectPreAdd(inv, parseAddArgs(inv.subArgs), ctx);
           if (warning) notes.push(warning);
         }
+        if (!notes.includes(SHARED_DESK_NOTE) && inSharedDeskCheckout(inv, ctx)) notes.push(SHARED_DESK_NOTE);
       }
       // Last, with one request, and only while the hook has time for it, so a slow GitHub can't lose the notes above.
       const baseMerge = Date.now() - started > FORCE_PUSH_LOOKUP_MS ? null : findBaseMerges(command, invocations, ctx);
@@ -4181,4 +4268,5 @@ module.exports = {
   ASSOC_ARRAY_NOTE,
   WATCH_INTERVAL_NOTE,
   CREDENTIAL_PRINT_NOTE,
+  SHARED_DESK_NOTE,
 };

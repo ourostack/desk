@@ -16,7 +16,9 @@ desk_read=3
 . "$desk_root/hooks/lib/save-input"
 if [ -z "$desk_in" ]; then exec node "$desk_hook"; fi
 desk_out=$desk_runs/$desk_run
-if ! { rm -f "$desk_out" "$desk_out.taken" && true > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
+if ! {
+  { { [ ! -e "$desk_out" ] && [ ! -L "$desk_out" ] && [ ! -e "$desk_out.taken" ] && [ ! -L "$desk_out.taken" ]; } || rm -f "$desk_out" "$desk_out.taken"; } && true > "$desk_out"
+} 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
 exec 4< "$desk_out"
 {
   if [ -n "$BASH_VERSION" ]; then set -m; fi
@@ -28,15 +30,25 @@ exec 4< "$desk_out"
     rm -f "$desk_out.taken"
     echo done
   } < "$desk_in" 2> /dev/null &
-  { sleep "$desk_wait"; echo late; sleep 5; echo last; } < /dev/null 2> /dev/null 4<&- &
+  if [ -z "$BASH_VERSION" ]; then
+    { sleep "$desk_wait"; echo late; sleep 5; echo last; } < /dev/null 2> /dev/null 4<&- &
+  fi
 } | {
-  read -r desk_end
+  if [ -n "$BASH_VERSION" ]; then
+    read -r -t "$desk_wait" desk_end || desk_end=late
+  else
+    read -r desk_end
+  fi
   if [ "$desk_end" = late ]; then
     if (set -C; : > "$desk_out.taken") 2> /dev/null; then
       # Node ended meanwhile, and its clean-up came before this file.
       if [ ! -e "$desk_out" ]; then rm -f "$desk_out.taken"; fi
     else
-      read -r desk_end
+      if [ -n "$BASH_VERSION" ]; then
+        read -r -t 5 desk_end || true
+      else
+        read -r desk_end
+      fi
     fi
   fi
   desk_answer=
@@ -51,7 +63,7 @@ exec 4< "$desk_out"
     if [ "$desk_host" = copilot ]; then
       case $desk_root in *[\"\\]*) ;; *) desk_text="$desk_text, then, unless started with \`--agent\`, act as Desk's worker: read $desk_root/agents/worker.agent.md" ;; esac
     fi
-    desk_text="${desk_text%.}. Desk's startup hadn't answered when this session started. Call desk_status for its result before you say anything about the desk's state. A child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores this."
+    desk_text="${desk_text%.}. Desk's startup hadn't answered when this session started. Call desk_status for its result before you say anything about the desk's state. If you can't find desk_status, it's probably still starting, which can take over an hour on a busy computer: carry on without it and look again later. A child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores this."
     # The rule in lib/shared-computer.cjs, word for word, because only Node could read it from there; a test compares them.
     desk_text="$desk_text Other agents may be working on this computer. To stop something you started, use its task ID, shell ID or exact process ID. Without one, check a process's folder and start time first, and if you can't tell whose it is, leave it running and say so. Ending processes by name or pattern (\`pkill\`, \`killall\`, \`taskkill /IM\`) stops theirs too, and on a Mac an option after \`pkill\`'s pattern counts as another pattern."
     # Node may turn these off in Copilot's settings after this, and it only says so in the answer that wasn't ready.

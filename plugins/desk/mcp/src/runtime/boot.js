@@ -86,7 +86,7 @@ import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
 import { spawnGitAsync } from "./spawn-git-async.js"
-import { staleCheckoutWarning } from "./sync-worker.js"
+import { heldBackWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
@@ -1458,7 +1458,7 @@ function buildInstructionItems(ctx) {
   const namedBlockers = taskQuery !== null ? blockingClones(task, repoStateList) : []
   if (namedBlockers.length > 0) add(askThenHandOff(namedBlockers, task.task))
   for (const entry of migrationEntries) {
-    add(migrationLine([entry], ctx.pluginRoot, ctx.platform, ctx.env).replace(/^Desk migrations: /u, ""))
+    add(migrationLine([entry], ctx.pluginRoot, ctx.platform, ctx.env, host.agent).replace(/^Desk migrations: /u, ""))
   }
   add(
     `Use the absolute path ${root.path} for the desk in every command and tool call. Each shell call starts fresh, so an exported \`$DESK\` would not persist; where a Desk skill says \`$DESK\`, it means this path.`,
@@ -1625,8 +1625,8 @@ export async function bootOnce({
   }
   if (stopForMigration) {
     // Detection found a migration but no runner on disk can run it: the pluginRoot has migrations, the copy the line would name has none.
-    if (!startupChangesNothing(env) && migrationEntries.some((entry) => runnableRoot(pluginRoot, entry.id, env) === null)) await healNow()
-    const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform, env).replace(/^Desk migrations: /u, ""))
+    if (!startupChangesNothing(env) && migrationEntries.some((entry) => runnableRoot(pluginRoot, entry.id, env, { host: host.agent, revision: entry.revision }) === null)) await healNow()
+    const instructions = migrationEntries.map((entry) => migrationLine([entry], pluginRoot, platform, env, host.agent).replace(/^Desk migrations: /u, ""))
     if (heal?.state === "failed") instructions.push(`Desk could not add the migration runner to its ${heal.version} release copy (${heal.reason}); no runner is available yet, so the migration stays pending and the next session start tries again.`)
     return { ...emptyResult({ status: "degraded", degraded, pending, root, host }), instructions, migrations: migrationSummary }
   }
@@ -1721,7 +1721,7 @@ export async function bootOnce({
     }
   }
 
-  const checkoutWarning = sync === null && !headless ? staleCheckoutWarning({ root: root.path, env }) : sync?.checkout_warning
+  const checkoutWarning = sync === null && !headless ? heldBackWarning({ root: root.path, env }) : sync?.checkout_warning
   const syncProblem = checkoutWarning ? `sync: ${checkoutWarning}` : syncDegradation(sync)
   if (syncProblem !== null) degraded.push(syncProblem)
   let lastSyncAt = null

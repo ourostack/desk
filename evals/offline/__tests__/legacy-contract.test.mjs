@@ -335,7 +335,7 @@ test("only comparable completed rounds count, and main must have a measured miss
     [c => { c.isolated = "false"; }, /counts/],
     [c => { c.reasoningEffort = "unknown"; }, /reasoningEffort/],
     [c => { c.caseFingerprint = "0".repeat(64); }, /caseFingerprint/],
-    [(_, item) => { item.suite.cases[0].checks[0].description = "A different check."; }, /caseFingerprint/],
+    [(_, item) => { item.suite.cases[0].checks[0].description = "A different check."; }, /caseFingerprint.*delete counts and keep the rest/],
     [(_, item) => { item.suite.cases[0].prompt = "A different task."; }, /caseFingerprint/],
     [(_, item) => { item.suite.knownFailure.counts = null; }, /counts/],
   ]) {
@@ -344,4 +344,134 @@ test("only comparable completed rounds count, and main must have a measured miss
     item.save();
     assert.throws(() => legacy.validateRepo(item.root), message, String(mutate));
   }
+});
+
+// One hosted run in which two cases missed and neither was listed, as the runner keeps it.
+const keptRun = "https://github.com/ourostack/desk/actions/runs/100/attempts/1";
+function keptFixture() {
+  const item = measuredFixture();
+  const other = structuredClone(item.suite.cases[0]);
+  other.id = "other";
+  for (const check of other.checks) check.id += "-other";
+  item.suite.cases.push(other);
+  const known = item.suite.knownFailure;
+  delete item.suite.knownFailure;
+  item.receipt.contractFingerprint = legacy.contractFingerprint(item.suite);
+  item.receipt.cases.push({ id: other.id, checks: other.checks.map(({ id }) => ({ id, passed: true, evidence: "Pass." })) });
+  for (const { checks } of item.receipt.cases) checks[0].passed = false;
+  Object.assign(item.receipt.run, { subjectModel: "writer", judgeModel: "reader", reasoningEffort: "medium", url: keptRun, unlistedMisses: ["ordinary", "other"] });
+  const counts = structuredClone(known.counts);
+  counts.caseFingerprint = legacy.caseFingerprint(item.suite, other, item.root);
+  const settled = { case: "other", run: keptRun, counts };
+  const verify = () => { item.save(); return legacy.verifyReceipt("receipt.json", item.root); };
+  return Object.assign(item, { known, settled, verify });
+}
+
+test("a kept receipt passes once each of its misses is measured, by either kind of entry, and not before", () => {
+  const { suite, known, settled, verify, receipt, root } = keptFixture();
+  assert.throws(verify, /failed check: positive$/);
+  assert.throws(() => legacy.recordReceipt("evals/fixture.json", "receipt.json", root), /failed check: positive$/, "only the runner keeps a miss");
+  assert.equal(fs.existsSync(path.join(root, "evals/receipts/fixture.json")), false);
+  fs.copyFileSync(path.join(root, "receipt.json"), path.join(root, "evals/receipts/fixture.json"));
+  fs.rmSync(path.join(root, "evals/receipts/_baseline.json"));
+  assert.throws(() => legacy.requireEvidence(root), error => {
+    assert.match(error.message, /receipt doesn't count: failed check: positive\..*without running the suite again/);
+    assert.doesNotMatch(error.message, /run --changed/, "nobody is sent to run the suite again over a miss");
+    return true;
+  });
+  suite.knownFailure = known;
+  assert.throws(verify, /failed check: positive-other$/);
+  suite.settledMiss = [settled];
+  assert.equal(verify().excused, 2);
+  assert.equal(legacy.contractFingerprint(suite), receipt.contractFingerprint, "an entry leaves the receipt current");
+  settled.counts.main.runs = [{ ...settled.counts.main.runs[0], passed: 12, failed: 0 }];
+  assert.equal(verify().excused, 2, "main never has to have missed a settled case");
+  suite.knownFailure = undefined;
+  assert.throws(verify, /failed check: positive$/, "a settled miss covers its own case alone");
+});
+
+test("a miss that wasn't listed before its run needs counts from the same models, not a bare listing", () => {
+  const { suite, known, settled, verify, receipt } = keptFixture();
+  suite.settledMiss = settled;
+  suite.knownFailure = { issue: known.issue, case: known.case, observed: known.observed };
+  assert.throws(verify, /positive\. Case ordinary wasn't listed when it missed/);
+  suite.knownFailure = known;
+  for (const counts of [known.counts, settled.counts]) for (const field of ["subjectModel", "judgeModel", "reasoningEffort"]) {
+    const measured = counts[field];
+    counts[field] = "high";
+    assert.throws(verify, /wasn't listed when it missed/, field);
+    counts[field] = measured;
+  }
+  assert.equal(verify().excused, 2);
+  const { change } = known.counts;
+  known.counts.change = null;
+  assert.throws(verify, /needs counts for main and the change/, "main alone says nothing about the change that missed");
+  known.counts.change = change;
+  // Fixture run 103 is the change's. Rounds from before a miss can't settle it.
+  for (const id of [103, 104]) {
+    receipt.run.url = settled.run = keptRun.replace("/100/", `/${id}/`);
+    assert.throws(verify, /change measured after this run/);
+  }
+  receipt.run.url = settled.run = keptRun.replace("/100/", "/102/");
+  assert.equal(verify().excused, 2, "main may have been measured before");
+  delete suite.settledMiss;
+  receipt.cases[1].checks[0].passed = true;
+  delete receipt.run.url;
+  assert.equal(verify().excused, 1, "a local run has no link, and a knownFailure with counts settles its miss");
+  receipt.run.unlistedMisses = "ordinary";
+  assert.throws(verify, /unlistedMisses/);
+});
+
+test("a settled miss never outlives the receipt of the run it names", () => {
+  const { suite, known, settled, verify, receipt, root } = keptFixture();
+  Object.assign(suite, { knownFailure: known, settledMiss: settled });
+  for (const url of ["https://github.com/ourostack/desk/actions/runs/99/attempts/1", keptRun.replace(/1$/, "2"), undefined]) {
+    receipt.run.url = url;
+    for (const passed of [false, true]) {
+      receipt.cases[1].checks[0].passed = passed;
+      assert.throws(verify, /settledMiss other covers only the receipt from .*100\/attempts\/1.*delete the entry/, `${url} ${passed}`);
+    }
+  }
+  receipt.run.url = keptRun;
+  assert.throws(verify, /settledMiss names case other, which didn't miss/);
+  // A suite whose contract is grandfathered needs no receipt, but an entry left on it still does.
+  const contracts = { grandfathered: { fixture: receipt.contractFingerprint } };
+  fs.writeFileSync(path.join(root, "evals/receipts/_baseline.json"), JSON.stringify(contracts));
+  assert.throws(() => legacy.requireEvidence(root), /fixture\.json is missing/);
+  delete suite.settledMiss;
+  assert.equal(verify().excused, 1);
+  assert.equal(legacy.requireEvidence(root).suites, 1);
+});
+
+test("a settled miss needs whole counts with no miss on the change's side", () => {
+  for (const [mutate, message] of [
+    [x => { x.settled.counts.change.runs[0] = { ...x.settled.counts.change.runs[0], passed: 11, failed: 1 }; }, /change must show no miss/],
+    [x => { x.settled.counts.change.runs[0].passed = 11; }, /change.*12 judged/],
+    [x => { x.settled.counts.main.runs = [{ ...x.settled.counts.main.runs[0], passed: 11, failed: 0 }]; }, /main.*12 judged/],
+    [x => { x.settled.counts.change = null; }, /change needs a full commit/],
+    [x => { x.settled.counts.caseFingerprint = "0".repeat(64); }, /caseFingerprint.*delete the entry/],
+    [x => { delete x.settled.counts; }, /settledMiss needs/],
+    [x => { delete x.settled.run; }, /settledMiss needs/],
+    [x => { x.settled.run = "https://github.com/ourostack/desk/actions/runs/100"; }, /settledMiss needs/],
+    [x => { x.settled.run = "https://github.com/other/project/actions/runs/100/attempts/1"; }, /settledMiss needs/],
+    [x => { x.settled.case = "absent"; }, /unknown case: absent/],
+    [x => { x.settled.case = "ordinary"; }, /ordinary is listed twice/],
+    [x => { x.suite.settledMiss = [x.settled, x.settled]; }, /other is listed twice/],
+  ]) {
+    const item = keptFixture();
+    Object.assign(item.suite, { knownFailure: item.known, settledMiss: item.settled });
+    mutate(item);
+    assert.throws(item.verify, message, String(mutate));
+  }
+});
+
+test("a missing verdict is never a miss that counts can settle", () => {
+  const { suite, known, settled, verify, receipt } = keptFixture();
+  Object.assign(suite, { knownFailure: known, settledMiss: settled });
+  const [check] = receipt.cases[1].checks.splice(0, 1);
+  assert.throws(verify, /missing check: other\.positive-other/);
+  receipt.cases[1].checks.unshift({ ...check, passed: null });
+  assert.throws(verify, /boolean passed/);
+  receipt.cases.pop();
+  assert.throws(verify, /missing result case: other/);
 });

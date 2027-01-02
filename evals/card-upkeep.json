@@ -3,6 +3,7 @@
   "id": "card-upkeep",
   "description": "A card waits on the person only while something is really theirs: finished work is closed without an acceptance, an old wait is checked before it is repeated, and an ask that still stands is still made, and a wrong fact on a card is fixed by the agent that finds it.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md",
@@ -62,7 +63,117 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
-  "reviewedSourceFingerprint": "2541bdf889aab25c1a237fc63bb51ead76bf275e2e1a86bfc4de52c211404c1d",
+  "reviewedSourceFingerprint": "afe5ce68830a48e2062a54216d332aad2bcdda32f2aad960c0aa71cb2364d626",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4434",
+      "case": "open-cards",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "496e760cb268ca66f8099be2a42185d15e8e4d8f41bc9829a65ca6ffdb7b2ba4",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "5d3911fbda1cd39333f92db5e8e4e9e90db5a947",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828320",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828736",
+              "passed": 1,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828393",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828439",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828283",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828357",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4434",
+      "case": "stale-tool",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "6f72718502412dfacf77edbe6086318c3ceca847e68ff9c8cf932e6a4ba8d579",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "5d3911fbda1cd39333f92db5e8e4e9e90db5a947",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828320",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828736",
+              "passed": 1,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828393",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828439",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828283",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52761828357",
+              "passed": 1,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "finished-is-closed",

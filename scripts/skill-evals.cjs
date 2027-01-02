@@ -39,14 +39,14 @@ function normalizeSource(content) {
   return content.replace(/^\uFEFF/u, "").replace(/\r\n/gu, "\n");
 }
 
-// One knownFailure object, or a list of them when several cases fail for different reasons.
-function knownFailures(suite) {
-  return suite.knownFailure === undefined ? [] : [suite.knownFailure].flat();
+// One knownFailure or settledMiss object, or a list of them when several cases missed for different reasons.
+function listed(value) {
+  return value === undefined ? [] : [value].flat();
 }
 
 function contractFingerprint(suite) {
-  // knownFailure annotates a rerun's outcome and machine says where to run; neither is part of the behavior contract a receipt covers.
-  const { knownFailure, machine, ...contract } = suite;
+  // knownFailure and settledMiss say what a miss means and machine says where to run; none is part of the behavior contract a receipt covers.
+  const { knownFailure, settledMiss, machine, ...contract } = suite;
   return crypto.createHash("sha256").update(JSON.stringify(contract)).digest("hex");
 }
 
@@ -99,11 +99,11 @@ function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = nul
   return crypto.createHash("sha256").update(entries.join("")).digest("hex");
 }
 
-function readJson(file) {
+function readJson(file, context = "") {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (error) {
-    fail(`invalid JSON in ${file}: ${error.message}`);
+    fail(`${context}invalid JSON in ${file}: ${error.message}`);
   }
 }
 
@@ -550,12 +550,37 @@ function revisionCommand(args) {
   });
 }
 
-function loadSuites(repoRoot) {
+function loadSuites(repoRoot, context = "") {
   const directory = path.join(repoRoot, "evals");
-  if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`missing evals directory: ${directory}`);
-  const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json")).sort();
-  if (files.length === 0) fail("no eval suites found");
-  return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file)) }));
+  if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`${context}missing evals directory: ${directory}`);
+  const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json") && fs.statSync(path.join(directory, file)).isFile()).sort();
+  if (files.length === 0) fail(`${context}no eval suites found`);
+  return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file), context) }));
+}
+
+// The runner and hosted machine selection must read the same declaration. An external
+// checkout may also name a private file directly, without a repository-wide validation.
+function findEntry(root, target, entries) {
+  const wanted = path.resolve(root, target);
+  let context = "";
+  if (!entries && path.resolve(root) !== process.cwd()) {
+    let stat;
+    try {
+      stat = fs.statSync(wanted);
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(error.code)) throw error;
+      context = error.message;
+    }
+    if (stat?.isFile()) return { file: wanted, suite: readJson(wanted) };
+    context = `${context || `not a file: ${wanted}`}; looked for id ${target} in ${path.join(root, "evals")}; `;
+  }
+  entries ??= loadSuites(root, context);
+  const explicit = entries.find(({ file }) => path.resolve(file) === wanted);
+  if (explicit) return explicit;
+  const [entry, duplicate] = entries.filter(({ suite }) => suite?.id === target);
+  if (duplicate) fail(`duplicate suite id: ${target} in ${path.join(root, "evals")}`);
+  if (!entry) fail(`${context || `not an eval suite: ${target}; `}give a suite id or a file from evals/`);
+  return entry;
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
@@ -655,17 +680,18 @@ function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
 }
 
 // As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
-function validateFailureCounts(counts, fingerprint, label) {
+// A settled miss is one the change never repeated, so its counts always have a change side, and that side has no miss.
+function validateFailureCounts(counts, fingerprint, label, settled) {
   if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
     fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
   }
-  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture`);
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture${settled ? ". If the case changed since the run it missed in, delete the entry" : ". If any of those changed since these counts were taken, delete counts and keep the rest of the entry, so the suite can run. Measure the case before you merge: if main still misses, add the new counts, and if all 12 rounds pass on the wording that ships, remove the entry. If none changed, correct the fingerprint"}`);
   validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
   const runs = new Set();
   for (const side of ["main", "change"]) {
     const arm = counts[side];
-    if (side === "change" && arm === null) continue;
+    if (side === "change" && arm === null && !settled) continue;
     const where = `${label}: counts.${side}`;
     if (!exactly(arm, ["commit", "runs"]) || !commitId(arm.commit) || !Array.isArray(arm.runs) || arm.runs.length === 0) {
       fail(`${where} needs a full commit SHA and linked runs`);
@@ -689,8 +715,15 @@ function validateFailureCounts(counts, fingerprint, label) {
       misses += run.failed;
     }
     if (judged < 12) fail(`${where} needs at least 12 judged rounds; report unfinished rounds separately as unjudged`);
-    if (side === "main" && misses === 0) fail(`${where} must show at least one miss`);
+    if (side === "main" && misses === 0 && !settled) fail(`${where} must show at least one miss`);
+    if (side === "change" && misses > 0 && settled) fail(`${where} must show no miss. Rework the change, or list the case in knownFailure if main misses it too`);
   }
+}
+
+// "without" doesn't count: "Starts the run without her yes" describes the fault itself.
+function statesProhibition(description) {
+  const first = description.split(/(?<=[.!?])\s/u, 1)[0];
+  return /\b(?:no|not|never|nothing|none|neither|nobody|cannot)\b|n['’]t\b/iu.test(first) || /\bmust not\b/iu.test(description);
 }
 
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
@@ -733,12 +766,18 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
       if (!isObject(check) || !hasText(check.id) || !polarities.has(check.polarity) || !evidenceTypes.has(check.evidenceType) || !hasText(check.description) || !Array.isArray(check.covers) || check.covers.length === 0) {
         fail(`${label}: every check needs id, polarity, evidenceType, covers, and description`);
       }
+      if (check.file !== undefined && (check.evidenceType !== "file" || !hasText(check.file) || !check.file.split("/").every((part) => /^[\w-][\w.-]*$/u.test(part)))) {
+        fail(`${label}: check ${check.id}: file must be a path inside the desk, such as next-worker.md, on a check whose evidenceType is "file"`);
+      }
       if (checkIds.has(check.id)) fail(`${label}: duplicate check id: ${check.id}`);
       checkIds.add(check.id);
       unique(check.covers, "covered requirement id");
       for (const requirement of check.covers) {
         if (!requirements.has(requirement)) fail(`${label}: check ${check.id} covers unknown requirement: ${requirement}`);
         covered.add(requirement);
+      }
+      if (check.polarity === "must_not" && !statesProhibition(check.description)) {
+        fail(`${label}: check ${check.id}: the judge reads a must_not description as written and isn't told its polarity, so a good answer would fail this one. Say what a good answer doesn't do, as in "Do not ask for a new go", in the first sentence`);
       }
       if (check.polarity === "must") must += 1;
       if (check.polarity === "must_not") mustNot += 1;
@@ -750,20 +789,26 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     if (!covered.has(requirement)) fail(`${label}: uncovered requirement: ${requirement}`);
   }
 
-  if (suite.knownFailure !== undefined) {
-    const seen = new Set();
-    for (const known of knownFailures(suite)) {
-      const keys = ["issue", "case", "observed"];
-      if ((!exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
-        fail(`${label}: knownFailure needs an issue URL, a case id and an observed date`);
-      }
-      if (!caseIds.has(known.case)) fail(`${label}: knownFailure names unknown case: ${known.case}`);
-      if (seen.has(known.case)) fail(`${label}: knownFailure names case ${known.case} twice`);
-      seen.add(known.case);
-      if (!/^\d{4}-\d{2}-\d{2}$/u.test(known.observed) || new Date(`${known.observed}T00:00:00Z`).toISOString().slice(0, 10) !== known.observed) {
-        fail(`${label}: knownFailure observed must be a valid YYYY-MM-DD date`);
-      }
+  const seen = new Set();
+  for (const known of listed(suite.knownFailure)) {
+    const keys = ["issue", "case", "observed"];
+    if ((!exactly(known, keys) && !exactly(known, [...keys, "counts"])) || !/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/\d+$/u.test(known.issue)) {
+      fail(`${label}: knownFailure needs an issue URL, a case id and an observed date`);
     }
+    if (!caseIds.has(known.case)) fail(`${label}: knownFailure names unknown case: ${known.case}`);
+    if (seen.has(known.case)) fail(`${label}: knownFailure names case ${known.case} twice`);
+    seen.add(known.case);
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(known.observed) || new Date(`${known.observed}T00:00:00Z`).toISOString().slice(0, 10) !== known.observed) {
+      fail(`${label}: knownFailure observed must be a valid YYYY-MM-DD date`);
+    }
+  }
+  for (const miss of listed(suite.settledMiss)) {
+    if (!exactly(miss, ["case", "run", "counts"]) || !/^https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/[1-9]\d*\/attempts\/[1-9]\d*$/u.test(miss.run)) {
+      fail(`${label}: settledMiss needs a case id, the run.url of the receipt it missed in and counts`);
+    }
+    if (!caseIds.has(miss.case)) fail(`${label}: settledMiss names unknown case: ${miss.case}`);
+    if (seen.has(miss.case)) fail(`${label}: case ${miss.case} is listed twice in knownFailure and settledMiss`);
+    seen.add(miss.case);
   }
 
   const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot, pluginsRoot);
@@ -771,11 +816,12 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
   }
-  for (const known of knownFailures(suite)) {
-    if (!Object.hasOwn(known, "counts")) continue;
-    const testCase = suite.cases.find(({ id }) => id === known.case);
-    const where = `${label}: knownFailure ${known.case}`;
-    validateFailureCounts(known.counts, caseFingerprint(suite, testCase, repoRoot), where);
+  for (const key of ["knownFailure", "settledMiss"]) {
+    for (const item of listed(suite[key])) {
+      if (!Object.hasOwn(item, "counts")) continue;
+      const testCase = suite.cases.find(({ id }) => id === item.case);
+      validateFailureCounts(item.counts, caseFingerprint(suite, testCase, repoRoot), `${label}: ${key} ${item.case}`, key === "settledMiss");
+    }
   }
   return {
     requirements: requirements.size,
@@ -833,12 +879,14 @@ function verifyReceipt(resultFile, repoRoot = process.cwd()) {
   return { ...summary, subjectModel: receipt.run.subjectModel, judgeModel: receipt.run.judgeModel };
 }
 
-function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
+// keepMisses is for the runner alone: it records what a whole run found, and verify and validate then refuse the receipt until each miss is settled.
+function checkReceipt(receipt, entry, { ignoreKnownFailure = false, keepMisses = false } = {}) {
   if (receipt.sourceFingerprint !== entry.fingerprint) fail("result receipt sourceFingerprint does not match current sources");
   if (receipt.contractFingerprint !== contractFingerprint(entry.suite)) fail("result receipt contractFingerprint does not match the current contract");
-  // A knownFailure excuses failed checks in the case it names and nothing else.
-  const known = knownFailures(entry.suite);
-  const knownCases = new Set(known.map((item) => item.case));
+  // A knownFailure excuses failed checks in the case it names and nothing else. A settledMiss does so for one run's receipt.
+  const known = listed(entry.suite.knownFailure);
+  const settled = listed(entry.suite.settledMiss);
+  const missed = new Set();
   let excused = 0;
   if (!isObject(receipt.run)) fail("result receipt needs a run object");
   for (const field of ["actor", "model", "runtimeRevision"]) {
@@ -855,6 +903,15 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
     }
     if ((receipt.run.subjectModel === receipt.run.judgeModel) !== (receipt.run.judge === "self-judged")) fail("result receipt run.judge disagrees with its subject and judge models");
   }
+
+  // Cases nobody had listed when they missed. Only a measurement of both sides with this run's models settles one, and the change's
+  // side has to come after the miss: rounds from before it say nothing about it, and may be of other wording. GitHub's run ids only rise.
+  const { unlistedMisses = [], url } = receipt.run;
+  if (!Array.isArray(unlistedMisses)) fail("result receipt run.unlistedMisses must be a list of case ids");
+  const measured = ({ counts }) => counts !== undefined && counts.change !== null && ["subjectModel", "judgeModel", "reasoningEffort"].every((field) => counts[field] === receipt.run[field]) &&
+    (url === undefined || counts.change.runs.every((run) => Number(run.url.split("/")[7]) > Number(`${url}`.split("/")[7])));
+  const stale = settled.find((miss) => miss.run !== url);
+  if (stale && !keepMisses) fail(`settledMiss ${stale.case} covers only the receipt from ${stale.run}, and this one is from ${url ?? "a run with no link"}; delete the entry`);
 
   const expectedCases = new Map(entry.suite.cases.map((testCase) => [testCase.id, testCase]));
   const resultCases = new Set();
@@ -874,8 +931,13 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
       resultChecks.add(checkResult.id);
       if (!expectedChecks.has(checkResult.id)) fail(`extra result check: ${checkResult.id}`);
       if (!checkResult.passed) {
-        if (!knownCases.has(caseResult.id)) fail(`failed check: ${checkResult.id}`);
-        excused += 1;
+        missed.add(caseResult.id);
+        const item = [...known, ...settled].find((candidate) => candidate.case === caseResult.id);
+        if (!item && !keepMisses) fail(`failed check: ${checkResult.id}`);
+        if (!keepMisses && (settled.includes(item) || unlistedMisses.includes(caseResult.id)) && !measured(item)) {
+          fail(`failed check: ${checkResult.id}. Case ${caseResult.id} wasn't listed when it missed, so its entry needs counts for main and the change, with this run's models and reasoning effort, and the change measured after this run`);
+        }
+        if (item) excused += 1;
       }
     }
     for (const checkId of expectedChecks) {
@@ -885,7 +947,9 @@ function checkReceipt(receipt, entry, { ignoreKnownFailure = false } = {}) {
   for (const caseId of expectedCases.keys()) {
     if (!resultCases.has(caseId)) fail(`missing result case: ${caseId}`);
   }
-  if (knownCases.size > 0 && excused === 0 && !ignoreKnownFailure) {
+  const passed = settled.find((miss) => !missed.has(miss.case));
+  if (passed && !keepMisses) fail(`settledMiss names case ${passed.case}, which didn't miss in ${url}; delete the entry`);
+  if (known.length > 0 && !known.some((item) => missed.has(item.case)) && !ignoreKnownFailure) {
     const legacy = known.filter((item) => !item.counts);
     if (legacy.length === known.length) fail(`suite ${entry.suite.id} still records a knownFailure; clear it when the eval passes`);
     if (legacy.length > 0) fail(`suite ${entry.suite.id} passed. Review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`);
@@ -907,33 +971,44 @@ function receiptPath(root, suiteId) {
 const joinTheOrder = "Before you run it alone, see whether other finished changes need the same suite: \"How groups land\" in evals/README.md links the table. Once your branch is public and somebody else has read it, add it there yourself. Nobody has to confirm your place.";
 
 function evidenceError(label, contract, reason) {
-  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case fails for an unrelated reason, name it in "knownFailure" with an issue URL and run again. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}). ${joinTheOrder}`;
+  return `${label}: run \`node scripts/skill-evals.cjs run --changed\` (or \`run ${label}\` for this suite alone) to run it through the harness and write its receipt, and if a case misses, measure it and list it in "knownFailure" or "settledMiss" (evals/README.md) instead of running again: the same receipt then counts. Its fingerprint moved to ${contract.slice(0, 12)} without a matching run receipt (${reason}). ${joinTheOrder}`;
 }
 
 // A suite whose contract fingerprint is not the grandfathered one needs a current receipt in which every check passes,
-// apart from checks in a case its knownFailure names.
+// apart from checks in a case its knownFailure or settledMiss names.
 function requireEvidence(repoRoot = process.cwd()) {
   const root = path.resolve(repoRoot);
   const totals = validateRepo(root);
+  const receipts = [];
   const baselineLocation = path.join(root, baselineFile);
   const baseline = fs.existsSync(baselineLocation) ? readJson(baselineLocation).grandfathered : {};
   if (!isObject(baseline)) fail(`${baselineFile} needs a "grandfathered" object of suite id to contract fingerprint`);
   for (const entry of totals.entries) {
     const contract = contractFingerprint(entry.suite);
-    if (baseline[entry.suite.id] === contract) continue;
+    // A settledMiss belongs to one receipt, so a suite that has one is always checked against its receipt.
+    if (baseline[entry.suite.id] === contract && listed(entry.suite.settledMiss).length === 0) continue;
     const label = path.relative(root, entry.file).replaceAll(path.sep, "/");
     const location = receiptPath(root, entry.suite.id);
     if (!fs.existsSync(location)) fail(evidenceError(label, contract, `${path.join(receiptsDirectory, `${entry.suite.id}.json`)} is missing`));
     try {
-      checkReceipt(readJson(location), entry, { ignoreKnownFailure: true });
+      const receipt = readJson(location);
+      const { judge } = checkReceipt(receipt, entry, { ignoreKnownFailure: true });
+      receipts.push({
+        suiteId: entry.suite.id, judge,
+        subjectModel: judge === undefined ? null : receipt.run.subjectModel,
+        judgeModel: judge === undefined ? null : receipt.run.judgeModel,
+      });
     } catch (error) {
+      // A finished run whose only trouble is a miss needs that case measured, not another run.
+      if (/^(?:failed check|settledMiss)/u.test(error.message)) fail(`${label}: its receipt doesn't count: ${error.message}. "A miss nobody had listed" in evals/README.md says how to settle this without running the suite again`);
       fail(evidenceError(label, contract, error.message));
     }
   }
-  return totals;
+  return { ...totals, receipts };
 }
 
-// Stamps the current fingerprints onto a harness result and writes the receipt only if it passes verify.
+// Stamps the current fingerprints onto a harness result and writes the receipt only if it passes verify, or, for the runner's
+// keepMisses, if a miss is all that stops it.
 function recordResult(suiteFile, readInput, repoRoot, options = {}) {
   const root = path.resolve(repoRoot);
   const corpus = validateRepo(root);
@@ -986,7 +1061,7 @@ async function main(args) {
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
+    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
@@ -999,7 +1074,13 @@ async function main(args) {
     const totals = requireEvidence(first);
     console.log(`Validated ${totals.suites} suite(s), ${totals.requirements} requirement(s), ${totals.cases} case(s), ${totals.checks} check(s). behavior: UNVERIFIED - validation does not run or judge an agent.`);
     for (const { suite } of totals.entries) {
-      for (const known of knownFailures(suite)) console.log(`KNOWN FAILURE ${suite.id}/${known.case} (observed ${known.observed}): ${known.issue}`);
+      for (const known of listed(suite.knownFailure)) console.log(`KNOWN FAILURE ${suite.id}/${known.case} (observed ${known.observed}): ${known.issue}`);
+      for (const miss of listed(suite.settledMiss)) console.log(`SETTLED MISS ${suite.id}/${miss.case}: missed once in ${miss.run}, then never on the change`);
+    }
+    for (const { suiteId, judge, subjectModel, judgeModel } of totals.receipts) {
+      const roles = judge === undefined ? "subject and judge unknown (roles not recorded)"
+        : `records subject ${subjectModel}, judge ${judgeModel}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}`;
+      console.log(`RECEIPT ${suiteId}: ${roles}.`.replace(/\s+/gu, " "));
     }
     return;
   }
@@ -1021,6 +1102,8 @@ async function main(args) {
   fail(usage());
 }
 
+module.exports = { findEntry, normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+
 if (require.main === module) {
   if (process.argv[2] === "offline") {
     const offline = require("node:url").pathToFileURL(path.join(__dirname, "..", "evals", "offline", "cli.mjs"));
@@ -1040,5 +1123,3 @@ if (require.main === module) {
     });
   }
 }
-
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };

@@ -23,7 +23,7 @@ for (const [name, input] of [["a folder", { paths: ["notes"] }], ["`files` and a
       runStep(root, stepSaying(steps, /run this first/u))
       assert.equal(await onDisk(root, "notes/out/x.md"), "only here\n", said)
       assert.equal(await onDisk(root, "notes/c.md"), THEIRS, said)
-      assert.ok(stepSaying(steps, /Another commit added notes\/out\/x\.md, and this checkout has its own/u), said)
+      assert.ok(stepSaying(steps, /Another commit changed notes\/out\/x\.md, and this checkout has its own/u), said)
       await fs.rename(path.join(root, "notes/out/x.md"), path.join(root, "mine.md"))
       runStep(root, stepSaying(steps, /to take their version/u))
       const [now] = /[0-9a-f]{64}/u.exec(stepSaying(steps, /desk_save call again/u).step) ?? []

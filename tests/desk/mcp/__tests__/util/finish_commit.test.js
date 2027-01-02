@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync, mkdirSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 
@@ -483,6 +483,64 @@ test("a captured folder with a renamed file is finished as the rename, never as 
   assert.equal(done.state, "finished", done.reason)
   assert.deepEqual(leaves(root, "HEAD", ["docs"]), ["docs/keep.md", "docs/new.md"], "the old name is gone")
   assert.equal(git(root, ["diff", "--cached", "--name-only"]), "", "the shared index agrees with HEAD")
+})
+
+test("an archive checks both folders until its hooks finish, leaving ignored evidence out of Git", () => {
+  const root = repo(), paths = ["t/a", "t/_archive/a"], message = "task_archive: t/a"
+  mkdirSync(path.join(root, "t/a"), { recursive: true })
+  mkdirSync(path.join(root, "t/_archive"))
+  git(root, ["mv", "base.md", "t/a/task.md"])
+  if (process.platform !== "win32") {
+    symlinkSync("task.md", path.join(root, "t/a/link"))
+    git(root, ["add", "t/a/link"])
+    git(root, ["config", "core.filemode", "true"])
+  }
+  git(root, ["commit", "-qm", "task"])
+  writeFileSync(path.join(root, ".gitignore"), "*.local\n")
+  writeFileSync(path.join(root, "t/a/evidence.local"), "proof")
+  renameSync(path.join(root, paths[0]), path.join(root, paths[1]))
+  const stopped = capturedFailure(root, paths, message)
+  const before = head(root), index = git(root, ["ls-files", "-s"])
+  const check = (extra) => finish(root, paths, message, stopped, extra)
+  for (const arg of ["status", "-v"]) {
+    const unavailable = (cmd, args, opts) => args.includes(arg) ? { status: 1, stderr: "busy" } : spawnSync(cmd, args, opts)
+    assert.equal(check({ commit: true, spawnGit: unavailable }).state, "unknown")
+  }
+  assert.equal(check().state, "ready")
+
+  const card = "t/_archive/a/task.md"
+  git(root, ["update-index", "--assume-unchanged", card])
+  const failedSeed = (cmd, args, opts) => args.includes("--index-info") ? { status: 1, stderr: "busy" } : spawnSync(cmd, args, opts)
+  assert.equal(check({ spawnGit: failedSeed }).state, "unknown")
+  if (process.platform !== "win32") {
+    git(root, ["update-index", "--assume-unchanged", "t/_archive/a/link"])
+    assert.equal(check().state, "ready", "an unchanged link stays a link")
+    chmodSync(path.join(root, card), 0o755)
+    assert.equal(check({ commit: true }).state, "held")
+    chmodSync(path.join(root, card), 0o644)
+  }
+  writeFileSync(path.join(root, card), "another writer\n")
+  assert.equal(check().state, "held")
+  assert.equal(check({ commit: true }).state, "held")
+  writeFileSync(path.join(root, card), "base\n")
+  assert.equal(check().state, "ready")
+  git(root, ["update-index", "--no-assume-unchanged", card])
+  git(root, ["update-index", "--skip-worktree", card])
+  renameSync(path.join(root, card), path.join(root, "away.md"))
+  assert.equal(check().state, "ready", "an omitted sparse file is not a deletion")
+  renameSync(path.join(root, "away.md"), path.join(root, card))
+  git(root, ["update-index", "--no-skip-worktree", card])
+
+  const note = path.join(root, "t/_archive/a/notes.md")
+  writeFileSync(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\necho peer > t/_archive/a/notes.md\n", { mode: 0o755 })
+  const answer = check({ commit: true })
+  assert.equal(answer.state, "held")
+  assert.match(answer.reason, /notes\.md/u)
+  assert.equal(readFileSync(note, "utf8").trim(), "peer")
+  renameSync(path.join(root, "t/_archive/a/task.md"), path.join(root, "saved.md"))
+  assert.match(check().reason, /task\.md.*deleted/u)
+  assert.equal(head(root), before)
+  assert.equal(git(root, ["ls-files", "-s"]), index)
 })
 
 test("a tree that is not exactly the captured one is held before the compare-and-swap, and nothing moves", () => {

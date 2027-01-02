@@ -113,6 +113,8 @@ test("a clone with no origin, or one not on GitHub", async () => {
   spawnSync("git", ["init", "-q", "-b", "main", dir])
   await fs.mkdir(path.join(dir, "desks", "_template"), { recursive: true })
   await fs.writeFile(path.join(dir, "desks", "_template", "AGENTS.md"), "x")
+  await fs.mkdir(path.join(dir, "_meta"))
+  await fs.writeFile(path.join(dir, "_meta", "crew.json"), "{\"schema_version\":1}\n")
   const status = await crewStatus({ repo: dir })
   assert.equal(status.state, "crew")
   assert.equal(status.origin, null)
@@ -120,7 +122,7 @@ test("a clone with no origin, or one not on GitHub", async () => {
 })
 
 test("the origin is read as owner/name from the remote spellings people use", async () => {
-  const repo = await teamRepo({ "desks/_template/AGENTS.md": "x" })
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "x" })
   const spellings = {
     "https://github.com/Acme/Team.git": "Acme/Team",
     "https://github.com/acme/team": "acme/team",
