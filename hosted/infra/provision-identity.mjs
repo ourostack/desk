@@ -213,38 +213,49 @@ async function findTenant(ctx) {
   return { missing: true, candidates };
 }
 
-// A read that misses something this run created waits for Graph to show it, and never lets the plan create it
-// again (review I5). `expected` is true when this run created it.
-async function untilVisible(ctx, read, expected, what) {
+// A slow replica can miss an object this run already saw, not just one it created.
+async function untilVisible(ctx, read, expected, what, check = "Check it in the Entra admin center before running this again.") {
   let found = await read();
   for (let attempt = 0; !found && expected && attempt < GRAPH_LAG_TRIES; attempt += 1) {
     await ctx.sleep(GRAPH_LAG_MS);
     found = await read();
   }
-  if (!found && expected) throw new Error(`${what} was created by this run, but Graph doesn't show it yet; run this again in a few minutes.`);
+  if (!found && expected) throw new Error(`${what}: Graph doesn't show it yet. ${check}`);
   return found;
 }
 
-async function readApp(ctx, displayName) {
+async function readApp(ctx, displayName, previous) {
+  const known = previous ?? ctx.created.apps[displayName];
+  const knownId = known?.appId;
+  const check = `Run setup again only when this lists just ${knownId ?? "the new app"}: az ad app list --display-name ${displayName} --query "[].appId"`;
   const list = async () => {
     const apps = (await azJson(ctx, ["ad", "app", "list", "--display-name", displayName, "--query", "[].{appId: appId, id: id, redirects: web.redirectUris, tokenVersion: api.requestedAccessTokenVersion, passwords: length(passwordCredentials), access: requiredResourceAccess}", "-o", "json"])) ?? [];
-    if (apps.length > 1) throw new Error(`There are ${apps.length} app registrations named ${displayName}; keep one, delete the others, and run this again.`);
+    if (apps.length > 1) throw new Error(`There are ${apps.length} app registrations named ${displayName}. ${known ? check : "Check which registration to keep before running this again."}`);
+    if (apps[0] && knownId && apps[0].appId !== knownId) {
+      throw new Error(`Graph now lists ${displayName} with a different app ID (${apps[0].appId}). ${check}`);
+    }
     return apps[0] ?? null;
   };
-  let app = await untilVisible(ctx, list, Boolean(ctx.created.apps[displayName]), `App registration ${displayName}`);
+  let app = await untilVisible(ctx, list, known, `App registration ${displayName}`, check);
   if (!app) return null;
-  const requested = ctx.created.permissions.get(app.appId);
-  if (requested) {
-    const visible = (item) => requested.every(({ id, type }) => hasAccess(item, GRAPH_APP, id, type));
-    if (!visible(app)) {
-      app = await untilVisible(ctx, async () => {
-        const current = await list();
-        return visible(current) ? current : null;
-      }, true, `A permission request for ${displayName}`);
-    }
+  const requested = [
+    ...(ctx.created.permissions.get(app.appId) ?? []),
+    ...(previous?.access ?? []).filter(({ resourceAppId }) => resourceAppId === GRAPH_APP).flatMap(({ resourceAccess }) => resourceAccess ?? []),
+  ];
+  let passwords = Math.max(previous?.passwords ?? 0, displayName === GATEWAY_APP_NAME ? ctx.created.gatewayPasswords : 0);
+  const complete = (item) => {
+    if (!item) return false;
+    passwords = Math.max(passwords, item.passwords ?? 0);
+    return (item.passwords ?? 0) >= passwords && requested.every(({ id, type }) => hasAccess(item, GRAPH_APP, id, type));
+  };
+  if (!complete(app)) {
+    app = await untilVisible(ctx, async () => {
+      const current = await list();
+      return complete(current) ? current : null;
+    }, true, `The credentials and permissions of ${displayName}`);
   }
   const readSp = async () => lines(await out(ctx, "az", ["ad", "sp", "list", "--filter", `appId eq '${app.appId}'`, "--query", "[].id", "-o", "tsv"]))[0] ?? null;
-  const servicePrincipalId = await untilVisible(ctx, readSp, ctx.created.servicePrincipals.has(app.appId), `The service principal of ${displayName}`);
+  const servicePrincipalId = await untilVisible(ctx, readSp, previous?.servicePrincipalId || ctx.created.servicePrincipals.has(app.appId), `The service principal of ${displayName}`);
   return { ...app, servicePrincipalId };
 }
 
@@ -311,16 +322,17 @@ async function rolesAt(ctx, scope) {
 }
 
 // Microsoft Graph's own service principal in the tenant, with its application roles' ids by name.
-async function graphServicePrincipal(ctx) {
-  const found = (await graphGet(ctx, `servicePrincipals?$filter=appId%20eq%20'${GRAPH_APP}'&$select=id,appRoles`))?.value?.[0];
-  if (!found?.id) throw new Error("Microsoft Graph's service principal isn't in this tenant; Graph roles can't be granted.");
+async function graphServicePrincipal(ctx, previous) {
+  const read = async () => (await graphGet(ctx, `servicePrincipals?$filter=appId%20eq%20'${GRAPH_APP}'&$select=id,appRoles`))?.value?.[0];
+  const found = await untilVisible(ctx, read, previous, "Microsoft Graph's service principal");
+  if (!found?.id) throw new Error("Microsoft Graph's service principal wasn't listed in this tenant; Graph roles can't be granted.");
   return { id: found.id, roles: Object.fromEntries((found.appRoles ?? []).filter(({ allowedMemberTypes }) => !allowedMemberTypes || allowedMemberTypes.includes("Application")).map(({ id, value }) => [value, id])) };
 }
 
 // The Graph application roles a service principal holds, as appRoleAssignments (az's token can read and grant these).
-async function appRolesOf(ctx, servicePrincipalId) {
+async function appRolesOf(ctx, servicePrincipalId, previous = []) {
   if (!servicePrincipalId) return [];
-  const granted = ctx.created.roles.filter((role) => role.principalId === servicePrincipalId).map(({ appRoleId }) => appRoleId);
+  const granted = previous.concat(ctx.created.roles.filter((role) => role.principalId === servicePrincipalId).map(({ appRoleId }) => appRoleId));
   const read = async () => {
     const held = ((await graphGet(ctx, `servicePrincipals/${servicePrincipalId}/appRoleAssignments`))?.value ?? []).map(({ appRoleId }) => appRoleId);
     return granted.every((id) => held.includes(id)) ? held : null;
@@ -329,9 +341,13 @@ async function appRolesOf(ctx, servicePrincipalId) {
 }
 
 // The tenant-wide consent to Graph's delegated scopes for a client, or null.
-async function graphGrant(ctx, clientId, resourceId) {
+const grantScopes = (grant) => (grant?.scope ?? "").split(" ").filter(Boolean);
+async function graphGrant(ctx, clientId, resourceId, expected) {
   const grants = (await graphGet(ctx, `oauth2PermissionGrants?$filter=clientId%20eq%20'${clientId}'`))?.value ?? [];
-  return grants.find((grant) => grant.consentType === "AllPrincipals" && grant.resourceId === resourceId) ?? null;
+  const matching = grants.find((grant) => grant.consentType === "AllPrincipals" && grant.resourceId === resourceId);
+  if (!matching) return null;
+  const scopes = grantScopes(matching);
+  return expected.every((scope) => scopes.includes(scope)) ? matching : null;
 }
 
 // Whether this run can call Graph as the admin app: "ready" (ctx.adminGraph is set), "no-app", "no-secret" (none in the
@@ -362,7 +378,7 @@ async function adminAccess(ctx, state) {
   return "ready";
 }
 
-export async function readState(ctx) {
+export async function readState(ctx, previous = {}) {
   const { env, settings } = ctx;
   const state = {};
   state.tenant = await findTenant(ctx);
@@ -372,6 +388,10 @@ export async function readState(ctx) {
     state.vaultSecrets = [];
   } else {
     state.vaultSecrets = lines(await propagated(ctx, () => out(ctx, "az", ["keyvault", "secret", "list", "--vault-name", VAULT, "--query", "[].name", "-o", "tsv", ...SUB]), "Reading Key Vault"));
+    const name = entraSecretName(env);
+    if ((ctx.created.gatewayPasswords || previous.vaultSecrets?.includes(name)) && !state.vaultSecrets.includes(name)) {
+      throw new Error(`Key Vault no longer lists ${name}. Check the stored credential before running this again: az keyvault secret show --vault-name ${VAULT} --name ${name} --query tags`);
+    }
   }
   const storage = await maybe(() => azJson(ctx, ["storage", "account", "show", "-n", settings.storage, "-g", IDENTITY_RESOURCE_GROUP, "--query", "{id: id, endpoint: primaryEndpoints.table, sharedKey: allowSharedKeyAccess, tls: minimumTlsVersion}", "-o", "json", ...SUB]));
   state.storage = storage ? { account: settings.storage, id: storage.id, endpoint: storage.endpoint.replace(/\/+$/, ""), sharedKey: storage.sharedKey, tls: storage.tls } : null;
@@ -407,16 +427,25 @@ export async function readState(ctx) {
   }
   state.graph = true;
   ctx.tenantId = state.tenant.id;
-  state.graphSp = await graphServicePrincipal(ctx);
-  state.gatewayApp = await readApp(ctx, GATEWAY_APP_NAME);
-  if (state.gatewayApp?.servicePrincipalId) state.gatewayGrant = await untilVisible(ctx, () => graphGrant(ctx, state.gatewayApp.servicePrincipalId, state.graphSp.id), ctx.created.grant, "The gateway app's consent to openid and profile");
-  state.automationApp = await readApp(ctx, AUTOMATION_APP_NAME);
-  if (state.automationApp) {
-    state.automationApp.subjects = lines(await out(ctx, "az", ["ad", "app", "federated-credential", "list", "--id", state.automationApp.appId, "--query", "[].subject", "-o", "tsv"]));
-    state.automationApp.appRoles = await appRolesOf(ctx, state.automationApp.servicePrincipalId);
+  state.graphSp = await graphServicePrincipal(ctx, previous.graphSp);
+  state.gatewayApp = await readApp(ctx, GATEWAY_APP_NAME, previous.gatewayApp);
+  if (state.gatewayApp?.servicePrincipalId) {
+    const expected = [...grantScopes(previous.gatewayGrant), ...ctx.created.grantScopes];
+    const readGrant = () => graphGrant(ctx, state.gatewayApp.servicePrincipalId, state.graphSp.id, expected);
+    state.gatewayGrant = await untilVisible(ctx, readGrant, previous.gatewayGrant || expected.length, "The gateway app's consent");
   }
-  state.adminApp = await readApp(ctx, ADMIN_APP_NAME);
-  if (state.adminApp) state.adminApp.appRoles = await appRolesOf(ctx, state.adminApp.servicePrincipalId);
+  state.automationApp = await readApp(ctx, AUTOMATION_APP_NAME, previous.automationApp);
+  if (state.automationApp) {
+    const hadSubject = previous.automationApp?.subjects.includes(CHECKS_SUBJECT);
+    const readSubjects = async () => {
+      const subjects = lines(await out(ctx, "az", ["ad", "app", "federated-credential", "list", "--id", state.automationApp.appId, "--query", "[].subject", "-o", "tsv"]));
+      return !hadSubject || subjects.includes(CHECKS_SUBJECT) ? subjects : null;
+    };
+    state.automationApp.subjects = await untilVisible(ctx, readSubjects, hadSubject, "The automation app's federated credential");
+    state.automationApp.appRoles = await appRolesOf(ctx, state.automationApp.servicePrincipalId, previous.automationApp?.appRoles);
+  }
+  state.adminApp = await readApp(ctx, ADMIN_APP_NAME, previous.adminApp);
+  if (state.adminApp) state.adminApp.appRoles = await appRolesOf(ctx, state.adminApp.servicePrincipalId, previous.adminApp?.appRoles);
   state.adminAccess = await adminAccess(ctx, state);
   state.adminGraph = state.adminAccess === "ready";
   if (!state.adminGraph) return state;
@@ -425,30 +454,32 @@ export async function readState(ctx) {
   state.email = await appGet(ctx, "policies/authenticationMethodsPolicy/authenticationMethodConfigurations/email");
   // An external tenant names its Apple provider with a GUID (spike Step 5), so it is found by its type.
   const readApple = async () => ((await appGet(ctx, "identity/identityProviders"))?.value ?? []).find((provider) => provider["@odata.type"] === APPLE_TYPE) ?? null;
-  state.apple = await untilVisible(ctx, readApple, ctx.created.apple, "The Apple provider");
+  state.apple = await untilVisible(ctx, readApple, previous.apple || ctx.created.apple, "The Apple provider");
   const flowName = settings.userFlowName;
   const readFlow = async () => {
     const flows = ((await appGet(ctx, "identity/authenticationEventsFlows"))?.value ?? []).filter(({ displayName }) => displayName === flowName);
     if (flows.length > 1) throw new Error(`There are ${flows.length} user flows named ${flowName}; keep one, delete the others, and run this again.`);
     return flows[0] ?? null;
   };
-  const flow = await untilVisible(ctx, readFlow, ctx.created.flow, `User flow ${flowName}`);
-  // The flow's linked ids at `path`. A list that misses a link this run made is behind, so it is read again.
-  const linked = (path, key, made, what) =>
-    untilVisible(
+  const flow = await untilVisible(ctx, readFlow, previous.userFlow || ctx.created.flow, `User flow ${flowName}`);
+  const linked = (path, key, expected, what) => {
+    const seen = new Set(expected);
+    return untilVisible(
       ctx,
       async () => {
         const ids = ((await appGet(ctx, `identity/authenticationEventsFlows/${flow.id}/${path}`))?.value ?? []).map((item) => item[key]);
-        return [...made].every((id) => ids.includes(id)) ? ids : null;
+        for (const id of ids) seen.add(id);
+        return [...seen].every((id) => ids.includes(id)) ? ids : null;
       },
-      made.size > 0,
-      `User flow ${flowName}'s link to ${what}`,
+      expected.length > 0,
+      `User flow ${flowName}'s ${what}`,
     );
+  };
   state.userFlow = flow
     ? {
         id: flow.id,
-        apps: await linked("conditions/applications/includeApplications", "appId", ctx.created.flowApps, "the gateway app"),
-        idps: await linked(FLOW_IDPS, "id", ctx.created.flowIdps, "Apple"),
+        apps: await linked("conditions/applications/includeApplications", "appId", [...ctx.created.flowApps, ...(previous.userFlow?.apps ?? [])], "full list of linked apps"),
+        idps: await linked(FLOW_IDPS, "id", [...ctx.created.flowIdps, ...(previous.userFlow?.idps ?? [])], "full list of identity providers"),
       }
     : null;
   return state;
@@ -600,13 +631,14 @@ export function plan({ env, state, record = {}, now = Date.now() }) {
     }
     // Tenant-wide consent to openid and profile, as an oauth2PermissionGrant (az's DelegatedPermissionGrant.ReadWrite.All).
     // az's `ad app permission admin-consent` posts to the portal's internal API instead of Graph, so it isn't used.
-    const consented = (state.gatewayGrant?.scope ?? "").split(" ").filter(Boolean);
+    const consented = grantScopes(state.gatewayGrant);
     if (!consented.includes("openid") || !consented.includes("profile")) {
-      const scope = [...new Set([...consented, "openid", "profile"])].join(" ");
+      const scopes = [...new Set([...consented, "openid", "profile"])];
+      const scope = scopes.join(" ");
       const gatewaySpId = gateway?.servicePrincipalId ?? placeholder(`${GATEWAY_APP_NAME} service principal id`);
       steps.push({
         name: "gateway app consent to openid and profile",
-        ...(state.gatewayGrant ? {} : { creates: { grant: true } }),
+        grantScopes: scopes,
         calls: [state.gatewayGrant ? graphCall("patch", `oauth2PermissionGrants/${state.gatewayGrant.id}`, { scope }) : graphCall("post", "oauth2PermissionGrants", { clientId: gatewaySpId, consentType: "AllPrincipals", resourceId: graphSp.id, scope })],
       });
     }
@@ -614,7 +646,7 @@ export function plan({ env, state, record = {}, now = Date.now() }) {
     if (!(state.vaultSecrets ?? []).includes(entraSecretName(env)) || !gateway?.passwords) {
       steps.push({
         name: "gateway client secret",
-        gatewaySecret: true,
+        gatewayPasswords: (gateway?.passwords ?? 0) + 1,
         calls: [
           az("ad", "app", "credential", "reset", "--id", gatewayAppId, "--append", "--display-name", `desk-gateway-${env}`, "--years", "1", "--query", "password", "-o", "tsv"),
           call("az", ["keyvault", "secret", "set", "--vault-name", VAULT, "--name", entraSecretName(env), "--file", "/dev/stdin", "--encoding", "utf-8", "--query", "id", "-o", "tsv", ...SUB], { input: "", secret: true }),
@@ -787,12 +819,12 @@ function namedReset(ctx, reset) {
 }
 
 async function execStep(ctx, step) {
-  if (step.gatewaySecret) {
+  if (step.gatewayPasswords) {
     // The new password goes from az's stdout into Key Vault's stdin and nowhere else. If Key Vault refuses it,
     // the credential just added is deleted again, so reruns don't pile up credentials nobody holds (review m1).
     const { appId, displayName, ownKeyIds, resetCall } = namedReset(ctx, step.calls[0]);
     const password = secretFromAz(await execCall(ctx, resetCall), "The gateway's new client secret");
-    ctx.created.gatewaySecret = true;
+    ctx.created.gatewayPasswords = step.gatewayPasswords;
     // The Key Vault secret is tagged with the new credential's keyId, so the daily check judges the credential the
     // gateway uses, not the newest one on the app (Task 7 review I3). Graph may take a moment to list it.
     let added = await ownKeyIds();
@@ -884,22 +916,22 @@ async function execStep(ctx, step) {
     }
     try {
       last = await withRetry(ctx, step.retry, stepCall);
-      ctx.created.calls.add(key);
-      if (stepCall.permissions) {
-        const { appId, entries } = stepCall.permissions;
-        ctx.created.permissions.set(appId, [...(ctx.created.permissions.get(appId) ?? []), ...entries]);
-      }
-      if (stepCall.role) ctx.created.roles.push(stepCall.role);
     } catch (error) {
       if (mayHaveWorked(error) || !stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;
       ctx.log(`    already done: ${stepCall.args.slice(0, 4).join(" ")}`);
       last = "";
     }
+    ctx.created.calls.add(key);
+    if (stepCall.permissions) {
+      const { appId, entries } = stepCall.permissions;
+      ctx.created.permissions.set(appId, [...(ctx.created.permissions.get(appId) ?? []), ...entries]);
+    }
+    if (stepCall.role) ctx.created.roles.push(stepCall.role);
   }
   if (step.adminRoles) ctx.created.adminRoles = true;
   if (step.creates?.app) ctx.created.apps[step.creates.app] = JSON.parse(last || "{}");
   if (step.creates?.servicePrincipal) ctx.created.servicePrincipals.add(step.creates.servicePrincipal);
-  if (step.creates?.grant) ctx.created.grant = true;
+  if (step.grantScopes) ctx.created.grantScopes = step.grantScopes;
   if (step.creates?.flow) ctx.created.flow = true;
   if (step.creates?.flowApp) ctx.created.flowApps.add(step.creates.flowApp);
   if (step.creates?.flowIdp) ctx.created.flowIdps.add(step.creates.flowIdp);
@@ -940,14 +972,15 @@ async function reconcile(ctx) {
   ctx.vaultReadable = await ensureOperatorRole(ctx, "Key Vault Secrets Officer", ctx.vaultId);
   if (!ctx.vaultReadable) ctx.log("The operator can't read Key Vault until that role exists, so this dry run plans every vault secret as missing.");
   let staleReads = 0;
+  let previous;
   for (let pass = 0; pass < 30; pass += 1) {
-    const state = await readState(ctx);
+    const state = await readState(ctx, previous);
+    previous = state;
     if (!ctx.dryRun) {
       ctx.record = updateRecord(ctx.record, state);
       saveRecord(ctx.record, ctx.recordDir);
     }
-    // The gateway's secret is made once a run, even while a list doesn't show it yet.
-    const steps = plan({ env: ctx.env, state, record: ctx.record, now: ctx.now() }).filter((step) => !(step.gatewaySecret && ctx.created.gatewaySecret));
+    const steps = plan({ env: ctx.env, state, record: ctx.record, now: ctx.now() });
     if (steps.length === 0) {
       ctx.log(`${ctx.env}: everything is in place.`);
       return;
@@ -1464,7 +1497,7 @@ export async function run({
   fetch = globalThis.fetch,
 }) {
   const settings = environment(env);
-  const ctx = { env, settings, record: loadRecord(env, recordDir), created: { apps: {}, calls: new Set(), permissions: new Map(), roles: [], servicePrincipals: new Set(), grant: false, gatewaySecret: false, apple: false, flow: false, flowApps: new Set(), flowIdps: new Set(), adminSecret: false, adminRoles: false }, runner, fetch, log, home, now, recordDir, openStore, sleep, probeCommand, openerCommand, dryRun: Boolean(flags.dryRun), browserContext: flags.browserContext };
+  const ctx = { env, settings, record: loadRecord(env, recordDir), created: { apps: {}, calls: new Set(), permissions: new Map(), roles: [], servicePrincipals: new Set(), grantScopes: [], gatewayPasswords: 0, apple: false, flow: false, flowApps: new Set(), flowIdps: new Set(), adminSecret: false, adminRoles: false }, runner, fetch, log, home, now, recordDir, openStore, sleep, probeCommand, openerCommand, dryRun: Boolean(flags.dryRun), browserContext: flags.browserContext };
   if (ctx.dryRun) log(`Dry run for ${env}: reads only; every write is printed instead, secret input as ***.`);
   if (flags.appleKeyFile) return importAppleKey(ctx, { file: flags.appleKeyFile, slot: flags.appleKeySlot, keepFile: flags.keepFile, keyId: flags.appleKeyId });
   if (flags.inviteAri) return inviteAri(ctx);
