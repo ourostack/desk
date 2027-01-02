@@ -461,6 +461,36 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
   for (const directory of [replaced, replacedOnRemove]) assert.equal(fs.readFileSync(recordPath(directory), "utf8"), liveRecord)
 })
 
+test("Windows startup requires a complete runner record, not a valid prefix", { skip: process.platform !== "win32" }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-record-end-"))
+  t.after(() => {
+    t.mock.restoreAll()
+    removeTreeSync(root)
+  })
+  const readable = deadScratch(root, "readable", false)
+  const oversized = deadScratch(root, "oversized-record", false)
+  const growing = deadScratch(root, "growing-record", false)
+  const recordPath = directory => path.join(directory, ".skill-eval-runner.json")
+  fs.appendFileSync(recordPath(oversized), " ".repeat(8192))
+  const growingInode = fs.statSync(recordPath(growing)).ino
+  const { readSync } = fs
+  let appended = false
+  t.mock.method(fs, "readSync", (fd, ...args) => {
+    if (!appended && fs.fstatSync(fd).ino === growingInode) {
+      appended = true
+      fs.appendFileSync(recordPath(growing), "x")
+    }
+    return readSync(fd, ...args)
+  })
+  const stopped = []
+  await removeAbandoned(root, {
+    kill: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }) },
+    stop: directory => { stopped.push(directory) },
+  })
+  assert.deepEqual(stopped, [readable])
+  for (const directory of [growing, oversized]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
+})
+
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })
 
 test("a start clears dead isolated and ordinary scratch and leaves the rest", { skip: process.platform === "win32", timeout: 120000 }, () => {

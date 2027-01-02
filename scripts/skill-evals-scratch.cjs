@@ -8,6 +8,7 @@ const { readProcessStartSync, runForTextSync, windowsPowerShellPath } = require(
 
 const marker = ".skill-eval-runner.json";
 const removing = ".removing";
+const maxRecordBytes = 4096;
 
 const knownStart = /^(?:linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+|darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z|win32:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)$/u;
 
@@ -122,15 +123,16 @@ function scratchEntry(target) {
 }
 
 function readWindowsRecord(fd) {
-  const bytes = Buffer.allocUnsafe(fs.fstatSync(fd).size);
+  // Published records are small. Require EOF instead of accepting the prefix of an oversized or growing record.
+  const bytes = Buffer.allocUnsafe(maxRecordBytes + 1);
   let offset = 0;
   // A byte-range lock can interrupt a read after some bytes. Each attempt starts at offset zero on the same record.
   while (offset < bytes.length) {
     const count = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
-    if (count === 0) break;
+    if (count === 0) return bytes.toString("utf8", 0, offset);
     offset += count;
   }
-  return bytes.toString("utf8", 0, offset);
+  return null;
 }
 
 async function readOwnedRecord(directory, keep) {
@@ -147,6 +149,7 @@ async function readOwnedRecord(directory, keep) {
     if (fd !== null && (!sameEntry(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
     if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
     const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
+    if (text === null) return null;
     if (fd !== null && !stillNamed()) return null;
     return { folder, file, record: JSON.parse(text) };
   } finally {
