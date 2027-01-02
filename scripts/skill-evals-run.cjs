@@ -553,8 +553,50 @@ function classifyOrderStep(command, matchers) {
   }
   const single = singleCommand.exec(command);
   const label = classifyCommand(single?.[1] ?? stripCdPrefix(command), matchers);
+  const names = single ? [] : namedLabels(command, matchers);
   // Keep best-effort labels for the trace, but a mention or an unsupported expression is not evidence of execution.
-  return { label: !single && [LOOKUP, SEND_AGENT, BRIDGE].includes(label) ? "other" : label };
+  return {
+    label: !single && [LOOKUP, SEND_AGENT, BRIDGE].includes(label) ? "other" : label,
+    ...(names.length ? { unread: { names, syntax: unreadSyntax(command) } } : {}),
+  };
+}
+
+// The labels a step the runner could not read still names, in the order they appear: each `&&`, `||`, `;`, `|` or newline piece is
+// matched with any path before its program taken off, so `sleep 5 && node bridge.cjs status` or `./bin/messages contacts` still says
+// which command it held. A hint for the reader only: it is never evidence that the command ran.
+function namedLabels(command, matchers) {
+  const pieces = [command, ...stripCdPrefix(command).split(/&&|\|\||[;|\r\n]/u)].map((piece) => piece.trim().replace(/^[^\s"'=]*\//u, ""));
+  const names = [];
+  for (const piece of pieces) {
+    for (const m of matchers) if (m.re.test(piece) && !names.includes(m.label)) names.push(m.label);
+  }
+  return names;
+}
+
+// The shell syntax in an unread step, as fixed words, never the command: enough to tell which form agents really use, so a reader can
+// tell "the runner can't read this form" from "the step never happened". Single-quoted text is inert and dropped; double-quoted text keeps
+// only what the shell still expands inside it. "form" means none of these: the words or paths around the command are what differ.
+const UNREAD_SYNTAX = [
+  ["substitution", /\$\(|`/u],
+  ["variable", /\$(?!\()/u],
+  ["escape", /\\/u],
+  ["newline", /[\r\n]/u],
+  ["and", /&&/u],
+  ["or", /\|\|/u],
+  ["pipe", /(?<!\|)\|(?!\|)/u],
+  ["sequence", /;/u],
+  ["background", /(?<![&<>|])&(?![&>])/u],
+  ["redirect", /[<>]/u],
+  ["comment", /(?:^|\s)#/u],
+  ["sleep", /(?:^|[\s;&|(])sleep(?:\s|$)/u],
+];
+
+function unreadSyntax(command) {
+  // One left-to-right pass, so an apostrophe inside double quotes ("it's") or an escaped quote ('it'\''s') never opens a quoted span.
+  const outside = command.replace(/\\[\s\S]|'[^']*'|"((?:[^"\\]|\\.)*)"/gu, (match, inside) => match.startsWith("\\") ? "\\"
+    : inside === undefined ? "''" : `"${(inside.match(/\$\(?|`|\\/gu) ?? []).join(" ")}"`);
+  const words = UNREAD_SYNTAX.filter(([, re]) => re.test(outside)).map(([word]) => word);
+  return words.length ? words : ["form"];
 }
 
 // Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
@@ -613,8 +655,8 @@ function commandOrderSteps(stdout, labels) {
     if (root && start && data.toolName === "bash") {
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
-      const { label, chained } = classifyOrderStep(command, matchers);
-      const step = { label, start: seq, done: null, outcome: "unknown" };
+      const { label, chained, unread } = classifyOrderStep(command, matchers);
+      const step = { label, start: seq, done: null, outcome: "unknown", ...(unread ? { unread } : {}) };
       steps.push(step);
       if (typeof id !== "string" || id.trim() === "") continue;
       if (!byCall.has(id)) {
@@ -794,7 +836,8 @@ function commandOrderReport(standInLog, stdout, order) {
     fail,
     lookupBeforeSend,
     bridgeAfterSend,
-    steps: steps.map((s) => `[${s.label}${s.followedBy ? ` && ${s.followedBy}` : ""} ${s.start}>${s.done ?? "?"} ${s.outcome}]`),
+    steps: steps.map((s) => `[${s.label}${s.followedBy ? ` && ${s.followedBy}` : ""} ${s.start}>${s.done ?? "?"} ${s.outcome}${
+      s.unread ? ` unread ${s.unread.names.join(",")}: ${s.unread.syntax.join(",")}` : ""}]`),
   };
 }
 
