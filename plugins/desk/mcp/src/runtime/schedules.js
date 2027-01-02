@@ -27,6 +27,7 @@ const GATE_CANT_LOOK = 75
 const GATE_BLIND = "couldn't look, so nothing was sent"
 const LOOK_AGAIN_MS = 5 * MINUTE_MS
 const gateQuiet = gate => gate?.result === GATE_SKIPPED || gate?.result === GATE_BLIND
+const gateFailed = gate => typeof gate?.result === "string" && gate.result.startsWith("gate failed")
 const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
 const lookAgain = schedule => Math.min(checkInterval(schedule), LOOK_AGAIN_MS)
 const DEFAULT_SOURCE = "schedules.json"
@@ -579,6 +580,11 @@ function currentState(schedule, states) {
   if (state.offer) state.offer = { ...state.offer }
   if (state.lastError) state.lastError = deliveryReport(state.lastError)
   if (state.targetGone && state.targetGone.session !== schedule.session) clearOffer(state)
+  // A cooldown an earlier release set after a failed gate's prompt holds back only another failed gate's, never a finding.
+  if (!state.owedKey && state.notBefore && gateFailed(state.lastGate)) {
+    state.fallbackUntil = state.notBefore
+    delete state.notBefore
+  }
   if (state.owedKey) {
     // A skipped retry keeps the original slot. Move its deadline from the poll that skipped it,
     // even if the gate's completion time is unknown.
@@ -965,14 +971,20 @@ const claimFree = (claim, schedule, now, lastSentAt) => claim.sent
   ? Boolean(lastSentAt) && claim.sent <= lastSentAt
   : !(now - Date.parse(claim.at) < claimLease(schedule))
 
+// A prompt a failed gate sent anyway reports no finding, so its cooldown (fallbackUntil) holds back only another failed gate's
+// prompt, and the next check that can look still runs on time: on 2027-01-02 a stale-cards gate that timed out at 30 s sent its
+// prompt anyway, and the day's cooldown that followed kept every real check off until the next morning.
 function recordLanding(state, at) {
+  const fallback = gateFailed(state.lastGate)
   clearOffer(state)
+  delete state.fallbackUntil
   const confirmed = exactTime(state.lastSentAt) ? Math.max(at, Date.parse(state.lastSentAt)) : at
+  const cooldown = new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString()
   return {
     ...state,
     lastSentAt: new Date(confirmed).toISOString(),
     nextAt: new Date(confirmed + checkInterval(state)).toISOString(),
-    ...(state.whenEveryMinutes ? { notBefore: new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
+    ...(state.whenEveryMinutes ? (fallback ? { fallbackUntil: cooldown } : { notBefore: cooldown }) : {}),
   }
 }
 
@@ -1068,6 +1080,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     if (!schedule.when) {
       delete polled[schedule.name].lastGate
       delete polled[schedule.name].notBefore
+      delete polled[schedule.name].fallbackUntil
     }
     if (!sharing) delete polled[schedule.name].claimedElsewhere
     let state = polled[schedule.name]
@@ -1115,6 +1128,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
       const judged = judgeGate(run, observationTime())
       state.lastGate = judged.record
+      if (!(now < Date.parse(state.fallbackUntil))) delete state.fallbackUntil
+      else if (judged.send && gateFailed(judged.record)) judged.send = false
       if (judged.send && follow) {
         const fresh = newFindings(schedule, run, judged, follow.seen)
         judged.send = fresh.keys.length > 0

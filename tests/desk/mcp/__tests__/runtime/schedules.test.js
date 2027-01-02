@@ -2537,6 +2537,34 @@ test("a gate that exits 1 with stderr, exits 2, times out or cannot start still 
   }
 })
 
+test("a prompt sent because the gate failed holds back only another failure, never the next check's finding", async () => {
+  const gated = (when, extra = {}) => ({ ...WATCHDOG, everyMinutes: 1440, whenEveryMinutes: 360, when, ...extra })
+  const w = await world([gated(gateOf(0, { sleep: 20_000 }), { whenTimeoutSeconds: 1 })])
+  await w.poll(NOW)
+  const fallback = (await w.poll(NOW + 360 * MIN)).wakes[0]
+  assert.match(fallback.message, /gate failed \(timed out after 1s\)/u)
+  w.ack("watchdog", fallback.id, NOW + 361 * MIN)
+  assert.equal(readScheduleStates(w.paths.state).watchdog.notBefore, undefined)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [gated(gateOf(2, { err: "still broken" }))] }))
+  const again = await w.poll(NOW + 721 * MIN)
+  assert.deepEqual(again.wakes, [])
+  assert.match(again.status[0], /next run in 6h .*last gate: gate failed \(exited 2: still broken\)/u)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [gated(gateOf(0, { out: "1 stale card" }))] }))
+  assert.match((await w.poll(NOW + 1081 * MIN)).wakes[0].message, /Why now: 1 stale card$/u)
+})
+
+test("a day's cooldown an earlier release set after a failed gate's prompt no longer holds back a finding", async () => {
+  const schedule = { ...WATCHDOG, everyMinutes: 1440, whenEveryMinutes: 360, when: gateOf(0, { out: "1 stale card" }) }
+  const w = await world([schedule])
+  const sent = new Date(NOW).toISOString()
+  writeFileSync(w.paths.state, JSON.stringify({ watchdog: {
+    everyMinutes: 1440, whenEveryMinutes: 360, nextAt: new Date(NOW + 360 * MIN).toISOString(), lastSentAt: sent,
+    lastGate: { at: new Date(NOW - MIN).toISOString(), result: "gate failed (timed out after 30s)" },
+    notBefore: new Date(NOW + 1440 * MIN).toISOString(),
+  } }))
+  assert.match((await w.poll(NOW + 360 * MIN)).wakes[0].message, /Why now: 1 stale card$/u)
+})
+
 test("a gate's output is capped near 2 KB", async () => {
   const w = await world([{ ...WATCHDOG, when: gateOf(0, { out: "x".repeat(10_000) }) }])
   await w.poll(NOW)
