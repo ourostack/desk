@@ -81,15 +81,32 @@ test("a look during restart reports new desks without opening workers under the 
 })
 
 test("a pending first GitHub read cannot restore a removed desk or open its worker", { skip }, async (t) => {
-  const { host, publish, asked } = world({ slow: 800 })
+  const { desk, host, publish, asked } = world({ slow: 800 })
   publish({ a: open("a") })
   const oak = host("oak", { issues: "org:o" })
   const serve = oak.start("serve")
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
   await until(() => asked().includes("is:issue"), { say: () => serve.text })
   host("oak", { desks: [], room: ["false"] })
+  renameSync(desk, `${desk}.away`)
   await until(() => serve.text.includes("ended itself"), { say: () => serve.text })
   await serve.ended
+  assert.deepEqual(JSON.parse(read(path.join(workHome(oak.env), "serve.json"))).desks, [])
+  assert.doesNotMatch(serve.text, /opened/u)
+})
+
+test("a desk removed during a room retry gets no worker under the old settings", { skip }, async (t) => {
+  const { host, publish } = world()
+  publish({ a: open("a") })
+  const room = ["node", "-e", `
+    const fs = require("node:fs")
+    if (!fs.existsSync("asked")) { fs.writeFileSync("asked", ""); process.exit(1) }
+    fs.writeFileSync("work.json", JSON.stringify({ desks: [] }))
+  `]
+  const oak = host("oak", { room, open: ["true"] })
+  const serve = oak.start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  await until(() => serve.text.includes("ended itself"), { say: () => serve.text })
   assert.deepEqual(JSON.parse(read(path.join(workHome(oak.env), "serve.json"))).desks, [])
   assert.doesNotMatch(serve.text, /opened/u)
 })

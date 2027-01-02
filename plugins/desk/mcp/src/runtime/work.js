@@ -638,8 +638,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
-    const found = await lookAt({ config, env, memory, judge, github: known, read: false })
-    refreshDesks()
+    const found = await lookAt({ config, env, memory, judge, github: known, read: false }).finally(refreshDesks)
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
@@ -691,6 +690,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
     const mine = { id, file: launch, at: Date.now(), stuck: turns.get(id) }
     opening = mine
+    // Both the room command and writing the private file can outlast the settings that chose this worker.
+    refreshDesks()
+    if (renewing) return closeLaunch(id)
     log(`opened ${id}: ${reason}`)
     if (config.open) {
       const [opener, ...args] = fill(config.open, { title: card, id: card, command: quoted(command) })
@@ -717,8 +719,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")
-        if (read) await readGitHub()
-        if (due() || read) await look()
+        if (read) await readGitHub().finally(refreshDesks)
+        if (!renewing && (due() || read)) await look()
         owed = old()
       }
       // Don't open anything under superseded settings, including a worker waiting for room.
