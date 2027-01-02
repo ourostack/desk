@@ -80,7 +80,7 @@ function run(root, cache, extra = {}) {
     env: { XDG_STATE_HOME: path.join(root, "state"), AGENCY_PLUGIN_CACHE: cache, ...extra.env },
     home: root,
     git: Object.hasOwn(extra, "git") ? extra.git : offline,
-    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output ?? '{"wakes":[]}', error: extra.error } },
+    spawn: extra.spawn ?? ((...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output ?? '{"wakes":[]}', error: extra.error } }),
     stdout: { write: (text) => extra.printed?.(text) },
     stderr: { write: (text) => err.push(text) },
     execPath: "/node",
@@ -1055,13 +1055,14 @@ async function issuePoll(session = "11111111-2222-4333-8444-555555555555") {
   const tick = (ms = 120_000) => { time += ms; return time }
   const now = () => new Date(time)
   const print = result => assert.equal(refresh({ argv: ["poll", "--state", paths.state], output: JSON.stringify(result), now }).status, 0)
-  const poll = async (release, numbers, closedAt) => {
+  const poll = async (release, numbers, closedAt, extra = {}) => {
     const issues = () => numbers.map(n => ({ number: Math.abs(n), title: "private title", body: "body", comments: 0,
       state: n < 0 ? "closed" : "open", updated_at: n < 0 ? closedAt ?? now().toISOString() : "2026-12-01T11:30:00Z" }))
     const connect = async () => ({ login: "maintainer", claimRefs: async () => ({ refs: {} }), openPulls: async () => [],
-      openIssues: async () => issues().filter(issue => issue.state === "open"), changedIssues: async () => ({ issues: issues() }) })
+      openIssues: async () => issues().filter(issue => issue.state === "open"), changedIssues: async () => ({ issues: issues() }), ...extra })
     const result = await pollDrains({ paths, connect, now: tick(), ackCommand: ["/node", script(release)], env })
-    assert.deepEqual(result.errors, [])
+    if (extra.comments) assert.equal(result.errors[0]?.code, "drains_issues_deferred")
+    else assert.deepEqual(result.errors, [])
     print(result)
     return result.wakes
   }
@@ -1082,7 +1083,7 @@ async function issuePoll(session = "11111111-2222-4333-8444-555555555555") {
     assert.equal(child.status, 0, child.stderr)
     assert.equal(child.stdout, '{"wakes":[]}')
   }
-  return { ...fixture, journal, paths, repo, poll, print, answer, kept, later, restart, tick }
+  return { ...fixture, journal, paths, repo, poll, print, answer, kept, later, restart, tick, now }
 }
 
 test("an unsent issue batch retires only after every exact event landed elsewhere or closed", async () => {
@@ -1141,7 +1142,7 @@ test("separate deliveries cover a print across restarts without clearing a held 
   assert.deepEqual(kept(), [late, current], "earlier receipts cannot release a later print")
 })
 
-test("an attempted, failed or uncertain send keeps its copy even when another batch delivered all its events", async () => {
+test("an attempted, failed or uncertain send keeps its copy even when another batch delivered all its events", async t => {
   const { commit, poll, print, answer, kept, later, journal, paths, dir } = await issuePoll()
   const first = commit("1")
   await poll(first, [])
@@ -1153,7 +1154,15 @@ test("an attempted, failed or uncertain send keeps its copy even when another ba
   const third = commit("3")
   const [failed] = await poll(third, [1, 2, 3])
   print({ wakes: [{ ...failed, message: "a different offer with the same callback" }] })
-  await answer(failed, "delivery unknown")
+  const fault = t.mock.method(fs, "truncateSync", () => { throw Object.assign(new Error("write failed"), { code: "EIO" }) })
+  syncBuiltinESMExports()
+  try {
+    await answer(failed, "delivery unknown")
+    assert.equal(fault.mock.callCount(), 2)
+  } finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
   const fourth = commit("4")
   const [abandoned] = await poll(fourth, [1, 2, 3, 4])
   const active = commit("5")
@@ -1169,7 +1178,7 @@ test("an attempted, failed or uncertain send keeps its copy even when another ba
   assert.deepEqual(kept(), [first, second, third, fourth, active])
   unlinkSync(path.join(journal, unknown.id))
   fs.rmdirSync(path.join(journal, `${busy.id}.lock`))
-  writeFileSync(paths.state, state)
+  writeFileSync(paths.state, JSON.stringify({ ...JSON.parse(state), other: { seen: {}, pending: [], callbackReceipts: [null] } }))
   writeFileSync(file, marker.replace(abandoned.id, unknown.id))
   later()
   assert.deepEqual(kept(), [first, second, third, fourth, active])
@@ -1178,6 +1187,25 @@ test("an attempted, failed or uncertain send keeps its copy even when another ba
   assert.deepEqual(kept(), [first, second, third, fourth, active], "another home cannot vouch for the journal")
   assert.doesNotMatch(later().err.join(""), /private title|owner\/repo|--session|--wake/u)
   assert.deepEqual(kept(), [first, second, third, active])
+})
+
+test("a reservation first seen while reprinting protects both releases even if the journal later loses it", async () => {
+  const { commit, poll, kept, answer, later, journal, refresh, now, script } = await issuePoll()
+  const first = commit("1")
+  await poll(first, [])
+  const [original] = await poll(first, [1])
+  const second = commit("2")
+  const reprint = { ...original, done: original.done.with(1, script(second)) }
+  const file = path.join(journal, original.id)
+  refresh({ now, spawn: () => {
+    writeFileSync(file, "unknown send")
+    return { status: 0, stdout: JSON.stringify({ wakes: [reprint] }) }
+  } })
+  unlinkSync(file)
+  const current = commit("3")
+  await answer((await poll(current, [1, 2]))[0])
+  later()
+  assert.deepEqual(kept(), [first, second, current])
 })
 
 test("only a newer explicit closure counts, including after a full listing missed the issue", async () => {
@@ -1194,14 +1222,48 @@ test("only a newer explicit closure counts, including after a full listing misse
   await poll(active, [-1], "2026-12-01T11:15:00Z")
   later()
   assert.deepEqual(kept(), [first, active], "the print named the 11:30 revision")
+  tick(31 * 24 * 60 * 60_000)
   await poll(active, [])
+  assert.equal(JSON.parse(readFileSync(paths.state, "utf8"))[repo].seen[1], undefined)
   await poll(active, [-1])
   later()
   assert.deepEqual(kept(), [active])
 })
 
+test("a verified closure counts even if another issue needs a second read", async () => {
+  const { commit, poll, kept, later } = await issuePoll()
+  const first = commit("1")
+  await poll(first, [2])
+  await poll(first, [1, 2])
+  const active = commit("2")
+  await poll(active, [], undefined, {
+    changedIssues: async () => ({ issues: [
+      { number: 1, state: "closed", updated_at: "2026-12-01T12:03:00Z" },
+      { number: 2, title: "private title", body: "body", comments: 1, state: "open", updated_at: "2026-12-01T12:07:00Z" },
+    ] }),
+    comments: async () => { throw new Error("offline") },
+  })
+  later()
+  assert.deepEqual(kept(), [active])
+})
+
+test("a damaged hold keeps its own release but does not retain unrelated receipt history", async () => {
+  const { commit, poll, answer, dir, paths, repo, kept, tick } = await issuePoll()
+  const first = commit("1")
+  await poll(first, [])
+  await answer((await poll(first, [1]))[0])
+  await poll(first, [1, 2])
+  const history = path.join(dir, "releases", first, ".drains-callbacks")
+  writeFileSync(path.join(history, readdirSync(history)[0]), "damaged")
+  tick(31 * 24 * 60 * 60_000)
+  const active = commit("2")
+  await poll(active, [1, 2])
+  assert.deepEqual(kept(), [first, active])
+  assert.deepEqual(JSON.parse(readFileSync(paths.state, "utf8"))[repo].callbackReceipts, [])
+})
+
 test("a copy shared by two state files waits for both polls and matches a short session exactly", async () => {
-  const { commit, poll, answer, paths, kept, later } = await issuePoll("1234ABCD")
+  const { commit, poll, answer, paths, kept, later, now, refresh, dir } = await issuePoll("1234ABCD")
   const first = commit("1")
   const one = paths.state, two = `${one}.second`
   await poll(first, [])
@@ -1215,7 +1277,8 @@ test("a copy shared by two state files waits for both polls and matches a short 
   await answer((await poll(active, [1, 2]))[0])
   later({ argv: ["poll", "--state", two] })
   assert.deepEqual(kept(), [first, active])
-  later()
+  utimesSync(path.join(dir, "last-fetch"), now(), now())
+  refresh({ now, git: () => assert.fail("the other poll refreshed the cache") })
   assert.deepEqual(kept(), [active])
 })
 

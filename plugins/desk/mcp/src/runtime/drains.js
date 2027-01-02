@@ -1803,9 +1803,10 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (!pickups) {
       state.leftovers = leftoversOf(state, deferred)
       if (!state.leftovers.length) delete state.leftovers
-      // Absence from a listing is not a receipt. Require a newer, explicit closed revision.
-      if (!left && started) progress.closed = listed.issues.filter(issue => !issue.pull_request && issue.state === "closed" &&
-        state.seen[issue.number]?.goneAt !== undefined && beforeTime(started.seen[issue.number]?.updatedAt, issue.updated_at))
+      // The printed revision outlives `seen`. Check it at retention, not against an intervening inventory.
+      const unread = new Set(deferred.map(item => item.number))
+      progress.closed = listed.issues.filter(issue => !issue.pull_request && issue.state === "closed" &&
+        validTime(issue.updated_at) && !unread.has(issue.number) && !state.pending.some(event => event.number === issue.number))
     }
     progress.unread = [...deferred, ...activity].map(item => item.number)
   } catch (error) {
