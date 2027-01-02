@@ -85,6 +85,8 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 
 **Naming an open issue.** When `task_create` or `task_update` gives a card an open issue, `issue_note` names it, because [`work`](../docs/work.md#what-is-ready) then opens no agent for that issue. If the card won't do that work, end the step with `Waits for owner/repo#12 to close`. Desk waits 2 seconds for GitHub, and the note says so when it didn't answer.
 
+**Putting a pull request in review.** `pull_note` names the open pull requests a save gives the card. `work` leaves those to the card, even while paused. To wait for someone else's pull request, name it only in `Waits for owner/repo#12 to merge`, not as review evidence too.
+
 **When a card isn't on this desk.** `desk_context`, `task_update`, `task_archive`, `task_signoff` and `task_focus` look for it on every desk registered on this machine, and leave out a desk that doesn't answer within a few seconds. The answer names the desk that has it and how to reach it there, says if it is archived on this desk, or lists the desks Desk looked on and any it couldn't read. In a Crew, Desk looks only in your own folder.
 
 **Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
