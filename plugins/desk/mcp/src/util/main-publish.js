@@ -222,10 +222,11 @@ function movedChanges(git, folders, base, onto, remoteRef, branch) {
   return changes
 }
 
-function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal, moveBranch }, receipt = target) {
+function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal, moveBranch, publicationGuard }, receipt = target) {
   const published = treeLines(spawnGit, root, receipt, relPaths)
   if (!same(published, wanted))
     return fail(relPaths, published === null ? "Git returned no readable tree for the published receipt" : "the published receipt does not hold the captured files", published === null ? "git ls-tree failed or timed out" : "the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
+  publicationGuard?.published(receipt)
   if (moveBranch && readCurrentBranch(spawnGit, root).branch !== moveBranch) return { ok: true, stderr: "", published: true, commit: receipt }
   const checkout = catchUp(git, target, { root, spawnGit, moveBranch })
   if (checkout.state === "behind" && !keepLocal) {
@@ -414,7 +415,7 @@ function fileInTheWay({ git, onto, files }) {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], moveBranch, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], moveBranch, logs, publicationGuard }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -460,7 +461,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     const files = [...new Set([...full, ...entries.keys()])].filter(checkHistory)
     if (!logs) rememberPublished({ gitDir, top, files, wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
-  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch })
+  const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal, moveBranch, publicationGuard })
+  const destinationChanged = () => fail(relPaths, "the publication destination changed", "origin no longer matches the recorded repository", "check the fetch and push destinations", "keep the staged changes and restore the original destination before retrying")
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
@@ -640,6 +642,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const taken = asked && stray.find((file) => [...entries.keys()].some((name) => name.startsWith(`${file}/`)))
       if (taken) return placeAnswer({ top, relPaths, remoteRef, branch: `${REMOTE}/${defaultBranch}`, place: taken, files: [taken], wanted })
       if (stray.length > 0) return fail(relPaths, `the built tree would also change ${stray.length} path(s) outside the card, such as ${stray[0]}`, "the private index lost the remote's files while it was being built", `git -C ${root} diff-tree -r ${onto} ${tree}`, "nothing was published; the card stays staged, so retry the write")
+      if (publicationGuard && !publicationGuard.current()) return destinationChanged()
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
         if (lane) return { ok: true, stderr: "", commit: onto, ...readers }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
@@ -664,6 +667,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (stopped) return stopped
       let target
       let publication
+      if (publicationGuard && !publicationGuard.current()) return destinationChanged()
       if (policy !== null) {
         try {
           const published = publishPullRequest({ git, spawnGit, root: top, upstream: { remote: REMOTE, merge: `refs/heads/${defaultBranch}`, tracking: remoteRef }, head: commit, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })

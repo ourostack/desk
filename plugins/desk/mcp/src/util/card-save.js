@@ -105,6 +105,14 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
   return {
     add,
     root, paths,
+    dropUnwritten(target) {
+      if (paths.length < 2 || paths.at(-1) !== relative(root, canonicalPath(target))) return
+      if (!same(disk(path.join(root, paths.at(-1))), card.files.at(-1).previous)) return
+      paths.pop()
+      capture.expected.pop()
+      card.files.pop()
+      record()
+    },
     temporary: statSync(stateDir).dev === statSync(path.dirname(file)).dev ? path.join(stateDir, `${id}.tmp`) : undefined,
     beforeReplace() {
       checkOwner()
@@ -116,6 +124,11 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
       const head = headOf(root, spawnGit)
       const prior = card.publish && head && head !== before ? treeLines(spawnGit, root, head, paths) : card.files.map(item => item.prior).filter(Boolean)
       if (!prior) throw stopped(paths[0], "Git could not read the published version")
+      if (card.publish && head && head !== before) {
+        capture.before = head
+        for (const [i, name] of paths.entries()) card.files[i].prior = prior.find(line => detailsAndPath(line)[1] === name) ?? null
+        record()
+      }
       let result
       try {
         result = await stageRecorded(root, paths, prior, capture.expected, spawnGit, () => {
@@ -140,11 +153,21 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
         return { ok: false, readback: "absent", stderr: "The index or destination changed after staging. Keep the card and compare the staged edits." }
       }
       if (card.publish) return publishCardCommit({ root, relPaths: paths, message, defaultBranch: card.publish,
-        expectedEntries: expected, keepNewer: [paths[0]], spawnGit })
+        expectedEntries: expected, keepNewer: [paths[0]], spawnGit, publicationGuard: publicationGuard(root, card, spawnGit, record) })
       const files = [...entries(expected)].map(([name, entry]) => ({ ...entry, path: name, stage: "0" }))
       return commitIndexPaths(root, paths, files, message, spawnGit, branch, { head: before, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
     },
     finish() { removeCaptureRecord({ stateDir, id }) },
+  }
+}
+
+function publicationGuard(root, card, spawnGit, record) {
+  return {
+    current: () => destination(root, spawnGit) === card.destination,
+    published(commit) {
+      card.published = commit
+      record()
+    },
   }
 }
 
@@ -196,6 +219,8 @@ function inspect(record, spawnGit) {
   const wanted = [...expected].sort()
   const onDisk = paths.map(name => disk(path.join(root, name)))
   const exact = onDisk.every((file, i) => file && file.hash === card.files[i].hash && file.mode === card.files[i].mode)
+  if (card.published && exact && (same(index, wanted) || same(index, prior)) &&
+      same(treeLines(spawnGit, root, card.published, paths), wanted)) return { state: "committed", commit: card.published }
   if (same(now, wanted) && same(index, wanted) && exact) return { state: "committed", commit: head }
   if (!same(now, prior) || (head !== before && (!before || !git(spawnGit, root, ["merge-base", "--is-ancestor", before, head]).ok))) return null
   if (!card.staged && same(index, prior) && onDisk.every((file, i) => same(file, card.files[i].previous))) return { state: "unwritten" }
@@ -279,7 +304,10 @@ export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy })
     if (card.publish) {
       if (check()?.state !== "staged") stop("the staged card changed")
       const published = publishCardCommit({ root, relPaths: paths, message: record.message, defaultBranch: card.publish,
-        expectedEntries: [...expected].sort(), cardBase: record.before, requireUnchanged: true, spawnGit })
+        expectedEntries: [...expected].sort(), cardBase: record.before, requireUnchanged: true, spawnGit,
+        publicationGuard: publicationGuard(root, card, spawnGit, () => writeCaptureRecord({
+          stateDir: store(gitDirs(root)), deskRoot: saved.desk_root, root, paths, id: saved.id, message: saved.message, capture: saved,
+        })) })
       if (!published.ok || !published.commit) stop(published.stderr)
       answer.commit = published.commit
     } else {

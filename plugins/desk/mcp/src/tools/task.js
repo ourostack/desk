@@ -712,10 +712,14 @@ function stageAndCommitCard(...args) {
 }
 
 async function commitPreparedCard(filePath, message, spawnGit, companions, card, deskRoot, save) {
-  if (!save || save.paths.length !== companions.length + 1 || spawnGit !== spawnSync) {
+  if (!save || spawnGit !== spawnSync) {
     return commitCard(filePath, message, spawnGit, companions, card, deskRoot)
   }
   const { root, paths } = save
+  if (paths.length !== companions.length + 1) {
+    const reason = "Keep the card and its companions. The files written differ from the prepared save, so Desk did not stage or commit them."
+    return { commit: withNext({ status: "failed", reason, route_around: commitRoute({ root, paths, message, readback: "unknown", card, deskRoot, reason }) }) }
+  }
   worktreePublication()?.beforeStage(paths.map(file => path.join(root, file)))
   const staged = await save.stage()
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
@@ -1161,6 +1165,8 @@ async function updateTrackRow({ trackFile, slug, status, spawnGit, save }) {
     await writeFileAtomic(trackFile, next, { save })
     return { file: trackFile }
   } catch (error) {
+    if (error.code === "task_update_interrupted_save_unresolved") throw error
+    save?.dropUnwritten(trackFile)
     if (error.code === "ENOENT") return null
     if (error.code === "fm_invalid_utf8") {
       return { note: `Desk did not update the row in track.md because the file is not valid UTF-8. Open it in its original encoding, set State to ${status} and save it as UTF-8.` }

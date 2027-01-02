@@ -128,6 +128,27 @@ test("task_update reports a skipped non-UTF-8 track row and commits only the tas
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
+test("a staged card edit during track replacement survives the refused status change", async t => {
+  const root = await trackDesk({ useGit: true })
+  const card = "t/ship-it/task.md"
+  const file = path.join(root, card)
+  const before = git(root, "rev-parse", "HEAD")
+  const chmod = fs.chmod
+  let calls = 0
+  t.mock.method(fs, "chmod", async (name, mode) => {
+    await chmod(name, mode)
+    if (++calls !== 2) return
+    const written = await fs.readFile(file)
+    await fs.writeFile(file, "Another writer's staged version\n")
+    git(root, "add", card)
+    await fs.writeFile(file, written)
+  })
+  await assert.rejects(moveTo(root, "processing"), { code: "task_update_interrupted_save_unresolved" })
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.equal(git(root, "show", `:${card}`), "Another writer's staged version")
+  assert.match(await trackText(root), /`ship-it` \| drafting/u)
+})
+
 test("a failed track replacement keeps the old bytes and reports why only the task changed", async (t) => {
   const root = await trackDesk()
   const file = path.join(root, "t", "track.md")

@@ -2065,8 +2065,11 @@ function crewCheckout(git, local, ref, recovering) {
         if (restore && !ok(run(["read-tree", "-m", "-u", before, retained.stdout.trim()], undefined, lock))) return false
         const stamps = new Map()
         for (const file of [...names.filter(name => !blocked.has(name) && !kept.has(name)), ...blocked]) {
+          const source = lstatSync(path.join(files, file), { bigint: true })
           if (!installCrewFile(top, files, file)) return false
-          stamps.set(file, stamp(file))
+          const installedStamp = stamp(file)
+          if (!source.isSymbolicLink() && !installedStamp.startsWith(`${source.dev}:${source.ino}:`)) return false
+          stamps.set(file, installedStamp)
         }
         for (const [file, before] of stamps) if (stamp(file) !== before) return false
         if (!rollback) installed = { from, files: [...stamps], kept, originals, scratch, savedIndex: interrupted?.entries?.length ? savedIndex : null }
@@ -2083,7 +2086,8 @@ function crewCheckout(git, local, ref, recovering) {
         // If the index rename failed, make room for the originals only where
         // the files still have the identity and timestamps we installed.
         for (const [name, before] of installed.files) {
-          if (stamp(name) === before) unlinkSync(path.join(top, name))
+          const file = path.join(top, name)
+          if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && stamp(name) === before) unlinkSync(file)
         }
       }
       return false

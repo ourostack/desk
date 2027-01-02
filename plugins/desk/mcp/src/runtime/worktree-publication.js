@@ -6,6 +6,7 @@ import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
+import { clearDeadLock, deskLock } from "../util/index-lock.js"
 import { resolveDeskRootWithSource } from "../util/paths.js"
 import { readToolCommits, recordToolCommit } from "../util/tool-commits.js"
 import { movedMeanwhile } from "../util/pushed-meanwhile.js"
@@ -188,6 +189,8 @@ function pushBranch(git, gh, save, read) {
 
 function prepare(root, binding, env) {
   const { git, read, repositoryOf, pathsBetween } = checkoutGit(root, spawnSync)
+  const index = path.join(binding.gitDir, "index")
+  if (deskLock(index)?.kind === "archiving") clearDeadLock(git, index)
   const branch = read(["symbolic-ref", "--quiet", "--short", "HEAD"])
   const ref = `refs/heads/${branch}`
   const base = read(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).replace(/^refs\/remotes\/origin\//u, "")
