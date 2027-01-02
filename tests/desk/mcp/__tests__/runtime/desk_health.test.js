@@ -439,26 +439,53 @@ test("the boot repair advances HEAD instead of leaving incoming files staged on 
   assert.equal(git(root, "config", "branch.main.mergeOptions"), "--squash")
 })
 
-test("partial staging during the boot fetch keeps both versions and stops the update", async () => {
+test("a boot update leaves partial staging alone, even with automatic stashing enabled", async () => {
   const { fastForwardStateBranch } = await load()
   const { base, env } = await fixture()
   const { root, upstream } = await repository(base)
   await advanceUpstream(base, upstream)
+  git(root, "config", "merge.autoStash", "true")
+  git(root, "config", "branch.main.mergeOptions", "--squash")
   const before = git(root, "rev-parse", "HEAD")
   const file = path.join(root, "README.md")
-  const stageDuringFetch = async (options) => {
-    const result = await runGit(options)
-    if (options.args[0] === "fetch") {
+  const stageBeforeMerge = async (options) => {
+    if (options.args[0] === "merge") {
       await fs.writeFile(file, "staged\n")
       git(root, "add", "README.md")
       await fs.writeFile(file, "later edit\n")
     }
-    return result
+    return runGit(options)
   }
-  assert.deepEqual(await fastForwardStateBranch({ env, root, git: stageDuringFetch }), { result: "skipped", reason: "tracked_changes" })
-  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  const updated = await fastForwardStateBranch({ env, root, git: stageBeforeMerge })
+  assert.equal(updated.result, "fast_forwarded")
+  assert.notEqual(git(root, "rev-parse", "HEAD"), before)
   assert.equal(git(root, "show", ":README.md"), "staged")
   assert.equal(await fs.readFile(file, "utf8"), "later edit\n")
+  assert.equal(git(root, "stash", "list"), "")
+})
+
+test("a branch lock in the shared Git directory leaves a clean worktree for the next boot", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env } = await fixture()
+  const { root: primary, upstream } = await repository(base)
+  const root = path.join(base, "linked")
+  git(primary, "worktree", "add", "-q", "-b", "state", "--track", root, "origin/main")
+  await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
+  const lock = path.join(primary, ".git", "refs", "heads", "state.lock")
+  const lockDuringFetch = async (options) => {
+    const result = await runGit(options)
+    if (options.args[0] === "fetch") await fs.writeFile(lock, "busy\n", { flag: "wx" })
+    return result
+  }
+  const result = await fastForwardStateBranch({ env, root, stateBranch: "state", git: lockDuringFetch })
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(await fs.readFile(lock, "utf8"), "busy\n")
+  assert.deepEqual(result, { result: "skipped", reason: "operation_in_progress" })
+  await fs.unlink(lock)
+  assert.deepEqual(await fastForwardStateBranch({ env, root, stateBranch: "state" }), { result: "fast_forwarded", commits: 1 })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(upstream, "rev-parse", "main"))
 })
 
 test("a dirty, diverged, busy or off-branch checkout is never touched", async () => {

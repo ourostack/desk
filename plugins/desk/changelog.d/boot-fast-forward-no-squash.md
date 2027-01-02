@@ -1,1 +1,1 @@
-On branches configured to squash merges, Desk’s startup update now advances the branch instead of leaving incoming changes staged. It leaves your merge settings and existing staged work alone.
+Desk’s startup update no longer squashes incoming changes into the staging area or automatically stashes your edits. It skips the update when it sees a branch lock. If new staged paths appear during a boot check without a change in HEAD, the warning now says how many were staged on recheck, or whether Desk could not check again.

@@ -10,7 +10,7 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 
-import { checks, runBootChecks } from "../../../../../plugins/desk/hooks/lib/boot-checks.cjs"
+import { checks, deskHealthCheck, runBootChecks } from "../../../../../plugins/desk/hooks/lib/boot-checks.cjs"
 import { removeTree } from "../_remove_tree.js"
 const quiet = { launchRepair: async () => {}, launch: async () => {}, record: async () => {} }
 
@@ -59,10 +59,11 @@ test("a check that stages a file mid-run produces a Desk problem: index-drift bl
     },
     checks: [{ id: "probe", budgetMs: 50, run: async () => { git("add", "stray.txt"); return {} } }],
   })
-  assert.deepEqual(snapshots, ["", "stray.txt\n"], "both snapshots must observe the fixture's real staging transition")
+  assert.deepEqual(snapshots, ["", "stray.txt\n", "stray.txt\n"], "the new path is also staged on recheck")
   assert.match(line, /Desk problem: index-drift — unexpected file staged during probe/)
   assert.match(line, /stray\.txt/)
   assert.match(line, /index changed between two reads of the same HEAD/)
+  assert.match(line, /Staged on recheck: 1 of 1/)
   assert.doesNotMatch(line, /may have staged/)
   assert.doesNotMatch(line, /staged a file it should never touch/)
   assert.doesNotMatch(line, /unexpectedly staged/)
@@ -93,7 +94,64 @@ test("an index-drift block queues the detached filer, never awaiting it, and rep
   const { command } = launched[0]
   const reason = command[command.indexOf("--reason") + 1]
   assert.match(reason, /1 path.*index changed between two reads of the same HEAD/)
+  assert.match(reason, /Staged on recheck: 1 of 1/)
   assert.doesNotMatch(reason, /stray|[0-9a-f]{40}/)
+})
+
+test("the registry rechecks only newly observed paths against current HEAD, keeping the original warning", async (t) => {
+  const { repo, env, git } = fixture(t)
+  const runGit = untimedGit(t, env)
+  for (const file of ["earlier", "first", "second"]) writeFileSync(path.join(repo, file), "work\n")
+  git("add", "earlier")
+  const reasons = []
+  let finalIndex
+  const line = await runBootChecks({
+    ...quiet, env, spawnGit: runGit,
+    checks: [
+      { id: "probe", budgetMs: 50, run() { git("add", "first", "second") } },
+      { id: "later", budgetMs: 50, run() {
+        git("commit", "-qm", "finish first", "--", "first")
+        finalIndex = git("ls-files", "--stage")
+        return { line: "finished" }
+      } },
+    ],
+    launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
+  })
+  assert.match(line, /Desk problem: index-drift .*during probe/)
+  assert.match(line, /Staged on recheck: 1 of 2/)
+  assert.match(line, /git diff --cached.*; finished$/)
+  assert.equal(reasons.length, 1)
+  assert.match(reasons[0], /Staged on recheck: 1 of 2/)
+  assert.doesNotMatch(reasons[0], /earlier|first|second|[0-9a-f]{40}/)
+  assert.deepEqual(git("ls-files", "--stage"), finalIndex)
+})
+
+test("an overlapping writer can finish or a recheck can fail without losing the observed warning", async (t) => {
+  for (const failed of [false, true]) {
+    const { repo, env, git } = fixture(t)
+    writeFileSync(path.join(repo, "private.txt"), "work\n")
+    const reasons = []
+    let reads = 0
+    const line = await runBootChecks({
+      ...quiet, env, host: "copilot", sessionFolder: repo, checks: [deskHealthCheck],
+      checkBudgets: { "desk-health": 5000 }, totalBudgetMs: 10000,
+      spawnGit(command, args) {
+        if (args.includes("--cached") && ++reads === 2) git("add", "private.txt")
+        if (reads === 3 && failed) return { status: 1, stdout: "" }
+        const stdout = execFileSync(command, args, { env, encoding: "utf8" })
+        if (reads === 2 && args.includes("--cached") && !failed) git("commit", "-qm", "done")
+        return { status: 0, stdout }
+      },
+      launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
+    })
+    const evidence = failed ? /could not recheck the staged diff/ : /No affected paths were staged on recheck/
+    assert.match(line, /Desk problem: index-drift .*during desk-health/)
+    assert.match(line, evidence)
+    assert.equal(reasons.length, 1)
+    assert.match(reasons[0], evidence)
+    assert.doesNotMatch(reasons[0], /private|[0-9a-f]{40}/)
+    assert.equal(git("diff", "--cached", "--name-only").toString().trim(), failed ? "private.txt" : "")
+  }
 })
 
 test("an index-drift block still renders, with 'not filed', when the launcher itself fails to start", async (t) => {

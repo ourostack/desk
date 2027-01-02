@@ -51,40 +51,49 @@ export function diffStagedPaths(before, after) {
   return after.filter((entry) => !seen.has(entry))
 }
 
+// Compare individual paths, not rename pairs that Git can match differently
+// depending on what else was staged. Git quotes tabs and newlines in names.
+function bootDiff(root, spawnGit, timeoutMs, ...args) {
+  return readGit(spawnGit, root,
+    ["diff", ...DIFF_OPTIONS, "--no-renames", "--no-relative", "--no-color", ...args, "--"], timeoutMs)?.split("\n").filter(Boolean)
+}
+
+// Omit the commit on the final recheck: a concurrent commit can have cleared
+// the staged diff even though the path still differs from the old HEAD.
+export function bootStagedPaths({ root, spawnGit, remaining }, oid) {
+  return bootDiff(root, spawnGit, remaining(), "--cached", "--name-only", ...(oid ? [oid] : []))
+}
+
 // Pin each cached diff to the commit we observed. Reserve time for the diff
 // even on an unborn branch or when the optional HEAD read times out.
-export function traceBootIndex({ root, spawnGit, remaining }) {
+export function traceBootIndex(options) {
+  const { root, spawnGit, remaining } = options
   const head = () => {
     const oid = readGit(spawnGit, root, ["rev-parse", "--verify", "-q", "HEAD"], remaining() / 2)?.trim()
     return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(oid) ? oid : null
   }
-  // Compare individual paths, not rename pairs that Git can match differently
-  // depending on what else was staged. Git quotes tabs and newlines in names.
-  const diff = (timeoutMs, ...args) => readGit(spawnGit, root,
-    ["diff", ...DIFF_OPTIONS, "--no-renames", "--no-relative", "--no-color", ...args, "--"], timeoutMs)?.split("\n").filter(Boolean)
-  const names = (oid) => diff(remaining(), "--cached", "--name-only", ...(oid ? [oid] : []))
   const beforeHead = head()
-  const before = names(beforeHead)
+  const before = bootStagedPaths(options, beforeHead)
   if (!before) return null
 
   return () => {
     const afterHead = head()
     const headMoved = beforeHead && afterHead ? beforeHead !== afterHead : null
     if (!headMoved) {
-      const after = names(afterHead)
+      const after = bootStagedPaths(options, afterHead)
       return after && { drift: diffStagedPaths(before, after), headMoved }
     }
 
     // Both raw diffs start at the new HEAD. An identical record (path,
     // modes and full object IDs) means the index still has the old entry.
     // Compare immutable commits, never a third reading of a changing index.
-    const after = diff(remaining(), "--cached", "--raw", "--no-abbrev", afterHead)
+    const after = bootDiff(root, spawnGit, remaining(), "--cached", "--raw", "--no-abbrev", afterHead)
     if (!after) return null
     const seen = new Set(before)
     const name = (line) => line.slice(line.indexOf("\t") + 1)
     const added = after.filter((line) => !seen.has(name(line)))
     if (!added.length) return null
-    const reverse = diff(remaining() / 2, "--raw", "--no-abbrev", afterHead, beforeHead)
+    const reverse = bootDiff(root, spawnGit, remaining() / 2, "--raw", "--no-abbrev", afterHead, beforeHead)
     const unchanged = new Set(reverse)
     const indexChanges = reverse ? added.filter((line) => !unchanged.has(line)).length : null
     return { drift: added.map(name), headMoved, indexChanges }
@@ -146,13 +155,20 @@ function headComparison(headMoved, indexChanges, count) {
  * detached `file-desk-problem.js` run every other migrated mechanism uses
  * and reports `file: filing in background`.
  */
-export async function formatIndexDriftProblem({ kind, label, drift, headMoved = null, indexChanges = null, env, host, fileProblem = noFiler }) {
+export async function formatIndexDriftProblem({ kind, label, drift, headMoved = null, indexChanges = null, recheck, env, host, fileProblem = noFiler }) {
   const plural = drift.length !== 1
   const staged = `unexpected ${plural ? "files" : "file"} staged during ${label}`
   if (kind === "boot check") {
     const event = headMoved ? "HEAD moved" : "staged differences appeared"
     const broke = `${drift.length} path${plural ? "s" : ""} appeared in the staged diff`
-    const means = headComparison(headMoved, indexChanges, drift.length)
+    let means = headComparison(headMoved, indexChanges, drift.length)
+    if (headMoved === false && recheck !== undefined) {
+      // Counts are stripped from issue fingerprints. Keep a cleared diff distinct from one still showing changes.
+      const count = recheck && drift.filter(file => recheck.has(file)).length
+      if (count === null) means += ". Desk could not recheck the staged diff"
+      else if (count === 0) means += ". No affected paths were staged on recheck"
+      else means += `. Staged on recheck: ${count} of ${drift.length}`
+    }
     const reason = `${label}: ${event} during this ${kind}. ${broke}. ${means}.`
     const { file } = await fileProblem({ env, host, reason })
     return formatDeskProblem({
