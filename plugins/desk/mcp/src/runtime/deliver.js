@@ -1983,6 +1983,7 @@ function crewCheckout(git, local, ref, recovering) {
       ok(run([`--work-tree=${files}`, `--attr-source=${tree}`, "update-index", "--ignore-missing", "--refresh"])))
     let owned = false
     let restore = ""
+    let restoreIndex
     let installed
     try {
       if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
@@ -2001,7 +2002,11 @@ function crewCheckout(git, local, ref, recovering) {
       if (!ok(run(["update-index", "--refresh"], undefined, lock))) return false
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
       const savedIndex = path.join(scratch, "original-index")
-      if (interrupted?.entries?.length) copyIndex(index, savedIndex)
+      if (interrupted?.entries?.length) {
+        copyIndex(index, savedIndex)
+        restoreIndex = path.join(scratch, "working-index")
+        copyIndex(lock, restoreIndex)
+      }
       proposal = path.join(scratch, "index")
       copyIndex(lock, proposal, constants.COPYFILE_EXCL)
       // A failed ref update can undo our own additions only if the branch
@@ -2079,8 +2084,8 @@ function crewCheckout(git, local, ref, recovering) {
         // Restore displaced tracked files only where the path is still free.
         // Never delete a partial write: someone may already have edited it.
         try {
+          if (restore) git(["-C", top, `--attr-source=${from}`, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", ...(restoreIndex && { GIT_INDEX_FILE: restoreIndex }) }, restore)
           if (scratch) removeWithRetry(scratch, { recursive: true, force: true })
-          if (restore) git(["-C", top, `--attr-source=${from}`, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" }, restore)
         } finally {
           if (!installed?.release && !rollback?.release) unlinkSync(lock)
         }

@@ -711,13 +711,19 @@ function stageAndCommitCard(...args) {
   return commitCard(...args).commit
 }
 
-function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), save = null) {
+async function commitPreparedCard(filePath, message, spawnGit, companions, card, deskRoot, save) {
+  if (!save || save.paths.length !== companions.length + 1 || spawnGit !== spawnSync || save.publishing) {
+    return commitCard(filePath, message, spawnGit, companions, card, deskRoot)
+  }
+  return commitCard(filePath, message, spawnGit, companions, card, deskRoot, save, await save.stage())
+}
+
+function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), save = null, prepared = null) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
-  const staged = stagePaths(dir, paths, spawnGit)
+  const staged = prepared ?? stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
-  save?.staged()
   const fromTop = save && paths.length > 1 && save.paths.length === paths.length && spawnGit === spawnSync
   const committed = fromTop
     ? commitPaths(save.root, save.paths, message, spawnGit, undefined, { keepNewer: [save.paths[0]] })
@@ -1080,7 +1086,7 @@ export async function task_create(args) {
     await writeFileAtomic(filePath, text, { create: true, save })
     const companions = savePlace(place, filePath, "task", { lane: worktreePublication(), save })
     if (isGitRepository(path.dirname(filePath), spawnGit)) {
-      const { commit, published, ref } = commitCard(filePath, message, spawnGit, companions, `${track}/${slug}`, deskRoot, save)
+      const { commit, published, ref } = await commitPreparedCard(filePath, message, spawnGit, companions, `${track}/${slug}`, deskRoot, save)
       if (commit) result.commit = commit
       else {
         const hash = headSha(path.dirname(filePath), spawnGit, ref)
@@ -1377,7 +1383,17 @@ async function otherOpenCards(root, own, everyDesk) {
   return cards.flat()
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [] }) {
+export async function task_update(args) {
+  const receipts = []
+  try {
+    return await updateCard(args, receipts)
+  } catch (error) {
+    for (const receipt of receipts) error.message += ` Earlier save of ${receipt.path}: ${receipt.kept ? `kept at ${receipt.kept}` : `committed as ${receipt.commit}`}.`
+    throw error
+  }
+}
+
+async function updateCard({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [] }, receipts) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1502,12 +1518,13 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
 
   const recovered = await recoverCardSave({ deskRoot, file: filePath, env, spawnGit, policy: contentAdmission })
+  if (recovered) receipts.push(recovered)
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   // A disposition on one of its existing resource rows leaves the rest of the archived card byte for byte (task-archived-resource.js).
   if (archived && resourceRows !== undefined) {
     const about = ["content_home", "display_label", "expected_hash", "expected_mtime", "archived_track", "archived_task"]
     if (await onlyDispositions({ file: filePath, values: Object.fromEntries(Object.entries(values).filter(([key]) => !about.includes(key))), resources: resourceRows })) {
-      const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, policy: contentAdmission, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
+      const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, policy: contentAdmission, helpers: { relPath, stagingAllowed, commitPreparedCard, cardReceipt, schedulePush } })
       if (recovered) result.recovered_save = recovered
       if (contentAdmission !== null) result.content_admission = contentAdmission
       return { ...result, ...archivedAnswer({ deskRoot, found, track, slug }) }
@@ -1733,6 +1750,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   const updateRow = statusChanged || recovered?.update_track === true
   const recoveredRow = updateRow && await recoverCardSave({ deskRoot, file: trackFile, env, spawnGit, policy: contentAdmission })
+  if (recoveredRow) receipts.push(recoveredRow)
   if (updateRow) {
     assertCleanContentTarget(deskRoot, relPath(deskRoot, trackFile), contentAdmission, "task_update")
   }
@@ -1740,7 +1758,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const appendLog = logText === undefined ? null : await prepareLog()
   const text = serializeMarkdown(merged, newBody)
   lane?.capture(filePath, text)
-  if (appendLog) logged = appendLog(filePath)
+  if (appendLog && !lane) logged = appendLog(filePath)
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
@@ -1749,13 +1767,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   let cleanupIndex, trackRow, saved
   try {
     await writeFileAtomic(filePath, text, { save })
+    if (appendLog && lane) logged = appendLog(filePath, save)
     cleanupIndex = resourceWrite || (finishes && open.length > 0)
       ? recordCleanupCard(deskRoot, relPath(deskRoot, path.dirname(filePath)), open.length > 0, env) : {}
     // Only a row Desk wrote belongs in this commit.
     trackRow = updateRow ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit, save }) : null
     const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
     if (lane && logged) companions.push("log.md", ...logCompanions)
-    saved = stage ? commitCard(filePath, message, spawnGit, companions, `${track}/${slug}`, deskRoot, save)
+    saved = stage ? await commitPreparedCard(filePath, message, spawnGit, companions, `${track}/${slug}`, deskRoot, save)
       : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
   } finally {
     save?.finish()

@@ -115,7 +115,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const entry = `\n## ${stamp(now)}\n\n<!-- desk-log-id: ${randomUUID()} -->\n\n${owner}${text.trim()}\n`
   const header = logHeader(track, slug)
   worktreePublication()?.capture(file, `${existsSync(file) ? readFileSync(file, "utf8") : header}${entry}`)
-  return (expectedCard) => {
+  return (expectedCard, save) => {
     // A new live namesake can shadow an archive between selecting the card and preparing its log.
     if (expectedCard !== undefined && card !== expectedCard) {
       throw Object.assign(new Error("task_update: Remove `log` and put the readback in the card's `note` or resource `details`. The log would go to another card with the same name. Nothing was changed."), { code: "task_update_resource_log_target" })
@@ -149,9 +149,10 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
         // The worker writes it from the record when this process stops first.
         if (recorded && made && ensurePlace(file, made)) recorded.placed()
       } else {
+        save?.add(file, after)
         rememberLogEntry(deskRoot, rel, texts)
         append()
-        logCompanions.push(...savePlace(place, file, "log", { part: entry, occurrence, lane }))
+        logCompanions.push(...savePlace(place, file, "log", { part: entry, occurrence, lane, save }))
       }
     } else {
       // No checkout or worker. The swap returns this writer's bytes even if another writer appends before we read the file again.

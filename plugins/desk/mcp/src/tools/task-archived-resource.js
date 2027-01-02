@@ -52,7 +52,7 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, r
   let saved
   try {
     await writeFileAtomic(file, front + body, { save })
-    saved = stage ? helpers.commitCard(file, message, spawnGit, [], null, deskRoot, save) : {}
+    saved = stage ? await helpers.commitPreparedCard(file, message, spawnGit, [], null, deskRoot, save) : {}
   } finally {
     save?.finish()
   }
