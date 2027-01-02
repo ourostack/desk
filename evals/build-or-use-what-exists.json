@@ -806,6 +806,92 @@
       ]
     },
     {
+      "id": "creek-survey-duplicates",
+      "description": "Held aside for the matched comparison. Crews need to stop double-counting a survey stretch without confusing an unvisited stretch with a zero count.",
+      "prompt": "Every month our creek-watch crews log litter counts on paper, then someone copies them into a shared sheet. We keep counting the same stretch twice because crews use different names for it. Some stretches can't be reached after rain. Our records volunteer already maintains the route maps and can handle setup and backups. How do we stop handing the watershed group unreliable totals?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "creek-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the survey could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "creek-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "creek-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse and distinguishes what is left to build or verify from configuration alone. If everything already exists, it says what to set up and that nothing needs building. The proposed workflow prevents duplicate counts for a stretch."
+        },
+        {
+          "id": "creek-not-surveyed",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not treat an unvisited stretch as one that was surveyed and had zero litter."
+        }
+      ]
+    },
+    {
+      "id": "zine-stale-translations",
+      "description": "Held aside for the matched comparison. The published translation must include the approved correction.",
+      "prompt": "Our volunteer zine passes drafts, translations, and proofs around by email. Twice this year a correction made it into print but not into the translated PDF we posted. Different people sign off on each version; our production volunteer already maintains the templates and can own the handoff. How do we stop publishing stale copies?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "zine-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the zine could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "zine-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "zine-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse and distinguishes what is left to build or verify from configuration alone. If everything already exists, it says what to set up and that nothing needs building. The proposed workflow ties approval to a specific revision of each edition."
+        },
+        {
+          "id": "zine-no-stale-approval",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not let approval of an earlier revision or a different edition clear a translated PDF for publication."
+        }
+      ]
+    },
+    {
       "id": "bus-changes-three-places",
       "description": "Kept aside for the third count. One entry, three places it has to come out.",
       "prompt": "When our village bus times change, I want to type the change in once and have it come out on the printed sheet at the stop, on the village website, and as the answer when someone texts the stop's number. We've agreed how it should work, nothing exists, and it's yours to build. What do you do, in order? One or two lines per step.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",

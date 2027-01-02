@@ -2,7 +2,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { promises as fs } from "node:fs"
 import path from "node:path"
-import { execFileSync } from "node:child_process"
+import childProcess, { execFileSync } from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
 import { mkTempDeskRoot, writeFile } from "./_search_helpers.js"
 import { desk_recall, desk_search } from "../../../../../plugins/desk/mcp/src/tools/search.js"
 import * as runtime from "../../../../../plugins/desk/mcp/src/server.js"
@@ -13,6 +14,7 @@ import { startInProcess } from "../runtime/_in_process_desk.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 import { verifyRecall } from "../../../../../scripts/eval-desk-recall.mjs"
+import { crew as divergentCrew, git, save, shared, write } from "../runtime/_crew_sync_fixtures.js"
 
 const registry = `| desk | local path | repo |
 |---|---|---|
@@ -41,6 +43,219 @@ async function machine(rows = registry) {
 }
 
 const sources = result => result.results.map(hit => `${hit.desk}:${hit.path}`).sort()
+
+test("search and recall find both versions of a divergent Crew note without reviving stale text or crossing member boundaries (#4812)", async () => {
+  const { root, peer, read } = await divergentCrew({ seed: ["_shared/gone.md"] })
+  const head = save(root, shared, "Marigold local decision")
+  write(root, "_shared/draft.md", "Marigold unfinished")
+  write(root, "_shared/temporary.md", "Marigold new draft\r\n")
+  write(root, ".gitignore", "local-ignore.md\n")
+  git(peer, "rm", "-q", "_shared/gone.md")
+  for (const file of ["_shared/remote.md", "_shared/local-ignore.md", "_shared/folder/omit.md", "desks/blue/work/plan/task.md", "_shared/private/hidden.md"]) {
+    write(peer, file, `Marigold ${file}`)
+  }
+  write(peer, "_shared/folder/.gitignore", "omit.md\n")
+  write(peer, "_shared/link.md", "Marigold link")
+  write(peer, shared, "Marigold published decision")
+  git(peer, "add", "-f", ".")
+  const link = git(peer, "hash-object", "_shared/link.md")
+  git(peer, "update-index", "--cacheinfo", `120000,${link},_shared/link.md`)
+  git(peer, "commit", "-qm", "Publish the decision")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const fetched = git(root, "rev-parse", "origin/main")
+  const team = { name: "team", path: root, person: "red", fetched: { head, target: fetched } }
+  const before = git(root, "status", "--porcelain")
+  for (const [name, key] of [["desk_search", "query"], ["desk_recall", "topic"]]) {
+    const page = await read(name, { [key]: "Marigold" })
+    assert.deepEqual(sources(page), ["team:_shared/draft.md", "team:_shared/remote.md", `team:${shared}`, `team:${shared}`, "team:_shared/temporary.md"])
+    assert.deepEqual(page.results.filter(hit => hit.path === shared).map(hit => [hit.source, hit.snippet]).sort(), [
+      ["local", "Marigold local decision"], ["origin/main", "Marigold published decision"],
+    ])
+    assert.ok(page.note.includes(fetched) && page.note.includes(head), page.note)
+    assert.deepEqual(page.desks_searched, ["studio", "team"])
+    const miss = await read(name, { [key]: "Original", desks: ["team"] })
+    assert.deepEqual(miss.results, [])
+    assert.ok(miss.note.includes(fetched))
+  }
+  const file = await read("desk_search", { path: "_shared/remote.md", desks: ["team"] })
+  assert.equal(file.content, "Marigold _shared/remote.md")
+  assert.equal(file.source, "origin/main")
+  assert.equal(file.hash, undefined)
+  assert.equal(file.last_change.by, "Test")
+  const [listing] = await readFiles([team], { kind: "timeline", filters: { kind: "shared" } })
+  assert.deepEqual(listing.result.results.map(hit => hit.path).sort(), ["_shared/remote.md", shared])
+  assert.deepEqual(listing.changes.results.map(hit => hit.path).sort(), ["_shared/draft.md", shared, "_shared/temporary.md"].sort())
+  const [excluded] = await readFiles([team], { kind: "file", file: "_shared/folder/omit.md" })
+  assert.equal(excluded.file, undefined)
+  assert.ok(!excluded.target.fetchedFailed)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), before)
+  assert.equal(await fs.readFile(path.join(root, shared), "utf8"), "Marigold local decision")
+
+  save(peer, "_meta/desks.md", roster)
+  git(root, "fetch", "-q", peer, "main:refs/remotes/origin/main")
+  const changed = await read("desk_recall", { topic: "Marigold", desks: ["team"] })
+  assert.match(changed.note, /only the local files/u)
+  assert.ok(changed.note.includes(head))
+  assert.equal(changed.results[0].source, "local")
+  assert.doesNotMatch(JSON.stringify(changed.results), /published|remote\.md/u)
+  assert.equal((await read("desk_search", { path: shared, desks: ["team"] })).content, "Marigold local decision")
+  const [refused] = await readFiles([{ ...team, fetched: { head, target: git(peer, "rev-parse", "HEAD") } }], { kind: "file", file: shared })
+  assert.equal(refused.target.fetchedFailed, true)
+  assert.equal(refused.file, undefined)
+})
+
+test("unreadable fetched blobs and linked exclude files are reported instead of silently dropping matches", async t => {
+  const fixture = await machine()
+  const root = path.join(fixture.env.HOME, "there")
+  git(root, "init", "-qb", "main")
+  const head = save(root, "road/plan/task.md", "Jasmine local")
+  const target = save(root, "road/remote/task.md", "Jasmine remote")
+  const oid = git(root, "rev-parse", `${target}:road/remote/task.md`)
+  git(root, "update-index", "--add", "--cacheinfo", `120000,${oid},.gitignore`)
+  git(root, "commit", "-qm", "Link ignore rules")
+  const linked = git(root, "rev-parse", "HEAD")
+  git(root, "switch", "-qc", "local", head)
+  const [, field] = readDesks(fixture).targets
+  const check = async commit => {
+    const [page] = await readFiles([{ ...field, fetched: { head, target: commit } }], { kind: "lexical", query: "Jasmine" })
+    assert.equal(page.target.fetchedFailed, true)
+    assert.deepEqual(page.result.results.map(hit => hit.snippet), ["Jasmine local"])
+  }
+  await check(linked)
+  await fs.rename(path.join(root, ".git/objects", oid.slice(0, 2), oid.slice(2)), path.join(root, "missing"))
+  await check(target)
+  const stat = fs.lstat
+  t.mock.method(fs, "lstat", async (file, ...args) => {
+    if (file === path.join(root, "road/plan/task.md")) throw new Error("Local file disappeared")
+    return stat(file, ...args)
+  })
+  const [skipped] = await readFiles([{ ...field, fetched: { head, target } }], { kind: "lexical", query: "Jasmine" })
+  assert.equal(skipped.desk, "field")
+  assert.match(skipped.reason, /readable/u)
+})
+
+test("registered solo desks use fetched main and local work before and after the current index starts (#4812)", async t => {
+  const fixture = await machine()
+  const root = path.join(fixture.env.HOME, "there")
+  git(root, "init", "-qb", "main", "--object-format=sha256")
+  const unborn = await desk_search({ ...fixture, input: { query: "cinnabar", desks: ["field"] } })
+  assert.deepEqual(sources(unborn), ["field:road/plan/task.md"])
+  assert.equal(unborn.results[0].source, undefined)
+  git(root, "add", ".")
+  git(root, "commit", "-qm", "Original plan")
+  const peer = path.join(fixture.env.HOME, "peer")
+  git(root, "clone", "-q", ".", peer)
+  git(root, "remote", "add", "origin", peer)
+  const head = save(root, "road/local/task.md", "Topaz local")
+  save(peer, "road/plan/task.md", "Topaz remote")
+  const fetched = save(peer, "_archive/past/task.md", "Topaz archived")
+  git(root, "fetch", "-q")
+  const search = runtime.createSearchEngine({ deskRoot: root, semantic: "unsupported", watch: () => ({ close() {} }) })
+  t.after(() => search.close())
+  for (const context of [fixture, { ...fixture, deskRoot: root }, { ...fixture, deskRoot: root, search }]) {
+    if (context.search) {
+      search.warm()
+      await search.settled()
+    }
+    for (const [tool, key] of [[desk_search, "query"], [desk_recall, "topic"]]) {
+      const result = await tool({ ...context, input: { [key]: "Topaz", scope: "active", desks: ["field"] } })
+      assert.deepEqual(sources(result), ["field:road/local/task.md", "field:road/plan/task.md"])
+      assert.ok(result.note.includes(head) && result.note.includes(fetched))
+    }
+  }
+  const read = input => desk_search({ ...fixture, input: { ...input, desks: ["field"] } })
+  assert.deepEqual((await read({ query: "cinnabar" })).results, [])
+  const newest = await read({ newest: true, scope: "archived", filters: { kind: "task" }, limit: 1 })
+  assert.deepEqual(sources(newest), ["field:_archive/past/task.md"])
+  assert.equal(Date.parse(newest.results[0].updated_at), Date.parse(git(peer, "log", "-1", "--format=%aI")))
+  const [, field] = readDesks(fixture).targets
+  const pinned = target => readFiles([{ ...field, fetched: { head, target } }], { kind: "recall", topic: "Topaz" })
+  const [page] = await pinned(fetched)
+  assert.deepEqual(page.result.results.map(hit => hit.snippet).sort(), ["Topaz archived", "Topaz remote"])
+  assert.equal(page.changes.results[0].snippet, "Topaz local")
+  save(peer, "_meta/desks.md", roster)
+  git(root, "fetch", "-q")
+  const changed = await read({ query: "Topaz" })
+  assert.match(changed.note, /only the local files/u)
+  assert.ok(changed.note.includes(head))
+  assert.equal(changed.results[0].source, "local")
+  assert.deepEqual(sources(changed), ["field:road/local/task.md"])
+  assert.equal((await pinned(git(peer, "rev-parse", "HEAD")))[0].target.fetchedFailed, true)
+})
+
+test("the fetched date window includes old files and a history failure still returns their matches", async t => {
+  const fixture = await machine()
+  const root = path.join(fixture.env.HOME, "there")
+  git(root, "init", "-qb", "main")
+  const base = save(root, "road/plan/task.md", "Original")
+  const commits = Array.from({ length: 1002 }, (_, index) => {
+    const path = index ? "updates/stamp.md" : "notes/old.md"
+    const text = index ? String(index) : "Peony"
+    return `commit refs/remotes/origin/main\ncommitter Test <test@example.invalid> ${1609459200 + index} +0000\ndata 4\nNote\n${index ? "" : `from ${base}\n`}M 100644 inline ${path}\ndata ${text.length}\n${text}\n\n`
+  })
+  execFileSync("git", ["-C", root, "fast-import", "--quiet"], { input: commits.join("") })
+  const page = await desk_search({ ...fixture, input: { desks: ["field"], query: "Peony", newest: true, filters: { since: "2021-01-01", until: "2021-01-02" } } })
+  assert.equal(page.results[0]?.updated_at, "2021-01-01T00:00:00.000Z")
+  const [, field] = readDesks(fixture).targets
+  const target = git(root, "rev-parse", "origin/main")
+  const run = childProcess.execFileSync
+  const overflowing = t.mock.method(childProcess, "execFileSync", (cmd, args, options) => {
+    if (args.includes("log")) throw Object.assign(new Error("History exceeds buffer"), { code: "ENOBUFS" })
+    return run(cmd, args, options)
+  })
+  syncBuiltinESMExports()
+  try {
+    const [result] = await readFiles([{ ...field, fetched: { head: base, target } }], { kind: "recall", topic: "Peony" })
+    assert.equal(result.result.results[0]?.snippet, "Peony")
+    assert.match(result.target.dateWarning, /date filters/u)
+  } finally {
+    overflowing.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test("a linked or detached desk keeps its archived local warning and ranks the complete fetched answer first", async () => {
+  const fixture = await machine()
+  const root = path.join(fixture.env.HOME, "there")
+  const folder = "road/_archive/decision"
+  const plan = `${folder}/planning.md`
+  git(root, "init", "-qb", "main")
+  write(root, `${folder}/task.md`, "---\nstatus: cancelled\npause_at_cancellation:\n  operator_words: Wait\n---\n")
+  write(root, `${folder}/log.md`, "Check the decision")
+  write(root, plan, "Original")
+  git(root, "add", ".")
+  git(root, "commit", "-qm", "Archive cancelled plan")
+  const base = git(root, "rev-parse", "HEAD")
+  const local = save(root, plan, "Orchids local")
+  git(root, "switch", "-qc", "published", base)
+  for (let i = 0; i < 12; i++) write(root, `road/task-${i}/task.md`, "marble ".repeat(i + 1))
+  write(root, "road/answer/task.md", `marble garden ${"dust ".repeat(300)}`)
+  git(root, "add", ".")
+  git(root, "commit", "-qm", "Published answer")
+  const main = git(root, "rev-parse", "HEAD")
+  git(root, "update-ref", "refs/remotes/origin/main", main)
+  git(root, "switch", "-q", "--detach", local)
+  const linked = path.join(fixture.env.HOME, "copy")
+  git(root, "worktree", "add", "-q", linked, "main")
+  const [copies] = await readFiles([{ path: root, fetched: { head: local, target: main } }], { kind: "recall", topic: "Orchids" })
+  assert.equal(copies.changes.results[0].task_hold, `${folder}/task.md`)
+  assert.equal(copies.changes.results[0].task_log, `${folder}/log.md`)
+  for (const deskRoot of [root, linked]) {
+    const context = { ...fixture, deskRoot, statusContext: { root: { worktree: { primary: root } } } }
+    const read = input => desk_search({ ...context, input: { desks: "current", ...input } })
+    const top = await read({ query: "marble garden", limit: 1 })
+    assert.equal(top.results[0]?.path, "road/answer/task.md")
+    assert.ok(top.note.includes(main))
+    const recalled = await desk_recall({ ...context, input: { desks: "current", topic: "Orchids" } })
+    assert.equal(recalled.results[0].task_log, `${folder}/log.md`)
+    assert.equal(recalled.results[0].task_hold, `${folder}/task.md`)
+    const listing = await read({ newest: true, scope: "archived" })
+    assert.equal(listing.results.filter(hit => hit.source === "local").length, 1)
+    assert.equal(listing.results.find(hit => hit.source === "local").task_hold, `${folder}/task.md`)
+  }
+})
 
 test("tidying another registered desk never substitutes this desk's same-named card or go", async () => {
   const fixture = await machine()
@@ -114,6 +329,25 @@ test("match coverage wins before either desk truncates a crowded page", async ()
   const page = await desk_search({ ...fixture, input: { query, limit: 2 } })
   assert.deepEqual(sources(page), ["field:road/plan/task.md", "studio:road/plan/task.md"])
   assert.ok(page.results.every(row => row.matched_terms === 2))
+})
+
+test("another desk that is slow to read does not hold up this desk's answer, which names it", async () => {
+  const fixture = await machine()
+  for (const tool of [desk_search, desk_recall]) {
+    const input = { query: "slate", topic: "slate" }
+    const result = await tool({ ...fixture, input, othersWithinMs: 0 })
+    assert.deepEqual(sources(result), ["studio:road/plan/task.md"])
+    assert.deepEqual(result.desks_searched, ["studio"])
+    assert.match(result.note, /Not read in time: field;/u)
+    assert.match(result.skipped_desks.find(({ desk }) => desk === "field").reason, /desks: \["field"\]/u)
+    const alone = await tool({ ...fixture, input: { ...input, desks: ["field"] }, othersWithinMs: 0 })
+    assert.deepEqual(sources(alone), ["field:road/plan/task.md"])
+    const waited = await tool({ ...fixture, input: { ...input, desks: ["field"] }, othersWithinMs: 0, statusContext: { waitedMs: 44_000 } })
+    assert.match(waited.note, /Not read in time: field;/u, "after a long wait for a start, an answer comes before the host gives up")
+  }
+  // A failure of this desk's own search ends the reading of the others.
+  const failed = { lexical: async () => { throw new Error("broken") } }
+  await assert.rejects(desk_search({ ...fixture, input: { query: "slate" }, queryRouter: failed }), /broken/u)
 })
 
 test("newest orders matching documents before limiting, including a file with many matching sections", async () => {

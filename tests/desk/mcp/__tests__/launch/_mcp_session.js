@@ -93,12 +93,21 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
   // The session's controller children, noted while it is alive: the temp-root teardown waits for them before it deletes the fixture.
   const note = () => recordControllers(cwd, env?.HOME)
 
+  // Ends the process even when noting its controllers fails, and throws that failure afterwards: a process left running keeps the test file from ending.
   async function close() {
-    note()
+    let noteError
+    const tryNote = () => {
+      try {
+        note()
+      } catch (error) {
+        noteError ??= error
+      }
+    }
+    tryNote()
     const result = exited ?? await new Promise((resolve) => {
       child.once("exit", (code, signal) => {
         // The controller can still be shutting down, with its owner record not yet removed.
-        note()
+        tryNote()
         resolve({ code, signal })
       })
       child.stdin.end()
@@ -109,18 +118,27 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
     let timer
     await Promise.race([outputEnded, new Promise((resolve) => { timer = setTimeout(resolve, 5000) })])
     clearTimeout(timer)
+    if (noteError) throw noteError
     return result
   }
 
-  const initialize = await request("initialize", {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "desk-session-test", version: "1.0.0" },
-  })
-  // Paced like a real host: notifications/initialized and tools/list are separate writes with a gap between them.
-  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
-  await new Promise((resolve) => setTimeout(resolve, paceMs))
-  const tools = await request("tools/list")
+  let initialize
+  let tools
+  try {
+    initialize = await request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "desk-session-test", version: "1.0.0" },
+    })
+    // Paced like a real host: notifications/initialized and tools/list are separate writes with a gap between them.
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
+    await new Promise((resolve) => setTimeout(resolve, paceMs))
+    tools = await request("tools/list")
+  } catch (error) {
+    // The caller never gets a session to close.
+    await close().catch(() => {})
+    throw error
+  }
   const handshakeMs = Date.now() - started
   /** Send `method` and resolve with how long its answer took, in ms. */
   async function timed(method, params = {}, options) {

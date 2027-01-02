@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url"
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
 import { drainsHome } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { showSession } from "./_org_launch_helpers.js"
+import { commitElsewhere, showSession } from "./_org_launch_helpers.js"
 import { defaultLaunchMission, overlayVerifyFiles, parseObserverReport, runLaunch, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -672,7 +672,7 @@ if (agent === "desk:worker") {
   assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"] }).reason, "missing_expected_file:missing.csv")
   assert.equal(overlayVerifyFiles({ verifyDir: missDir, verifyFiles: {}, expectedFiles: ["missing.csv"], changedFiles: ["deleted.csv"], requireExpectedFiles: false }).ok, true)
 
-  // 3. True baseline calibration even when expected output file is initially missing: vacuous verify.command exiting 0 MUST be rejected!
+  // 3. A vacuous check does not stop a worker from creating the missing output.
   const vacuousMission = {
     ...accentedMission,
     verify: {
@@ -682,10 +682,10 @@ if (agent === "desk:worker") {
     },
   }
   const vacRes = await runLaunch({ mission: vacuousMission, host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: goodAccentedCli }) })
-  assert.equal(vacRes.ok, false)
-  assert.equal(vacRes.action, "held_unauditable_effect")
-  assert.equal(vacRes.holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
-  assert.equal(vacRes.workerSpawned, false)
+  assert.equal(vacRes.ok, true, JSON.stringify(vacRes))
+  assert.equal(vacRes.workerSpawned, true)
+  assert.equal(vacRes.observerSpawned, true)
+  assert.ok(vacRes.target.expectedFileHashes[accentedPath])
 
   // 4. Existing --workspace child repos validated against the same boundaries as --desk/--repo (symlinks, non-bare, non-local remote, extra files, protected defaults even when env overrides set).
   const badWsRoot = scratch("launch-bad-ws-children-")
@@ -979,6 +979,40 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   const updatedOffsiteDone = validOffsiteDone.replace(sha, newSha)
   pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Sync offsite done to moved SHA")
 
+  const unreadableTarget = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 8500,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 1, stdout: `${newSha}\trefs/heads/main\n`, stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(unreadableTarget.target.unchanged, null)
+  assert.equal(unreadableTarget.target.headCommit, null)
+  assert.equal(unreadableTarget.action, "held_unauditable_effect")
+  assert.equal(unreadableTarget.holdReason, "target_repo_unreadable")
+  assert.equal(unreadableTarget.desk.published, false)
+  assert.doesNotMatch(unreadableTarget.status[0], /authority changed/u)
+
+  const deletedTarget = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 8600,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 0, stdout: "", stderr: "" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(deletedTarget.target.unchanged, false)
+  assert.equal(deletedTarget.holdReason, "offsite_authority_changed:target_repo_changed")
+
   // Simulate unreadable card during pre-persist audit -> card_status_unreadable.
   const unreadablePreAudit = await runLaunch({
     workspace: ws,
@@ -1034,8 +1068,8 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
     },
   })
   assert.equal(postDeskUnreadable.ok, false)
-  assert.equal(postDeskUnreadable.action, "held_authority_changed")
-  assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
+  assert.equal(postDeskUnreadable.action, "held_observer_publish_failed")
+  assert.equal(postDeskUnreadable.holdReason, "offsite_observer_publish_failed:card_status_unreadable")
 
   // The server goes silent as the verdict is recorded: nobody saw the card or the target change, so neither is called changed.
   pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for silent server check")
@@ -1068,4 +1102,179 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
     },
   })
   assert.equal(targetUnread.holdReason, "offsite_observer_publish_failed:target_repo_unreadable")
+
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nCheck concurrent edit.\n", "Reset for concurrent edit")
+  let checking = 0
+  const editedDuringOutage = await runLaunch({
+    workspace: ws, host: "copilot", now: NOW + 14000, env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && ++checking === 2) {
+        commitElsewhere(path.join(ws, "desk.git"), "synthetic/ledger-summary/task.md", `${updatedOffsiteDone}\nA new request.\n`)
+        return { status: 1 }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(editedDuringOutage.holdReason, "offsite_authority_changed:card_modified_concurrently;target_repo_unreadable")
+  assert.equal(editedDuringOutage.target.unchanged, null)
+
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nCheck read failure.\n", "Reset for simultaneous read failure")
+  let audits = 0
+  const neitherReadable = await runLaunch({
+    workspace: ws, host: "copilot", now: NOW + 15000, env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && ++audits === 2) return { status: 1 }
+      if (audits === 2 && args.includes("show") && args.at(-1).endsWith("/task.md")) return { status: 1 }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(neitherReadable.desk.cardStatus, null)
+  assert.equal(neitherReadable.holdReason, "offsite_observer_publish_failed:target_repo_unreadable")
+  assert.equal(neitherReadable.verification.outcomesVerified, false)
+
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nCheck blob failure.\n", "Reset for stopped card lookup")
+  let published = false
+  const stoppedLookup = await runLaunch({
+    workspace: ws, host: "copilot", now: NOW + 16000, env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main")) published = true
+      if (published && args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main:synthetic/ledger-summary/task.md") return { status: null }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(stoppedLookup.holdReason, "offsite_observer_publish_failed:card_blob_unreadable")
+  assert.equal(stoppedLookup.verification.outcomesVerified, false)
 })
+
+test("a failed Desk audit fetch never describes cached card status as live", async () => {
+  let audit = false
+  const result = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") audit = true
+      if (audit && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "desk-authority") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(result.desk.published, false)
+  assert.equal(result.desk.cardStatus, null)
+  assert.equal(result.desk.headCommit, null)
+  assert.equal(result.desk.publishError, "desk_fetch_failed")
+  assert.doesNotMatch(result.status.join("\n"), /live status=/u)
+})
+
+test("a rejected worker with an unreadable target is held even when blocked is published", async () => {
+  const result = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(result.action, "held_unauditable_effect")
+  assert.equal(result.desk.published, true)
+  assert.equal(result.target.unchanged, null)
+  assert.match(result.holdReason, /target_repo_unreadable/u)
+  assert.match(result.status[0], /target repo could not be read/u)
+})
+
+test("a single-seat push that landed despite a lost acknowledgement is recorded", async () => {
+  let intercepted = false
+  const result = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli() }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (!intercepted && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+        intercepted = true
+        assert.equal(spawnSync(cmd, args, opts).status, 0)
+        return { status: 1, stdout: "", stderr: "connection lost" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(intercepted, true)
+  assert.equal(result.ok, true)
+  assert.equal(result.target.published, true)
+})
+
+test("a recovered single-seat push cannot certify a branch that advances before the Desk write", async () => {
+  let bare
+  let advanced = false
+  const result = await runLaunch({
+    host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli() }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+        assert.equal(spawnSync(cmd, args, opts).status, 0)
+        bare = runGit(args[1], ["remote", "get-url", "origin"])
+        return { status: null }
+      }
+      if (bare && !advanced && args.includes("fetch") && path.basename(args[1]) === "desk-authority") {
+        advanced = true
+        commitElsewhere(bare, "later.txt", "Unverified change\n")
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(advanced, true)
+  assert.equal(result.ok, false)
+  assert.equal(result.target.published, true)
+  assert.equal(result.holdReason, "desk_publish_failed:target_repo_changed")
+  assert.equal(result.verification.outcomesVerified, false)
+})
+
+test("an unreadable target after a failed push does not claim the commit was absent", async () => {
+  const result = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli() }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+        return { status: 1, stdout: "", stderr: "connection lost" }
+      }
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(result.holdReason, "target_repo_unreadable")
+  assert.equal(result.target.published, null)
+  assert.match(result.status[0], /may have landed/u)
+})
+
+for (const state of ["stopped", "failed", "deleted", "history unavailable"]) {
+  test(`a single-seat push with a later branch change never verifies the new tip: ${state}`, async () => {
+    let ours
+    const result = await runLaunch({
+      host: "copilot", now: NOW, env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli() }),
+      spawnSyncImpl: (cmd, args, opts) => {
+        if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+          assert.equal(spawnSync(cmd, args, opts).status, 0)
+          const bare = runGit(args[1], ["remote", "get-url", "origin"])
+          ours = runGit(bare, ["rev-parse", "main"], { bare: true })
+          if (state === "deleted") runGit(bare, ["update-ref", "-d", "refs/heads/main"], { bare: true })
+          else commitElsewhere(bare, "later.txt", "Not checked\n")
+          return { status: state === "stopped" ? null : 1 }
+        }
+        if (ours && state === "history unavailable" && args.includes("fetch") && path.basename(args[1]) === "target-publish") return { status: 1 }
+        return spawnSync(cmd, args, opts)
+      },
+    })
+    assert.equal(result.ok, false)
+    const advanced = state === "stopped" || state === "failed"
+    assert.equal(result.holdReason, advanced ? "target_advanced_after_own_push" : state === "deleted" ? "target_branch_missing" : "target_repo_unreadable")
+    assert.equal(result.target.candidateCommit, ours)
+    assert.equal(result.target.published, advanced ? true : null)
+    assert.equal(result.verification.outcomesVerified, false)
+    assert.match(result.status[0], /run drains launch again/u)
+  })
+}

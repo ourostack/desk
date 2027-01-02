@@ -78,6 +78,38 @@ test("a failed test makes the job exit non-zero and is still written to the resu
   assert.match(summary, /\| 2 \| 1 \| 0 \| 1 \| 1 \|/u)
 })
 
+test("pull request groups overlap, keep separate homes and report a failure beside a passing file", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-suite-shared-"))
+  try {
+    const durations = path.join(dir, "weights.json")
+    writeFileSync(durations, JSON.stringify({ defaultSeconds: 180, files: {} }))
+    const together = `
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { setTimeout } from "node:timers/promises"
+test("both groups start before either finishes", async () => {
+  const progress = JSON.parse(readFileSync(new URL("../results.json", import.meta.url)))
+  assert.deepEqual(progress.runningFiles.map(r => r.file).sort(), ["a.test.js", "b.test.js"])
+  const mine = import.meta.url.endsWith("a.test.js") ? "a" : "b"
+  const other = new URL(mine === "a" ? "b" : "a", import.meta.url)
+  const staged = new URL(mine + ".tmp", import.meta.url)
+  writeFileSync(staged, process.env.HOME)
+  renameSync(staged, new URL(mine, import.meta.url))
+  const deadline = Date.now() + 10000
+  while (!existsSync(other) && Date.now() < deadline) await setTimeout(20)
+  assert.notEqual(readFileSync(other, "utf8"), process.env.HOME)
+})
+`
+    const { status, results, summary } = run({ "a.test.js": together, "b.test.js": `${together}\ntest("intentional failure", () => assert.fail())` }, ["--pull-request", "--durations", durations])
+    assert.equal(status, 1)
+    assert.deepEqual(results.map(r => [r.file, r.pass, r.fail]).sort(), [["a.test.js", 1, 0], ["b.test.js", 1, 1]])
+    assert.match(summary, /\| 2 \| 1 \| 0 \| 2 \| 1 \|/u)
+  } finally {
+    removeTreeSync(dir)
+  }
+})
+
 function failingWriter(reason) {
   return `
 import { test } from "node:test"
@@ -509,6 +541,8 @@ test("shards that all upload no results do not pass, and every unreported file i
 })
 
 test("a results file whose shard number does not match its folder, or a file reported twice or not in the suite, fails", () => {
+  const outside = verdictOf({ "windows-standard-shard-3": { shard: "3/2", results: [ok("a.test.js")] }, "windows-standard-shard-2": { shard: "2/2", results: [ok("b.test.js")] } }, 2)
+  assert.equal(outside.status, 1, "an extra machine cannot stand in for a missing one even with all files present")
   const wrong = verdictOf({ "windows-standard-shard-1": { shard: "2/2", results: [ok("a.test.js")] }, "windows-standard-shard-2": { shard: "2/2", results: [ok("b.test.js")] } }, 2)
   assert.equal(wrong.status, 1)
   assert.match(wrong.out, /windows-standard-shard-1: its results say shard 2\/2, not 1\/2/u)
@@ -564,6 +598,13 @@ test("a shard whose results say it did not finish fails and names the file it wa
   assert.equal(result.status, 1)
   assert.match(result.out, /windows-standard-shard-2: the shard did not finish \(0 files reported, b\.test\.js was running since 2026-11-28T04:50:00\.000Z\)/u)
   assert.match(result.out, /b\.test\.js: no shard reported it/u)
+})
+
+test("an interrupted shared machine reports every unfinished group", () => {
+  const runningFiles = ["a.test.js", "b.test.js"].map(file => ({ file, startedAt: "2027-01-01T12:00:00Z" }))
+  const result = verdictOf({ "windows-standard-shard-1": { shard: "1/1", complete: false, results: [], runningFiles } }, 1)
+  assert.equal(result.status, 1)
+  for (const { file, startedAt } of runningFiles) assert.ok(result.out.includes(`${file} was running since ${startedAt}`))
 })
 
 test("a file that ran no tests fails, and a file whose tests were all skipped does not", () => {
@@ -642,9 +683,12 @@ test("required workflow artifact downloads bound attempt 1, clean partial files 
         }
 
         downloadRetryPairs += 1
+        // The standalone verdict also has to fetch shard results within its existing ten-minute budget.
+        const verdictCopy = relative === "workflows/desk-windows-suite.yml" && jobId === "windows-suite-result" && step.id === "download-copy"
+        const [primaryLimit, retryLimit] = verdictCopy ? [1, 1] : [2, 3]
         assert.ok(typeof step.id === "string" && step.id.length > 0, `${relative} (${jobId}): primary "${step.name}" must set id`)
         assert.equal(step["continue-on-error"], true, `${relative} (${jobId}): primary "${step.name}" must set continue-on-error: true`)
-        assert.equal(step["timeout-minutes"], 2, `${relative} (${jobId}): primary "${step.name}" must set timeout-minutes: 2`)
+        assert.equal(step["timeout-minutes"], primaryLimit, `${relative} (${jobId}): primary "${step.name}" must set timeout-minutes: ${primaryLimit}`)
         assert.ok(typeof step.with?.path === "string" && step.with.path.length > 0, `${relative} (${jobId}): primary "${step.name}" must set with.path`)
 
         const cleanup = steps[i + 1]
@@ -658,7 +702,7 @@ test("required workflow artifact downloads bound attempt 1, clean partial files 
         assert.equal(retry.name, `${step.name} (retry)`, `${relative} (${jobId}): retry step must be named "<primary> (retry)"`)
         assert.equal(retry.uses, step.uses, `${relative} (${jobId}): retry "${retry.name}" must use the same action version`)
         assert.deepEqual(retry.with, step.with, `${relative} (${jobId}): retry "${retry.name}" must use identical download inputs`)
-        assert.equal(retry["timeout-minutes"], 3, `${relative} (${jobId}): retry "${retry.name}" must set timeout-minutes: 3`)
+        assert.equal(retry["timeout-minutes"], retryLimit, `${relative} (${jobId}): retry "${retry.name}" must set timeout-minutes: ${retryLimit}`)
         assert.equal(retry["continue-on-error"], undefined, `${relative} (${jobId}): retry "${retry.name}" must not set continue-on-error`)
 
         const primaryIf = unwrapExpression(step.if)

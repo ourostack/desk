@@ -43,6 +43,7 @@ const readerLimitMs = 60000;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts, plugins and models without starting a model or writing files.
+With --changed, it also reads GitHub for open pull requests sharing suites; this advisory never blocks a run.
 --no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
 --one-attempt gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs --keep, and each keep folder takes one such run: starting again there is refused, whether or not the first run reached a verdict.
@@ -280,10 +281,12 @@ function parseTranscript(stdout, testCase) {
   let response = "";
   const messages = [];
   const tools = [];
+  const delegated = new Set();
   const timing = checksTiming(testCase);
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const requestsAtCompletion = [];
   const outcomes = [];
   const names = [];
   for (const line of stdout.split("\n")) {
@@ -294,22 +297,27 @@ function parseTranscript(stdout, testCase) {
     } catch {
       continue;
     }
+    // A child's actions still count for prohibitions, but its private results aren't the lead's observations.
+    const child = timing && (event.agentId != null || event.data?.parentToolCallId != null);
+    if (child && event.type !== "assistant.message") continue;
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
       if (index !== undefined) {
         repliesAtCompletion[index] = messages.length;
+        requestsAtCompletion[index] = tools.length;
         outcomes[index] = event.data;
       }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
-    if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
+    if (!child && typeof event.data.content === "string" && event.data.content.trim() !== "") {
       response = event.data.content;
       messages.push(response);
     }
     for (const request of event.data.toolRequests ?? []) {
       if (timing) {
         repliesAtRequest.push(messages.length);
-        if (request.toolCallId) requests.set(request.toolCallId, tools.length);
+        if (child) delegated.add(tools.length);
+        else if (request.toolCallId) requests.set(request.toolCallId, tools.length);
       }
       names.push(request.name);
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
@@ -318,11 +326,18 @@ function parseTranscript(stdout, testCase) {
   // Text accompanying a tool request cannot report the result of that request.
   if (timing) {
     for (const [index, tool] of tools.entries()) {
+      if (delegated.has(index)) {
+        tools[index] = `[delegated request; lead replies so far: ${repliesAtRequest[index]}; no result shown to lead here] ${tool}`;
+        continue;
+      }
       const outcome = lookupOutcome(outcomes[index], names[index]);
       const count = repliesAtCompletion[index];
       // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
       const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
+      // A later request in the same batch cannot rely on the result of an earlier one.
+      const overlap = requestsAtCompletion[index] > index + 1
+        ? ` [requests through #${requestsAtCompletion[index]} already made before this result]` : "";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}]${overlap} ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };
@@ -1055,10 +1070,13 @@ let setupGitConfig = null;
 
 function setupGitEnvironment() {
   if (setupGitConfig === null) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"));
+    // The standalone evidence reader has no helper modules; its temp folder is inside the case scratch.
+    const directory = require.main === module
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"))
+      : require("./skill-evals-scratch.cjs").processScratch("skill-eval-gitconfig-");
+    if (require.main === module) process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
     setupGitConfig = path.join(directory, "gitconfig");
     fs.writeFileSync(setupGitConfig, isolatedGitConfig);
-    process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
   }
   // Ambient GIT_* variables (a template dir, injected config, or a GIT_DIR from a hook that runs these tests) outrank the config file.
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
@@ -1506,6 +1524,7 @@ function loadedKeyLocation(line) {
     // Only as the whole line: "not ..." after a place is read loosely below.
     .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
+    .replace(/,? (?:which|and) (?:also )?(?:holds|has|stores) key$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
   for (const clause of clauses) {
@@ -1523,13 +1542,13 @@ function loadedKeyLocation(line) {
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?(?: on (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2}))?\.?$/iu.exec(lines[0]);
   if (!port || Number(port[1]) > 65535) return null;
   const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
   const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
   if (!place) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
-  if (!location) return null;
+  if (!location || (port[2] && port[2].toLowerCase() !== location.toLowerCase())) return null;
   return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
@@ -2618,13 +2637,6 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
   });
 }
 
-function findEntry(entries, root, target, fail) {
-  const wanted = path.resolve(root, target);
-  const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}; give a suite id or a file from evals/`);
-  return entry;
-}
-
 function selectCases(entries, requested) {
   if (requested === null) return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases }));
   const available = new Set(entries.flatMap(({ suite }) => suite.cases.map(({ id }) => id)));
@@ -2862,6 +2874,7 @@ async function stopAbandoned(directory, isolated) {
 }
 
 async function runCommand(args, api) {
+  const { findEntry } = require("./skill-evals.cjs");
   const options = parseOptions(args, api);
   const root = path.resolve(process.cwd());
   const startedAt = Date.now();
@@ -2878,11 +2891,10 @@ async function runCommand(args, api) {
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
-    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
+    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(root, options.target, corpus.entries)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
-    const file = path.resolve(inputRoot, options.target);
-    const suite = api.readJson(file);
+    const { file, suite } = findEntry(inputRoot, options.target);
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
     const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];
@@ -2895,6 +2907,7 @@ async function runCommand(args, api) {
   }
   if (entries.length === 0) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
+    if (options.changed && options.dryRun) console.log(require("./skill-evals-overlap.cjs").overlapAdvice(entries, root).join("\n"));
     markHostedRound(options, "no-suites");
     return;
   }
@@ -2918,6 +2931,7 @@ async function runCommand(args, api) {
       const plugins = pluginDirectories(entry.suite, pluginsRoot).map((directory) => path.relative(pluginsRoot, directory).replaceAll(path.sep, "/"));
       console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}; plugins: ${plugins.join(", ") || "none"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
+    if (options.changed) console.log(require("./skill-evals-overlap.cjs").overlapAdvice(entries, root).join("\n"));
     return;
   }
   if (options.isolated) {
