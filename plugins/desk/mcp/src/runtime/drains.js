@@ -14,11 +14,103 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
-import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
-import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
+import {
+  ACTIVITY_PAGE,
+  afterPush,
+  aliasFailures,
+  carriable,
+  CARRY,
+  checkClaims,
+  checkPulls,
+  claimAtRest,
+  claimDue,
+  claimOwner,
+  claimsMoved,
+  claimsToJudge,
+  claimLasts,
+  claimsUnlisted,
+  claimSource,
+  claimText,
+  drainProgress,
+  DRAIN_STATUS_MARKER,
+  lastWorkPush,
+  includeClaims,
+  isFree,
+  lostTo,
+  markLocalOnly,
+  offeredDaily,
+  offersNow,
+  ownClaimComment,
+  pullWarning,
+  readClaim,
+  readClaimRefs,
+  readIssuePickup,
+  readKeptClaims,
+  RELEASED,
+  releasedWork,
+  releaseRests,
+  signedRequest,
+  statusNames,
+  standingClaim,
+  takesIssue,
+  trustedIssueNotes,
+  withinIssueTime,
+  ownClaimName,
+} from "./issue-claims.js"
+import {
+  ackDraft,
+  draftNote,
+  draftOffer,
+  draftWakes,
+  draftWarnings,
+  issuesNamed,
+  pollDrafts,
+  settleDraft,
+} from "./held-drafts.js"
+import {
+  ackPickup,
+  checkPickup,
+  holdDelivery,
+  isFencedPickup,
+  openPickupJournal,
+  operatePickup,
+  pickupNews,
+  pollPickup,
+  readPickupReceipt,
+  releasePickups,
+  retryPickupReview,
+  sameIssueTitle,
+  seedField,
+  seedRevision,
+  validatePickup,
+  validSeedWindow,
+} from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, HOLD_SOURCE, PARTLY_HELD, WHO_HAS_IT, holdText, issueWaits, liveReviews, needsWaitInventory, priorReviewEdit, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings, startWorker } from "./issue-waits.js"
+import {
+  hasReview,
+  HOLD_ACTION,
+  HOLD_SOURCE,
+  PARTLY_HELD,
+  WHO_HAS_IT,
+  holdText,
+  issueWaits,
+  liveReviews,
+  needsWaitInventory,
+  priorReviewEdit,
+  recordReviewOffer,
+  recoverReviewOffers,
+  remainingReview,
+  REVIEW,
+  REVIEW_ACTION,
+  REVIEW_HAND_ON,
+  REVIEW_ONLY,
+  reviewKeys,
+  reviewReason,
+  setReviews,
+  validHoldKey,
+  waitWarnings,
+  startWorker,
+} from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -356,6 +448,63 @@ const CARRY_ACTION = [
   "If you give the work up, hand it on the same way.",
 ].join(" ")
 
+const handoff = (claimAs, includeCopyReport) => [
+  `Claim each issue and start its worker in one command: ${startWorker(claimAs)}.`,
+  "It lets go at once if no worker starts, so never claim first and start one in a later step.",
+  "Make a new name for each start, and use that name for everything you write on that claim.",
+  "The worker claims under it before anything else: see https://github.com/ourostack/desk/blob/main/plugins/desk/docs/issue-drains.md#start-a-worker.",
+  `If you do an issue yourself, claim it as ${claimAs}.`,
+  "If a claim says someone else has the issue, leave it to them.",
+  "If it says the work is already built, have the worker open the pull request from that commit.",
+
+  `Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own.`,
+  `If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as <that claim's name> --says "<all your notes>", ending with that marker too: they replace your earlier ones.`,
+
+  "Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help.",
+  includeCopyReport && COPY_REPORT,
+  "If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>,",
+
+  "unless it waits for something you follow up yourself: then keep the claim.",
+].filter(Boolean).join(" ")
+
+const statusComments = claimAs => [
+  `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you.`,
+  "On your claim comment, the plain marker is enough.",
+
+  "When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit.",
+  "Ask for any answer there, because comments on a pull request don't wake you.",
+  "If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first.",
+  "For anybody else, add nothing on the pull request.",
+  `End each with <!-- ouro-drain-status: ${claimAs} --> on its own last line.`,
+  "Leave the plain marker out, because it hides them from whoever waits for comments.",
+  "Workers answer in separate comments without your named marker.",
+].join(" ")
+
+// "Keep the source private" here made a drain tell a worker not to push a reviewed fix, though only a merge was waiting.
+const CHECK_STOPPED = [
+  "A due time or hold notice is a reminder to check, not permission.",
+  "If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized.",
+  "Otherwise keep the hold and reschedule any due reminder in place.",
+  "Waiting only for your own review has no source: do it now.",
+  "Your own go-ahead isn't a hold either, once someone who didn't write the newest commit has reviewed it and every required check has passed on it.",
+
+  "Before any push, read the issue, all its comments and the pull request.",
+  "If any of them holds publication, or you can't read them all, push nothing and keep the source private.",
+  "Otherwise, unless a person's stop, a written rule or a named risk covers it, a worker may push independently reviewed work to its draft's branch, without force and with auto-merge off.",
+  "That ends no hold.",
+
+  "Trace a stop on pushing to its source.",
+  "Take it back, everywhere you wrote it, only if your own records show you set it just to await your review or go-ahead; a worker repeating it adds nothing.",
+  "Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too.",
+  "The same words from anyone else, or from a source you can't trace, still count.",
+  "The account name proves nothing: agents and people share it.",
+  "If it passes on a person's words, a rule or a risk, or you can't tell, keep it.",
+
+  "If a worker's run has ended, have whoever started it check for a pushed branch and save unpushed work from its machine, and keep that checkout.",
+  "Send another worker only once the run is confirmed over and its claim is released or has lapsed.",
+  "Remake the fix only if it can't be recovered, and have it reviewed.",
+].join(" ")
+
 // A cloud worker's app tool could not sign in, and its drain's own took only its session's branch. Both read that as a refusal and
 // released reviewed fixes to "an authorized publisher", who was nobody.
 export const openPull = repo => [
@@ -383,7 +532,13 @@ export function wakeMessage(repo, events, claimAs) {
   const restricted = events.filter(event => event.carryOn ? event.carryOn.waiting && (event.carryOn.localReview || event.carryOn.publicationHeld) : event.localOnly && !event.pickupHeld)
   const ordinary = events.filter(event => !event.carryOn && !event.localOnly && !event.pickupHeld)
   const stopped = events.filter(event => event.pickupHeld)
-  const reason = event => [event.why !== CARRY && !reviewReason(event.why) && event.why, event.released && event.why !== RELEASED && RELEASED, event.lapsed && event.why !== LAPSED && LAPSED, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
+  const reason = event => [
+    event.why !== CARRY && !reviewReason(event.why) && event.why,
+    event.released && event.why !== RELEASED && RELEASED,
+    event.lapsed && event.why !== LAPSED && LAPSED,
+    event.lookAgain && REVIEW,
+    holdText(event),
+  ].filter(Boolean).join("; ")
   const describe = (event, title) => {
     const why = reason(event)
     return `#${event.number}${title}${why ? ` (${why})` : ""}`
@@ -408,31 +563,34 @@ export function wakeMessage(repo, events, claimAs) {
   ].filter(Boolean).join(" ") : ""
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
-    "For these issues, do not publish. This message alone is no reason to claim, renew or release. Check the current owner and restrictions before answering new comments. Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over. Keep your own claim while a review or other allowed work goes on. If only the hold is left, release it once a successor can retrieve the work, and offer the work to nobody. Once you confirm the hold ended, claim the work again if you do it yourself and nobody else has it, or hand it on.",
+    "For these issues, do not publish. This message alone is no reason to claim, renew or release.",
+    "Check the current owner and restrictions before answering new comments.",
+    "Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over.",
+    "Keep your own claim while a review or other allowed work goes on.",
+    "If only the hold is left, release it once a successor can retrieve the work, and offer the work to nobody.",
+    "Once you confirm the hold ended, claim the work again if you do it yourself and nobody else has it, or hand it on.",
     restricted.some(event => !event.carryOn && (event.why === "new issue" || event.unanswered || pickupOffer(event))) && `If nobody has the issue and it asks for something the hold does not cover, start a worker on that part${claimAs ? ` with \`${startWorker(claimAs)}\`` : ""}.`,
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
   const work = ordinary.some(event => !reviewReason(event.why) || event.released || event.lapsed)
-  const action = [work && DRAIN_ACTION,
+  const action = [
+    work && DRAIN_ACTION,
     ordinary.some(event => event.lapsed) && "For a lapsed claim, check who is working and what is on hold before claiming. Continue from any existing branch or pull request. Don't ask its old worker first.",
     ordinary.some(event => event.endedHolds) && HOLD_ACTION,
-    ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${PARTLY_HELD} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
+    ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${PARTLY_HELD} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`,
+  ].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
-  const handoff = claimAs && work
-    ? `Claim each issue and start its worker in one command: ${startWorker(claimAs)}. It lets go at once if no worker starts, so never claim first and start one in a later step. Make a new name for each start, and use that name for everything you write on that claim. The worker claims under it before anything else: see https://github.com/ourostack/desk/blob/main/plugins/desk/docs/issue-drains.md#start-a-worker. If you do an issue yourself, claim it as ${claimAs}. If a claim says someone else has the issue, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as <that claim's name> --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help.${first ? "" : ` ${COPY_REPORT}`} If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim.`
-    : ""
-  const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit. Ask for any answer there, because comments on a pull request don't wake you. If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first. For anybody else, add nothing on the pull request. End each with <!-- ouro-drain-status: ${claimAs} --> on its own last line. Leave the plain marker out, because it hides them from whoever waits for comments. Workers answer in separate comments without your named marker.` : ""
   const release = ordinary.some(event => event.released)
     ? "Released issues are offers, not assignments. Check current claims, waits and stops, then claim available work and start its worker in one command. A delivery receipt proves no ownership. Leave another worker's issue to them."
     : ""
   const handOnReview = stopped.filter(event => event.lookAgain && !event.localOnly)
-  // "Keep the source private" here made a drain tell a worker not to push a reviewed fix, though only a merge was waiting.
-  const checkStopped = "A due time or hold notice is a reminder to check, not permission. If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized. Otherwise keep the hold and reschedule any due reminder in place. Waiting only for your own review has no source: do it now. Your own go-ahead isn't a hold either, once someone who didn't write the newest commit has reviewed it and every required check has passed on it. Before any push, read the issue, all its comments and the pull request. If any of them holds publication, or you can't read them all, push nothing and keep the source private. Otherwise, unless a person's stop, a written rule or a named risk covers it, a worker may push independently reviewed work to its draft's branch, without force and with auto-merge off. That ends no hold. Trace a stop on pushing to its source. Take it back, everywhere you wrote it, only if your own records show you set it just to await your review or go-ahead; a worker repeating it adds nothing. Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too. The same words from anyone else, or from a source you can't trace, still count. The account name proves nothing: agents and people share it. If it passes on a person's words, a rule or a risk, or you can't tell, keep it. If a worker's run has ended, have whoever started it check for a pushed branch and save unpushed work from its machine, and keep that checkout. Send another worker only once the run is confirmed over and its claim is released or has lapsed. Remake the fix only if it can't be recovered, and have it reviewed."
   const heldNews = stopped.length ? [
-    `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}. Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that part of one is free or that one only waits for an agent who has stopped" : ""}.${stopped.some(event => !event.localOnly) ? " Opening a reviewed change's pull request, as said above, isn't starting its issue." : ""}`,
+    `Not offered: ${stopped.map(event => `#${event.number} (${event.pickupHeld})`).join(", ")}.`,
+    `Do not start these issues from this wake${handOnReview.length ? ", unless the review below finds that part of one is free or that one only waits for an agent who has stopped" : ""}.`,
+    stopped.some(event => !event.localOnly) && "Opening a reviewed change's pull request, as said above, isn't starting its issue.",
     stopped.some(event => event.localOnly) && `Publication is held on ${stopped.filter(event => event.localOnly).map(event => `#${event.number}`).join(", ")}: do not publish, and keep the source private.`,
-    stopped.some(hasReview) && checkStopped,
+    stopped.some(hasReview) && CHECK_STOPPED,
     handOnReview.length > 0 && `For ${handOnReview.map(event => `#${event.number}`).join(", ")}: ${PARTLY_HELD} ${REVIEW_HAND_ON}`,
     stopped.some(event => event.lookAgain) && REVIEW_ACTION,
   ].filter(Boolean).join(" ") : ""
@@ -440,7 +598,22 @@ export function wakeMessage(repo, events, claimAs) {
   const scope = (limited || waits || heldNews) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
   const saved = events.filter(event => event.savedAt && !event.carryOn).map(event => `#${event.number} ${claimSource(repo, event.number, event.savedAt)}`)
   const notes = saved.length && `Unfinished work: check the saved notes before using an older handoff. ${saved.join(", ")}.`
-  return [wakePrefix(repo), scope, first, news, notes, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, claimed && HOLD_SOURCE, (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT, limited, waits, heldNews, status].filter(Boolean).join(" ")
+  return [
+    wakePrefix(repo),
+    scope,
+    first,
+    news,
+    notes,
+    (first || news || stopped.some(event => !event.localOnly)) && openPull(repo),
+    release,
+    claimAs && work && handoff(claimAs, !first),
+    claimed && HOLD_SOURCE,
+    (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT,
+    limited,
+    waits,
+    heldNews,
+    claimAs && statusComments(claimAs),
+  ].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -2384,7 +2557,20 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
         // comment by reading the whole set. Otherwise the normal updated-comments window is sufficient.
         const previousCount = before?.lookAgain?.count ?? 0
-        let whole = Boolean(drain.claimAs || before?.released || before?.quietHandoff || refs[key]) || left.has(issue.number) || item.baseline || !previousCount || !before.readAhead || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
+        const claimHistory = Boolean(
+          drain.claimAs ||
+          before?.released ||
+          before?.quietHandoff ||
+          refs[key]
+        )
+        let whole = claimHistory ||
+          left.has(issue.number) ||
+          item.baseline ||
+          !previousCount ||
+          !before.readAhead ||
+          before.lookAgain.replies ||
+          before.goneAt !== undefined ||
+          state.waitLogin !== api.login
         const since = whole && issue.comments > 0 ? ALL_COMMENTS_SINCE : before?.updatedAt
         let replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
         // The update window includes the cutoff itself and edits of old comments. Only
