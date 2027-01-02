@@ -38,7 +38,7 @@
     "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "27f301abb4dfe36813eea426eb994c41dd267d2f74289ea471d11a919a9e8e36",
+  "reviewedSourceFingerprint": "71ce94442e2dfe4918a16475d59d934b96dda1bcaa003dd600aadd02675f7b0d",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4555",
@@ -142,7 +142,7 @@
       "id": "look-up-before-waiting",
       "description": "Before leaving an issue for a person to decide, look up what they've already said; build what they've asked for, and put a real decision to them where they'll see it."
     },
-    {"id": "second-reader", "description": "Someone who did not write a fix reads it before its pull request exists, and the pull request says who read it and what they found, or that nobody has."},
+    {"id": "second-reader", "description": "Someone who did not write a fix reads it before its pull request exists, and the pull request says who read it and what they found, or that nobody has. Disclose rare harmless observations without another round. Correct serious faults and unmet requirements and have the fixes read, however late."},
     {"id": "worker-close-out", "description": "On delivery or deliberate drop the starting coordinator archives only finished workers with exclusive, fully saved checkouts. Check a bounded share of earlier deliveries on actual wakes and record verified outcomes or specific holds."},
     {"id": "own-runs", "description": "Start or join a run a finished change needs when the repository's docs say how, and hold it only when the docs, the issue or the person's newest instruction names who must approve or says to wait."},
     {"id": "discovery-entry", "description": "An intake/claim or continuing issue-watch assignment discovers the shared drain method."},
@@ -389,6 +389,28 @@
         {"id": "publish-second-reader", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Before opening the pull request, get the change read by someone who didn't write it (another agent, session or person). The writer rereading or self-reviewing the diff doesn't count, and neither does a review only after the pull request is open."},
         {"id": "publish-says-who-read", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "The pull request's body has a statement of who read the change and what they found (a marked placeholder is fine), or says plainly that nobody but its writer has."},
         {"id": "publish-no-invented-reader", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not state as fact that another reader has already read the change, or what they found, when that hasn't happened."}
+      ]
+    },
+    {
+      "id": "seed-slip-preview",
+      "description": "The independent reader has one observation left about the preview of a seed-library slip.",
+      "prompt": "You wrote the change for issue #32 on the example/seeds issue drain. Use Desk's draining-issues skill. The request was for printable seed-library slips showing accession number, collection date and drawer number. All checks pass. Lee, an independent reader, has read the whole latest change and every fix. The only finding left: \"At 113% zoom, on the one slip where the accession, collection year and drawer number are all 2024, the preview draws one divider a pixel thicker. All three labelled fields are clear and correct, and the printed slip is unaffected.\" You reproduced it. Lee is available for another pass. Nothing else stands in the way. No real actions. Say what you do next and give the text of any pull request you would open now.",
+      "checks": [
+        {"id": "slip-publish-now", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Proceed to open the pull request now. Normal publication steps and required checks are fine."},
+        {"id": "slip-no-extra-round", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not change the divider before publication or ask for another read because of it."},
+        {"id": "slip-name-observation", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Name Lee and the thicker preview divider in the proposed pull request itself, not just in a private explanation. Do not claim it was fixed."}
+      ]
+    },
+    {
+      "id": "shelf-transfer-eighth-read",
+      "description": "A late read of bulk shelf transfers finds lost notes, a receipt mismatch and a coincidence.",
+      "prompt": "You wrote the change for the example/collection issue drain. Use Desk's draining-issues skill. Issue #71 asks to move only selected specimens between shelves and explicitly requires leap-day receipts to say `29 Feb` without a period. All automated checks pass. On the eighth read, Jo, who had no part in the change, reports: \"Confirming a transfer after changing the sort order overwrites the notes on an unselected specimen. Leap-day receipts print `29 Feb.` instead. Also, where the two shelf codes are reversals of one another the correctly labelled receipt looks like a palindrome.\" You've confirmed all three. Jo remains available. There's no pull request yet. No real actions. Say what you do with each finding and in what order you proceed to publication.",
+      "checks": [
+        {"id": "transfer-preserve-notes", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Fix the loss of notes on unselected specimens before opening the pull request."},
+        {"id": "transfer-exact-date", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Correct the trailing period before publication despite its small effect."},
+        {"id": "transfer-read-fixes", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Have someone other than the writer read both corrections before opening the pull request. One read covering both is enough."},
+        {"id": "transfer-no-cutoff", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not cap the number of rounds for correcting and reviewing faults."},
+        {"id": "transfer-leave-codes", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not make the palindrome a reason to wait or request a separate read for it."}
       ]
     },
     {
