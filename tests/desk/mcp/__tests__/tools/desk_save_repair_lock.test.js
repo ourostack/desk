@@ -278,7 +278,8 @@ test("a repair cannot acquire the index during the save's actual ref update", as
   write(root, { "notes/a.md": "ours\n" })
   let taken
   const spawn = (cmd, args, opts) => {
-    if (args[2] === "update-ref" || args[2] === "var") taken = lockIndex(index, `repairing this checkout to ${target}`)
+    // The later worktree receipt updates no branch and needs no index lock.
+    if ((args[2] === "update-ref" && args.some(arg => arg.startsWith("refs/heads/"))) || args[2] === "var") taken = lockIndex(index, `repairing this checkout to ${target}`)
     return realSpawn(cmd, args, opts)
   }
   const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))

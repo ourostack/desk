@@ -1,0 +1,1 @@
+**Saving a folder no longer silently puts back an old copy after another session commits.** `desk_save` checks for out-of-date files after preparing its push receipt. If the branch moves even after that check, a folder save stops before staging the old copies and tells you how to bring in the other changes without losing your edits.
