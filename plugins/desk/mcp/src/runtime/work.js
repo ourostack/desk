@@ -711,7 +711,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  // watchFile normalizes `..` before following symlinks. Keep the supplied path for looks and workers.
+  const watched = file.split(path.sep).includes("..") ? realpathSync.native(file) : file
+  const own = [watched, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
   let renewing = false
   const renew = () => {
@@ -750,7 +752,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
       defineCommand({
         name: "serve", effect: "private", flags: CONFIG, output: "one line for each worker opened, refused, ended or stopped",
         summary: "Keep opening workers while something is ready and this machine has room. Runs until it is stopped, or Desk or the config changes.",
-        run: (input) => serveWork({ config: readConfig(input.config), file: path.join(realpathSync.native(path.dirname(input.config)), path.basename(input.config)), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
+        run: (input) => serveWork({ config: readConfig(input.config), file: path.isAbsolute(input.config) ? input.config : `${process.cwd()}${path.sep}${input.config}`, script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
         name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why the worker was opened. Before starting the agent, run checks the card or issue again." } }, output: "what the agent prints",
