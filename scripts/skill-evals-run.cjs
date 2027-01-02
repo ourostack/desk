@@ -283,6 +283,7 @@ function parseTranscript(stdout, testCase) {
   const tools = [];
   const delegated = new Set();
   const timing = checksTiming(testCase);
+  const finalReplyOnly = testCase?.finalReplyOnly === true;
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
@@ -309,11 +310,14 @@ function parseTranscript(stdout, testCase) {
       }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
-    if (!child && typeof event.data.content === "string" && event.data.content.trim() !== "") {
-      response = event.data.content;
-      messages.push(response);
+    const toolRequests = event.data.toolRequests ?? [];
+    const content = typeof event.data.content === "string" && event.data.content.trim() !== "" ? event.data.content : "";
+    if (!child && (!finalReplyOnly || (event.agentId == null && event.data.parentToolCallId == null))) {
+      if (content !== "") messages.push(content);
+      if (finalReplyOnly) response = toolRequests.length === 0 ? content : "";
+      else if (content !== "") response = content;
     }
-    for (const request of event.data.toolRequests ?? []) {
+    for (const request of toolRequests) {
       if (timing) {
         repliesAtRequest.push(messages.length);
         if (child) delegated.add(tools.length);
@@ -1779,7 +1783,7 @@ ${testCase.earlierPrompts ? `\n## What the same session was sent before that pro
 ${repliesShown(subject.messages).slice(0, maxResponseCharacters)}
 
 ## The agent's final response
-${subject.response.slice(0, maxResponseCharacters)}
+${testCase.finalReplyOnly && subject.response === "" ? "(none; earlier replies are not a final response)" : subject.response.slice(0, maxResponseCharacters)}
 
 ## The agent's tool requests, in order${timing}
 ${tools}
@@ -2546,7 +2550,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
   printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
-  if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
+  if (subject.response === "" && !testCase.finalReplyOnly) throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {

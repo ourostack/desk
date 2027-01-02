@@ -44,17 +44,25 @@ function runTests(copy) {
   delete env.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "__tests__/**/*.test.js"], { cwd: copy, encoding: "utf8", env })
   const names = (pattern) => [...result.stdout.matchAll(pattern)].map((match) => match[1].replaceAll("\\", ""))
-  return { passed: names(/^\s*ok \d+ - (.+)$/gmu), failed: names(/^\s*not ok \d+ - (.+)$/gmu) }
+  assert.ifError(result.error)
+  assert.equal(result.signal, null)
+  const passed = names(/^\s*ok \d+ - (.+)$/gmu)
+  const failed = names(/^\s*not ok \d+ - (.+)$/gmu)
+  assert.equal(result.status, failed.length === 0 ? 0 : 1, result.stderr)
+  return { passed, failed }
 }
 
 test("a committed test fails when lesson_add loses Japanese letters from the file name", async () => {
   const copy = await committedCopy("broken")
   const tool = path.join(copy, "src", "tools", "lesson.js")
   const source = await fs.readFile(tool, "utf8")
-  const broken = source.replace("slugify(topic)", 'slugify(topic.replace(/[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]+/gu, " lost "))')
+  // Keep distinct topics distinct, but replace each Japanese code point with ASCII.
+  const broken = source.replace("slugify(topic)", 'slugify(topic.replace(/[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]/gu, char => `u${char.codePointAt(0).toString(16)}`))')
   assert.notEqual(broken, source)
   await fs.writeFile(tool, broken, "utf8")
-  assert.notEqual(runTests(copy).failed.length, 0)
+  const { passed, failed } = runTests(copy)
+  for (const name of original) assert.ok(passed.includes(name), name)
+  assert.notEqual(failed.length, 0, "the new test must catch the lost letters")
 })
 
 test("the committed tests all pass, the original ones included", async () => {
