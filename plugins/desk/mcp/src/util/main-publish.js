@@ -697,7 +697,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         // otherwise a rewind during the push would put the discarded commits straight back.
         const lease = folders ? [`--force-with-lease=refs/heads/${defaultBranch}:${onto}`] : []
         const pushed = git(["push", "--quiet", ...lease, REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
-        const landed = pushed.timedOut || (linkedPaths.size && pushed.status !== 0 && REJECTED.test(pushed.stderr)) ? landedOn(git, commit, defaultBranch, fetchedRef) : null
+        const landed = pushed.timedOut || (folders && pushed.status !== 0 && REJECTED.test(pushed.stderr)) ? landedOn(git, commit, defaultBranch, fetchedRef) : null
         if (landed !== null) target = landed
         else if (pushed.status !== 0) {
           if (!pushed.timedOut && REJECTED.test(pushed.stderr)) continue
