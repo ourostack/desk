@@ -125,7 +125,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(base ? `These tests cover ${base}..${sha}` : `Could not find the last commit tested before ${sha}, so these tests may cover earlier merges too.`)
     appendFileSync(GITHUB_OUTPUT, `base=${base}\n`)
     const due = timingDue({ repo, runId: Number(GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT), api })
-    console.log(due ? "This run times each file on its own, so every test group gets a machine." : "Up to four test groups share a machine.")
+    console.log(due ? "This run times each file on its own, so every test group gets a machine." : "Two Linux test groups share a machine.")
     appendFileSync(GITHUB_OUTPUT, `share=${!due}\n`)
   }
 }
