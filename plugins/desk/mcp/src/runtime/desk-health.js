@@ -22,8 +22,8 @@
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
 // that again and that no ignored file is in the way, then updates the clean
-// checkout under Git's HEAD and branch locks. A fast-forward is recorded in Desk's
-// `repairs.log`, as are failed Git commands in the background update.
+// checkout to the exact commit it checked under Git's HEAD and branch locks.
+// Desk records fast-forwards and failed background Git commands in `repairs.log`.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { spawnSync } from "node:child_process"
