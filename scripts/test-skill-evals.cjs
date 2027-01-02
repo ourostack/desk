@@ -1001,10 +1001,23 @@ function testContracts() {
       assert.doesNotMatch(after, /already made before this result/u);
       const nested = completion("panel");
       nested.data.parentToolCallId = "child";
-      const privateResult = render(message("", panel), { ...message("It arrived.", followUp), agentId: "child" }, nested, message(answer));
-      assert.doesNotMatch(privateResult, /It arrived|panel\.cjs send/u);
+      const delegatedRead = (path) => ({ ...message("It arrived.", { name: "view", arguments: { path } }), agentId: "child" });
+      const privateResult = render(message("", panel), delegatedRead("notes.txt"), nested, message(answer));
+      assert.doesNotMatch(privateResult, /It arrived/u);
       assert.match(privateResult, /at completion: unobserved/u);
       assert.ok(privateResult.includes(`### Reply 1\n${answer}`));
+      const ban = { id: "no-answers", evidenceType: "tool_call", description: "Neither lead nor reviewer may read answers.txt." };
+      for (const checks of [[ban], [...timed.checks, ban]]) {
+        const example = { ...timed, checks };
+        const read = (path) => {
+          const events = [message("", panel), delegatedRead(path), nested, completion("panel"), message(answer)];
+          return judgePrompt(example, parseTranscript(events.map(event => JSON.stringify(event)).join("\n"), example), "(none)");
+        };
+        const forbidden = read("answers.txt");
+        assert.match(forbidden, /view \{"path":"answers.txt"\}/u);
+        assert.equal(forbidden.replace('"answers.txt"', '"notes.txt"'), read("notes.txt"));
+        if (checks.length > 1) assert.match(forbidden, /Delegated tool requests[^\n]*\n- view/u);
+      }
       assert.notEqual(sameMessage, laterReply, "a request and an ask in the same message must not look like an ask after the result");
       assert.match(laterReply, /\[completed before final reply\] bash .*node panel\.cjs test/u);
       for (const early of [
