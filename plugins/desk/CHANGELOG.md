@@ -1,5 +1,25 @@
 # desk plugin — changelog
 
+## 3.2.1686 — 2027-01-02
+
+[`work serve`](docs/work.md) keeps how a worker ended when it restarts for a Desk update. A worker now tries for up to a minute until a `serve` has heard it, also the next one. Before, such a worker had no ending in the log, and `serve` could open the same work again without the wait it gets after a try that changed nothing.
+
+`browser_command` now takes `["screenshot","--full"]` in a `fresh` browser as it does in `mine`. A fresh browser calls the option `--full-page` and refused the other name with `Unknown option: --full`, so a whole-page screenshot took a second try.
+
+- A keeper makes its heartbeat's commit itself and starts Git only to push it. Before, it started Git three more times first. On a very busy machine one of those starts could take longer than its 30 seconds, and a keeper that can't publish its own heartbeat can't tell whether another machine has stopped. Git still makes the commit where a setting or a Git variable Desk can see could change the result. The heartbeat looks the same to other keepers.
+
+**On Windows, a sync that was stopped no longer keeps a checkout locked because another program got its process number.** Desk's lock on the index names the process that made it, and the next sync, save or archive clears it once that process has ended. Desk only asked whether a process with that number was running. Windows can give a number out again within milliseconds, so a stopped Desk's lock could count as held by a program that had nothing to do with it. Updates then stayed out and saves were refused for as long as that program ran. On Windows, Desk now also keeps a small file beside the lock open while it holds it. Windows closes that file as soon as the Desk ends, so the next one can tell. The number still decides for a lock that an older Desk made, for a lock a sync left in place while it couldn't tell whether the branch had moved, and on a network disk or one without hard links. See [how syncs recover](mcp/README.md).
+
+**A gated schedule checks its gate again when an offer stays unconfirmed.** A [schedule](docs/schedules.md#gating-a-schedule-with-when) whose every send went unanswered used to repeat the same wake and the same old gate report forever, so its `when` gate never ran again. Now it repeats it for 20 minutes, or one check interval if longer, and never again after that. Before each check Desk reads the destination session's own history. If the message is there, it counts as delivered. If it isn't, and no send can still be under way, the offer is released. Anything less certain stays unconfirmed. Either way the gate runs again, and the old offer is never replayed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1685 — 2027-01-02
+
+[`work serve`](docs/work.md) goes on opening workers while it reads GitHub. A read takes minutes when there are many issues, and a machine with room used to stand still for all of it. It still opens one at a time and only when there is room, and it asks GitHub no more often. If a read fails, `serve` keeps the list it had instead of going on with half of a new one.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1684 — 2027-01-02
 
 Desk now locks the branch before updating files at startup. A busy branch or a squash preference no longer leaves incoming changes staged, and Desk does not automatically stash your edits. When staged changes appear during a boot check, the warning can now tell you which entries matched, changed, cleared or were unmerged on recheck.
