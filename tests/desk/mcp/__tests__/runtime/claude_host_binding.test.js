@@ -346,18 +346,31 @@ test("a $DESK naming a missing folder degrades to root_unavailable with a DESK f
   mkdirSync(path.join(fixture.home, "desk", "_archive"), { recursive: true })
   const missing = path.join(fixture.root, "gone-desk")
   try {
-    const started = await admitInProcess({
+    const start = (destination) => admitInProcess({
       argv: [],
-      env: { HOME: fixture.home, DESK: missing },
+      env: { HOME: fixture.home, DESK: destination, CLAUDE_PLUGIN_DATA: fixture.pluginData },
       homeDir: fixture.home,
       mcpRoot: "/fixture/mcp",
       diagnosticServerStarter: () => assert.fail("a set $DESK is not setup mode"),
       runtimeImporter: async () => assert.fail("no other desk may be bound"),
     })
+    const started = await start(missing)
     assert.equal(started.snapshot.state, "degraded:root_unavailable")
     assert.deepEqual(started.snapshot.diagnostic.root, { path: missing, source: "env:DESK", problem: "does not exist", activation_config: null })
+    assert.equal(started.snapshot.diagnostic.binding_path, path.join(fixture.pluginData, "desk.activation.json"))
+    assert.deepEqual(started.snapshot.diagnostic.paths_tried.at(-1), { path: missing, source: "env:DESK" })
     assert.match(started.snapshot.fix, /The DESK environment variable names/u)
     assert.match(started.snapshot.fix, /correct the explicit destination/u)
+    assert.match(started.snapshot.fix, /start a new desk.*desk:first-run-bootstrap/u)
+    const link = path.join(fixture.root, "moved-desk")
+    symlinkSync(fixture.envRoot, link, process.platform === "win32" ? "junction" : "dir")
+    await removeTree(fixture.envRoot)
+    writeFileSync(missing, "not a folder")
+    for (const destination of [missing, path.join(missing, "sub", "desk"), link, path.join(link, "desk")]) {
+      const occupied = await start(destination)
+      assert.equal(occupied.snapshot.state, "degraded:root_unavailable")
+      assert.doesNotMatch(occupied.snapshot.fix, /bootstrap/u)
+    }
   } finally {
     await removeTree(fixture.root)
   }
