@@ -48,24 +48,47 @@ function socketPath(env) {
   return [path.join(home, "serve.sock"), path.join(os.tmpdir(), short), `/tmp/${short}`].find((file) => Buffer.byteLength(file) < 100)
 }
 
-/** Tells `serve` that this worker is there for as long as this process lives, again after `serve` restarts. `started` says its agent runs, `end` how it went. */
-function tellServe(env, id) {
+/**
+ * Tells `serve` that this worker is there for as long as this process lives, again after `serve` restarts. `started` says its agent runs, `end` how it went.
+ * `run` names this worker. If `serve` opened it, or once one was there, `end` tries for up to a minute until one has heard it, also the next one.
+ * After `hurry` it tries only once, because somebody wants this worker gone.
+ */
+function tellServe(env, id, run, opened) {
   let socket
+  let served = opened
   let over = false
-  const line = (more) => `${JSON.stringify({ id, ...more })}\n`
+  let hurried = false
+  let heard = noop
+  const line = (more) => `${JSON.stringify({ id, run, ...more })}\n`
   const open = () => new Promise((told) => {
-    socket = net.connect(socketPath(env)).on("error", noop).on("close", () => { if (!over) setTimeout(open, 1000).unref() })
+    socket = net.connect(socketPath(env)).on("error", noop).on("connect", () => { served = true }).on("data", () => heard(true)).on("close", () => {
+      heard(false)
+      setTimeout(() => { if (!over) open() }, 1000).unref()
+    })
     socket.write(line(), told)
   })
   return {
     told: open(),
     started: () => socket.write(line({ started: true })),
-    end: (end) => new Promise((resolve) => {
+    hurry: () => { hurried = true },
+    end: async (end) => {
       over = true
-      if (socket.destroyed) return resolve()
-      // Once it's written `serve` gets it, also when it's too busy to answer.
-      socket.on("close", resolve).end(line({ end }), resolve)
-    }),
+      const until = Date.now() + MINUTE
+      const tell = () => new Promise((resolve) => {
+        heard = resolve
+        if (socket.destroyed) return resolve(false)
+        socket.write(line({ end }))
+        // Hanging up is all that a `serve` from before this answer waits for. Any sooner, and it would be told again and again.
+        setTimeout(() => {
+          socket.end()
+          resolve(true)
+        }, until - Date.now()).unref()
+      })
+      while (!await tell() && served && !hurried && Date.now() < until) {
+        await sleep(250)
+        open()
+      }
+    },
   }
 }
 
@@ -153,7 +176,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   const stale = config.staleSeconds * 1000
   // A name with the card in it says that a seat tells whether its worker is there. Without desks there are no seats.
   const worker = `${config.host}-${config.desks.length > 0 ? cardName(id) : cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
-  const serve = tellServe(env, id)
+  const serve = tellServe(env, id, launch?.[2] ?? randomBytes(12).toString("hex"), launch !== null)
   const guarded = guard()
   // What follows blocks, and a slow claim must not look like a worker that never came.
   await serve.told
@@ -381,7 +404,10 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     }
     const beats = setInterval(beat, Math.min(1000, config.heartbeatSeconds * 300))
     const names = ["SIGINT", "SIGTERM", "SIGHUP"]
-    const told = (name) => stop(`it was told to stop (${name})`, true)
+    const told = (name) => {
+      serve.hurry()
+      stop(`it was told to stop (${name})`, true)
+    }
     for (const name of names) signals.on(name, told)
     // Desk publishes what an agent saved a while after it ended, from this machine's own copy of the desk. Until then others read the old card.
     const saved = () => {
@@ -499,7 +525,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const memory = readStates(memoryFile)
   const seconds = (name) => config[`${name}Seconds`] * 1000
   const wait = (fails) => waitMs(config, fails)
-  const connected = new Set()
+  // Each worker's connection by its work.
+  const connected = new Map()
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
   let github = notRead()
@@ -528,7 +555,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
 
   const plan = () => {
     clearTimeout(timer)
-    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + seconds("start")
+    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : opening.came ? Infinity : opening.at + seconds("start")
     if (!stepping) timer = setTimeout(step, Math.max(0, Math.min(nextLook, open) - Date.now()))
   }
   const event = () => {
@@ -540,12 +567,14 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     try { rmSync(opening.file, { force: true }) } catch (error) { log(`couldn't remove ${opening.file}: ${error.message}`) }
     opening = null
   }
-  const ended = (id, end) => {
-    connected.delete(id)
-    closeLaunch(id)
+  // `run` is the worker it came from, if any. One from before a restart may be heard only once the next one on its work is being opened.
+  const ended = (id, end, run = opening?.run) => {
+    // What is remembered of the work may be about that next one already.
+    const other = connected.has(id) && memory[id]?.run !== run
+    if (run === opening?.run) closeLaunch(id)
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
-    if (!end?.taken) {
+    if (!end?.taken && !other) {
       const now = Date.now()
       const { fails = 0, same = 0 } = memory[id] ?? {}
       // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
@@ -634,7 +663,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     child.on("message", log).on("close", () => { tidying = false })
     /* istanbul ignore next -- only when the machine can't start another process */
     child.on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`))
-    child.send({ config, open: [...connected, ...prints.keys()] })
+    child.send({ config, open: [...connected.keys(), ...prints.keys()] })
   }
   const room = () => {
     if (!config.room) return true
@@ -664,7 +693,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
-    const mine = { id, file: launch, at: Date.now(), turn }
+    const mine = { id, run: token, file: launch, at: Date.now(), turn }
     opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
@@ -676,14 +705,14 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
     spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", noop).on("exit", () => {
       // What it said before it ended may still be on its way.
-      setTimeout(() => { if (opening === mine && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
+      setTimeout(() => { if (opening === mine && !mine.came) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
     }).unref()
     closeSync(output)
   }
   async function step() {
     stepping = true
     try {
-      if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
+      if (opening && !opening.came && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
       const due = () => Date.now() >= nextLook
@@ -718,23 +747,42 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const at = socketPath(env)
   const server = net.createServer((socket) => {
     let text = ""
-    let id
-    let end
-    let started
+    let id, run
+    const over = (end) => {
+      if (connected.get(id) === socket) connected.delete(id)
+      ended(id, end, run ?? "")
+      id = undefined
+    }
     socket.on("error", noop).on("data", (data) => {
       text += data
       for (let line; text.includes("\n"); text = text.slice(line.length + 1)) {
         line = text.slice(0, text.indexOf("\n"))
-        ;({ id, end, started } = JSON.parse(line))
-        if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
-        connected.add(id)
+        let end, started
+        ;({ id, run, end, started } = JSON.parse(line))
+        if (opening && opening.run === run) opening.came = true
+        if (!connected.has(id)) {
+          connected.set(id, socket)
+          // One that was there before a restart keeps what its work read like then, so that it still shows whether it got anywhere.
+          if (memory[id]?.run !== run) {
+            memory[id] = { ...memory[id], run, print: prints.get(id), look: undefined }
+            writeStates(memoryFile, memory)
+          }
+        }
+        if (end) {
+          over(end)
+          // Only now, so that a worker this one didn't get to tells the next one.
+          socket.end("heard\n")
+        }
         if (!started) continue
-        if (opening?.id === id) went = opening.turn ?? went
-        closeLaunch(id)
+        connected.set(id, socket)
+        if (opening && opening.run === run) {
+          went = opening.turn ?? went
+          closeLaunch(id)
+        }
         openAt = Math.max(openAt, Date.now() + seconds("settle"))
         plan()
       }
-    }).on("close", () => { if (id) ended(id, end) })
+    }).on("close", () => { if (id) over() })
   })
   const answers = await new Promise((resolve) => { const probe = net.connect(at).on("connect", () => { probe.destroy(); resolve(true) }).on("error", () => resolve(false)) })
   if (answers) throw new AxError({ code: "work-already-serving", exit: 1, thing: "work serve", problem: "it already runs on this machine", fix: "stop that one first, or leave it running" })

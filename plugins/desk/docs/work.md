@@ -9,7 +9,7 @@ node <desk>/plugins/desk/mcp/src/runtime/run.mjs work run <id> --config <file> [
 ```
 
 - **`ready`** prints what an agent could start on now, in order, and what everything else waits for. It starts nothing. When GitHub couldn't be read, it says so beside the count and exits with 1, because there may be more.
-- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts.
+- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts. Agents keep working meanwhile (under systemd only with `KillMode=process`), and one that ends while `serve` is away tells the next one how it went, if that one is there within a minute. One whose worker got a stop signal doesn't wait for it.
 - **`run`** is one agent on one card, issue or pull request. With `--` and your own command it keeps other machines off that work while the command runs.
 
 An `<id>` is `<desk>/<track>/<slug>`, or `<owner>/<repo>#<number>`.
