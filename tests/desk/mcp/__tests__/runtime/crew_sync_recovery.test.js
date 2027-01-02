@@ -56,7 +56,7 @@ test("Crew keeps a written but unstaged card through a refused move and restores
   const pending = pendingCard(root, mine, "Not staged")
   write(root, mine, "Not staged")
   pending.release()
-  const top = fs.realpathSync(root)
+  const index = git(root, "rev-parse", "--path-format=absolute", "--git-path", "index")
   const before = git(root, "ls-files", "-s")
   const verify = () => {
     assert.equal(git(root, "rev-parse", "HEAD"), head)
@@ -87,19 +87,50 @@ test("Crew keeps a written but unstaged card through a refused move and restores
     if (phase === "installed") updateSyncStatus(root, env, { publication, partial_delivery: false })
   }
   const rename = fs.renameSync
+  let attempted = false
   const fault = t.mock.method(fs, "renameSync", (from, to) => {
-    if (to === join(top, ".git/index")) throw new Error("cannot install the index")
+    if (to === index) {
+      attempted = true
+      throw new Error("cannot install the index")
+    }
     return rename(from, to)
   })
   syncBuiltinESMExports()
   try {
     const answer = await pushCli(root, env, { recover })
+    assert.ok(attempted, answer.output)
     assert.equal(answer.code, 1, answer.output)
     verify()
   } finally { fault.mock.restore(); syncBuiltinESMExports() }
   const result = await pushCli(root, env, { recover })
   assert.equal(result.code, 0, result.output)
   assert.equal(git(root, "rev-parse", "HEAD"), target)
+})
+
+test("a failed index installation leaves an edit made after Crew installed the card", async t => {
+  const { root, env, head, recover } = await mixedSquash()
+  const pending = pendingCard(root, mine, "Interrupted")
+  write(root, mine, "Interrupted")
+  pending.release()
+  const index = git(root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+  const staged = git(root, "ls-files", "-s")
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to !== index) return rename(from, to)
+    write(root, mine, "A later edit")
+    throw new Error("index replacement refused")
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await pushCli(root, env, { recover })
+    assert.equal(result.code, 1, result.output)
+    const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
+    assert.ok(ref, result.output)
+    assert.equal(git(root, "show", `${ref}:${mine}`), "Interrupted")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "ls-files", "-s"), staged)
+    assert.equal(readFileSync(join(root, mine), "utf8"), "A later edit")
+  } finally { fault.mock.restore(); syncBuiltinESMExports() }
 })
 
 test("Crew rollback keeps an editor's replacement of an incoming link", { skip: process.platform === "win32" }, async t => {
