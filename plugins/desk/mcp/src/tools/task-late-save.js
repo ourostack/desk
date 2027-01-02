@@ -208,13 +208,27 @@ async function unfinished(args, { steps, result, problem }) {
   const stoppedWith = why ? ` It stopped with: ${why}` : ""
   // Commits made since can't show what this call did: somebody can have made the same move, undone it or gone on from it. So Desk reports, and neither commits nor judges.
   const moving = steps.find((step) => step.part === "move" && step.landed !== false)
+  const kept = steps.find((step) => step.part === "kept_card" && step.landed === null)
   return {
     status: "unfinished",
     saved: Object.fromEntries(steps.map((step) => [step.part, step.part === "kept_card" ? step.done || "unknown" : step.landed ?? (step.part === "log" ? there.log : undefined) ?? "unknown"])),
     files: files.map((file) => shownRelPath(deskRoot, file)),
-    summary: moving ? `task_update: Look at \`files\` and each track.md with \`git status\` and \`git log\`, on the default branch too if this desk publishes there, and send only what is missing, as an update of its own: an earlier send of this same call began to move the task from ${shownRelPath(deskRoot, moving.from)} to ${shownRelPath(deskRoot, moving.to)}, and Desk doesn't know whether the move is in Git. Desk changed nothing now, and this same call won't run again.${stoppedWith}`
+    ...(moving && { move_paths: movePaths(moving).map((file) => shownRelPath(deskRoot, file)) }),
+    summary: moving ? `task_update: Get the move into Git before anything else: an earlier send of this same call began to move the task from ${shownRelPath(deskRoot, moving.from)} to ${shownRelPath(deskRoot, moving.to)}, and Desk doesn't know whether the move is in Git. Desk changed nothing now, and this same call won't run again. 1. If this desk publishes to a default branch, fetch it and look at the task there. If somebody has changed, moved or archived it since, stop: save nothing of this move, and work from their version. 2. Otherwise, if \`git status\` lists any of \`move_paths\`, save all of them in one desk_save \`paths\` call. 3. Only once that is saved, or \`git status\` lists none of them, send what is still missing of the other fields as an update of its own, for the task where it is now. Sent earlier, it would leave the task in two places.`
+      : kept ? `task_update: Read ${files.length === 0 ? "the card that stays, which desk_search finds," : "\`files\`"} and decide what of this call still counts: it stopped before the fold was finished, and somebody has changed the card that stays since, or Desk can't tell. Send what you still want there as an update of that card, then fold this one with only \`into_task\`. This same call won't run again, with or without a hash.${stoppedWith}`
       : `task_update: Read ${files.length === 0 ? "the card, which desk_search finds," : "\`files\`"} and send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and the card has changed since or Desk can't tell, so it won't run exactly this call again. If all of it is missing, add the card's current hash as \`expected_hash\`.${stoppedWith}`,
   }
+}
+
+// All that goes into the move's commit: both folders, a linked card's own file and each track card.
+function movePaths(move) {
+  const trackCard = (dir) => {
+    const parent = path.dirname(dir)
+    return path.join(path.basename(parent) === "_archive" ? path.dirname(parent) : parent, "track.md")
+  }
+  // A fold goes into the kept card's own folder, so only the card it leaves has a row.
+  const cards = [move.from, move.to].map(trackCard).filter((file) => existsSync(file))
+  return [...new Set([...placesOf(move), ...cards])]
 }
 
 // Both folders, and the file a linked card keeps its text in.
@@ -277,8 +291,10 @@ async function answerWith(args, update) {
   // Nothing says what an earlier server did. Somebody has read the card since, and sends this at the revision it has now.
   if (prior.steps.some(({ part }) => part === "unknown")) return run(receipt, args, update)
   const kept = prior.steps.findLast(({ part }) => part === "kept_card")
-  if (kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
-  if (kept?.card && fileHash(kept.card.file) === kept.card.after) {
+  // A call that began to move its card is only reported, so nothing else of it is finished either.
+  const began = prior.steps.some((step) => step.part === "move" && landed(step) !== false)
+  if (!began && kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
+  if (!began && kept?.card && fileHash(kept.card.file) === kept.card.after) {
     const { commit, ...rest } = await finishCardSave({ ...args, file: kept.card.file, commit: { message: `task_update: ${Object.values(taskAt(path.dirname(kept.card.file))).join("/")}` } })
     if (commit) return stillToDo({ ...rest, status: failedAs(commit), commit, path: shownRelPath(deskRoot, kept.card.file) }, "The rest of this call has not run.", FINISH)
   }
@@ -292,7 +308,9 @@ async function answerWith(args, update) {
   const halfMerged = merges && has("card") && !has("move") && defaultBranchForPublication(personPrefix(deskRoot, person), args.spawnGit ?? spawnSync) !== null
   // The record stays: until somebody sends what is missing, this same call must not run again.
   if (halfMerged || steps.some((step) => step.landed === null || (step.part === "move" && step.landed)) || worktreePublication()) {
-    const missing = receipt.informed ? await stillMissing(args, steps) : null
+    // The hash says that its sender has read this card, and nothing about the one that stays.
+    const keptChanged = steps.some((step) => step.part === "kept_card" && step.landed === null)
+    const missing = receipt.informed && !keptChanged ? await stillMissing(args, steps) : null
     if (missing !== null) return saveMissing(args, missing, update)
     const answer = await unfinished(args, { ...prior, steps })
     receipt.assertCurrent()

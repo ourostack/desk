@@ -1566,9 +1566,9 @@ test("a resent move never publishes over what somebody did with the task on the 
   const main = git(root, "rev-parse", "origin/main")
   const again = await send(input)
   assert.equal(again.status, "unfinished", JSON.stringify(again))
-  // The reason names what the peer did, and the answer gives no step that publishes over it.
-  assert.ok(again.summary.includes(first.commit.reason), JSON.stringify(again))
-  assert.doesNotMatch(again.summary, /desk_save/u)
+  // The answer says to stop, and quotes nothing that says to carry on.
+  assert.match(again.summary, /If somebody has changed, moved or archived it since, stop/u)
+  assert.doesNotMatch(again.summary, /retries the publication|retry the write/u)
   git(root, "fetch", "origin", "main")
   assert.equal(git(root, "rev-parse", "origin/main"), main)
 })
@@ -1587,6 +1587,15 @@ test("a fold sent again goes on only while nobody has changed the card that stay
         else await dieBeforeKeptCard(made, input)
         if (edited) await plainly(root, { ...KEEPER, ...edited })
         const card = read("work", "keeper", "task.md")
+        if (edited) {
+          // No hash makes it go on: none of them says that its sender has read both cards.
+          for (const slug of ["slow", "keeper"]) {
+            const again = await send({ ...input, expected_hash: hashOf(path.join(root, "work", slug, "task.md")) })
+            assert.equal(again.status, "unfinished", `${label}: ${JSON.stringify(again)}`)
+            assert.match(again.summary, /with or without a hash/u, label)
+            assert.equal(read("work", "keeper", "task.md"), card, label)
+          }
+        }
         const again = await send(input)
         if (edited) {
           assert.equal(again.status, "unfinished", `${label}: ${JSON.stringify(again)}`)
@@ -1666,3 +1675,33 @@ test("a correction Desk can't read is refused each time, and nothing is written"
   assert.equal(read("work", "slow", "task.md"), before)
   assert.equal(existsSync(path.join(root, "work", "slow", "log.md")), false)
 })
+
+for (const [kind, [move, at]] of Object.entries(KINDS).filter(([name]) => name !== "merge")) {
+  for (const shared of [false, true]) {
+    test(`what the answer says about a begun ${kind}, done word for word, leaves the task in one place${shared ? " on the default branch" : ""}`, async () => {
+      for (const fields of [{}, { note: WORDS.note }]) {
+        const label = `${kind}, ${JSON.stringify(fields)}`
+        const { root, ref, send } = await moveDesk(shared)
+        if (kind === "unarchive") await shelve(root, "slow")
+        commitAll(root)
+        if (shared) {
+          git(root, "push", "origin", "HEAD:main")
+          git(root, "fetch", "origin", "main")
+        }
+        const input = { ...SLOW, ...move, ...fields }
+        assert.match((await send(input, { spawnGit: refusing })).status, /^commit_/u, label)
+        const told = await send(input)
+        assert.match(told.summary, BEGAN, label)
+        assert.ok(git(root, "status", "--short", "--", ...told.move_paths) !== "", label)
+        const saved = await deskSave(root, { message: "the move", paths: told.move_paths })
+        if (fields.note) assert.equal((await plainly(root, { track: at[0], slug: at[1], ...fields })).status, "updated", label)
+        if (shared) git(root, "fetch", "origin", "main")
+        const files = git(root, "ls-tree", "-r", "--name-only", ref).split("\n")
+        assert.deepEqual(files.filter((file) => /(?:slow|renamed)\/task\.md$/u.test(file)), [at.join("/")], `${label}: ${JSON.stringify(saved)}`)
+        assert.equal(files.filter((file) => file.endsWith("notes.md")).length, 1, label)
+        assert.equal(git(root, "status", "--short"), "", label)
+        if (fields.note) assert.equal(count(git(root, "show", `${ref}:${at.join("/")}`), WORDS.note), 1, label)
+      }
+    })
+  }
+}
