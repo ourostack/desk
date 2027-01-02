@@ -185,7 +185,7 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
   }
   const stopped = (answer) => stillToDo(answer, `Then send the same call again: ${hide(slug)} is still a card of its own.`)
   // What the kept card's own update says of itself goes in that one line, so a resend can tell whether somebody has changed that card since.
-  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...(keeper.archived && { back: true }) })
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, before: fileHash(keeper.file) })
   const nested = saveReceipt && {
     begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, before: one.before, after: one.after } : { file: one.file }]))),
     wrote: () => {}, step: (text) => saveReceipt.step(text), landed: () => false,

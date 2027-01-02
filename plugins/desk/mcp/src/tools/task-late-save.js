@@ -32,7 +32,8 @@ function lastWrite(input) {
 function landed(step) {
   // The same call sent again carries over only what is missing (`carryOver` in move.js), unless somebody has changed the kept card since: then only its caller can say what still counts.
   if (step.part === "kept_card") {
-    if (step.card === undefined) return step.back ? null : false
+    // Nothing was written there yet, and an archived card hasn't come back.
+    if (step.card === undefined) return fileHash(step.file) === step.before ? false : null
     return [step.card.before, step.card.after].includes(fileHash(step.card.file)) ? false : null
   }
   // A move is put back when somebody else changed its files meanwhile.
@@ -58,9 +59,11 @@ function correctionsIn(input) {
     return []
   }
 }
-// The new text can hold the old one, so the old one counts only where it stands outside the new.
+// Either text can hold the other. New text that is part of the old shows nothing while the old is there, and old text inside the new isn't left over. Desk puts its "(checked ...)" before a closing mark.
 function isCorrected(text, { wrong, right }) {
-  const [old, now] = [wrong, right].map((words) => plain(words).trim())
+  const old = plain(wrong).trim()
+  const now = plain(right).trim().replace(/[,;:]$/u, "")
+  if (old.includes(now)) return text.includes(now) && !text.includes(old)
   return text.includes(now) && !text.split(now).some((rest) => rest.includes(old))
 }
 /** Which of the call's added texts are in the card at `file` and its log now. Each is `true`, `false`, or left out when the call has none. */
@@ -86,6 +89,9 @@ function addedAndThere(input, step, steps) {
   if (step.part !== "card" || Object.keys(input).some((name) => input[name] !== undefined && ![...TARGET_FIELDS, ...ADDED, ...GUARDS].includes(name))) return false
   return Object.values(textsThere(input, step.file, steps.find(({ part }) => part === "log"))).every(Boolean)
 }
+
+/** A fold that brings nothing of its own to the card that stays can't undo what somebody set there. */
+const foldsOnly = (input) => Object.keys(input).every((name) => input[name] === undefined || [...TASK_MOVE_FIELDS, ...GUARDS, "display_label"].includes(name))
 
 /** Where the save's last write left the card. */
 function cardFile(steps) {
@@ -213,9 +219,10 @@ async function unfinished(args, { steps, result, problem }) {
     status: "unfinished",
     saved: Object.fromEntries(steps.map((step) => [step.part, step.part === "kept_card" ? step.done || "unknown" : step.landed ?? (step.part === "log" ? there.log : undefined) ?? "unknown"])),
     files: files.map((file) => shownRelPath(deskRoot, file)),
+    ...(kept && !moving && { fold_call: Object.fromEntries(Object.entries(input).filter(([name, value]) => value !== undefined && TASK_MOVE_FIELDS.includes(name))) }),
     ...(moving && { move_paths: movePaths(moving).map((file) => shownRelPath(deskRoot, file)) }),
     summary: moving ? `task_update: Get the move into Git before anything else: an earlier send of this same call began to move the task from ${shownRelPath(deskRoot, moving.from)} to ${shownRelPath(deskRoot, moving.to)}, and Desk doesn't know whether the move is in Git. Desk changed nothing now, and this same call won't run again. 1. If this desk publishes to a default branch, fetch it and look at the task there. If somebody has changed, moved or archived it since, stop: save nothing of this move, and work from their version. 2. Otherwise, if \`git status\` lists any of \`move_paths\`, save all of them in one desk_save \`paths\` call. 3. Only once that is saved, or \`git status\` lists none of them, send what is still missing of the other fields as an update of its own, for the task where it is now. Sent earlier, it would leave the task in two places.`
-      : kept ? `task_update: Read ${files.length === 0 ? "the card that stays, which desk_search finds," : "\`files\`"} and decide what of this call still counts: it stopped before the fold was finished, and somebody has changed the card that stays since, or Desk can't tell. Send what you still want there as an update of that card, then fold this one with only \`into_task\`. This same call won't run again, with or without a hash.${stoppedWith}`
+      : kept ? `task_update: Read ${files.length === 0 ? "the card that stays, which desk_search finds," : "\`files\`"} and decide what of this call still counts: it stopped before the fold was finished, and somebody has changed the card that stays since, or Desk can't tell. Send what you still want there as an update of that card, then call task_update with exactly \`fold_call\`, which folds this one. This same call won't run again, with or without a hash.${stoppedWith}`
       : `task_update: Read ${files.length === 0 ? "the card, which desk_search finds," : "\`files\`"} and send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and the card has changed since or Desk can't tell, so it won't run exactly this call again. If all of it is missing, add the card's current hash as \`expected_hash\`.${stoppedWith}`,
   }
 }
@@ -298,7 +305,7 @@ async function answerWith(args, update) {
     const { commit, ...rest } = await finishCardSave({ ...args, file: kept.card.file, commit: { message: `task_update: ${Object.values(taskAt(path.dirname(kept.card.file))).join("/")}` } })
     if (commit) return stillToDo({ ...rest, status: failedAs(commit), commit, path: shownRelPath(deskRoot, kept.card.file) }, "The rest of this call has not run.", FINISH)
   }
-  const steps = prior.steps.map((step) => ({ ...step, landed: landed(step) }))
+  const steps = prior.steps.map((step) => ({ ...step, landed: step.part === "kept_card" && foldsOnly(input) ? false : landed(step) }))
   for (const step of steps) if (step.landed === null && step.done && addedAndThere(input, step, steps)) step.landed = true
   if (steps.every((step) => step.landed === false)) return namingUncommitted(args, kept, () => run(receipt, args, update))
   const done = steps.filter((step) => step.landed)

@@ -1705,3 +1705,87 @@ for (const [kind, [move, at]] of Object.entries(KINDS).filter(([name]) => name !
     })
   }
 }
+
+for (const archived of [false, true]) {
+  test(`a fold that Git stopped once is finished by what the answers say, into the card it named${archived ? ", also from the archive" : ""}`, async () => {
+    const noMoves = (cmd, args, opts) => args.includes("mv") ? { status: 128, stdout: "", stderr: "fatal: Unable to create index.lock: File exists" } : spawnSync(cmd, args, opts)
+    for (const extra of [{}, { next_step: "The fold's step" }]) {
+      for (const elsewhere of [false, true]) {
+        for (const edited of [false, true]) {
+          const label = `${JSON.stringify(extra)}, elsewhere ${elsewhere}, edited ${edited}`
+          const { root, send, read } = await desk({ slugs: ["slow", "keeper"] })
+          const keeper = { track: elsewhere ? "other" : "work", slug: "keeper" }
+          if (elsewhere) await task_create({ deskRoot: root, input: { ...keeper, title: "The other keeper" }, schedulePush: () => "deferred" })
+          if (archived) {
+            await plainly(root, { ...keeper, status: "cancelled" })
+            await server.TOOL_IMPLS.task_archive({ deskRoot: root, input: keeper, schedulePush: () => "deferred" })
+          }
+          commitAll(root)
+          const namesake = read("work", "keeper", ...(elsewhere || !archived ? [] : ["..", "_archive", "keeper"]), "task.md")
+          const input = { ...SLOW, ...(elsewhere && { to_track: "other" }), into_task: "keeper", ...extra }
+          await send(input, { spawnGit: noMoves }).catch(() => {})
+          if (edited) await plainly(root, { ...keeper, note: "Somebody's note." })
+          let again = await send(input)
+          if (again.status === "unfinished") {
+            assert.ok(edited && extra.next_step, `${label}: ${JSON.stringify(again)}`)
+            assert.match(again.summary, /task_update with exactly `fold_call`/u)
+            again = await send(again.fold_call)
+          }
+          assert.match(String(again.to), new RegExp(`^${keeper.track}/keeper/_iterations/`, "u"), `${label}: ${JSON.stringify(again)}`)
+          assert.equal(existsSync(path.join(root, "work", "slow", "task.md")), false, label)
+          if (edited) assert.match(read(keeper.track, "keeper", "task.md"), /Somebody's note\./u, label)
+          if (elsewhere) assert.equal(read("work", "keeper", "task.md"), namesake, label)
+        }
+      }
+    }
+  })
+}
+
+test("a fold stopped before it wrote anything to the kept card leaves a pause somebody set there since", async () => {
+  const begun = await desk({ slugs: ["slow", "keeper"], onGit: false })
+  const dying = begun.receipt(FOLDED)
+  await dying.find({ deskRoot: begun.root, person: null })
+  dying.note = () => { throw new Error("the server died here") }
+  await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: begun.root, input: FOLDED, saveReceipt: dying, schedulePush: () => "deferred" }), /the server died here/u)
+  begun.crash()
+  await plainly(begun.root, { ...KEEPER, ...PAUSE })
+  const again = await begun.send(FOLDED)
+  assert.equal(again.status, "unfinished", JSON.stringify(again))
+  assert.match(begun.read("work", "keeper", "task.md"), /^status: paused$/mu)
+})
+
+test("a correction that only cuts words is made once, and never called made while the old words are there", async () => {
+  const OLD = "The API is quick and it is safe to call."
+  for (const right of ["The API is quick", "is quick and it", "it is safe to call."]) {
+    for (const extra of [{}, { next_step: "Mine" }]) {
+      const label = `${right}, ${JSON.stringify(extra)}`
+      const made = await desk({ onGit: false })
+      const { root, send, crash, read } = made
+      const file = path.join(root, "work", "slow", "task.md")
+      await plainly(root, { ...SLOW, body_append: OLD })
+      const input = { ...SLOW, correct: [{ wrong: OLD, right, checked: "the config" }], ...extra }
+      await dieAt(made, input, "log", { after: true })
+      await plainly(root, { ...SLOW, note: "Somebody's note." })
+      const again = await send({ ...input, expected_hash: hashOf(file) })
+      assert.equal(again.status, "updated", `${label}: ${JSON.stringify(again)}`)
+      assert.deepEqual([count(read("work", "slow", "task.md"), OLD), count(read("work", "slow", "task.md"), "(checked ")], [0, 1], label)
+      // Somebody puts the old words back before the answer to the next send was read.
+      const done = await desk({ onGit: false })
+      await plainly(done.root, { ...SLOW, body_append: OLD })
+      await done.send(input, { heard: false })
+      const card = path.join(done.root, "work", "slow", "task.md")
+      writeFileSync(card, done.read("work", "slow", "task.md").replace(/^.*\(checked .*$/mu, OLD))
+      assert.deepEqual((await done.send(input)).no_longer_there, ["correct"], label)
+    }
+  }
+})
+
+test("a correction that ends in a comma is found behind Desk's mark", async () => {
+  const { root, send } = await desk({ onGit: false })
+  await plainly(root, { ...SLOW, body_append: "It listens on 4410, as before." })
+  const input = { ...SLOW, correct: [{ wrong: "on 4410,", right: "on 4700,", checked: "the config" }] }
+  await send(input, { heard: false })
+  await plainly(root, { ...SLOW, note: "Somebody's note." })
+  const again = await send(input)
+  assert.deepEqual([again.status, again.no_longer_there], ["already_saved", undefined], JSON.stringify(again))
+})
