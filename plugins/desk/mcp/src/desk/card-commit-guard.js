@@ -47,7 +47,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync
 import * as path from "node:path"
 
 import { DEFERRED_TOOLS_LOAD_HINT } from "../util/deferred-tools.js"
-import { writeHookAtomic } from "../util/write-hook.js"
+import { hookTrackingFailure, writeHookAtomic } from "../util/write-hook.js"
 
 /** The environment variable Desk's own commit path sets for the git call. */
 export const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT"
@@ -811,13 +811,26 @@ function installPrePushHook(dir) {
   return state
 }
 
+function commonHooksDir(spawnGit, root, configuredDir) {
+  const common = git(spawnGit, root, ["rev-parse", "--git-common-dir"])
+  if (common.status !== 0 || !common.stdout?.trim()) throw new Error("git did not say where its common hooks live; Desk left the hooks alone")
+  const dir = path.resolve(root, common.stdout.trim(), "hooks")
+  if (real(dir) === real(configuredDir)) throw new Error("the common hooks folder is the tracked core.hooksPath; Desk left it alone")
+  const tracked = git(spawnGit, root, ["ls-files", "--", dir])
+  const failure = hookTrackingFailure(tracked)
+  if (failure) throw new Error(failure)
+  if (tracked.stdout.trim() !== "") throw new Error("the common hooks folder holds tracked files; Desk left it alone")
+  return dir
+}
+
 /**
  * Makes sure the desk at `root` has Desk's pre-commit and pre-push card-guard hooks. Returns `{ state, path?, chained?, reason?, remedy? }`:
  *   - "skipped": `root` is not the top of a git work tree (not a repository, or a folder inside another one), so there is nothing to guard;
  *   - "installed" / "updated" / "current": the hooks were written, rewritten (an older Desk version, CRLF line endings) or already as they should be;
  *     `chained: true` when a pre-existing pre-commit hook was moved to `pre-commit.desk-chained` (a stale chained hook is kept as a timestamped backup);
  *     "current" with `via: "legacy"` when the pre-commit framework holds Desk's pre-commit hook as `pre-commit.legacy` and runs it;
- *   - "tracked": `core.hooksPath` points at files the repository tracks; nothing was changed, `remedy` says what to do by hand;
+ *   - "tracked": `core.hooksPath` points at files the repository tracks; that folder was left alone. `pushPath` names the
+ *     guard installed in the common hooks folder, inactive until the tracked hook calls it; `remedy` says how;
  *   - "failed": the hooks could not be written, with the reason.
  * Never throws.
  */
@@ -832,12 +845,17 @@ export function installCardGuard(root, { spawnGit = spawnSync } = {}) {
     const file = path.join(dir, "pre-commit")
     const wanted = hookScript()
     const tracked = git(spawnGit, root, ["ls-files", "--", dir])
-    if (tracked.status === 0 && tracked.stdout.trim() !== "") {
+    const failure = hookTrackingFailure(tracked)
+    if (failure) return { state: "failed", reason: failure }
+    if (tracked.stdout.trim() !== "") {
+      const commonDir = commonHooksDir(spawnGit, root, dir)
+      installPrePushHook(commonDir)
       return {
         state: "tracked",
         path: file,
+        pushPath: path.join(commonDir, "pre-push"),
         reason: `core.hooksPath (${hooksPath.stdout.trim()}) holds tracked files, so Desk left it alone`,
-        remedy: "to get Desk's notes about hand card commits here, call the scripts from hookScript() and prePushHookScript() (plugins/desk/mcp/src/desk/card-commit-guard.js) in the tracked pre-commit and pre-push hooks",
+        remedy: 'the push guard is installed but inactive until the repository-owned pre-push calls it. After that hook reads its input, pass the same input and "$@" to "$(git rev-parse --git-common-dir)/hooks/pre-push" and preserve any failure. For hand card commit notes, call the script from hookScript() (plugins/desk/mcp/src/desk/card-commit-guard.js) in the tracked pre-commit hook',
       }
     }
     let state = "installed"
@@ -884,7 +902,11 @@ export function uninstallCardGuard(root, { spawnGit = spawnSync } = {}) {
   try {
     const hooksPath = git(spawnGit, root, ["rev-parse", "--git-path", "hooks"])
     if (hooksPath.status !== 0 || hooksPath.stdout.trim() === "") return { state: "absent", reason: "not a git repository" }
-    const dir = path.resolve(root, hooksPath.stdout.trim())
+    let dir = path.resolve(root, hooksPath.stdout.trim())
+    const tracked = git(spawnGit, root, ["ls-files", "--", dir])
+    const failure = hookTrackingFailure(tracked)
+    if (failure) return { state: "failed", reason: failure }
+    if (tracked.stdout.trim() !== "") dir = commonHooksDir(spawnGit, root, dir)
     const file = path.join(dir, "pre-commit")
     let removed = false
     if (present(file) && isDeskHook(readFileSync(file, "utf8"))) {
