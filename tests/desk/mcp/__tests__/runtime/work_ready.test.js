@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { drainsHome, readStates, writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
-import { asksOf, cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { asksOf, cardName, judgeAgain, lookAt, noteFile, notRead, noteStarts, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, redPull, reportBrief, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -1715,6 +1715,35 @@ test("only work whose last worker got no further goes behind the others", { skip
   }
   assert.equal(after({}), "home/garden/newest", "its worker changed something")
   assert.equal(after({ fails: 1, same: 1, until: ended }), "home/garden/older")
+})
+
+test("ready shows the oldest issue with the turn's label where its turn comes", { skip }, () => {
+  const { host, github, publish } = world()
+  publish({ kept: card("kept", { status: "done" }) })
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const asks = [1, 2, 3, 4].map((number) => issue(`o/r#${number}`, { labels: ["asked-for"], createdAt: at(`2${number}`) }))
+  const ideas = [issue("o/r#11", { labels: ["idea"], createdAt: at("11") }), issue("o/r#12", { labels: ["idea", "priority"], createdAt: at("12") })]
+  github({ issues: [...asks, ...ideas] })
+  const order = (oak) => ids(oak.ready().ready).map((id) => id.slice(4))
+  assert.deepEqual(order(host("elm", { issues: "org:o" })), ["4", "3", "2", "1", "12", "11"], "without the setting the label changes nothing")
+  const oak = host("oak", { issues: "org:o", turn: { label: "idea", every: 3 } })
+  assert.equal(readConfig(host("yew", { turn: { label: "idea" } }).config).turn.every, 20)
+  assert.deepEqual(order(oak), ["4", "3", "11", "2", "1", "12"])
+  const started = (starts) => noteStarts(oak.env, () => starts)
+  started(1)
+  assert.deepEqual(order(oak), ["4", "11", "3", "2", "1", "12"])
+  started(7)
+  assert.deepEqual(order(oak), ["11", "4", "3", "2", "1", "12"], "a turn nobody could use stays due")
+  const memory = (states) => writeStates(path.join(workHome(oak.env), "serve.json"), states)
+  const tried = (day) => Date.parse(at(day))
+  memory({ "o/r#11": { ended: tried("13"), fails: 1, same: 1, until: tried("13") } })
+  assert.deepEqual(order(oak), ["12", "4", "3", "2", "1", "11"], "an idea whose last worker got no further lets the next one go")
+  memory({ "o/r#11": { fails: 1, until: tried("13") } })
+  assert.deepEqual(order(oak), ["12", "4", "3", "2", "1", "11"], "one that was refused can't keep the others from their turn")
+  memory({ "o/r#11": { fails: 1, until: tried("14") }, "o/r#12": { fails: 1, until: tried("13") } })
+  assert.equal(order(oak)[0], "12", "the one refused longest ago is tried first")
+  github({ issues: [...asks, ...ideas.slice(0, 1), issue("o/r#13", { labels: ["idea"], createdAt: at("15") })] })
+  assert.equal(order(oak)[0], "11", "one filed after the refusal doesn't pass it")
 })
 
 test("a desk another process has just cloned is used as it is", { skip }, () => {

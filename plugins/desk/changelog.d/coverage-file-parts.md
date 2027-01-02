@@ -1,0 +1,1 @@
+The coverage run now spreads a long test file over several shards by itself, so a file that grows no longer pushes its shard past the seven-minute limit and turns `Main tests` red with no failed test. The measured test times behind the plan refresh every six hours. See [the CI guide](../../docs/ci.md).

@@ -39,6 +39,7 @@ A JSON file on each machine:
 | `desks` | The desks whose cards count, read as published. `local` is that desk's folder on this machine. With it, an agent's work is free for the next one only after what it saved last is published. |
 | `issues` | A GitHub search. Its open issues count, and so do your own open pull requests in it. Left out: cards only. |
 | `claims` | Where claims are kept in the issue's own repository, as a ref that ends with its number. A claim holds the issue or pull request for two hours. A claim that says `Waiting for` and `Look again by:` lasts until two hours after that time. On a card, only the step that has it waits. A claim by the card's own earlier worker lets it go on. `ready` says who holds it and until when. `run` checks again before starting an agent. If the claim can't be read, that step waits. Left out: only claims your own account wrote as comments count. |
+| `turn` | `{ "label": "agent-idea", "every": 20 }` gives open issues with that label [one start in twenty](#small-ideas-get-a-turn), which is also what you get without `every`. Left out: no label gets a turn of its own. |
 | `watch` | Files that change when there may be something new. `serve` also looks every ten minutes. |
 | `room` | A command that exits with 0 while one more agent fits. Left out: always. |
 | `agent` | The agent. Keep `{brief}` as one argument. It tells the agent to read a private file in its working folder in full before doing anything else. The file contains [what every worker is told](../mcp/src/runtime/work-brief.md) and your `brief` file. |
@@ -49,11 +50,13 @@ A JSON file on each machine:
 | `holder` | A command that says who has the claim on an issue or pull request, in the words of `gh ouro-pr status`. With it and `claim`, a replaced agent is stopped and its pushes are refused on a machine without desks too. |
 | `reach` | An address that answers whenever GitHub can be reached, for a machine without desks where an agent [can't be paused](#when-an-agent-is-ended). Left out: `https://api.github.com/`. Behind a proxy or a company's own certificate, set `NODE_USE_ENV_PROXY=1` or `NODE_USE_SYSTEM_CA=1` for `work`, which needs Node 22.21 or 24.6 or newer. |
 
-These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again, which a refused one waits for), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing), `savedSeconds` (180, how long to wait for an ended agent's last save to be published) and `unsureSeconds` (60, how long an agent that can't be paused goes on after a sleep while GitHub can be reached and nobody can tell whose work it is).
+These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again, which a refused one waits for), `startSeconds` (60, how long a worker may take to report after it was opened) `silentSeconds` (7200, how long an agent may print nothing), `savedSeconds` (180, how long to wait for an ended agent's last save to be published), `undecidedSeconds` (25, how long GitHub is asked again about pull requests it hasn't checked for a conflict yet) and `unsureSeconds` (60, how long an agent that can't be paused goes on after a sleep while GitHub can be reached and nobody can tell whose work it is).
 
 ## What it asks GitHub
 
 GitHub's hourly allowance is shared by everything that uses the same account, so `serve` and `ready` read only what they have to. Each time they list all open issues of the search, but read in full only those that changed since this machine last did, or that it last read a day ago. The rest come from `issues.json` in Desk's state folder, under `work`. It can be deleted at any time: the next look then reads every issue in full once.
+
+Each time a pull request's base branch moves, GitHub checks again whether it has a conflict, and for some seconds it can't tell. `ready`, `serve` and `run` ask again about those pull requests only, every five seconds for up to `undecidedSeconds`. When GitHub still can't tell, `ready` says so, and a pull request that would otherwise merge by itself, or be merged by its maintainers, waits. After half an hour of looks at most ten minutes apart it counts as stopped, so that somebody looks. Since when is kept in `undecided.json`, in the same folder.
 
 ## What is ready
 
@@ -95,6 +98,17 @@ Work whose last agent got no further still goes last in its group, except stoppe
 `serve` keeps the card's name and the reason for starting off the command line. In `open` and in an `agent` command with `{brief}`, `{id}` gives the `card-…` folder name too. If an agent takes only `{id}`, it gets the instruction to read the brief for a card and the usual `owner/repo#number` for an issue or pull request.
 
 The brief names the work. Each run gets its own file, readable only by your user, which goes with the [folder of finished work](#folders-of-finished-work). Keep checkouts inside that folder: `work` won't put a brief in a Git checkout. When starting `run` by hand, remember that arguments you supply, including the id and `--reason`, are visible on the command line.
+
+## Small ideas get a turn
+
+Something small that an agent thought of and nobody asked for would wait behind nearly all other work, and more of that keeps coming. Labelling it `asked-for` would move it, but then that label no longer says that a person asked. So give such issues a label of their own and name it in `turn`. With `every` at 20, one start in twenty goes to them, the oldest first, counted from when an issue was made or last reopened. One that was refused, or whose last agent got no further, lets those that were there by then go first.
+
+- Only agents that really started count, and the count is kept in `turn.json` in Desk's state folder, under `work`, so it goes on after a restart. Each machine counts its own, and not what you start by hand with `run`.
+- When none of these issues can be done, the start goes to the next in line, and the turn stays due.
+- An idea that is refused uses up no turn. Other work gets a start before the next idea is tried, so nothing waits for more than one idea at a time, not even what may fix a red main.
+- An issue with the label also keeps its usual place in the order, and an agent that starts on it from there counts as its turn.
+
+`ready` shows the next idea where its turn comes.
 
 ## Stop everything
 
