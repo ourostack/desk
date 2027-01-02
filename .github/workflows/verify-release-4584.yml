@@ -47,7 +47,10 @@ jobs:
         run: node observer/.github/scripts/verify-release-4584-hooks.mjs candidate | tee hooks.jsonl
       - name: Interrupted catch-up
         if: matrix.mode == 'consumer'
-        run: node observer/.github/scripts/verify-release-4584-sync.mjs candidate | tee sync.jsonl
+        run: |
+          node observer/.github/scripts/verify-release-4584-sync.mjs candidate | tee sync.jsonl
+          node observer/.github/scripts/verify-release-4584-sync.mjs candidate index-only | tee -a sync.jsonl
+          node observer/.github/scripts/verify-release-4584-sync.mjs candidate intentional | tee -a sync.jsonl
       - name: Stopped Git connections
         if: matrix.mode == 'consumer'
         run: node observer/.github/scripts/verify-release-4584-git.mjs candidate | tee git.jsonl

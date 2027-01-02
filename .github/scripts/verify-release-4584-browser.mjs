@@ -18,6 +18,15 @@ const plugin=path.join(copy,'plugins','desk');
 const config=JSON.parse(fs.readFileSync(path.join(plugin,'.mcp.claude-codex.json')));
 const version=JSON.parse(fs.readFileSync(path.join(plugin,'.claude-plugin','plugin.json'))).version;
 const clients=[];
+function processes(){
+  if(process.platform==='win32')return null;
+  const listed=spawnSync('ps',['-axo','pid=,ppid=,args='],{encoding:'utf8'});
+  if(listed.status!==0)throw Error('Could not inspect owned browser processes');
+  const rows=listed.stdout.split('\n').map(line=>line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean).map(m=>({pid:Number(m[1]),parent:Number(m[2]),command:m[3]}));
+  const own=new Set(clients.map(c=>c.child.pid));let changed=true;
+  while(changed){changed=false;for(const r of rows)if(own.has(r.parent)&&!own.has(r.pid)){own.add(r.pid);changed=true}}
+  return {browserHelpers:rows.filter(r=>own.has(r.pid)&&r.command.includes('web.cjs')).length,ownedProcesses:rows.filter(r=>own.has(r.pid)).length};
+}
 console.log(JSON.stringify({version,sha:spawnSync('git',['-C',copy,'rev-parse','HEAD'],{encoding:'utf8'}).stdout.trim(),servers:Object.keys(config.mcpServers)}));
 function start(name,entry) {
   const child=spawn(process.execPath,entry.args,{cwd:plugin,env:{...process.env,PATH:path.dirname(process.execPath)+path.delimiter+process.env.PATH,DESK_PLUGIN_ROOT:plugin,DESK:desk,DESK_MCP_IDLE_MS:'2000',HOME:home,USERPROFILE:home,TMP:path.join(home,'tmp'),TEMP:path.join(home,'tmp'),LOCALAPPDATA:path.join(home,'local'),APPDATA:path.join(home,'roaming')},stdio:['pipe','pipe','pipe']});
@@ -36,6 +45,7 @@ try {
     console.log(JSON.stringify({name,pid:c.child.pid,tools:result.result?.tools?.filter(t=>['browser_context','browser_command','desk_status','desk_save'].includes(t.name)).map(t=>t.name)}));
   }
   if(process.argv[3]==='browser'){
+    console.log(JSON.stringify({phase:'discovery-without-use',processes:processes()}));
     const web=clients.find(c=>c.name==='desk-web')||clients[0];
     const server=http.createServer((req,res)=>{res.end('<!doctype html><title>Release observer page</title><input aria-label="Draft"><p>Disposable page</p>')});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -52,9 +62,11 @@ try {
       const opened=await call('browser_context',{action:'open',browser:'fresh'});
       context=opened.contextId;
       if(context){
+        console.log(JSON.stringify({phase:'after-first-open',processes:processes()}));
         await call('browser_command',{contextId:context,args:['goto',`http://127.0.0.1:${server.address().port}`]});
         await clients[0].rpc('tools/call',{name:'desk_status',arguments:{}});
         await sleep(5000);
+        console.log(JSON.stringify({phase:'after-idle',processes:processes()}));
         await call('browser_command',{contextId:context,args:['snapshot']});
         await call('browser_context',{action:'close',contextId:context});
         context=null;

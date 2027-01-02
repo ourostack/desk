@@ -31,6 +31,18 @@ try{
     results.push(row);console.log(JSON.stringify(row));
     for(const s of sockets)s.destroy();await sleep(100);
   }
+  if(process.platform!=='win32')for(const protocol of ['http','ssh']){
+    const url=`${protocol}://127.0.0.1:${server.address().port}/repo.git`;
+    const code=`import {spawnSync} from 'node:child_process';${hasHelper?`import {spawnGitSync as run} from ${JSON.stringify(pathToFileURL(helper).href)};`:'const run=spawnSync;'} run('git',['ls-remote',${JSON.stringify(url)}],{cwd:${JSON.stringify(repo)},env:process.env,encoding:'utf8',timeout:60000});`;
+    const child=spawn(process.execPath,['--input-type=module','-e',code],{env,detached:true,stdio:['ignore','ignore','ignore']});
+    const before=accepted;const exit=new Promise(resolve=>child.on('exit',resolve));
+    for(let i=0;i<100&&accepted===before;i++)await sleep(50);
+    if(accepted===before)throw Error('Interrupted caller never connected');
+    process.kill(child.pid,'SIGTERM');await exit;await sleep(5000);
+    const row={protocol,command:'ls-remote',scenario:'caller-stopped',accepted:accepted-before,connectionsOpen:sockets.size};
+    results.push(row);console.log(JSON.stringify(row));
+    for(const s of sockets)s.destroy();await sleep(100);
+  }
 }finally{for(const s of sockets)s.destroy();server.close()}
 const result={version:JSON.parse(fs.readFileSync(path.join(copy,'plugins','desk','.claude-plugin','plugin.json'))).version,sha:spawnSync('git',['-C',copy,'rev-parse','HEAD'],{encoding:'utf8'}).stdout.trim(),platform:process.platform,implementation:hasHelper?'released helper':'old plain spawnSync transport',results};
 fs.writeFileSync(path.join(home,'result.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
