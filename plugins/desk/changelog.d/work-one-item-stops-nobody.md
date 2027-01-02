@@ -1,0 +1,3 @@
+**One pull request that merges at the wrong moment no longer stops [`work serve`](docs/work.md).** When a pull request merged while GitHub was being read, and an issue or card waited for its release, every look failed and nobody got an agent until `serve` was restarted. Desk now reads that pull request's releases. When judging one card, issue or pull request fails for another reason, only that one is left out, with the reason.
+
+After a failed look, `serve` also reads GitHub again when that's due. Until now, files that kept changing could put it off forever. With the new `alarm` setting, a command of yours tells somebody when such trouble lasts ten minutes.

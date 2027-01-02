@@ -548,6 +548,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let openAt = 0
   let quick = 0
   let problems = ""
+  let unjudged = ""
+  // What goes wrong now, since when, and whether somebody was told: looking, starting an agent, and each id that can't be judged.
+  const troubles = new Map()
   let stepping = false
   let timer
   let tidying = false
@@ -571,7 +574,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const ended = (id, end, run = opening?.run) => {
     // What is remembered of the work may be about that next one already.
     const other = connected.has(id) && memory[id]?.run !== run
-    if (run === opening?.run) closeLaunch(id)
+    const current = run === opening?.run
+    if (current && !end) noteTrouble("start", `${id}: the worker disconnected before its agent started. Check the worker log and the claim command.`)
+    if (current) closeLaunch(id)
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
     if (!end?.taken && !other) {
@@ -590,11 +595,40 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     }
     const seat = end?.seated ? ". Its seat couldn't be taken away, so others can take it only once it's stale" : ""
     log((end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`) + seat)
+    if (current && end?.failed && end.refused) noteTrouble("start", `couldn't start ${id}: ${end.refused}`)
     if (end?.failed || end?.early) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
     } else if (!end?.refused) quick = 0
     event()
+  }
+
+  const noteTrouble = (what, text) => troubles.set(what, { since: Date.now(), ...troubles.get(what), text, seen: Date.now() })
+  // A partial search can settle an item's alarm even when the queue keeps using the previous list.
+  const noteItems = ({ prints, problems, unjudged }, remote) => {
+    for (const what of troubles.keys()) {
+      if (what === "start" || what === "look" || what === "search" || ISSUE.test(what) !== remote || unjudged.has(what)) continue
+      if (!problems.length || prints.has(what)) troubles.delete(what)
+    }
+    for (const [id, message] of unjudged) if (ISSUE.test(id) === remote) noteTrouble(id, message)
+  }
+  // Trouble that stays is told once. Serve's own log is read by nobody.
+  const raiseAlarm = () => {
+    if (!config.alarm) return
+    const untold = () => [...troubles.values()].filter(({ told }) => !told)
+    // Seen only once, it may be long over.
+    const due = untold().filter(({ since, seen }) => seen - since >= seconds("alarm"))
+    for (const one of due) {
+      const trouble = one.text
+      const [command, ...args] = fill(config.alarm, { trouble })
+      const done = spawnSync(command, args, { env, encoding: "utf8", timeout: MINUTE, windowsHide: true })
+      const told = done.status === 0
+      // A failed alarm is tried again after the same wait.
+      Object.assign(one, told ? { told } : { since: Date.now() })
+      if (!told) nextLook = Math.min(nextLook, one.since + seconds("alarm"))
+      log(told ? `raised the alarm: ${trouble}` : `couldn't raise the alarm: ${saidBy(done)}`)
+    }
+    for (const { since } of untold()) if (since + seconds("alarm") > Date.now()) nextLook = Math.min(nextLook, since + seconds("alarm"))
   }
 
   /**
@@ -606,9 +640,13 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const fresh = { ...github }
     readAt = Date.now()
     reading = true
-    const done = lookAt({ config, env, memory: {}, github: fresh }).then(() => {
+    const done = lookAt({ config, env, memory: {}, github: fresh }).then((found) => {
       const listed = fresh.listed || !config.issues
       const missing = fresh.problems.length > 0
+      // A cached list can still work while every fresh search fails.
+      if (listed && (!missing || fresh.issues.length || fresh.pulls.length || !config.issues)) troubles.delete("search")
+      else noteTrouble("search", `Desk could not refresh the work list: GitHub reported ${fresh.problems.join("; ")}. Check again with work ready --config <file>.`)
+      noteItems(found, true)
       // What is missing twice in a row may never come, and the rest has to go on.
       if (first || (listed && (!missing || rough))) github = fresh
       else github.problems = fresh.problems
@@ -619,7 +657,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       try { return await done } catch (error) { readAt = 0; throw error }
     }
     done.catch((error) => {
-      log(`couldn't read GitHub: ${error.message}`)
+      const text = `Background refresh stopped: ${error.message}`
+      log(text)
+      noteTrouble("look", text)
       nextLook = Math.min(nextLook, Date.now() + seconds("retry"))
     }).then(plan)
   }
@@ -631,10 +671,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
     nextLook = reading || old() || !asks() ? Date.now() + LOOK_MS : readAt + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
-    const judge = (now, sure) => {
+    const judge = (now, sure, unjudged) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
         // Whether a worker changed anything can't be told from what was read before it ended.
-        if (look && (ended > begun || (ISSUE.test(id) && (known.at < ended || (!sure && !now.has(id)))))) continue
+        if (unjudged.has(id) || (look && (ended > begun || (ISSUE.test(id) && (known.at < ended || (!sure && !now.has(id))))))) continue
         const more = print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, same: same + 1, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
@@ -651,6 +691,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (now) nextLook = Math.min(nextLook, Date.now() + seconds("github"))
     if (now !== problems && now) log(`couldn't read everything: ${now}`)
     problems = now
+    const leftOut = [...found.unjudged.values()].join(" ")
+    if (leftOut !== unjudged && leftOut) log(leftOut)
+    unjudged = leftOut
+    troubles.delete("look")
+    noteItems(found, false)
     tidy()
   }
   // Goes on beside the looks, and not with each one, because it asks Git and GitHub about every folder that had to stay.
@@ -690,7 +735,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
-    const mine = { id, run: token, file: launch, at: Date.now(), stuck: turns.get(id) }
+    const mine = { id, run: token, file: launch, at: Date.now(), stuck: turns.get(id), print: prints.get(id) }
     opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
@@ -708,6 +753,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   async function step() {
     stepping = true
+    const begun = Date.now()
+    let doing = "look"
     try {
       if (opening && !opening.came && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
@@ -729,14 +776,22 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           const still = queue.filter(({ id }) => !hadElsewhere(id, github))
           if (still.length < queue.length) event()
           queue = still
-          if (queue.length > 0) await open(next())
+          if (queue.length > 0) {
+            doing = "start"
+            await open(next())
+          }
         }
       }
     } catch (error) {
-      log(`couldn't look: ${error.message}`)
+      const text = `couldn't ${doing}: ${error.message}`
+      log(text)
+      noteTrouble(doing, text)
       nextLook = Date.now() + seconds("retry")
-      openAt = Math.max(openAt, nextLook)
+      // GitHub is only read once `openAt` has come. Events make looks come sooner than that, so a failed one mustn't put it off again.
+      if (openAt <= begun) openAt = nextLook
+      owed ||= old()
     }
+    raiseAlarm()
     stepping = false
     plan()
   }
@@ -761,7 +816,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           connected.set(id, socket)
           // One that was there before a restart keeps what its work read like then, so that it still shows whether it got anywhere.
           if (memory[id]?.run !== run) {
-            memory[id] = { ...memory[id], run, print: prints.get(id), look: undefined }
+            const print = opening && opening.run === run ? opening.print : prints.get(id)
+            memory[id] = { ...memory[id], run, print, look: undefined }
             writeStates(memoryFile, memory)
           }
         }
@@ -773,6 +829,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (!started) continue
         connected.set(id, socket)
         if (opening && opening.run === run) {
+          troubles.delete("start")
           stuckWent = opening.stuck ?? stuckWent
           closeLaunch(id)
         }

@@ -453,11 +453,16 @@ test("serve knows its worker while the worker is still claiming", { skip }, asyn
   const watched = path.join(dir, "watched")
   writeFileSync(watched, "")
   const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", process.argv[1] + "; exit"], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
-  const serve = host("oak", { issues: "org:o", open: opener, startSeconds: 1, watch: [watched], claim: ["node", "-e", "setTimeout(() => process.kill(process.ppid, 'SIGKILL'), 2500)"] }).start("serve")
+  const told = path.join(dir, "told")
+  const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
+  const claim = ["node", "-e", "const worker = process.ppid; setTimeout(() => { if (worker > 1 && process.ppid === worker) process.kill(worker, 'SIGKILL') }, 2500)"]
+  const serve = host("oak", { issues: "org:o", open: opener, startSeconds: 1, watch: [watched], claim, alarm, alarmSeconds: 1 }).start("serve")
   const busy = setInterval(() => appendFileSync(watched, "x\n"), 300)
   t.after(() => clearInterval(busy))
   t.after(() => serve.child.kill("SIGTERM"))
   await until(() => /ended o\/r#1: its worker is gone/u.test(serve.text), { say: () => serve.text })
+  assert.equal(read(told), "")
+  await until(() => read(told).includes("o/r#1: the worker disconnected before its agent started"), { ms: 60_000, say: () => serve.text })
 })
 
 test("a worker whose agent ends while serve is away tells the next serve how it went, and its work waits as it would have", { skip }, async (t) => {
@@ -709,6 +714,108 @@ test("a desk that can't be reached is tried again after a wait, also with work q
   assert.equal(count(serve.text, "couldn't look"), 1)
   renameSync(`${desk}.away`, desk)
   await until(() => pids(dir).length === 2, { say: () => serve.text })
+})
+
+test("serve that fails every look tells somebody once, and reads GitHub again though events keep coming", { skip }, async (t) => {
+  const { dir, host, github, asked } = world()
+  const [watched, told] = ["watched", "told"].map((name) => path.join(dir, name))
+  writeFileSync(watched, "")
+  const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
+  github({ issues: [issue("o/r#1", { assignees: null })] })
+  // Saving a look takes longer than the retry interval and then fails, even for cached looks.
+  const busy = path.join(dir, "busy")
+  const slow = path.join(dir, "slow.cjs")
+  writeFileSync(slow, `
+    const fs = require("fs"), rename = fs.renameSync
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith("/serve.json") && fs.existsSync(${JSON.stringify(busy)})) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1800)
+        throw new Error("disk busy")
+      }
+      return rename(from, to)
+    }
+    require("node:module").syncBuiltinESMExports()
+  `)
+  const oak = host("oak", { desks: [], issues: "org:o", agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], watch: [watched], retrySeconds: 1.5, githubSeconds: 5, alarmSeconds: 2, alarm })
+  const serve = oak.start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${slow}"` })
+  const events = setInterval(() => appendFileSync(watched, "."), 300)
+  t.after(() => { clearInterval(events); serve.child.kill("SIGTERM") })
+  const say = () => serve.text
+  // Somebody already knows about a single issue. That every look fails is told all the same.
+  await until(() => read(told).includes("o/r#1: Desk left this item waiting"), { ms: 60_000, say })
+  writeFileSync(busy, "")
+  await until(() => read(told).includes("couldn't look: disk busy"), { ms: 60_000, say })
+  const searches = count(asked(), "is:issue")
+  const fixed = issue("o/r#1")
+  github({ issues: [fixed], refs: { "o/r#1": fixed } })
+  await until(() => count(asked(), "is:issue") > searches, { ms: 60_000, say })
+  rmSync(busy)
+  await until(() => pids(dir).length === 1, { ms: 60_000, say })
+  assert.match(read(told), /^o\/r#1: Desk left this item waiting.*\ncouldn't look: disk busy\n$/u)
+})
+
+test("a failed search that leaves no work to check raises one alarm until it recovers", { skip }, async () => {
+  const { dir, host, github } = world({ down: true })
+  const told = path.join(dir, "told")
+  const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
+  const serve = host("oak", { desks: [], issues: "org:o", watch: [path.join(dir, "github.json")], agent: staying(dir), alarmSeconds: 1, alarm }).start("serve")
+  const say = () => serve.text
+  await until(() => read(told).includes("no network"), { say })
+  const good = issue("o/r#1")
+  github({ issues: [good], refs: { "o/r#1": good } })
+  await until(() => pids(dir).length === 1, { say })
+  assert.equal(count(read(told), "no network"), 1)
+  github({ issues: [], missing: 6 })
+  await until(() => read(told).includes("GitHub gave 0 of 6"), { say })
+  assert.equal(count(read(told), "no network"), 1)
+})
+
+test("serve tells somebody when every start fails, and not for one that failed once", { skip }, async (t) => {
+  const { dir, host, github } = world()
+  const told = path.join(dir, "told")
+  github({ issues: [issue("o/r#1")] })
+  const alarm = ["node", "-e", "require('fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')", told, "{trouble}"]
+  const serve = host("oak", { desks: [], issues: "org:o", open: ["node", "-e", "process.exit(1)"], agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], retrySeconds: 3, githubSeconds: 1, alarmSeconds: 2, alarm }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const say = () => serve.text
+  await until(() => serve.text.includes("refused o/r#1"), { ms: 60_000, say })
+  assert.equal(read(told), "")
+  await until(() => serve.text.includes("raised the alarm"), { ms: 60_000, say })
+  assert.match(read(told), /^couldn't start o\/r#1: its terminal didn't open: exit 1\n$/u)
+})
+
+test("serve opens the rest and tells somebody about one it can't judge, again after an alarm that failed", { skip }, async (t) => {
+  const { dir, host, github } = world()
+  const told = path.join(dir, "told")
+  const good = issue("o/r#2")
+  const broken = { ...issue("o/r#3"), labels: null }
+  github({ issues: [issue("o/r#1", { assignees: null }), good, broken], refs: { "o/r#2": good } })
+  // The first delivery for #3 fails. The other command takes longer than the retry interval.
+  const alarm = ["node", "-e", `
+    const fs = require("fs"), [, file, text] = process.argv
+    const again = fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("o/r#3:")
+    fs.appendFileSync(file, text + "\\n")
+    if (!again && text.includes("o/r#3:")) process.exit(1)
+    if (text.includes("o/r#1:")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
+  `, told, "{trouble}"]
+  const oak = host("oak", { desks: [], issues: "org:o", watch: [path.join(dir, "github.json")], agent: staying(dir), claim: ["node", "-e", "0"], release: ["node", "-e", "0"], alarmSeconds: 1, alarm })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const say = () => serve.text
+  await until(() => pids(dir).length === 1 && count(serve.text, "raised the alarm") === 2, { ms: 60_000, say })
+  assert.match(serve.text, /couldn't raise the alarm: exit 1/u)
+  await sleep(2000)
+  const { reason } = oak.ready().waiting.find(({ id }) => id === "o/r#1")
+  const message = `o/r#1: ${reason}`
+  assert.match(reason, /readiness check failed: Cannot read .*work ready --config <file>/u)
+  assert.deepEqual(read(told).split("\n").filter((line) => line.startsWith("o/r#1:")), [message])
+  assert.equal(count(read(told), "o/r#3:"), 2)
+  assert.equal(count(serve.text, message), 2, "once when it began, and once in the alarm")
+  // A partial search still shows that #3 recovered. Its next failure is a new incident.
+  github({ issues: [good, issue("o/r#3", { labels: ["blocked"] })], missing: 6 })
+  await until(() => serve.text.includes("GitHub gave 2 of 8"), { say })
+  github({ issues: [good, broken] })
+  await until(() => count(read(told), "o/r#3:") === 3, { say })
 })
 
 test("a desk that can't be reached when serve starts doesn't put off reading GitHub", { skip }, async (t) => {
