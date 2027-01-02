@@ -1,8 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import * as net from "node:net"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
 import { lives } from "./_work_lifetime.mjs"
@@ -13,7 +15,14 @@ const count = (text, what) => text.split(what).length - 1
 
 /** An agent that writes its process id to `<dir>/pids` and stays. */
 const staying = (dir) => ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n"); setInterval(() => {}, 1000)`]
+/** One that ends by itself, with 0, once `file` is there. */
+const untilThere = (dir, file) => ["node", "-e", `const fs = require("fs"); fs.appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n"); setInterval(() => { if (fs.existsSync(${JSON.stringify(file)})) process.exit(0) }, 50)`]
 const pids = (dir) => read(path.join(dir, "pids")).split("\n").filter(Boolean).map(Number)
+/** Where `serve` listens on that machine, as `socketPath` in work.js has it. */
+const listensAt = ({ env }) => {
+  const short = `desk-work-${hashOf(workHome(env)).slice(0, 12)}`
+  return [path.join(workHome(env), "serve.sock"), path.join(env.TMPDIR, short), `/tmp/${short}`].find((file) => Buffer.byteLength(file) < 100)
+}
 
 test("neither the terminal, work run nor the agent gets card words or the brief in its arguments", { skip }, async (t) => {
   const { dir, bin, host, publish } = world()
@@ -454,6 +463,217 @@ test("serve knows its worker while the worker is still claiming", { skip }, asyn
   await until(() => /ended o\/r#1: its worker is gone/u.test(serve.text), { say: () => serve.text })
   assert.equal(read(told), "")
   await until(() => read(told).includes("o/r#1: the worker disconnected before its agent started"), { ms: 60_000, say: () => serve.text })
+})
+
+test("a worker whose agent ends while serve is away tells the next serve how it went, and its work waits as it would have", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const [go, full] = ["go", "full"].map((name) => path.join(dir, name))
+  const oak = host("oak", { agent: untilThere(dir, go), retrySeconds: 60, retryMaxSeconds: 60, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`] })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  serve.child.kill("SIGTERM")
+  await serve.ended
+  // So that the next one opens nobody before it has heard.
+  writeFileSync(full, "")
+  writeFileSync(go, "")
+  await until(() => !lives(pids(dir)[0]))
+  const next = oak.start("serve")
+  t.after(() => next.child.kill("SIGTERM"))
+  await until(() => next.text.includes("ended home/garden/a: exit 0"), { say: () => next.text })
+  await until(() => /retry at .*: 1 try/u.test(oak.ready().waiting[0]?.reason ?? ""), { say: () => next.text })
+})
+
+test("a worker that is told to stop doesn't stay to wait for the next serve", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const agent = ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.ppid + "\\n"); setInterval(() => {}, 1000)`]
+  const serve = host("oak", { agent }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  serve.child.kill("SIGTERM")
+  await serve.ended
+  const [worker] = pids(dir)
+  process.kill(worker, "SIGTERM")
+  await until(() => !lives(worker))
+})
+
+test("an ending heard late leaves the next worker on that work alone", { skip }, async (t) => {
+  const { dir, host, publish, refs } = world()
+  publish({ a: open("a") })
+  const [go, first, later] = ["go", "first", "later"].map((name) => path.join(dir, name))
+  // The second terminal is slow to start its command.
+  const opener = ["node", "-e", `const fs = require("fs"); const wait = fs.existsSync(process.argv[1]) ? "while [ ! -e '" + process.argv[2] + "' ]; do sleep 0.1; done; " : ""; fs.writeFileSync(process.argv[1], ""); require("child_process").spawn("sh", ["-c", wait + process.argv[3]], { detached: true, stdio: "ignore" }).unref()`, first, later, "{command}"]
+  const agent = ["node", "-e", `const fs = require("fs"); fs.appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + " " + process.ppid + "\\n"); setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) process.exit(0) }, 50)`]
+  const agents = () => read(path.join(dir, "pids")).split("\n").filter(Boolean).map((line) => line.split(" ").map(Number))
+  const oak = host("oak", { agent, open: opener, startSeconds: 60, retrySeconds: 60, retryMaxSeconds: 60 })
+  t.after(() => writeFileSync(later, ""))
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => agents().length === 1, { say: () => serve.text })
+  const [, worker] = agents()[0]
+  serve.child.kill("SIGTERM")
+  await serve.ended
+  writeFileSync(go, "")
+  await until(() => refs() === "")
+  process.kill(worker, "SIGSTOP")
+  t.after(() => { if (lives(worker)) process.kill(worker, "SIGKILL") })
+  const next = oak.start("serve")
+  t.after(() => next.child.kill("SIGTERM"))
+  await until(() => next.text.includes("opened home/garden/a"), { say: () => next.text })
+  process.kill(worker, "SIGCONT")
+  await until(() => next.text.includes("ended home/garden/a: exit 0"), { say: () => next.text })
+  writeFileSync(later, "")
+  await until(() => agents().length === 2, { say: () => next.text })
+  // Neither got any further.
+  await until(() => /retry at .*: (1 try|2 tries) got/u.test(oak.ready().waiting[0]?.reason ?? ""), { say: () => next.text + JSON.stringify(oak.ready()) })
+  assert.equal(count(next.text, "opened home/garden/a"), 1)
+})
+
+test("a worker that got somewhere before serve restarted isn't counted as one that didn't", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const [go, full] = ["go", "full"].map((name) => path.join(dir, name))
+  const agent = ["node", "-e", `const fs = require("fs"); fs.appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.ppid + "\\n"); setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) process.exit(0) }, 50)`]
+  const oak = host("oak", { agent, staleSeconds: 60, retrySeconds: 60, retryMaxSeconds: 60, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`] })
+  const serve = oak.start("serve")
+  t.after(() => { serve.child.kill("SIGTERM"); writeFileSync(go, "") })
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  serve.child.kill("SIGTERM")
+  await serve.ended
+  const [worker] = pids(dir)
+  process.kill(worker, "SIGSTOP")
+  t.after(() => { if (lives(worker)) process.kill(worker, "SIGCONT") })
+  publish({ a: card("a", { steps: [["build", "in progress", "half of it"]] }), b: open("b") })
+  const next = oak.start("serve")
+  t.after(() => next.child.kill("SIGTERM"))
+  // It has read the card as it is now, and only then hears from the worker.
+  await until(() => pids(dir).length === 2, { say: () => next.text })
+  writeFileSync(full, "")
+  process.kill(worker, "SIGCONT")
+  await sleep(1500)
+  writeFileSync(go, "")
+  await until(() => next.text.includes("ended home/garden/a: exit 0"), { say: () => next.text })
+  await until(() => oak.ready().ready.some(({ id }) => id === "home/garden/a"), { say: () => next.text + JSON.stringify(oak.ready()) })
+})
+
+test("a worker started by hand on the work being opened doesn't keep serve from opening other work", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a"), b: open("b") })
+  // Its terminal never runs the command.
+  const oak = host("oak", { agent: staying(dir), open: ["node", "-e", "0", "{command}"], startSeconds: 6 })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  const first = await until(() => /opened (home\/garden\/[ab]):/u.exec(serve.text)?.[1], { say: () => serve.text })
+  const hand = oak.start("run", first)
+  t.after(async () => { hand.child.kill("SIGTERM"); await hand.ended })
+  await until(() => pids(dir).length === 1, { say: () => hand.text })
+  await until(() => serve.text.includes(`opened home/garden/${first.endsWith("a") ? "b" : "a"}:`), { say: () => serve.text })
+  assert.ok(lives(pids(dir)[0]))
+})
+
+test("an ending heard late doesn't change what is remembered of the worker that has the work now", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const go = path.join(dir, "go")
+  const oak = host("oak", { agent: untilThere(dir, go), retrySeconds: 60, retryMaxSeconds: 60 })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  const late = net.connect(listensAt(oak)).on("error", () => {})
+  t.after(() => late.destroy())
+  late.write(`${JSON.stringify({ id: "home/garden/a", run: "one before", end: { why: null, cut: false, code: 0, ms: 1 } })}\n`)
+  await until(() => serve.text.includes("ended home/garden/a: exit 0"), { say: () => serve.text })
+  // It looks at the card again meanwhile.
+  await sleep(1500)
+  writeFileSync(go, "")
+  await until(() => count(serve.text, "ended home/garden/a: exit 0") === 2, { say: () => serve.text })
+  await until(() => /retry at .*: 1 try got/u.test(oak.ready().waiting[0]?.reason ?? ""), { say: () => serve.text + JSON.stringify(oak.ready()) })
+  assert.equal(count(serve.text, "opened home/garden/a"), 1)
+})
+
+test("a failed worker counts though another is being opened on its work", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  // Its terminal never runs the command.
+  const oak = host("oak", { agent: ["node", "-e", "process.exit(1)"], open: ["node", "-e", "0", "{command}"], startSeconds: 60, retrySeconds: 60, retryMaxSeconds: 60 })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => serve.text.includes("opened home/garden/a"), { say: () => serve.text })
+  const hand = oak.start("run", "home/garden/a")
+  await hand.ended
+  await until(() => serve.text.includes("ended home/garden/a: exit 1"), { say: () => serve.text + hand.text })
+  assert.match(oak.ready().waiting[0]?.reason ?? "", /retry at .*: 1 try got/u)
+})
+
+test("workers from before they had names don't take away the start of the one being opened", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const later = path.join(dir, "later")
+  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", "while [ ! -e '" + process.argv[1] + "' ]; do sleep 0.1; done; " + process.argv[2]], { detached: true, stdio: "ignore" }).unref()`, later, "{command}"]
+  const oak = host("oak", { agent: staying(dir), open: opener, startSeconds: 60 })
+  const serve = oak.start("serve")
+  t.after(() => { writeFileSync(later, ""); serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  await until(() => serve.text.includes("opened home/garden/a"), { say: () => serve.text })
+  // Two of them on that work, as after a restart.
+  const old = []
+  for (let n = 0; n < 2; n += 1) {
+    const socket = net.connect(listensAt(oak)).on("error", () => {})
+    t.after(() => socket.destroy())
+    await new Promise((told) => socket.write('{"id":"home/garden/a"}\n', told))
+    old.push(socket)
+  }
+  await sleep(500)
+  for (const [n, socket] of old.reverse().entries()) {
+    socket.destroy()
+    await until(() => count(serve.text, "ended home/garden/a: its worker is gone") === n + 1, { say: () => serve.text })
+  }
+  writeFileSync(later, "")
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  assert.equal(count(serve.text, "opened home/garden/a"), 1)
+})
+
+test("a serve from before workers waited for an answer is told an ending once", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const oak = host("oak")
+  mkdirSync(workHome(oak.env), { recursive: true })
+  const at = listensAt(oak)
+  let said = ""
+  const old = net.createServer((socket) => socket.on("error", () => {}).on("data", (data) => { said += data }))
+  await new Promise((resolve) => old.listen(at, resolve))
+  // Its minute takes three seconds.
+  const quick = path.join(dir, "quick.cjs")
+  writeFileSync(quick, "const later = setTimeout; globalThis.setTimeout = Object.assign((what, ms, ...args) => later(what, ms > 50_000 && ms <= 60_000 ? 3000 : ms, ...args), later)")
+  const run = oak.start("run", "home/garden/a", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${quick}"` })
+  t.after(() => { run.child.kill("SIGKILL"); old.close() })
+  await until(() => said.includes('"end"'), { say: () => run.text })
+  assert.equal(await run.ended, 0)
+  assert.equal(count(said, '"end"'), 1)
+})
+
+test("an ending that a busy serve never got to read is told to the next one, once", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const go = path.join(dir, "go")
+  const oak = host("oak", { agent: untilThere(dir, go) })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGKILL"))
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  // It still takes what its workers write, but reads none of it.
+  serve.child.kill("SIGSTOP")
+  writeFileSync(go, "")
+  await until(() => !lives(pids(dir)[0]))
+  await sleep(2500)
+  serve.child.kill("SIGKILL")
+  await serve.ended
+  publish({ a: card("a", { status: "done" }) })
+  const next = oak.start("serve")
+  t.after(() => next.child.kill("SIGTERM"))
+  await until(() => next.text.includes("ended home/garden/a: exit 0"), { say: () => next.text })
+  await sleep(1000)
+  assert.equal(count(next.text, "ended home/garden/a:"), 1)
 })
 
 test("a machine that was full reads GitHub once it has room again, with nothing else happening", { skip }, async (t) => {
