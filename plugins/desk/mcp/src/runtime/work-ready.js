@@ -87,6 +87,9 @@ export function openRefs(repo, env) {
   return { git }
 }
 
+// When each card was last published, by clone. Git walks far back for an old card, so later looks only read the commits since.
+const cardChanges = new Map()
+
 /** A small clone of a published desk, made once: `git` runs in it, `published()` fetches and gives the newest commit. */
 export function openDesk({ repo, branch }, env, limit = () => 60_000) {
   const dir = path.join(workHome(env), `desk-${hashOf(`${repo} ${branch}`).slice(0, 12)}`)
@@ -121,7 +124,25 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
     }
   }
   /** When something in a card's folder was last published. */
-  const changedAt = (card) => Number(git(["log", "-1", "--no-renames", "--format=%ct", tracked, "--", card]).stdout) * 1000
+  const changedAt = (card) => {
+    const commit = git(["rev-parse", tracked]).stdout.trim()
+    const kept = cardChanges.get(dir) ?? { commit, at: new Map() }
+    if (kept.commit !== commit) {
+      // After the history was rewritten, each card is read again.
+      if (git(["merge-base", "--is-ancestor", kept.commit, commit], { allowFailure: true }).status !== 0) kept.at.clear()
+      else {
+        let at
+        for (const line of git(["-c", "core.quotePath=false", "log", "--no-renames", "--name-only", "--format=%x00%ct", `${kept.commit}..${commit}`]).stdout.split("\n")) {
+          if (line.startsWith("\0")) at = Number(line.slice(1)) * 1000
+          else for (const [one, before] of kept.at) if (line.startsWith(`${one}/`)) kept.at.set(one, Math.max(before, at))
+        }
+      }
+      kept.commit = commit
+    }
+    cardChanges.set(dir, kept)
+    if (!kept.at.has(card)) kept.at.set(card, Number(git(["log", "-1", "--no-renames", "--format=%ct", commit, "--", card]).stdout) * 1000)
+    return kept.at.get(card)
+  }
   return { git, read, withCards, changedAt }
 }
 
@@ -540,7 +561,7 @@ async function judgeCard(card, known) {
 
 async function judgeSteps(card, known) {
   const open = rowsOf(card)
-  if (open.length === 0) return { reason: "every step is settled, so it only has to be finished" }
+  if (open.length === 0) return { reason: "every step is settled, so it only has to be finished", waited: true, untouched: true }
   const rows = open.filter(({ id }) => id !== TELL)
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
@@ -620,12 +641,15 @@ async function judgeSteps(card, known) {
       else reason = id === null ? `${what} can be done${named ? ", its wait is over" : ""}` : `${what} is ${state}${named ? " and its wait is over" : ""}`
       if (stopped) reason += `: ${stopped.ref} ${stoppedBy(stopped.pull)}`
     }
-    ready.push({ names, reason: reason + runs, begun: leftSince(blockers.map(({ pull }) => pull)) })
+    const begun = leftSince(blockers.map(({ pull }) => pull))
+    const waited = begun < Infinity || named !== null || Boolean(ended) || ["in review", "merged"].includes(state)
+    // `in progress`, or what comes next when every step is settled, may be new as well as left by an agent, so it stands in both lines.
+    ready.push({ names, reason: reason + runs, begun, waited: waited || (id === null && Boolean(card.rows)) || state === "in progress", untouched: !waited })
   }
   if (ready.length > 0) {
-    // The card may have its place because of the step that was left longest, so the agent is told about that one too.
-    const left = ready.reduce((one, other) => (other.begun < one.begun ? other : one))
-    return { reason: [...new Set([ready[0].reason, left.reason]), ...claimed].join("; "), names: ready.flatMap(({ names }) => names), begun: left.begun }
+    // The card may have its place because of the step that was left longest, or whose wait is over, so the agent is told about that one too.
+    const left = ready.reduce((one, other) => (other.begun < one.begun || (other.waited && !one.waited) ? other : one))
+    return { reason: [...new Set([ready[0].reason, left.reason]), ...claimed].join("; "), names: ready.flatMap(({ names }) => names), begun: left.begun, waited: left.waited, untouched: ready.some(({ untouched }) => untouched) }
   }
   dates.push(...rows.map(({ waits: named }) => dateAhead(named, known.now)).filter(Boolean))
   return { waits: [...waits, ...claimed].join("; "), at: Math.min(...dates) }
@@ -915,6 +939,17 @@ function activity(claims, now, ended) {
   return { ours, touched, busy, cloudBusy }
 }
 
+/** One of each line in turn, as `serve` opens them. What stands in both is used up by the first turn it gets. */
+function inTurns(...lines) {
+  const taken = new Set()
+  const all = new Set(lines.flat())
+  for (let turn = 0; taken.size < all.size; turn += 1) {
+    const next = lines[turn % lines.length].find((item) => !taken.has(item))
+    if (next) taken.add(next)
+  }
+  return taken
+}
+
 /** What GitHub said last, for `lookAt` to keep between looks. */
 export const notRead = () => ({ at: 0, listed: false, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
 
@@ -944,7 +979,7 @@ export const asksGitHub = (config, { refs, cardClaims }) => Boolean(config.issue
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
  * `judge(prints, sure)` may still change it, before the waits are read from it; `sure` says everything could be read.
  * `github` keeps what GitHub said; its searches are only asked again with `read`, because they are what a look costs.
- * Returns `{ ready, ideas, turns, waiting, problems, prints, at }`: `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, and whether the pull request of each had stopped, `prints` say what each id looked like, to tell whether a worker changed anything, and
+ * Returns `{ ready, ideas, turns, waiting, problems, prints, at }`: `ideas` are the ids with the label of `config.turn` in the order of their turns, `turns` has the asks that take turns, in two lines: those somebody has `begun` and the `fresh` ones, `prints` say what each id looked like, to tell whether a worker changed anything, and
  * `at` is the next time a date can change the answer.
  */
 export async function lookAt({ config, env, memory, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
@@ -1092,8 +1127,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const at = claim?.message.includes("ouro-claim:") && !ours(claim.message, id) ? lapses(claim) : 0
     return at > now && { waits: `somebody has claimed ${ref === id ? "it" : ref}, so it's looked at again at ${iso(at)}`, at }
   }).find(Boolean)
+  const listed = new Map(issues.map((issue) => [refOf(issue), issue]))
   const items = [
-    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: card.changed, asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
+    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, ...placeOfCard.get(card), changed: () => Math.max(card.changed(), ...held(card).map((ref) => listed.get(ref) ?? refs.get(ref)).filter(Boolean).map(touched)), asks: asksOf(card.asked), print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...judged.get(card) })),
     ...await Promise.all(issues.map(async (issue) => {
       const id = refOf(issue)
       const linked = ownOf(issue)
@@ -1111,7 +1147,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const place = urgentFirst(orWanted(usual, [id]), byItself ? [id] : [], Date.parse(sinceOf(issue)))
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
-      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), waited: !judged.plain, ...judged }
     })),
     ...await Promise.all(pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !issueFixes.has(refOf(pull).toLowerCase()) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map(async (pull) => {
       const stopped = stoppedBy(pull)
@@ -1133,7 +1169,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const ready = []
   const waiting = []
   let at = Infinity
-  for (const { id, title, group, place = 0, changed, created = "", reason, waits, saved, begun = Infinity, idea = false, asks = [], at: date = Infinity } of items) {
+  for (const { id, title, group, place = 0, changed, created = "", reason, waits, saved, begun = Infinity, waited = begun < Infinity, untouched = !waited, idea = false, asks = [], at: date = Infinity } of items) {
     const ref = `refs/seats/${hashOf(id)}`
     const seat = seats.get(ref)
     // Work whose agent was cut off goes on at once, but when that happened before, too, something about it may be why.
@@ -1151,10 +1187,12 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       continue
     }
     const resume = cuts === 0 && same === 0 && (cut || Boolean(saved))
-    // When work that people asked for was last left: by its last commit, or by when its last agent ended, which may have pushed nothing.
+    // Its last agent on this machine may have published nothing.
+    const ended = Math.max(memory[id]?.ended ?? 0, cut ? left.get(ref).at : 0)
+    // When saved work that people asked for was last left.
     const branches = (saved ?? []).map((branch) => Date.parse(branch.at) || 0)
-    const since = group !== 0 || (resume && cut) ? 0 : Math.max(Math.min(begun, ...branches), memory[id]?.ended ?? 0, cut ? left.get(ref).at : 0)
-    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, stopped: group === 0 && begun < Infinity, since, idea })
+    const since = group !== 0 || (resume && cut) ? 0 : Math.max(Math.min(begun, ...branches), ended)
+    ready.push({ id, title, reason: reason + savedNote(saved) + (same >= 2 ? `. The last ${same} tries got no further` : ""), group, place, changed, created, resume, waited: waited || Boolean(saved), untouched, ended, since, idea })
   }
   // Work whose last worker got no further lets the others go first.
   const ended = ({ id }) => (memory[id]?.same > 0 ? memory[id].ended : 0)
@@ -1162,13 +1200,15 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const turns = new Map(ready.filter((item) => item.group <= 0 && ready.some((other) => other !== item && nearest(other, item) === 0)).map((item) => [item, Math.max(memory[item.id]?.ended ?? 0, item.changed())]))
   const turn = (item) => turns.get(item) ?? 0
   ready.sort((a, b) => a.group - b.group || b.resume - a.resume || ended(a) - ended(b) || (a.resume && a.since - b.since) || a.place - b.place || turn(a) - turn(b) || b.created.localeCompare(a.created))
-  // Among the asks, what stopped and everything else take turns, so neither can keep the other waiting, however much of it comes.
+  // Among the asks, what somebody has begun and what nobody has take turns, so neither can keep the other waiting, however much of it comes.
+  // A card with a step of each kind, or one that can't be told, stands in both lines, so something new asked on an old card needn't wait for the card's turn.
   const line = ready.filter(({ group, resume }) => group === 0 && !resume)
-  const stuck = line.filter((item) => item.stopped).sort((a, b) => a.since - b.since)
-  const pair = [stuck, line.filter((item) => !item.stopped)]
-  ready.splice(ready.indexOf(line[0]), line.length, ...line.flatMap((_, index) => pair.flatMap((items) => items[index] ?? [])))
+  const begun = line.filter(({ waited }) => waited).map((item) => ({ item, last: Math.max(item.changed(), item.ended) })).sort((a, b) => a.last - b.last).map(({ item }) => item)
+  const fresh = line.filter(({ untouched }) => untouched)
+  ready.splice(ready.indexOf(line[0]), line.length, ...inTurns(begun, fresh))
+  const idsOf = (items) => items.map(({ id }) => id)
   // One that was refused or whose last worker got no further had its turn, so it goes behind those that were there by then, but not behind newer ones.
   const inLine = ({ id, created }) => Math.max(memory[id]?.until ?? 0, Date.parse(created))
   const ideas = ready.filter(({ idea }) => idea).sort((a, b) => inLine(a) - inLine(b)).map(({ id }) => id)
-  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), ideas, turns: new Map(line.map(({ id, stopped }) => [id, stopped])), waiting, problems, at, prints }
+  return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), ideas, turns: { begun: idsOf(begun), fresh: idsOf(fresh) }, waiting, problems, at, prints }
 }

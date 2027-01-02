@@ -904,6 +904,30 @@ test("work that turns out to be finished with is tried later and counts as no fa
   await until(() => count(serve.text, "opened home/garden/a") === 2, { say: () => serve.text })
 })
 
+test("an ask that had nothing to do goes behind the others that somebody has begun", { skip }, async (t) => {
+  const { dir, host, publish, github } = world()
+  const closed = { refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } }
+  const over = (slug) => card(slug, { asked: "- [ ] A door, 2026-12-20", next: "Water it. Waits for o/r#1 to close" })
+  github(closed)
+  publish({ longest: over("longest") }, "2026-12-21T00:00:00Z")
+  publish({ other: over("other") }, "2026-12-22T00:00:00Z")
+  const space = path.join(dir, "space")
+  const next = path.join(dir, "next.json")
+  writeFileSync(space, "")
+  writeFileSync(next, JSON.stringify({ issues: [], pulls: [], refs: { "o/r#1": issue("o/r#1") } }))
+  // There's room for one. By the time it asks, the issue is open again.
+  const opener = ["node", "-e", "const fs = require('fs'); fs.rmSync(process.argv[1]); if (fs.existsSync(process.argv[2])) fs.renameSync(process.argv[2], process.argv[3]); require('child_process').spawn('sh', ['-c', process.argv[4]], { detached: true, stdio: 'ignore' }).unref()", space, next, path.join(dir, "github.json"), "{command}"]
+  const serve = host("oak", { open: opener, room: ["test", "-e", space], settleSeconds: 0, roomRetrySeconds: 0.2, retrySeconds: 0.2, retryMaxSeconds: 0.2, githubSeconds: 1 }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /refused home\/garden\/longest: there is nothing to do now/u.test(serve.text), { say: () => serve.text })
+  github(closed)
+  await sleep(1500)
+  writeFileSync(space, "")
+  const opened = () => [...serve.text.matchAll(/opened home\/garden\/(\w+):/gu)].map(([, slug]) => slug)
+  await until(() => opened().length === 2, { say: () => serve.text })
+  assert.deepEqual(opened(), ["longest", "other"])
+})
+
 test("starts where no agent ran aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
   for (const broken of [{ open: ["node", "-e", "process.exit(1)"] }, { agent: ["/no/such/agent"] }]) {
     const { host, publish } = world()
