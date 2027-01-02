@@ -300,7 +300,9 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.equal(step(cache, "Restore installed dependencies").with.key, step(shard, "Restore installed dependencies").with.key)
   assert.equal(step(cache, "Restore installed dependencies").with.path, step(shard, "Restore installed dependencies").with.path)
   assert.equal(step(cache, "Set up Node").with["node-version"], step(shard, "Set up Node").with["node-version"])
-  assert.equal(cache["runs-on"], shard["runs-on"])
+  // The image main's shards name; a pull request's `windows-latest` is the same one.
+  assert.equal(cache["runs-on"], "windows-2025")
+  assert.ok(shard["runs-on"].includes(`'${cache["runs-on"]}'`))
   assert.deepEqual(warm.on.push.branches, ["main"])
   assert.ok(warm.on.push.paths.includes("plugins/desk/mcp/package-lock.json"))
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")

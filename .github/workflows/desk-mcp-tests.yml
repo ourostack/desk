@@ -44,7 +44,7 @@ jobs:
   # Each step has a limit and may fail, because a copy no job needed must not turn the run red.
   checkout-copy:
     name: Keep a copy of the code
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 7
     permissions:
       contents: read
@@ -118,7 +118,7 @@ jobs:
   # to main or a dispatch has no base here, so both are true and everything runs.
   quick-checks:
     name: Quick checks
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 50
     permissions:
       actions: read
@@ -266,7 +266,7 @@ jobs:
     name: Browser fresh and mine (${{ matrix.os }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -313,7 +313,7 @@ jobs:
     name: Crew member binding (${{ matrix.os }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}
     timeout-minutes: 25
     permissions:
       actions: read
@@ -371,7 +371,7 @@ jobs:
     name: Paired Shepherd tests
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -447,7 +447,7 @@ jobs:
     name: Black-box tester (${{ matrix.os }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -531,7 +531,7 @@ jobs:
     name: desk MCP tests (shard ${{ matrix.shard }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 20 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
     timeout-minutes: 20
     permissions:
@@ -667,7 +667,7 @@ jobs:
     name: offline eval tests (shard ${{ matrix.shard }})
     needs: quick-checks
     if: needs.quick-checks.outputs.evals == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
     permissions:
       actions: read
@@ -715,7 +715,7 @@ jobs:
     name: Eval walls (Linux)
     needs: quick-checks
     if: needs.quick-checks.outputs.evals == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -758,7 +758,7 @@ jobs:
     name: Release dry run (${{ matrix.stage }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -805,7 +805,7 @@ jobs:
     name: Unused code
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -941,7 +941,7 @@ jobs:
     # Runs even when a shard failed, so this check reports coverage and fails naming the shard. Without it the
     # job would be skipped, and the CI gate would have to tell that skip from a docs-only one.
     if: ${{ !cancelled() && needs.quick-checks.outputs.code == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     # Public, read-only and credential-free. This job carries no secret, no Microsoft or private Desk record and no
     # model access, so it can publish a relevant-revision request and status but can never mint a scored evaluation.
     permissions:
@@ -1126,7 +1126,7 @@ jobs:
   desk-runtime-packs:
     name: desk runtime pack (${{ matrix.target }})
     # It waits for no job, not even Quick checks (see below).
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || matrix.runner }}
     timeout-minutes: 50
     # Desk's production runtime dependencies are pure JavaScript (SQLite uses Node's built-in `node:sqlite`), so one
     # universal pack serves every OS, CPU architecture and Node version >= 22.18.0. This lane stays independent: it
@@ -1177,7 +1177,7 @@ jobs:
     name: desk on native Windows
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ github.event_name == 'push' && 'windows-2025' || 'windows-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -1278,7 +1278,7 @@ jobs:
     # It runs after a failed or skipped job. A cancelled pull request run takes no runner for it: a new push can't start until the run it replaces
     # has finished, so waiting here for a runner held every new push back (#4585).
     if: ${{ !cancelled() || github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1347,7 +1347,7 @@ jobs:
       - main-windows
       - windows-suite-result
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -1364,7 +1364,7 @@ jobs:
     name: Start Desk release
     needs: release-checks
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-checks.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -1404,7 +1404,7 @@ jobs:
     name: ${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}
     needs: [quick-checks, windows]
     if: ${{ !cancelled() || github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       actions: read
@@ -1484,7 +1484,7 @@ jobs:
     name: Report main health
     needs: ci-gate
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       actions: read

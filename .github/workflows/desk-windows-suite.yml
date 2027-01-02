@@ -72,7 +72,7 @@ jobs:
   scope:
     name: Windows suite scope
     if: inputs.shards == ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -148,7 +148,7 @@ jobs:
     name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }})
     needs: scope
     if: ${{ !cancelled() && (inputs.shards != '' || needs.scope.result == 'success' && needs.scope.outputs.code == 'true') }}
-    runs-on: windows-latest
+    runs-on: ${{ github.event_name == 'push' && 'windows-2025' || 'windows-latest' }}
     timeout-minutes: 60
     permissions:
       actions: read # To look for the caller's copy of the code.
@@ -333,7 +333,7 @@ jobs:
     name: ${{ inputs.only != '' && 'Part of the Windows suite' || 'Windows suite' }}
     needs: [scope, windows-suite]
     if: ${{ always() && !inputs.judged-by-caller }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -414,7 +414,7 @@ jobs:
     name: Report main health
     needs: windows-suite-result
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: read
