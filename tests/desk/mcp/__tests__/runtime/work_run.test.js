@@ -471,6 +471,37 @@ test("an agent that ends by itself gives its claim back, unless the claim waits,
   keeps(run(`fs.writeFileSync("code/.git/HEAD", "")`), /can't be read by Git/u)
 })
 
+test("a claim is given back with the standard command, but not once somebody has the seat or nobody can tell who does", { skip }, () => {
+  const id = "o/r#4"
+  const { dir, host, publish, github, desk, git } = world()
+  publish({ shed: OPEN })
+  const log = path.join(dir, "github.json.log")
+  const run = (code) => {
+    github({ refs: { [id]: pull(id) } })
+    writeFileSync(log, "")
+    const agent = ["node", "-e", `const fs = require("fs"), { execFileSync } = require("child_process"), [file, worker, desk] = process.argv.slice(1), data = JSON.parse(fs.readFileSync(file))
+      data.claims = { "${id}": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: " + worker + " -->", parents: { nodes: [] } } }
+      fs.writeFileSync(file, JSON.stringify(data))
+      ${code}`, path.join(dir, "github.json"), "{worker}", desk]
+    // The seat is shown so seldom that only the last look before the release can notice.
+    return host("oak", { heartbeatSeconds: 180, staleSeconds: 600, claim: ["gh", "ouro-pr", "claim", "{issue}", "--as", "{worker}"], agent }).work("run", id)
+  }
+  const free = run("")
+  assert.equal(free.status, 0, free.stderr)
+  assert.match(read(log), /^ouro-pr release o\/r#4 --as oak-card-/mu)
+
+  const other = git("commit-tree", "main^{tree}", "-m", JSON.stringify({ session: "other", host: "elm" }))
+  const taken = run(`const git = (...args) => execFileSync("git", ["--git-dir", desk, ...args], { encoding: "utf8" }).trim()
+      git("update-ref", git("for-each-ref", "--format=%(refname)", "refs/seats/"), "${other}")`)
+  assert.doesNotMatch(read(log), /ouro-pr release/u)
+  assert.doesNotMatch(taken.stderr, /keeps its claim/u)
+  git("update-ref", "-d", git("for-each-ref", "--format=%(refname)", "refs/seats/"))
+
+  const unsure = run("fs.renameSync(desk, desk + '.away')")
+  assert.match(unsure.stderr, /keeps its claim on o\/r#4: nobody can tell whether this worker still has its seat/u)
+  assert.doesNotMatch(read(log), /ouro-pr release/u)
+})
+
 test("run reads past the first page of an issue's labels, comments and fixes, and waits when a page can't be read", { skip }, () => {
   const id = "o/r#1"
   const { host, github } = world()
