@@ -681,12 +681,17 @@ function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
 
 // As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
 // A settled miss is one the change never repeated, so its counts always have a change side, and that side has no miss.
-function validateFailureCounts(counts, fingerprint, label, settled) {
+function validateFailureCounts(counts, fingerprint, label, { settled, receiptBound }) {
   if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
     fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
   }
-  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture${settled ? ". If the case changed since the run it missed in, delete the entry" : ". If any of those changed since these counts were taken, delete counts and keep the rest of the entry, so the suite can run. Measure the case before you merge: if main still misses, add the new counts, and if all 12 rounds pass on the wording that ships, remove the entry. If none changed, correct the fingerprint"}`);
+  if (counts.caseFingerprint !== fingerprint) {
+    const action = receiptBound
+      ? "If the case changed since the run it missed in, delete the entry and measure the changed case before merging."
+      : "If any of those changed since these counts were taken, delete counts and keep the rest of the entry, so the suite can run. Measure the case before you merge: if main still misses, add the new counts, and if all 12 rounds pass on the wording that ships, remove the entry. If none changed, correct the fingerprint.";
+    fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture. ${action}`);
+  }
   validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
   const runs = new Set();
   for (const side of ["main", "change"]) {
@@ -805,7 +810,7 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
       unique(known.checks, "knownFailure check id");
       const { checks } = suite.cases.find(testCase => testCase.id === known.case);
       for (const id of known.checks) {
-        if (!checks.some(check => check.id === id)) fail(`${label}: knownFailure check ${id} is not in ${known.case}`);
+        if (!checks.some(check => check.id === id)) fail(`${label}: knownFailure check ${id} is not in ${known.case}. If the case changed, delete the entry and measure the changed case before merging.`);
       }
     }
     if (seen.has(known.case)) fail(`${label}: knownFailure names case ${known.case} twice`);
@@ -832,7 +837,9 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     for (const item of listed(suite[key])) {
       if (!Object.hasOwn(item, "counts")) continue;
       const testCase = suite.cases.find(({ id }) => id === item.case);
-      validateFailureCounts(item.counts, caseFingerprint(suite, testCase, repoRoot), `${label}: ${key} ${item.case}`, key === "settledMiss");
+      validateFailureCounts(item.counts, caseFingerprint(suite, testCase, repoRoot), `${label}: ${key} ${item.case}`, {
+        settled: key === "settledMiss", receiptBound: item.run !== undefined,
+      });
     }
   }
   return {

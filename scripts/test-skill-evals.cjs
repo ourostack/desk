@@ -2745,6 +2745,15 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
         assert.throws(() => validateRepo(dir), /knownFailure/u);
       }
       suite.knownFailure.checks = ["check-must"];
+      const prompt = suite.cases[0].prompt;
+      suite.cases[0].prompt += " Changed.";
+      save();
+      assert.throws(() => validateRepo(dir), /knownFailure case-1: .*delete the entry and measure/u);
+      delete suite.knownFailure;
+      save();
+      assert.doesNotThrow(() => validateRepo(dir));
+      suite.cases[0].prompt = prompt;
+      suite.knownFailure = { ...known, run: url, checks: ["check-must"] };
       save();
       const newer = run(["fixture", ...fake], { FAKE_FAIL: "check-must", DESK_EVAL_RUN_URL: url.replace("900", "905") });
       assert.equal(newer.status, 1, "the exception cannot excuse even the same check next time");
