@@ -289,7 +289,7 @@ test("a worker that dies before it says anything is noticed at once and tried ag
 
 test("serve goes on opening while GitHub is being read, one at a time, and then takes the new list", { skip }, async (t) => {
   const { dir, host, publish, github, asked } = world()
-  publish(Object.fromEntries(["a", "b", "c", "d"].map((name) => [name, open(name)])))
+  publish(Object.fromEntries(["a", "b", "c"].map((name) => [name, open(name)])))
   github()
   const full = path.join(dir, "full")
   const serve = host("oak", { issues: "org:o", agent: staying(dir), githubSeconds: 3, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`] }).start("serve")
@@ -304,13 +304,13 @@ test("serve goes on opening while GitHub is being read, one at a time, and then 
   await until(() => count(asked(), "is:issue") === 2, { say })
   await until(() => pids(dir).length === 3, { say })
   assert.equal(count(asked(), "is:issue"), 2, "one read at a time")
+  // From here on a full machine: it opens nobody, whatever a read brings.
+  writeFileSync(full, "")
+  const before = count(serve.text, "opened ")
   // It hears its workers meanwhile.
   process.kill(pids(dir)[0], "SIGKILL")
   await until(() => /(?:ended|stopped) home\/garden\/a/u.test(serve.text), { say })
   assert.doesNotMatch(serve.text, /opened o\/r#1/u)
-  // From here on a full machine: it opens nobody, whatever a read brings.
-  writeFileSync(full, "")
-  const before = count(serve.text, "opened ")
   await sleep(7000)
   assert.equal(count(serve.text, "opened "), before)
   github({ issues: [issue("o/r#1", { labels: ["asked-for"] })] })
