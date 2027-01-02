@@ -6061,6 +6061,12 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
   for (const [name, offer] of Object.entries(quiet)) assert.doesNotMatch(wakeMessage(DRAIN.repo, [offer], owner.claimAs), /opening its pull request is your step|Opening a reviewed change's pull request/u, name)
 })
 
+const releaseInstruction = [
+  "release <issue link> --as <that claim's name>,",
+
+  "unless it waits for something you follow up yourself: then keep the claim.",
+].join(" ")
+
 test("a wake with new issues says how to claim them and what to do with finished work", async () => {
   const w = await world([], { drain: owner })
   await w.poll()
@@ -6070,7 +6076,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
   assert.match(message, /Saved copy: coordinator verified transfer <SHA-256>/u)
   assert.match(message, /Only for finished work.*Ready for review:/u)
-  assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim\./u)
+  assert.ok(message.includes(`If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr ${releaseInstruction}`))
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -6580,8 +6586,8 @@ test("an ended publication hold tells the drain to carry on, not only to tidy th
 })
 
 test("a drain that stops hands on work a model provider refused like any other", () => {
-  assert.match(wakeMessage(DRAIN.repo, [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }], owner.claimAs),
-    /release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim/u)
+  const message = wakeMessage(DRAIN.repo, [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }], owner.claimAs)
+  assert.ok(message.includes(releaseInstruction))
 })
 
 test("a passed time never sends a drain back to ask a worker who has gone", () => {
