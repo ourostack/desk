@@ -1,5 +1,4 @@
-// Which issues and pull requests a card has, read the same way by `work`, which opens no agent of their own for those issues, and by the card
-// tools, which say so when a card takes one.
+// Which issues and pull requests a card has. `work` opens no agent of their own for those issues.
 
 import { createHash } from "node:crypto"
 import { SETTLED } from "./steps.js"
