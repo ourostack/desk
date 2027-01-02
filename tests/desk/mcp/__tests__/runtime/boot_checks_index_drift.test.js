@@ -147,7 +147,7 @@ test("an overlapping writer can finish or a recheck can fail without losing the 
       },
       launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
     })
-    const evidence = outcome === "committed" ? /On recheck, no longer staged: 1/ : /could not recheck the staged diff/
+    const evidence = outcome === "committed" ? /On recheck, no longer staged: 1/ : /no usable staged diff before the startup deadline/
     assert.match(line, /Desk problem: index-drift .*during desk-health/)
     assert.match(line, evidence)
     assert.equal(reasons.length, 1)

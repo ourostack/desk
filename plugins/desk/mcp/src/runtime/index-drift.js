@@ -140,7 +140,7 @@ function headComparison(headMoved, indexChanges, count) {
 }
 
 function recheckEvidence(drift, entries, recheck) {
-  if (!recheck) return { summary: "Desk could not recheck the staged diff", names: drift }
+  if (!recheck) return { summary: "The recheck produced no usable staged diff before the startup deadline", names: drift }
   const counts = new Map()
   const names = drift.map(name => {
     const current = recheck.get(name)
