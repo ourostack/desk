@@ -114,7 +114,8 @@ function harnessCommand(harness) {
   return /\.(?:c|m)?js$/u.test(harness) ? [process.execPath, path.resolve(harness)] : [harness];
 }
 
-function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 }) {
+const terminationGraceMs = 2000;
+function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = terminationGraceMs }) {
   if (platform === "win32") {
     child.kill();
     return null;
@@ -170,7 +171,6 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       resolve({ code: null, stdout, stderr: reason, timedOut, busy, started, durationMs: null });
       return;
     }
-    if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
     const finish = (code) => {
       if (settled) return;
       settled = true;
@@ -186,13 +186,15 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
       hardKill = killProcessTree(child, { kill });
       busy = busyNumbers();
     }, Math.max(1, timeLeft));
-    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-    child.on("spawn", () => { started = true; });
     child.on("error", (error) => {
       stderr = `${stderr}${error.message}`;
       finish(null);
     });
+    // A failed spawn can emit its error without ever creating pipes.
+    if (input !== undefined) child.stdin?.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
+    child.stdout?.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    child.on("spawn", () => { started = true; });
     // A detached grandchild (for example a live preview server) can inherit stdio and keep `close` waiting after the
     // subject exits; settle shortly after `exit` so case cleanup can stop the stray process instead of hanging.
     child.on("exit", (code) => {
@@ -203,8 +205,8 @@ function runProcess(command, args, { cwd, timeoutSeconds, deadline, env, kill, i
         busy = busyNumbers();
       }
       drainTimer = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         finish(code);
       }, 500);
       drainTimer.unref();
@@ -225,12 +227,14 @@ function measuredSubject({ tag, deadline }, command) {
   }
   const child = spawn(command[0], command.slice(1), { stdio: ["ignore", "inherit", "inherit"] });
   // Another case can block the runner in synchronous evidence collection. Enforce the same deadline here too.
-  const stop = setTimeout(() => child.kill("SIGTERM"), Math.max(1, deadline - monotonicMs()));
-  stop.unref();
+  const left = Math.max(1, deadline - monotonicMs());
+  setTimeout(() => child.kill("SIGTERM"), left).unref();
+  setTimeout(() => child.kill("SIGKILL"), left + terminationGraceMs).unref();
   // Stay with the subject through the group's TERM grace period. Exiting early would cancel the runner's KILL timer.
   process.on("SIGTERM", () => child.kill("SIGTERM"));
   child.on("spawn", () => receipt(`start ${start}`));
   child.on("error", error => {
+    receipt(`end ${monotonicMs()} null`);
     process.stderr.write(error.message);
     process.exitCode = 125;
   });

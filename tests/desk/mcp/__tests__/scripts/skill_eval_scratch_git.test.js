@@ -798,6 +798,10 @@ test("only an observed subject launch counts or supplies a duration, including a
     const { context, workspace, keep } = await hookFixture(t)
     const started = kind === "started-subject"
     context.command = kind === "missing-subject" ? ["/no-such-eval-subject"] : ["/bin/sh", "-c", "exit 125"]
+    if (kind === "missing-subject") {
+      context.options.timeoutSeconds = 1
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500))
+    }
     context.options.printReplies = true
     context.deadline = Number(process.hrtime.bigint() / 1000000n) + 10000
     context.isolated.environment = () => ({})

@@ -107,8 +107,11 @@ before(async () => {
     if (supervised && ["early-answer", "late-answer"].includes(mode)) {
       setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1600))
     }
+    if (supervised && mode === "ignore-term") {
+      setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4800))
+    }
     const subject = mode === "ignore-term"
-      ? ["-e", 'process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => {}, 10000)']
+      ? ["-e", 'process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => console.log("overran grace period"), 4000)']
       : [fake, mode, ...invocation.slice(4)]
     const child = supervised
       ? spawn(process.execPath, [...invocation.slice(0, 3), process.execPath, ...subject], options)

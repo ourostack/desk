@@ -43,6 +43,11 @@ before(() => {
   mock.method(childProcess, "spawnSync", (program, ...rest) => program === "copilot" ? { status: 0, stdout: "GitHub Copilot CLI 1.0.0" } : spawnSync(program, ...rest))
   mock.method(childProcess, "spawn", (program, args, options) => {
     if (program === process.execPath && args[1] === "subject") {
+      if (hangs === "pipes" && options.env.DESK_EVAL_TURN === "2") {
+        const child = new EventEmitter()
+        process.nextTick(() => child.emit("error", new Error("spawn EMFILE")))
+        return child
+      }
       if (hangs === "launcher") return spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], options)
       if (hangs === "setup") return spawn(process.execPath, ["-e", 'console.error("waiting for the launcher"); setTimeout(() => {}, 60000)'], options)
       if (hangs === "subject") return spawn(process.execPath, [...args.slice(0, 3), process.execPath, "-e", "setTimeout(() => {}, 60000)"], options)
@@ -77,6 +82,7 @@ async function run(t, step, { actions, args = ["--timeout-seconds", "1"] } = {})
   const lines = []
   t.mock.method(console, "log", (line) => { lines.push(String(line)) })
   const suite = { id: "fixture", sources: [], cases: ["one", "two"].map((id) => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
+  if (step === "pipes") suite.cases[0].earlierPrompts = ["Prepare."]
   const api = {
     validateRepo: (root) => ({ entries: [{ file: `${root}/fixture.json`, fingerprint: "changed", suite }] }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: (message) => { throw new Error(message) },
@@ -176,6 +182,18 @@ function slot(t) {
   t.after(() => removeTreeSync(keep))
   return { keep, once: ["--one-attempt", "--keep", keep] }
 }
+
+test("a failed spawn without pipes preserves completed preparation", { skip }, async t => {
+  const { keep, once } = slot(t)
+  const { error } = await run(t, "pipes", { args: once })
+  assert.match(error, /subject process could not start: spawn EMFILE/u)
+  const attempt = fs.readdirSync(keep).find(name => name.startsWith("one-") && name.endsWith(".raw"))
+  const meta = JSON.parse(fs.readFileSync(path.join(keep, attempt, "run.json")))
+  assert.deepEqual(meta.subjectTurnTimings.map(turn => turn.outcome), ["ok", "launch-failed"])
+  assert.equal(meta.subjectDurationMs, null)
+  assert.equal(fs.readFileSync(path.join(keep, attempt, "turn-1.stdout.jsonl"), "utf8"), `${answers.subject}\n`)
+  assert.equal(fs.existsSync(path.join(keep, `${meta.attemptId}.json`)), false)
+})
 
 for (const [name, step, args, expected] of [
   ["a case that times out", "subject", ["--timeout-seconds", "1"], /These timeouts say nothing about the skill/u],
