@@ -932,7 +932,7 @@ test("an issue an asked-for card waits for stays free though another card mentio
     mentions: card("mentions", { steps: steps("dig, like o/r#1 and o/r#2, in https://github.com/o/r/pull/3") }),
   })
   const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
-  assert.deepEqual(ids(ready), ["o/r#1", "home/garden/both", "home/garden/mentions"])
+  assert.deepEqual(ids(ready), ["o/r#1", "home/garden/mentions", "home/garden/both"])
   assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
 })
 
@@ -1018,6 +1018,32 @@ test("what an asked-for issue or card waits for takes its place all the way down
   assert.deepEqual(order.slice(1, 4).sort(), ["o/r#22", "o/r#24", "o/r#25"])
   assert.deepEqual(order.slice(4, 7), ["o/r#4", "o/r#3", "o/r#7"])
   assert.deepEqual(order.slice(7).sort(), ["home/garden/mentions", "o/r#10", "o/r#26", "o/r#6"])
+})
+
+test("an asked-for issue passes its place on though a paused card has it too, to the card that has a stopped pull request, and frees nothing its own card has", { skip }, () => {
+  const { host, github, publish } = world()
+  const step = (evidence) => [["build", "in review", evidence]]
+  const stopped = pull("o/r#33", { mergeable: "CONFLICTING" })
+  const moving = pull("o/r#34", { autoMergeRequest: { enabledAt: "x" }, headRefName: "other" })
+  const issues = [
+    issue("o/r#1", { labels: ["asked-for", "waiting"], body: "Waits for #2 to close and #3 to close and #33 to merge and #34 to merge" }),
+    issue("o/r#2", { labels: ["enhancement"] }), issue("o/r#3", { labels: ["enhancement"] }), issue("o/r#4", { labels: ["bug"] }), issue("o/r#5", { labels: ["enhancement"] }),
+  ]
+  github({ issues, pulls: [stopped, moving], refs: Object.fromEntries([...issues, stopped, moving].map((node) => [`o/r#${node.number}`, node])) })
+  publish({
+    active: card("active", { steps: [["build", "pending", "For o/r#1 and o/r#2"]] }),
+    also: card("also", { steps: [["build", "pending", "For o/r#1"]] }),
+    paused: card("paused", { status: "paused", steps: [["build", "pending", "For o/r#1"]] }),
+    // It has the stopped pull request, and waits for an issue besides.
+    has: card("has", { steps: [...step("https://github.com/o/r/pull/33"), ["next", "pending", "Waits for o/r#5 to close"]] }),
+    // Its pull request merges by itself, so nothing in it holds the ask up.
+    moves: card("moves", { steps: [...step("https://github.com/o/r/pull/34"), ["next", "pending", "—"]] }),
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  const order = ids(ready)
+  assert.deepEqual(order.slice(0, 5).sort(), ["home/garden/active", "home/garden/also", "home/garden/has", "o/r#3", "o/r#5"])
+  assert.deepEqual(order.slice(5), ["o/r#4", "home/garden/moves"])
+  assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
 })
 
 test("the place an issue gives its card goes on to what that card waits for, unless the card is paused", { skip }, () => {
