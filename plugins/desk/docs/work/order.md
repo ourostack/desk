@@ -1,0 +1,21 @@
+# The order work gets an agent in
+
+First goes a card, asked for or not, with a step to do now that names an open issue labelled `fixes-main`, because a red main stops everybody.
+
+Then comes what [somebody asked for](asked-for.md), then, in this order:
+
+- issues whose `Look again by:` has passed, because a look is quick
+
+- issues labelled `priority` or `fixes-main`
+
+- finished pull requests that only have a conflict, by themselves or for their issue
+
+- issues labelled `bug` and those without any label, which nobody has sorted yet
+
+- other issues and stopped pull requests
+
+- the other cards
+
+A pull request with a conflict counts as finished when it isn't a draft, is set to merge or was in the merge queue since its last commit, and has no open review comment, no label `blocked`, `waiting` or `on-hold`, and no `Look again by:` that a person wrote since that commit.
+
+Issues go newest first.

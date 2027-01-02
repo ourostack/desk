@@ -1181,7 +1181,11 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const { issues, refs, problems } = github
   const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id) })
   // What cards name is read as soon as a card names it, and again with the rest.
-  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
+  const unread = [...new Set([
+    ...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs),
+
+    ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)]),
+  ])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt, { now, seconds: config.undecidedSeconds })
   // One can be merged or closed while GitHub is asked about it again.
   const pulls = github.pulls.filter(({ state }) => state === "OPEN")
