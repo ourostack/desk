@@ -968,7 +968,7 @@ function inTurns(...lines) {
 }
 
 /** What GitHub said last, for `lookAt` to keep between looks. */
-export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
+export const notRead = () => ({ at: 0, listed: false, issues: [], pulls: [], refs: new Map(), claims: new Map(), cardClaims: new Map(), saved: new Map(), problems: [], had: new Map() })
 
 /**
  * Who has a seat now (`seats`), and whose worker was cut off halfway (`left`): one that ends by itself takes its seat away.
@@ -988,6 +988,9 @@ export const hadElsewhere = (id, { had, at }) => {
   const until = had.get(`refs/seats/${hashOf(id)}`)
   return until === Infinity || (id.includes("#") && until > at)
 }
+
+/** Whether there is anything to read on GitHub: a search, or something a card names. */
+export const asksGitHub = (config, { refs, cardClaims }) => Boolean(config.issues) || refs.size > 0 || cardClaims.size > 0
 
 /**
  * One look. `memory` is what `work serve` remembers of each id: how often it failed, when it may go again, when its worker last ended.
@@ -1013,6 +1016,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     // Both or neither: with one of them missing, an issue and its pull request could each get an agent.
     await attempt(async () => {
       [github.issues, github.pulls] = await Promise.all([readIssues(config.issues, env, github.problems), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env, github.problems) : []])
+      github.listed = true
     })
     linkWorkerPulls(github.issues, github.pulls)
     for (const pull of github.pulls) github.refs.set(refOf(pull), pull)
@@ -1189,9 +1193,9 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const cuts = cut ? left.get(ref).record?.cuts ?? 0 : 0
     const again = cuts > 0 ? left.get(ref).at + waitMs(config, cuts) : 0
     // There was nothing to do, but it reads differently now.
-    if (memory[id]?.idle && memory[id].idle !== prints.get(id)) memory[id] = { ...memory[id], idle: undefined, until: 0 }
-    const { fails = 0, same = 0, look, until = 0 } = memory[id] ?? {}
-    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : hadElsewhere(id, github) ? "another machine's agent has had it since GitHub was last read" : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
+    if (memory[id]?.idle && memory[id].idle !== prints.get(id)) memory[id] = { ...memory[id], idle: undefined, until: 0, unread: undefined }
+    const { fails = 0, same = 0, look, until = 0, unread = 0 } = memory[id] ?? {}
+    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : hadElsewhere(id, github) ? "another machine's agent has had it since GitHub was last read" : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now || (unread > github.at && asksGitHub(config, github)) ? `retry at ${iso(until)}: ${fails > 0 ? `${fails} ${fails === 1 ? "try" : "tries"} got no further` : "a moment ago there was nothing to do"}` : again > now ? `retry at ${iso(again)}: its agent was cut off ${cuts + 1} times in a row` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity, again > now ? again : Infinity)
     if (why) {
       waiting.push({ id, title, reason: why })

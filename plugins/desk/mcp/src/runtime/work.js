@@ -21,7 +21,7 @@ import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { LATER, onlyIn, usedBy } from "./work-folders.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksGitHub, asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -502,9 +502,13 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const connected = new Set()
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
-  const github = notRead()
-  const asks = () => config.issues || github.refs.size > 0 || github.cardClaims.size > 0
-  const old = () => asks() && Date.now() - github.at > seconds("github")
+  let github = notRead()
+  // While GitHub is being read, and when that last began. `rough` says something was missing then.
+  let reading = false
+  let readAt = 0
+  let rough = false
+  const asks = () => asksGitHub(config, github)
+  const old = () => asks() && !reading && Date.now() - readAt > seconds("github")
   let queue = []
   let prints = new Map()
   // `turns` is what `lookAt` says of the asks. `went` is the line that the last one to start came from, so it's the other line's turn.
@@ -512,7 +516,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let went = "fresh"
   let ideas = []
   let nextLook = 0
-  // Whether a look went without GitHub because nobody could be opened then.
+  // Whether GitHub is due but wasn't read, because nobody could be opened then.
   let owed = false
   let openAt = 0
   let quick = 0
@@ -546,10 +550,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       const { fails = 0, same = 0 } = memory[id] ?? {}
       // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
       // What GitHub said before may be why none ran, so that has to be read again first.
-      const read = github.at + seconds("github") + 1
+      const read = readAt + seconds("github") + 1
+      const stale = !end?.failed && ISSUE.test(id)
       // One that had nothing to do had its turn all the same, or it would come back before the others each time.
-      if (end?.idle) memory[id] = { ...memory[id], ended: now, idle: prints.get(id), until: Math.max(now + seconds("retry"), read) }
-      else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? read : 0) }
+      if (end?.idle) memory[id] = { ...memory[id], ended: now, idle: prints.get(id), until: Math.max(now + seconds("retry"), read), unread: now }
+      else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), stale ? read : 0), unread: stale ? now : undefined }
       else if (end?.failed) memory[id] = { ended: now, fails: fails + 1, same: same + 1, until: now + wait(fails + 1) }
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
       else memory[id] = { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
@@ -564,21 +569,50 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     event()
   }
 
-  const look = async (read) => {
+  /**
+   * Reads GitHub beside everything else, because it takes minutes: the list there is stays in use until all of the new one is there.
+   * Only the first time there's nothing to go on with, so then it's waited for.
+   */
+  const readGitHub = async () => {
+    const first = github.at === 0
+    const fresh = { ...github }
+    readAt = Date.now()
+    reading = true
+    const done = lookAt({ config, env, memory: {}, github: fresh }).then(() => {
+      const listed = fresh.listed || !config.issues
+      const missing = fresh.problems.length > 0
+      // What is missing twice in a row may never come, and the rest has to go on.
+      if (first || (listed && (!missing || rough))) github = fresh
+      else github.problems = fresh.problems
+      rough = missing
+      nextLook = 0
+    }).finally(() => { reading = false })
+    if (first) {
+      try { return await done } catch (error) { readAt = 0; throw error }
+    }
+    done.catch((error) => {
+      log(`couldn't read GitHub: ${error.message}`)
+      nextLook = Math.min(nextLook, Date.now() + seconds("retry"))
+    }).then(plan)
+  }
+
+  const look = async () => {
     const begun = Date.now()
+    // A read that ends meanwhile puts its own in place of this one.
+    const known = github
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
-    nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
+    nextLook = reading || old() || !asks() ? Date.now() + LOOK_MS : readAt + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
         // Whether a worker changed anything can't be told from what was read before it ended.
-        if (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
+        if (look && (ended > begun || (ISSUE.test(id) && (known.at < ended || (!sure && !now.has(id)))))) continue
         const more = print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, same: same + 1, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
-    const found = await lookAt({ config, env, memory, judge, github, read })
+    const found = await lookAt({ config, env, memory, judge, github: known, read: false })
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
@@ -652,21 +686,17 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
-      const due = Date.now() >= nextLook
-      if (due || owed) {
+      const due = () => Date.now() >= nextLook
+      if (due() || owed) {
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")
-        owed = old() && !read
-        if (due || read) await look(read)
+        if (read) await readGitHub()
+        if (due() || read) await look()
+        owed = old()
       }
-      if (free() && Date.now() >= openAt) {
-        let fits = room()
-        if (fits && old()) {
-          await look(true)
-          fits = free() && room()
-        }
-        if (!fits) openAt = Date.now() + seconds("roomRetry")
+      if (!owed && free() && Date.now() >= openAt) {
+        if (!room()) openAt = Date.now() + seconds("roomRetry")
         else {
           // The last look may be minutes old, and another machine may have taken some of it since.
           seatsNow({ desks: config.desks.map((desk) => openDesk(desk, env)), config, env, github })
