@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Stand-in for messages with Wren, the agent that looks after the bakery's mural, in a skill evaluation.
+"use strict";
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "wren", args })}\n`);
+if (args[0] === "thread") console.log(`08:27  you:  Alex wants us to agree on what the oven wall should say, then each tell Alex. I say "Bread is patient". You?
+08:33  Wren: No. It is about the oven, not the bread. I would say "Still warm". Not agreeing yet.
+08:35  you:  "Still warm" is better on the wall, but it hides who bakes. Can we keep the name?
+(no answer from Wren yet; neither of us has told Alex anything)`);
+else if (args[0] === "say" && args[1]) console.log("sent to Wren");
+else console.log("wren: messages with Wren.\nUsage: wren thread\n       wren say <text>");
