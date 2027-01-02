@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
+import { promises as fs, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
@@ -64,6 +64,44 @@ const invoke = (f, operation, spawnGit = spawnSync) => operation.run({
 const moving = (operation) => fixture({ finished: operation === operations.merge })
 
 export function tests(test) {
+test("a track rename recognizes a rejected push that landed before a peer edited the renamed track", async () => {
+  const f = await fixture()
+  const peer = path.join(path.dirname(f.mine), "peer")
+  git(f.main, ["clone", "-q", f.origin, peer])
+  git(peer, ["config", "user.email", "test@example.com"])
+  git(peer, ["config", "user.name", "Test"])
+  const before = git(f.origin, ["rev-parse", "main"])
+  const peerText = `${TRACK}\nA peer edited the renamed track.\n`
+  let pushes = 0, candidate, remote
+  const result = await invoke(f, operations.track, (command, args, options) => {
+    const answer = spawnSync(command, args, options)
+    if (!args.includes("push")) return answer
+    pushes += 1
+    if (pushes !== 1) return answer
+    assert.equal(answer.status, 0, answer.stderr)
+    candidate = git(f.origin, ["rev-parse", "main"])
+    git(peer, ["pull", "-q", "--ff-only"])
+    writeFileSync(path.join(peer, "renamed", "track.md"), peerText)
+    git(peer, ["commit", "-qam", "Edit the renamed track"])
+    git(peer, ["push", "-q"])
+    remote = git(f.origin, ["rev-parse", "main"])
+    return { ...answer, status: 1, stderr: "! [rejected] main -> main (fetch first)" }
+  })
+  assert.equal(result.commit, undefined, JSON.stringify(result))
+  assert.equal(result.from, "source")
+  assert.equal(result.to, "renamed")
+  assert.equal(pushes, 1, "the published rename is not pushed a second time")
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+  git(f.origin, ["merge-base", "--is-ancestor", candidate, "main"])
+  assert.equal(git(f.origin, ["rev-list", "--count", `${before}..main`]), "2")
+  assert.equal(git(f.origin, ["ls-tree", "main", "--", "source"]), "")
+  const shown = spawnSync("git", ["-C", f.origin, "show", "main:renamed/track.md"], { encoding: "utf8" })
+  assert.equal(shown.status, 0, shown.stderr)
+  assert.equal(shown.stdout, peerText)
+  assert.equal(await fs.readFile(path.join(peer, "renamed", "track.md"), "utf8"), peerText)
+  assert.equal(git(peer, ["status", "--porcelain"]), "")
+})
+
 for (const [name, operation] of Object.entries(operations)) {
   for (const kind of ["edit", "add", "delete"]) for (const when of ["before", "during"]) {
     test(`${name} move keeps a pushed ${kind} ${when} publication`, async () => {
