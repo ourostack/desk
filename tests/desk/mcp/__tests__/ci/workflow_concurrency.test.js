@@ -136,7 +136,9 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
 
   const { scope } = jobs
   const from = scope.steps.findIndex(step => step.with?.["fetch-depth"] === 0)
-  const [checkout, bundle, upload] = scope.steps.slice(from)
+  const checkout = scope.steps[from]
+  const bundle = scope.steps.find(step => step.id === "copy-bundle")
+  const upload = scope.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"))
   assert.deepEqual(checkout.with, { path: bundle["working-directory"], ...first.with }, "the copy holds the history a shard's own checkout would")
   assert.equal(download.with.name, `\${{ inputs.checkout-copy || '${upload.with.name}' }}`, "a caller that skips the scope job names its own copy")
   assert.equal(job.needs, "scope", "on main and a dispatch every shard starts after the copy is kept")
@@ -147,12 +149,63 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
   assert.equal(wait.run.replace("name=$COPY", "name=desk-mcp-tests-checkout-copy"), late.run, "both waits look the same way")
   assert.deepEqual([wait["timeout-minutes"], wait["continue-on-error"]], [late["timeout-minutes"], true])
   assert.equal(job.permissions.actions, "read", "it has to look for the copy")
-  for (const step of [checkout, bundle, upload]) assert.equal(step["continue-on-error"], true, "a copy no shard needed must not turn the run red")
+  for (const step of [bundle, upload]) assert.equal(step["continue-on-error"], true, "a copy no shard needed must not turn the run red")
   const limit = checkout["timeout-minutes"] + bundle["timeout-minutes"] + upload["timeout-minutes"]
   assert.ok(limit < scope["timeout-minutes"], "a stalled copy ends as a failed step; reaching the job's limit would cancel the run")
 })
 
-for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "windows-suite"], ["desk-mcp-tests.yml", "checkout-copy", "paired-shepherd"]]) test(`${workflow}: the kept checkout copy restores the tested commit, its history, branches and tags without the network`, { timeout: 60_000 }, (t) => {
+test("every Windows suite checkout stops early, with a required recovery before its consumer (#4095)", () => {
+  const { jobs } = read("desk-windows-suite.yml")
+  const { scope, "windows-suite-result": verdict, "report-main-health": report } = jobs
+  const checkouts = job => job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))
+  const recoveries = { scope: 2, "windows-suite": 1, "windows-suite-result": 1, "report-main-health": 2 }
+  for (const [id, job] of Object.entries(jobs)) {
+    const steps = checkouts(job)
+    assert.equal(steps.length, recoveries[id] ?? 0, `${id}: every checkout needs a recovery or is itself a recovery`)
+    for (const step of steps) assert.ok(step["timeout-minutes"] > 0 && step["timeout-minutes"] <= 2, `${id}: ${step.name}`)
+    if (steps.length) assert.equal(steps[0]["continue-on-error"], true, `${id}: the first failure must reach recovery`)
+    const spent = job.steps.reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
+    assert.ok(job["timeout-minutes"] > spent, `${id}: recovery must leave time for the job's work`)
+  }
+
+  const [first, decide, retry, recovered, count, bundle, upload] = scope.steps
+  assert.equal(decide.if, `steps.${first.id}.outcome == 'success'`)
+  assert.equal(retry.if, `steps.${first.id}.outcome == 'failure' || steps.${decide.id}.outputs.code == 'true'`)
+  assert.equal(retry["continue-on-error"], `\${{ steps.${first.id}.outcome == 'success' }}`, "both checkout attempts failing is fatal, but losing only the spare is not")
+  assert.equal(recovered.if, `steps.${first.id}.outcome == 'failure'`)
+  assert.deepEqual([recovered.run, recovered.env], [decide.run, decide.env])
+  assert.equal(recovered["working-directory"], retry.with.path)
+  assert.equal(count["working-directory"], `\${{ steps.${first.id}.outcome == 'success' && '.' || '${retry.with.path}' }}`)
+  assert.equal(scope.outputs.code, `\${{ steps.${decide.id}.outputs.code || steps.${recovered.id}.outputs.code }}`)
+  assert.equal(bundle.if, `steps.${retry.id}.outcome == 'success' && (steps.${decide.id}.outputs.code == 'true' || steps.${recovered.id}.outputs.code == 'true')`)
+  assert.equal(upload.if, `steps.${bundle.id}.outcome == 'success'`)
+
+  const [, checkout, download, clean, again, restore, results] = verdict.steps
+  assert.equal(checkout.if, "needs.scope.outputs.code == 'true'")
+  assert.equal(download.if, `\${{ !cancelled() && steps.${checkout.id}.outcome == 'failure' }}`)
+  assert.equal(download.with.name, upload.with.name)
+  assert.equal(download["continue-on-error"], true)
+  assert.equal(clean.if, `\${{ !cancelled() && steps.${checkout.id}.outcome == 'failure' && steps.${download.id}.outcome == 'failure' }}`)
+  assert.equal(again.if, clean.if)
+  assert.deepEqual(again.with, download.with)
+  assert.equal(again["continue-on-error"], undefined)
+  assert.equal(restore.if, `\${{ success() && steps.${checkout.id}.outcome == 'failure' }}`)
+  assert.equal(restore["continue-on-error"], undefined)
+  assert.equal(results.if, checkout.if, "the shard verdict only runs after checkout or recovery succeeds")
+
+  const [readReport, retryReport, runReport] = report.steps
+  assert.equal(retryReport.if, `steps.${readReport.id}.outcome == 'failure'`)
+  assert.equal(retryReport["continue-on-error"], undefined)
+  assert.equal(retryReport.with["sparse-checkout"], readReport.with["sparse-checkout"])
+  assert.equal(runReport["working-directory"], `\${{ steps.${readReport.id}.outcome == 'success' && '.' || '${retryReport.with.path}' }}`)
+  assert.equal(runReport.if, undefined, "the reporter must run after a successful retry, even if scope kept no copy")
+})
+
+for (const [workflow, keeper, user] of [
+  ["desk-windows-suite.yml", "scope", "windows-suite"],
+  ["desk-windows-suite.yml", "scope", "windows-suite-result"],
+  ["desk-mcp-tests.yml", "checkout-copy", "paired-shepherd"],
+]) test(`${workflow} / ${user}: the kept checkout copy restores the tested commit, its history, branches and tags without the network`, { timeout: 60_000 }, (t) => {
   const { jobs } = read(workflow)
   const script = (job, name) => jobs[job].steps.find(step => step.id === name || step.name === name)?.run
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-checkout-copy-"))
