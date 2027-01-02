@@ -10,7 +10,9 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
 import { openRefs } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { killAndWait } from "../_kill_and_wait.js"
 import { removeTree } from "../_remove_tree.js"
+import { stopWorkers } from "./_work_lifetime.mjs"
 
 export const RUN = fileURLToPath(new URL("../../../../../plugins/desk/mcp/src/runtime/run.mjs", import.meta.url))
 // A worker that follows the instruction it gets and reports what it read.
@@ -21,15 +23,11 @@ const brief = fs.readFileSync(file, "utf8")
 `
 export const reportBrief = ["node", "-e", `${readBrief} console.log(brief)`, "{brief}"]
 const owned = []
-const children = []
+const cleanupErrors = []
+const lifetime = new URL("./_work_lifetime.mjs", import.meta.url)
 after(async () => {
-  // Asked first, because only a process that ends by itself reports what it covered.
-  const left = children.filter((child) => child.exitCode === null && child.signalCode === null)
-  // A second signal would end it while it still writes that down.
-  for (const child of left) if (!child.killed) child.kill("SIGTERM")
-  await Promise.race([Promise.all(left.map((child) => once(child, "exit"))), sleep(5000)])
-  for (const child of left) child.kill("SIGKILL")
   for (const dir of owned) await removeTree(dir)
+  if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "Work fixture cleanup failed")
 })
 
 function git(cwd, args, env = {}) {
@@ -257,6 +255,32 @@ export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds
 export function world(state = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "work-"))
   owned.push(dir)
+  const children = []
+  let watch
+  const processes = path.join(dir, "processes")
+  function watched(env) {
+    if (!watch) {
+      mkdirSync(processes)
+      const child = spawn(process.execPath, [fileURLToPath(lifetime), processes], { detached: true, windowsHide: true, stdio: ["pipe", "ignore", "inherit"] })
+      watch = { child, exited: once(child, "exit") }
+    }
+    return { ...env, DESK_TEST_WORK_PROCESSES: processes, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${lifetime}` }
+  }
+  after(async () => {
+    try {
+      if (watch) {
+        watch.child.stdin.end()
+        const [code, signal] = await watch.exited
+        if (existsSync(processes)) await stopWorkers(processes)
+        assert.equal(code, 0, `Test worker cleanup failed: ${signal ?? code}`)
+      }
+    } catch (error) {
+      // Throwing here skips the remaining worlds' hooks, leaving their pipes open.
+      cleanupErrors.push(error)
+    } finally {
+      await Promise.all(children.map((child) => killAndWait(child)))
+    }
+  })
   const desk = path.join(dir, "desk.git")
   const bare = (...args) => git(dir, ["--git-dir", desk, ...args], { GIT_CONFIG: undefined })
   git(dir, ["init", "-q", "--bare", "-b", "main", "desk.git"])
@@ -296,10 +320,10 @@ export function world(state = {}) {
       const at = cut < 0 ? args.length : cut
       return [RUN, "work", command, ...args.slice(0, at), "--config", config, ...args.slice(at)]
     }
-    const work = (...args) => spawnSync(process.execPath, argv(args), { cwd: home, env, encoding: "utf8", timeout: 60_000 })
+    const work = (...args) => spawnSync(process.execPath, argv(args), { cwd: home, env: args[0] === "ready" ? env : watched(env), encoding: "utf8", timeout: 60_000 })
     const start = (...args) => {
       const more = typeof args.at(-1) === "object" ? args.pop() : {}
-      const child = spawn(process.execPath, argv(args), { cwd: home, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] })
+      const child = spawn(process.execPath, argv(args), { cwd: home, env: watched({ ...env, ...more }), stdio: ["ignore", "pipe", "pipe"] })
       children.push(child)
       const seen = { child, text: "", ended: new Promise((resolve) => child.on("close", (code) => resolve(code))) }
       for (const from of [child.stdout, child.stderr]) from.on("data", (data) => { seen.text += data })
