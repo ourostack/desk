@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { credentialHelperFor, ghEnvFor, hasCredentialOverride, parseHttpsRemote, remoteIdentityEnv, resetIdentityCache } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
+import { credentialHelperFor, ghEnvFor, hasCredentialOverride, parseHttpsRemote, remoteIdentityEnv, resetIdentityCache, runGhFor } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 
 const APP_OVERRIDE = { GIT_CONFIG_PARAMETERS: "'credential.https://github.com.helper=' 'credential.https://github.com.helper=copilot'", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.interactive", GIT_CONFIG_VALUE_0: "never" }
@@ -261,6 +261,58 @@ test("gh's environment skips bad names, uses an enterprise host's own token vari
   const ghe = ghEnvFor({ ...base, host: "example.ghe.com", spawn: fakeSpawn({ logins: ["a"], access: { a: { pull: true, push: true } } }).spawn })
   assert.deepEqual([ghe.GH_ENTERPRISE_TOKEN, ghe.GH_HOST], ["secret-a", "example.ghe.com"])
   assert.equal(ghEnvFor({ ...base, spawn: fakeSpawn({ logins: ["a"], tokens: [], access: { a: { pull: true, push: true } } }).spawn }), base.env, "an account with no token is skipped")
+})
+
+test("a gh command runs as the repository's owner without asking GitHub, and as another account only once GitHub says the owner can't push", () => {
+  const repo = { host: "github.com", owner: "sam", repo: "desk", env: { PATH: "/usr/bin" } }
+  const may = { pull: true, push: true }
+  // `works` names the accounts the command succeeds for. Each call has a memory of its own, as each process does.
+  const go = (world, works, { cache = new Map(), at = 0, answer, ...more } = {}) => {
+    const fake = fakeSpawn(world)
+    const spawn = (command, args, options) => (answer !== undefined && args[0] === "api" ? answer : fake.spawn(command, args, options))
+    const ran = []
+    const asked = []
+    const result = runGhFor({
+      ...repo, ...more, cache, now: () => at,
+      spawn: (command, args, options) => { if (args[0] === "api" || args[1] === "status") asked.push(args[0]); return spawn(command, args, options) },
+      run: (env) => { const who = env.GH_TOKEN ?? "nobody"; ran.push(who); return works[who] === undefined ? { status: 1, stderr: `no, ${who}` } : works[who] },
+    })
+    return { ran, asked: asked.length, result }
+  }
+  const done = { status: 0, stdout: "ok" }
+  const both = { logins: ["sam", "kim"], access: { sam: may, kim: may } }
+  assert.deepEqual(go(both, { "secret-sam": done }), { ran: ["secret-sam"], asked: 0, result: done })
+
+  const failed = go(both, {})
+  assert.deepEqual([failed.ran, failed.result.stderr], [["secret-sam"], "no, secret-sam"], "a failure that isn't about access is reported as it is, once")
+
+  // The repository moved, or the account lost it: GitHub says so, and the account that can push takes over.
+  for (const access of [{ kim: may }, { sam: { pull: true, push: false }, kim: may }]) {
+    const cache = new Map()
+    const moved = { logins: ["sam", "kim"], access }
+    assert.deepEqual(go(moved, { "secret-kim": done }, { cache }).ran, ["secret-sam", "secret-kim"])
+    assert.deepEqual(go(moved, { "secret-kim": done }, { cache, at: 1000 }).ran, ["secret-kim"], "the same process doesn't try the owner again")
+    assert.deepEqual(go(moved, { "secret-kim": done }, { cache, at: 3_600_000 }).ran, ["secret-sam", "secret-kim"], "until the answer is old")
+  }
+  assert.equal(go({ logins: ["sam"], access: {} }, {}).result.stderr, "no, secret-sam", "with nobody else, the refusal is what the caller hears")
+
+  // Nothing runs twice when it may have worked: it was cut off, or GitHub can't say.
+  const cut = { status: null, stderr: "" }
+  assert.deepEqual(go({ logins: ["sam", "kim"], access: { kim: may } }, { "secret-sam": cut }), { ran: ["secret-sam"], asked: 0, result: cut })
+  for (const answer of [{ status: null, stdout: null, stderr: null }, { status: 1, stdout: "", stderr: "HTTP 502" }, { status: 1, stdout: "", stderr: "gh: API rate limit exceeded (HTTP 403)" }]) assert.deepEqual(go(both, { "secret-kim": done }, { answer }).ran, ["secret-sam"])
+
+  // The owner's token is gone by the time Desk asks, so an answer would be about gh's active account.
+  let tokens = 0
+  const fading = fakeSpawn({ logins: ["sam", "kim"], access: { kim: may } })
+  const once = []
+  runGhFor({ ...repo, cache: new Map(), now: () => 0, run: (env) => { once.push(env.GH_TOKEN); return { status: 1 } }, spawn: (command, args, options) => (args[1] === "token" && (tokens += 1) > 1 ? { status: 1, stdout: "" } : fading.spawn(command, args, options)) })
+  assert.deepEqual(once, ["secret-sam"])
+
+  // An organization, a signed-out owner, another host and a caller's own token go the way they did.
+  assert.deepEqual(go({ logins: ["kim"], access: { kim: may } }, { "secret-kim": done }, { owner: "team" }).ran, ["secret-kim"])
+  assert.deepEqual(go({ logins: [], access: {} }, { nobody: done }, { owner: "bad owner" }).ran, ["nobody"])
+  assert.deepEqual(go(both, { mine: done }, { env: { GH_TOKEN: "mine" } }), { ran: ["mine"], asked: 0, result: done })
+  assert.ok(go(both, { nobody: done }, { host: "example.ghe.com" }).asked > 0)
 })
 
 // A synthetic partial clone whose lazy fetch reaches a fake `git-remote-https`: it asks Git's real credential protocol for

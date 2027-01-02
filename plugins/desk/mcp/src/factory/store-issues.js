@@ -38,6 +38,8 @@ function issueView(raw) {
     body: typeof raw.body === "string" ? raw.body : "",
     labels: raw.labels.map((label) => (isObject(label) ? label.name : label)).filter((name) => typeof name === "string"),
     state: raw.state === "closed" ? "closed" : "open",
+    closed_at: typeof raw.closed_at === "string" ? raw.closed_at : null,
+    state_reason: typeof raw.state_reason === "string" ? raw.state_reason : null,
     author: typeof raw.user?.login === "string" ? raw.user.login : null,
     pull_request: raw.pull_request !== undefined && raw.pull_request !== null,
   }
@@ -156,9 +158,9 @@ export function issuesClient({ runner, repo, token, timeoutMs = DEFAULT_TIMEOUT_
   }
 }
 
-/** `issueWithMarker(client, { marker, label, state }) -> issue | undefined`: the oldest issue whose body carries `marker`. */
-export async function issueWithMarker(client, { marker, label, state }) {
-  const matches = (await client.listIssues({ label, state })).filter((issue) => !issue.pull_request && issue.body.includes(marker))
+/** `issueWithMarker(client, { marker, label, state, counts }) -> issue | undefined`: the oldest issue whose body carries `marker` and that `counts`. */
+export async function issueWithMarker(client, { marker, label, state, counts = () => true }) {
+  const matches = (await client.listIssues({ label, state })).filter((issue) => !issue.pull_request && issue.body.includes(marker) && counts(issue))
   return matches.sort((left, right) => left.number - right.number)[0]
 }
 

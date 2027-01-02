@@ -37,6 +37,7 @@ import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { validateName } from "../desk/naming.js"
+import { uncommittedPaths } from "../desk/tidy.js"
 import { takeName } from "./taken-names.js"
 import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory/outbox.js"
 import { jobId } from "../factory/binding.js"
@@ -562,6 +563,13 @@ function writtenSteps(before, after) {
   return (readSteps(after).rows ?? []).filter((row) => was.get(row.id) !== `${row.state} ${row.evidence}`).map((row) => row.id)
 }
 
+// A delivered step put back in the call that sends its card back: with its old proof, a merged pull request, it would be read as delivered again.
+function sentBackStep(step, body, reason) {
+  if (!RETURN_REASONS.includes(reason) || step?.evidence !== undefined || !["pending", "in progress"].includes(String(step?.state).trim().toLowerCase())) return step
+  const row = readSteps(body).rows?.find(({ id }) => id === String(step.id).trim())
+  return row?.state === "delivered" ? { ...step, evidence: `sent back: ${reason}` } : step
+}
+
 // The derived cells written into a body, and what the answer says about it: the cells Desk changed, what it could not verify, the steps this made ready.
 function applyRefresh(body, derived) {
   const before = readSteps(body).rows ?? []
@@ -873,6 +881,29 @@ function splitAbsolutePath(candidate) {
 
 const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recommended_decisions: "Recommended decisions", completion_checks: "Completion checks" }
 
+// A session's time is read from the card its call named, so a focus asked for with another name needs a call that names the right card.
+function takeFocus(card, named, { desk, focus }) {
+  if (desk !== undefined) return { focus_note: "`focus` was not used: this session can't focus a card on another desk." }
+  if (!named) return { focus_note: `Call task_focus ${JSON.stringify(card)} now: this call named another card, so its \`focus\` was left as it was.` }
+  if (!focus) return {}
+  focus.set(card)
+  return { focused: true }
+}
+
+/** `slug`, or with a number after it when a card in this track has that name, live or archived. `shown` says the answer shows the cards already there: then one in an archived track counts too, since the answer says how to move it back here. */
+async function freeName({ deskRoot, person, track, slug, shown }) {
+  const taken = async (name) => {
+    for (const segments of [[track, name, "task.md"], [track, "_archive", name], ...(shown ? [["_archive", track, name], ["_archive", track, "_archive", name]] : [])]) {
+      const file = await resolveWriteTarget({ deskRoot, person, segments })
+      if (await pathExists(file) || worktreePublication()?.listing(file)) return true
+    }
+    return false
+  }
+  let name = slug
+  for (let n = 2; await taken(name); n += 1) name = `${slug}-${n}`
+  return name
+}
+
 /**
  * task_create
  *
@@ -891,20 +922,25 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  * and stages + commits it on a Git desk (M4-6 Part 2).
  *
  * Errors:
- *   - refuses if the target task.md already exists.
  *   - refuses a `slug` that can't be a folder name; one that looks like it
  *     holds a secret is shown once first (`taken-names.js`).
+ *
+ * It always makes the card, except for a call sent twice: an open card with this very name, title and body is answered with, unchanged. A name another card has is not used twice: the new card gets the next free one.
+ *
+ * Over MCP the answer also shows the cards already there, with the call that folds this one into each (`cards-first.js`).
  *
  * On a Git desk, commits exactly the file it wrote right after staging it. A
  * commit failure never loses the write: it comes back as `commit: { status:
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * Returns: { status: "already_there", path } for a call sent twice, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
-export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi }) {
+export async function task_create(args) {
+  const { deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal } = args
   const values = input ?? {}
-  const { track, slug, title } = values
+  const { track, title } = values
+  let { slug } = values
   if (!Object.hasOwn(values, "track")) {
     throw Object.assign(new Error("task_create: Pass `track` as a string: `track` is required (string)"), { code: "task_create_track_is_required_string" })
   }
@@ -971,25 +1007,32 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     body = [body.trimEnd(), section].filter(Boolean).join("\n\n")
   }
 
-  const filePath = await resolveWriteTarget({
-    deskRoot,
-    person,
-    segments: [track, slug, "task.md"],
-  })
+  const cardFile = (name) => resolveWriteTarget({ deskRoot, person, segments: [track, name, "task.md"] })
+  await cardFile(slug)
 
   // Path/segment/alias safety (above) is a tool-misuse concern and takes
   // precedence over naming content rules, which are business rules
   // evaluated once the target path itself is known-safe.
-  const nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
-  if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
-    throw Object.assign(new Error(
-      `task_create: Choose another name: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
+  let nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
+  // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
+  const show = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
+  const named = await cardFile(slug)
+  const there = await readMarkdown(named).catch(() => null)
+  // `not_saved` names another message than the first save had: in the same second, the same one makes the very commit whose push failed, and Desk won't record that twice.
+  if (there && !TERMINAL_STATES.includes(there.data.status) && there.data.title === title && there.content.trim() === body.trim()) {
+    return withNext({
+      status: "already_there",
+      path: relPath(deskRoot, named),
+      already_there: "An open card has this very name, title and body, as when a call is sent twice, so no second one was made and nothing on it changed. Anything else this call gave that the card lacks, such as a `requester`, goes there with task_update. If this is a different job, say in the `title` or `body` what is different.",
+      ...(uncommittedPaths(path.dirname(named), path.basename(named), { spawnGit }).length > 0 && { not_saved: `The card's file isn't committed, as when the first call's save failed. Save it: desk_save ${JSON.stringify({ paths: [relPath(deskRoot, named)], message: `Save ${track}/${slug}` })}${statusContext.desk === undefined ? "" : ", from a session on that desk"}.` }),
+      work_context: { status: there.data.status, planning_complete: there.data.planning_complete === true },
+      ...(values.focus === true && takeFocus({ track, slug }, true, statusContext)),
+    })
   }
-  // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
-  const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
-  if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
-    throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: ${track}/${slug} already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.`), { code: "task_create_true_to_bring_it_back" })
-  }
+  slug = await freeName({ deskRoot, person, track, slug, shown: show !== undefined })
+  if (slug !== values.slug) nameNote = ["Use the name in `path` from here on: another card has the one you gave.", nameNote].filter(Boolean).join(" ")
+  const filePath = await cardFile(slug)
+  const shown = show?.(slug)
 
   const ts = nowIso()
   const data = {
@@ -1023,7 +1066,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const place = await chatPlace(env, deskRoot)
   await writeMarkdown(filePath, data, body)
   const companions = savePlace(place, filePath, "task", { lane: worktreePublication() })
-  const result = { status: "created", path: relPath(deskRoot, filePath) }
+  const result = { status: "created", path: relPath(deskRoot, filePath), ...(shown && { cards_already_there: shown }) }
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
     const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
@@ -1059,10 +1102,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   // The focus moves only once the card exists: a create that threw above never reaches this line. A create without
   // `focus` (a parked follow-up) leaves the focus alone and, with nothing focused, carries the no-focus hint.
-  if (values.focus === true && statusContext.focus) {
-    statusContext.focus.set({ track, slug })
-    result.focused = true
-  }
+  if (values.focus === true) Object.assign(result, takeFocus({ track, slug }, slug === values.slug, statusContext))
   // Focusing a new task loads the person's shelved lessons, as task_focus does.
   if (values.focus === true) {
     const lessons = await shelvedLessons({ deskRoot, person, task: [track, slug, data.title, values.body].join(" ") })
@@ -1319,7 +1359,7 @@ async function otherOpenCards(root, own, everyDesk) {
   return cards.flat()
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [] }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1360,7 +1400,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const lane = worktreePublication()
   const logCompanions = []
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
-  if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
+  if (logText !== undefined && carriedSteps.length === 0 && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = (await prepareLog())()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
@@ -1399,7 +1439,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   refuseRecordKeys("task_update", frontmatter)
-  const step = objectInput(values.step, STEP_INPUT)
+  let step = objectInput(values.step, STEP_INPUT)
   const resource = objectInput(values.resource, RESOURCE_INPUT)
   const resourceRows = resourceList(values.resources, resource)
   for (const key of ["archived_track", "archived_task"]) {
@@ -1464,10 +1504,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The card's own text is edited first, so a section or a correction and a step, resource or finish in the same call all see one table.
   const editText = (content) => {
     const corrected = corrections === undefined ? { body: content } : correctBody(content, corrections, localDate())
-    return { ...corrected, body: section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown) }
+    const replaced = section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown)
+    const kept = new Set((readSteps(replaced).rows ?? []).map(({ id }) => id))
+    const asGiven = ({ id, depends_on, repo, state, evidence }) => ({ id, depends_on, state, ...(repo !== null && { repo }), ...(evidence !== "" && { evidence }) })
+    return { ...corrected, body: inOrder(carriedSteps.filter(({ id }) => !kept.has(id)).map(asGiven)).reduce((body, item) => applyStep(body, item, "task_update", [], () => null).body, replaced) }
   }
-  const tablesEdited = step !== undefined || section !== undefined || corrections !== undefined
+  const tablesEdited = carriedSteps.length > 0 || step !== undefined || section !== undefined || corrections !== undefined
   const seenBody = editText(seen.content).body
+  step = sentBackStep(step, seenBody, values.return_reason)
   const withStep = step === undefined ? seenBody : applyStep(seenBody, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body
   const refresh = await refreshSteps(withStep, {
     deskRoot, person, env, fetchFn, ghApi,
@@ -1717,7 +1761,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
   const finalSteps = readSteps(newBody)
-  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived)
+  const terminal = TERMINAL_STATUSES.has(merged.status)
+  const runs = terminal ? {} : await stepRuns(newBody, { env, gh })
+  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived, repoNames[0], runs.step_runs)
   const stillReady = (id) => advice.ready.has(id)
   if (stepResult !== null) stepResult.ready = stepResult.ready.filter(stillReady)
   refreshed.ready = refreshed.ready.filter(stillReady)
@@ -1751,7 +1797,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that
   // is already done (a run finished the step, logged it, and reported "Done" over a card still pointing at it): show
   // the step the card still carries and say it was not touched. A terminal status leaves no next step to keep current.
-  const terminal = TERMINAL_STATUSES.has(merged.status)
   const currentStep = nextStepOf(newBody)
   if (nextStep !== undefined) result.next_step = currentStep
   // Keys that look like a next step or a blocker but are not an alias: written as given, never read by Desk.
@@ -1773,7 +1818,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
   // in four acceptance rounds running).
   if (!terminal) {
-    Object.assign(result, await stepRuns(newBody, { env, gh }))
+    Object.assign(result, runs)
     const status = typeof merged.status === "string" && merged.status !== "" ? merged.status : "no recorded status"
     result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep, result.step_runs)}`
     result.report_note = `Do not tell the operator this task is done; it is at ${status}.`

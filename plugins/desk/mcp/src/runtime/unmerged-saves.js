@@ -20,7 +20,7 @@ import { oldCopyWords } from "./checkout-words.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationDifferences, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
-import { ghEnvFor } from "./remote-identity.js"
+import { ghEnvFor, runGhFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { allSyncWarnings, missingIsAbsence, readCheckedObject, readSyncStatus, readSyncWarnings, recordOldCopies, syncStatusPath, syncStatusState, updateSyncStatus, updateSyncWarnings } from "./sync-worker.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -251,7 +251,7 @@ function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, hea
 
 // A squash leaves all the original ids on this side of the fork. Walk the *whole* local
 // chain, including commits that cherry-pick would omit, before replacing that history.
-export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof = {} }) {
+export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof = {}, isolationTip }) {
   const fork = git(["merge-base", head, target], undefined, local)
   const base = fork.stdout.trim()
   if (failed(fork) || !OBJECT_ID.test(base)) return hold("The Crew branches have no verified common ancestor; check their history with git merge-base HEAD '@{upstream}'")
@@ -262,8 +262,34 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   const checkpoint = status?.crew_delivery
   const countingOpen = inspectOnly && checkpoint?.candidate && !checkpoint.candidate.direct && Array.isArray(status.unmerged_saves) &&
     status.unmerged_saves.length === 1 && status.unmerged_saves[0]?.head === checkpoint.candidate.head
+  const quarantine = status?.quarantine
+  // A partial publication cannot authorize checkout recovery. For the same
+  // local head, count the unsent saves at the checkpoint or after a proved release.
+  if (inspectOnly && quarantine?.base_head === head && OBJECT_ID.test(quarantine.remote_tip) &&
+      (status.unmerged_saves == null || (Array.isArray(status.unmerged_saves) && status.unmerged_saves.length === 0)) &&
+      Array.isArray(quarantine.withheld_commits) && Array.isArray(quarantine.skipped_commits)) {
+    const receipts = status.pending_isolations ?? []
+    if (Array.isArray(receipts) && receipts.every(entry => OBJECT_ID.test(entry?.candidate) && OBJECT_ID.test(entry.onto) &&
+      OBJECT_ID.test(entry.base_head) && Array.isArray(entry.delivered) && entry.released_paths?.length &&
+      git(["merge-base", "--is-ancestor", entry.base_head, head], undefined, local).status === 0)) {
+      const tips = receipts.map(entry => isolationTip?.(entry))
+      const current = quarantine.remote_tip === target || tips.some(tip =>
+        tip && git(["merge-base", "--is-ancestor", quarantine.remote_tip, tip], undefined, local).status === 0)
+      if (current && tips.every(Boolean)) {
+        const published = new Set(receipts.flatMap(entry => entry.delivered))
+        const unsent = new Set([...quarantine.withheld_commits.filter(id => !published.has(id)), ...quarantine.skipped_commits])
+        if (unsent.size && [...unsent].every(id => OBJECT_ID.test(id)))
+          return { state: "diverged", waiting: unsent.size }
+      }
+    }
+  }
+  // A direct isolation absent from fetched history can be retried without
+  // discarding its receipt. A failed ancestry read is not proof of absence.
+  const pending = status?.pending_isolations
+  const unresolved = !inspectOnly && Array.isArray(pending)
+    ? pending.filter(entry => !entry?.asked_at || git(["merge-base", "--is-ancestor", entry.candidate, target], undefined, local).status !== 1) : pending
   if (status?.partial_delivery || status?.quarantine ||
-      [status?.pending_isolations, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
+      [unresolved, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
     return hold("Crew publication is partial or still pending")
   const range = git(["rev-list", "--parents", `${target}..${head}`], undefined, local)
   const invalid = hold("Git could not verify one continuous line of local saves back to the common ancestor")
@@ -400,18 +426,18 @@ function verifyCrewBatch({ root, env, git, base, head, target, branch, delivered
   return result
 }
 
-/** Pending isolated-candidate receipts waiting for async PR settlement or external relay merge (#2496). */
+/** Synthetic publication receipts awaiting confirmation on the upstream branch. */
 export function readPendingIsolations({ root, env }) {
   const list = readSyncStatus({ root, env })?.[PENDING_ISOLATIONS_KEY]
   return Array.isArray(list) ? list.filter((entry) => entry !== null && typeof entry === "object" && OBJECT_ID.test(String(entry.candidate))) : []
 }
 
 /**
- * Durably persists a pending synthetic-candidate receipt BEFORE its PR is pushed/created so async merge promotes its checkpoint.
+ * Durably persists a synthetic-candidate receipt BEFORE publication so a restart can verify what reached upstream.
  * Never silently evicts unresolved receipts: updating an existing candidate replaces in place; a new distinct candidate past
  * `MAX_PENDING_ISOLATIONS` fails closed (`{ ok: false, reason: "cap_full", count, limit }`) so callers stop before pushing. Never throws.
  */
-export function recordPendingIsolation({ root, env, entry }) {
+export function recordPendingIsolation({ root, env, entry, attempt }) {
   const writeFailed = { ok: false, reason: "write_failed", count: 0, limit: MAX_PENDING_ISOLATIONS }
   let outcome = writeFailed
   try {
@@ -422,7 +448,11 @@ export function recordPendingIsolation({ root, env, entry }) {
       const existingIdx = list.findIndex((item) => item.candidate === entry.candidate)
       if (existingIdx >= 0) {
         const next = [...list]
-        next[existingIdx] = entry
+        const { merge, attempts } = list[existingIdx]
+        next[existingIdx] = {
+          ...entry, ...(merge ? { merge } : {}),
+          ...(attempt ? { attempts: [...(attempts ?? []), attempt] } : attempts ? { attempts } : {}),
+        }
         outcome = { ok: true }
         return { [PENDING_ISOLATIONS_KEY]: next }
       }
@@ -431,7 +461,7 @@ export function recordPendingIsolation({ root, env, entry }) {
         return {}
       }
       outcome = { ok: true }
-      return { [PENDING_ISOLATIONS_KEY]: [...list, entry] }
+      return { [PENDING_ISOLATIONS_KEY]: [...list, attempt ? { ...entry, attempts: [attempt] } : entry] }
     })
   } catch {
     return writeFailed
@@ -439,12 +469,18 @@ export function recordPendingIsolation({ root, env, entry }) {
   return outcome
 }
 
-/** Removes a pending isolated-candidate receipt once promoted, merged synchronously, or refused before PR creation. Never throws. */
-export function clearPendingIsolation({ root, env, candidate }) {
+/** Removes a synthetic-candidate receipt once accounted for or confirmed not published. Never throws. */
+export function clearPendingIsolation({ root, env, candidate, attempt }) {
   try {
     updateSyncStatus(root, env, (current) => {
       const list = Array.isArray(current?.[PENDING_ISOLATIONS_KEY]) ? current[PENDING_ISOLATIONS_KEY] : []
-      return { [PENDING_ISOLATIONS_KEY]: list.filter((item) => item?.candidate !== candidate) }
+      return { [PENDING_ISOLATIONS_KEY]: list.flatMap((item) => {
+        if (item?.candidate !== candidate) return [item]
+        if (!attempt) return []
+        if (!item.attempts?.includes(attempt)) return [item]
+        const attempts = item.attempts.filter(id => id !== attempt)
+        return attempts.length > 0 ? [{ ...item, attempts }] : []
+      }) }
     })
   } catch { /* best effort */ }
 }
@@ -550,6 +586,9 @@ function clearUnmerged({ root, env, url, receipt, closed, git }) {
       const delivery = current.crew_delivery
       const candidate = delivery?.candidate
       if (receipt && OBJECT_ID.test(receipt.merge)) {
+        const isolated = current[PENDING_ISOLATIONS_KEY]
+        if (Array.isArray(isolated) && isolated.some(item => item?.candidate === receipt.head && item.released_paths?.length > 0))
+          patch[PENDING_ISOLATIONS_KEY] = isolated.map(item => item?.candidate === receipt.head ? { ...item, merge: receipt.merge } : item)
         if (current.publication?.url === url && current.publication.head === receipt.head)
           patch.publication = { ...current.publication, pending_checks: false, merge: receipt.merge }
         if (candidate && candidate.head === receipt.head)
@@ -634,7 +673,7 @@ function onFetchedMain({ root, save, spawnGit }) {
     if (upstream === null) return false
     const main = git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
     if (!OBJECT_ID.test(main) || git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) return false
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) return true
+    if (!failed(git(["merge-base", "--is-ancestor", save.head, main]))) return true
     return exactlyOnMain(git, save.head, main)
   } catch {
     return false
@@ -668,7 +707,7 @@ function ownPublicationScope({ root, env }) {
 function prBaseCommit(git, head, main) {
   const read = git(["merge-base", main, head])
   const base = read.stdout.trim()
-  return read.status === 0 && OBJECT_ID.test(base) ? base : null
+  return !failed(read) && OBJECT_ID.test(base) ? base : null
 }
 
 function prChangedPaths(git, head, main) {
@@ -873,7 +912,7 @@ const FRONTMATTER_KEY = /^([A-Za-z][\w-]*):(?:\s|$)/u
 // The mode, type and object of `file` in `commit`'s tree; null when the tree reads fine and has no such path; undefined when the read failed.
 function treeEntry(git, commit, file) {
   const read = git(["ls-tree", "-z", commit, "--", file])
-  if (read.status !== 0) return undefined
+  if (failed(read)) return undefined
   const line = read.stdout.split("\0").find((entry) => entry.endsWith(`\t${file}`))
   if (line === undefined) return null
   const [mode, type, oid] = line.split("\t")[0].split(" ")
@@ -891,8 +930,12 @@ function supersession(git, head, main, link) {
   const changed = git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", parent, head])
   const files = changed.stdout.split("\0").filter(Boolean)
   // A failed or empty read of what the commit changes is no evidence at all.
-  if (changed.status !== 0 || files.length === 0) return null
-  const headTime = Number(git(["log", "-1", "--format=%ct", head]).stdout.trim())
+  if (failed(changed) || !changed.stdout.endsWith("\0") || files.length === 0) return null
+  const time = (...args) => {
+    const read = git(["log", "-1", "--format=%ct", ...args])
+    return !failed(read) && /^\d+$/u.test(read.stdout.trim()) ? Number(read.stdout.trim()) : NaN
+  }
+  const headTime = time(head)
   const evidence = []
   for (const file of files) {
     const mainEntry = treeEntry(git, main, file)
@@ -907,14 +950,14 @@ function supersession(git, head, main, link) {
     if (mainEntry.mode !== headEntry.mode || mainEntry.type !== headEntry.type) return null
     const onMain = git(["cat-file", "blob", `${main}:${file}`])
     const onHead = git(["cat-file", "blob", `${head}:${file}`])
-    if (onMain.status !== 0 || onHead.status !== 0) return null
+    if (failed(onMain) || failed(onHead)) return null
     if (onMain.stdout === onHead.stdout) { evidence.push(`${file} is identical on main (${link(file)})`); continue }
     const had = new Set(git(["cat-file", "blob", `${parent}:${file}`]).stdout.split("\n"))
     const added = onHead.stdout.split("\n").filter((line) => line.trim() !== "" && !had.has(line))
     const mainLines = onMain.stdout.split("\n")
     const missing = added.filter((line) => !mainLines.includes(line))
     if (missing.length === 0) { evidence.push(`every line the save adds to ${file} is already on main (${link(file)})`); continue }
-    const newer = Number(git(["log", "-1", "--format=%ct", main, "--", file]).stdout.trim()) > headTime
+    const newer = time(main, "--", file) > headTime
     const replaced = missing.every((line) => {
       const key = FRONTMATTER_KEY.exec(line)?.[1]
       return key !== undefined && mainLines.some((other) => FRONTMATTER_KEY.exec(other)?.[1] === key)
@@ -931,14 +974,14 @@ function exactlyOnMain(git, head, main) {
   const base = prBaseCommit(git, head, main)
   if (base === null) return false
   const raw = git(["diff-tree", "-r", "--raw", "--no-renames", "-z", base, head])
-  if (raw.status !== 0) return false
+  if (failed(raw) || !raw.stdout.endsWith("\0")) return false
   const fields = raw.stdout.split("\0")
   let changes = 0
   for (let at = 0; fields[at]; at += 2) {
     const [, mode, , oid, status] = fields[at].split(/[ ]/u)
     const file = fields[at + 1]
     const onMain = git(["ls-tree", "-z", main, "--", file])
-    if (onMain.status !== 0) return false
+    if (failed(onMain)) return false
     const entry = onMain.stdout.split("\0").find((line) => line.endsWith(`\t${file}`))
     const same = status === "D" ? entry === undefined : entry !== undefined && (entry.startsWith(`${mode} blob ${oid}\t`) || entry.startsWith(`${mode} commit ${oid}\t`))
     if (!same) return false
@@ -961,9 +1004,11 @@ function ghRun(spawnGit, root, args) {
   const loopEnv = ghLoopEnv(process.env, "desk-settlement")
   /* istanbul ignore next -- only the real spawnSync asks gh which account can reach the repository; tests inject a fake. */
   const repo = spawnGit === spawnSync ? repositoryOf(args) : null
+  const run = (env) => spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: NETWORK_TIMEOUT_MS, env })
+  const about = { ...repo, env: loopEnv, spawn: spawnSync }
+  // Closing posts its comment first, which needs no push access, so that one asks which account can push before it runs.
   /* istanbul ignore next -- see above. */
-  const env = repo === null ? loopEnv : ghEnvFor({ ...repo, env: loopEnv, spawn: spawnSync })
-  const result = spawnGit("gh", args, { cwd: root, encoding: "utf8", windowsHide: true, timeout: NETWORK_TIMEOUT_MS, env })
+  const result = repo === null ? run(loopEnv) : args[1] === "close" ? run(ghEnvFor(about)) : runGhFor({ ...about, run })
   return { status: result.status, stdout: typeof result.stdout === "string" ? result.stdout : "" }
 }
 
@@ -983,7 +1028,7 @@ export const abandonedComment = ({ target, branch, publication }) => publication
 
 /**
  * Settles every recorded save of the desk at `root` against the newest main (a network step; call it where a fetch is
- * expected). Returns `{ closed, rebased, waiting }` (PR urls), plus `errors` (a message for each size measurement that could not be saved) when there are any; never throws.
+ * expected). `patient`, for a caller nobody waits for, gives a slow answer about history minutes while a save is rebuilt. Returns `{ closed, rebased, waiting }` (PR urls), plus `errors` (a message for each size measurement that could not be saved) when there are any; never throws.
  */
 export function settleSaves(options) {
   const errors = []
@@ -1062,7 +1107,7 @@ function sizeOf({ git, save, view, root }) {
   return { commits: Number(counted.stdout.trim()), limit: MAX_PR_COMMITS, base, root, at: new Date().toISOString() }
 }
 
-function settle({ root, env, spawnGit, clock, errors }) {
+function settle({ root, env, spawnGit, clock, errors, patient = false }) {
   const outcome = { closed: [], rebased: [], waiting: [], merged: [], pending: [], errors }
   // Settlement can retire a receipt or close a PR before delivery starts. Check
   // here, and keep reading original objects if a replacement appears mid-run.
@@ -1092,7 +1137,7 @@ function settle({ root, env, spawnGit, clock, errors }) {
     try { clearSizeWarnings({ root, env, observed, url }) } catch { /* the warning stays, which is the cautious side */ }
   }
   try {
-    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope })
+    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope, patient })
   } finally {
     const sound = list.every((save) => covered.has(save.url)) && syncStatusState({ root, env }) === "present"
     if (sound) {
@@ -1105,7 +1150,7 @@ function settle({ root, env, spawnGit, clock, errors }) {
 // A non-conflicting PR whose reported base is a proven ancestor of fetched `main` still qualifies against `main`'s newest
 // policy and branch rules without failing `baseRefOid !== onto` on every busy-repo commit.
 function qualificationOnto(git, view, main) {
-  return OBJECT_ID.test(String(view.baseRefOid)) && git(["merge-base", "--is-ancestor", view.baseRefOid, main]).status === 0
+  return OBJECT_ID.test(String(view.baseRefOid)) && !failed(git(["merge-base", "--is-ancestor", view.baseRefOid, main]))
     ? view.baseRefOid
     : main
 }
@@ -1148,13 +1193,16 @@ function prReplayCommits(git, head, main) {
   const base = prBaseCommit(git, head, main)
   if (base === null) return { ok: false, reason: "git merge-base found no common ancestor between main and the pull request head" }
   const merges = git(["rev-list", "--merges", `${base}..${head}`])
-  if (merges.status !== 0 || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
+  if (failed(merges) || merges.stdout.trim() !== "") return { ok: false, reason: "pull request contains merge commits that cannot be replayed automatically" }
   const listed = git(["rev-list", "--reverse", `${base}..${head}`])
-  const commits = listed.status === 0 ? listed.stdout.split("\n").map((sha) => sha.trim()).filter((sha) => OBJECT_ID.test(sha)) : []
-  return commits.length > 0 ? { ok: true, commits } : { ok: false, reason: "git rev-list returned no commits between the merge-base and the pull request head" }
+  if (!listed.stdout.trim()) return { ok: false, reason: "git rev-list returned no commits between the merge-base and the pull request head" }
+  const commits = listed.stdout.trim().split(/\r?\n/u)
+  return !failed(listed) && commits.at(-1) === head && commits.every(sha => OBJECT_ID.test(sha))
+    ? { ok: true, commits }
+    : { ok: false, reason: "git rev-list did not return the complete history through the pull request head" }
 }
 
-function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope }) {
+function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope, patient }) {
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
     for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" }, outcome, previous: save.size })
@@ -1163,18 +1211,19 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
   }
   let main = git(["rev-parse", upstream.tracking]).stdout.trim()
   const clearSave = (url, receipt, closed) => { if (clearUnmerged({ root, env, url, receipt, closed, git })) resolved(url) }
+  const releases = new Set(readPendingIsolations({ root, env }).filter(entry => entry.released_paths?.length > 0).map(entry => entry.candidate))
   for (const save of list) {
-    const crew = scope.mode === "crew" && save.local === true
+    const needsMerge = save.local === true && (scope.mode === "crew" || releases.has(save.head))
     const fields = "state,mergeable,mergeStateStatus,baseRefOid,headRefOid,author"
-    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", crew ? `${fields},baseRefName,mergeCommit` : fields])
+    const viewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", needsMerge ? `${fields},baseRefName,mergeCommit` : fields])
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
     if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
     const finish = observed => {
-      const exact = crew && observed.headRefOid === save.head && observed.baseRefName === save.base && upstream.merge === `refs/heads/${save.base}`
+      const exact = needsMerge && observed.headRefOid === save.head && observed.baseRefName === save.base && upstream.merge === `refs/heads/${save.base}`
       const merged = exact && observed.state === "MERGED" && OBJECT_ID.test(observed.mergeCommit?.oid)
       const closed = exact && observed.state === "CLOSED"
-      if (crew && !merged && !closed) return false
+      if (needsMerge && !merged && !closed) return false
       clearSave(save.url, merged ? { head: save.head, merge: observed.mergeCommit.oid } : null, closed && save.head)
       return true
     }
@@ -1187,10 +1236,12 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     if (save.local !== true && !ownsPublication({ scope, pr: { ...view, headRefOid: save.head }, git, main })) { clearSave(save.url); continue }
     const size = sizeOf({ git, save, view, root })
     if (recordSize({ root, env, url: save.url, size, outcome, previous: save.size }) && Number.isInteger(size.commits)) resolved(save.url)
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) {
-      clearSave(save.url, crew ? { head: save.head, merge: save.head } : null)
+    const ancestor = git(["merge-base", "--is-ancestor", save.head, main])
+    if (!failed(ancestor)) {
+      clearSave(save.url, needsMerge ? { head: save.head, merge: save.head } : null)
       continue
     }
+    if (ancestor.status !== 1 || ancestor.error || ancestor.signal) { outcome.waiting.push(save.url); continue }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
       if (closeSaved({ spawnGit, root, env, url: save.url, comment: supersededComment(main, evidence) })) { outcome.closed.push(save.url); resolved(save.url) }
@@ -1204,7 +1255,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
       if (qualified === "conflicting") main = git(["rev-parse", upstream.tracking]).stdout.trim()
       else { outcome.waiting.push(save.url); continue }
     }
-    const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome })
+    const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome, patient })
     if (rebased === "rebased") { outcome.rebased.push(save.url); main = git(["rev-parse", upstream.tracking]).stdout.trim() }
     else if (rebased === "closed") { outcome.closed.push(save.url); resolved(save.url) }
     else outcome.waiting.push(save.url)
@@ -1214,7 +1265,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
 
 // Builds the save (all of its commits since its base) on the newest main (Desk's card and log conflict rules apply) and publishes
 // it again; the old PR is closed once the new one exists. A conflicting PR that cannot be rebased keeps an explicit conflict record.
-function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome }) {
+function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome, patient }) {
   const mark = (files, reason) => markConflict({ root, env, url: save.url, files, reason })
   const checkpoint = readSyncStatus({ root, env })?.crew_delivery
   let policy
@@ -1225,7 +1276,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   const paths = deliveryPaths({ root, env })
   const prefix = git(["rev-parse", "--show-prefix"]).stdout.replace(/\r?\n$/u, "")
   const unread = []
-  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true })
+  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true, patient })
   removeWorktree(git, paths)
   const notApplied = "cherry-pick could not apply cleanly"
   if (built.error !== undefined) {

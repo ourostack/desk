@@ -82,7 +82,7 @@ export function startingStatus(admission) {
       fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
     }
   }
-  return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: `${STARTING_FIX}${serverNote(admission.restarting)}` }
+  return { summary: `${summary} Call desk_status again in about 10 s.`, fix: `${STARTING_FIX}${serverNote(admission.restarting)}` }
 }
 
 function line(value) {
@@ -136,7 +136,7 @@ const NAMED_SAVES = 5
 function waitingSavesNote(saves) {
   const names = saves.slice(0, NAMED_SAVES).map(({ path, since }) => `${path} (since ${since})`).join(", ")
   const more = saves.length > NAMED_SAVES ? ` and ${saves.length - NAMED_SAVES} more` : ""
-  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. They are safe on disk. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. If desk_status still names them in a few minutes, call desk_save with their paths.`
+  return `Desk wrote these files but has not been able to commit them yet: ${names}${more}. Until they are committed, this checkout stops updating as soon as somebody else's change touches one of them. Do not repeat the write. Check desk_status again in a few minutes.`
 }
 
 function notesFor(payload) {
@@ -150,7 +150,7 @@ function notesFor(payload) {
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
     if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
-    if (sync.reason === "replay_failed") {
+    if (sync.reason === "replay_failed" || sync.retry_state) {
       const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
         : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
           : "Whether another attempt is running is unknown."

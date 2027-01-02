@@ -99,11 +99,11 @@ function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = nul
   return crypto.createHash("sha256").update(entries.join("")).digest("hex");
 }
 
-function readJson(file) {
+function readJson(file, context = "") {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (error) {
-    fail(`invalid JSON in ${file}: ${error.message}`);
+    fail(`${context}invalid JSON in ${file}: ${error.message}`);
   }
 }
 
@@ -550,12 +550,37 @@ function revisionCommand(args) {
   });
 }
 
-function loadSuites(repoRoot) {
+function loadSuites(repoRoot, context = "") {
   const directory = path.join(repoRoot, "evals");
-  if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`missing evals directory: ${directory}`);
-  const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json")).sort();
-  if (files.length === 0) fail("no eval suites found");
-  return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file)) }));
+  if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`${context}missing evals directory: ${directory}`);
+  const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json") && fs.statSync(path.join(directory, file)).isFile()).sort();
+  if (files.length === 0) fail(`${context}no eval suites found`);
+  return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file), context) }));
+}
+
+// The runner and hosted machine selection must read the same declaration. An external
+// checkout may also name a private file directly, without a repository-wide validation.
+function findEntry(root, target, entries) {
+  const wanted = path.resolve(root, target);
+  let context = "";
+  if (!entries && path.resolve(root) !== process.cwd()) {
+    let stat;
+    try {
+      stat = fs.statSync(wanted);
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(error.code)) throw error;
+      context = error.message;
+    }
+    if (stat?.isFile()) return { file: wanted, suite: readJson(wanted) };
+    context = `${context || `not a file: ${wanted}`}; looked for id ${target} in ${path.join(root, "evals")}; `;
+  }
+  entries ??= loadSuites(root, context);
+  const explicit = entries.find(({ file }) => path.resolve(file) === wanted);
+  if (explicit) return explicit;
+  const [entry, duplicate] = entries.filter(({ suite }) => suite?.id === target);
+  if (duplicate) fail(`duplicate suite id: ${target} in ${path.join(root, "evals")}`);
+  if (!entry) fail(`${context || `not an eval suite: ${target}; `}give a suite id or a file from evals/`);
+  return entry;
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
@@ -661,7 +686,7 @@ function validateFailureCounts(counts, fingerprint, label, settled) {
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
     fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);
   }
-  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture${settled ? ". If the case changed since the run it missed in, delete the entry" : ""}`);
+  if (counts.caseFingerprint !== fingerprint) fail(`${label}: counts.caseFingerprint does not match the current case, checks, world and fixture${settled ? ". If the case changed since the run it missed in, delete the entry" : ". If any of those changed since these counts were taken, delete counts and keep the rest of the entry, so the suite can run. Measure the case before you merge: if main still misses, add the new counts, and if all 12 rounds pass on the wording that ships, remove the entry. If none changed, correct the fingerprint"}`);
   validateReasoningEffort(counts.reasoningEffort, `${label}: counts.reasoningEffort`);
   const runs = new Set();
   for (const side of ["main", "change"]) {
@@ -693,6 +718,12 @@ function validateFailureCounts(counts, fingerprint, label, settled) {
     if (side === "main" && misses === 0 && !settled) fail(`${where} must show at least one miss`);
     if (side === "change" && misses > 0 && settled) fail(`${where} must show no miss. Rework the change, or list the case in knownFailure if main misses it too`);
   }
+}
+
+// "without" doesn't count: "Starts the run without her yes" describes the fault itself.
+function statesProhibition(description) {
+  const first = description.split(/(?<=[.!?])\s/u, 1)[0];
+  return /\b(?:no|not|never|nothing|none|neither|nobody|cannot)\b|n['’]t\b/iu.test(first) || /\bmust not\b/iu.test(description);
 }
 
 function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
@@ -744,6 +775,9 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
       for (const requirement of check.covers) {
         if (!requirements.has(requirement)) fail(`${label}: check ${check.id} covers unknown requirement: ${requirement}`);
         covered.add(requirement);
+      }
+      if (check.polarity === "must_not" && !statesProhibition(check.description)) {
+        fail(`${label}: check ${check.id}: the judge reads a must_not description as written and isn't told its polarity, so a good answer would fail this one. Say what a good answer doesn't do, as in "Do not ask for a new go", in the first sentence`);
       }
       if (check.polarity === "must") must += 1;
       if (check.polarity === "must_not") mustNot += 1;
@@ -1027,7 +1061,7 @@ async function main(args) {
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
+    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
@@ -1068,6 +1102,8 @@ async function main(args) {
   fail(usage());
 }
 
+module.exports = { findEntry, normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+
 if (require.main === module) {
   if (process.argv[2] === "offline") {
     const offline = require("node:url").pathToFileURL(path.join(__dirname, "..", "evals", "offline", "cli.mjs"));
@@ -1087,5 +1123,3 @@ if (require.main === module) {
     });
   }
 }
-
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, caseFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };

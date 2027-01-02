@@ -11,10 +11,10 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.stage != 'auto'
 # Separate jobs, because steps in one job share a runner and anything a step leaves behind (a git hook, a background
 # process, git configuration) runs in the later steps:
 # - main-ci chooses a verified commit from main without waiting for a run (.github/scripts/release-gate.mjs). A pull
-#   request runs every check main runs, the Windows suite included, and main requires them before the merge (AGENTS.md, "CI tiers"), so a
+#   request runs the Linux and Windows suites, and main requires them before the merge (AGENTS.md, "CI tiers"), so a
 #   merge whose pull request was tested against the main it landed on is released at once. If main moved while the pull request's checks
-#   ran, two green pull requests could combine into a broken main: the release is held, and main's own run passing on that commit starts it
-#   (the workflow_run trigger), so nothing waits and nothing releases a combination no run has checked. A "main is red" issue
+#   ran, two green pull requests could combine into a broken main: main's own Linux and Windows verdicts wake the gate on that commit
+#   (automatic dispatch). The full run still reports failures and wakes it again after macOS. A "main is red" issue
 #   (report-main-health.sh opens and closes it) holds every release until the code it judges carries the fix and main's CI is green on it. It holds a read-only token and runs one script.
 # - build holds only a read token. It installs dependencies, builds the release commit and checks that exact commit,
 #   because a push made with the workflow token starts no CI on main. It skips the release test step the pull request's release
@@ -51,8 +51,7 @@ on:
         options: [auto, rc, stable]
         default: auto
         required: true
-  # A merge whose pull request was tested against a main that then moved is held until main's own run passes on it (release-gate.mjs); that
-  # run finishing starts the release here, whether it was a push (Main tests) or one suite dispatched by hand. A delayed notification can still release the newest verified commit.
+  # The full run finishing also starts the release, including after macOS repair or a dispatch of one suite.
   workflow_run:
     workflows: ["Main tests", "desk MCP tests", "desk MCP tests on Windows"]
     types: [completed]
@@ -76,7 +75,7 @@ concurrency:
 jobs:
   main-ci:
     name: Check main is not red
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -87,6 +86,7 @@ jobs:
       head: ${{ steps.gate.outputs.head }}
       tip: ${{ steps.gate.outputs.tip }}
       proof: ${{ steps.gate.outputs.proof }}
+      watch: ${{ steps.gate.outputs.watch }}
       full: ${{ steps.gate.outputs.full }}
       last: ${{ steps.gate.outputs.last }}
       release: ${{ steps.gate.outputs.release || steps.self.outputs.release }}
@@ -145,7 +145,7 @@ jobs:
     needs: main-ci
     # A held release builds nothing; main's run finishing starts it.
     if: needs.main-ci.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -234,7 +234,7 @@ jobs:
     name: Recheck main after the build
     needs: [main-ci, build]
     if: needs.build.outputs.released == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -244,6 +244,7 @@ jobs:
     outputs:
       full: ${{ steps.check.outputs.full }}
       current: ${{ steps.check.outputs.current }}
+      watch: ${{ steps.check.outputs.watch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -255,7 +256,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PROOF: ${{ needs.main-ci.outputs.proof }}
-          EVENT: ${{ needs.main-ci.outputs.full == 'false' && 'push' || 'schedule' }}
+          PREVIOUS_ATTEMPTS: ${{ needs.main-ci.outputs.watch }}
+          EVENT: ${{ needs.main-ci.outputs.full == 'false' && 'push' || (github.event_name != 'workflow_dispatch' || inputs.stage == 'auto') && 'confirm' || 'schedule' }}
         run: |
           set -euo pipefail
           [[ "$PROOF" =~ ^[0-9a-f]{40}$ ]] || exit 1
@@ -272,7 +274,7 @@ jobs:
     name: Push the Desk release to main
     needs: [main-ci, build, confirm]
     if: needs.build.outputs.released == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
     permissions:
@@ -333,9 +335,11 @@ jobs:
           BASE: ${{ needs.build.outputs.base }}
           CHECKED: ${{ needs.main-ci.outputs.head }}
           TIP: ${{ needs.main-ci.outputs.tip }}
+          VERIFIED: ${{ needs.main-ci.outputs.proof }}
           LAST: ${{ needs.main-ci.outputs.last }}
           FULL: ${{ needs.confirm.outputs.full }}
           CONFIRMED: ${{ needs.confirm.outputs.current }}
+          WATCH: ${{ needs.confirm.outputs.watch }}
           SUMMARY: ${{ needs.build.outputs.summary }}
           RELEASE_STAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.stage || 'auto' }}
         run: |
@@ -344,6 +348,7 @@ jobs:
           key="$RUNNER_TEMP/release-deploy-key"
           trap 'rm -f "$key"' EXIT
           [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The build job handed over no valid commit."; exit 1; }
+          [[ "$VERIFIED" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$VERIFIED" "$BASE" || { echo "::error::Missing or unrelated release proof."; exit 1; }
           [ "$BASE" = "$CHECKED" ] || { echo "::error::The build did not use the commit selected by main-ci."; exit 1; }
           git -c core.hooksPath=/dev/null fetch --quiet --no-tags "$RUNNER_TEMP/desk-release/release.bundle" "+refs/heads/main:refs/desk-release/checked"
           [ "$(git rev-parse refs/desk-release/checked)" = "$SHA" ] || { echo "::error::The release bundle does not hold the checked commit $SHA."; exit 1; }
@@ -380,9 +385,56 @@ jobs:
           git diff --no-renames --name-status "$BASE" "$SHA" > "$RUNNER_TEMP/release-changes"
           # A merge after confirmation can hide a failure before the red-main issue opens. The writer may use
           # its Actions access to read run status, but must never execute a gate from the checkout or bundle.
-          check_new_tip() {
-            git merge-base --is-ancestor "$CONFIRMED" "$current"
-            git rev-list --first-parent "$BASE..$current" > "$RUNNER_TEMP/newer-commits"
+          check_pending() {
+            local ref id attempt source kind runs read verdict
+            for ref in ${WATCH:-}; do
+              [[ "$ref" =~ ^[0-9]+:[0-9]+:[a-f0-9]{40}:(ready|mac|main|linux|windows)$ ]] || return 1
+              IFS=: read -r id attempt source kind <<< "$ref"
+              runs="repos/$GITHUB_REPOSITORY/actions/runs/$id"
+              # As in release-gate.mjs, discard all pages when a new job changes the count.
+              for read in 1 2 3; do
+                verdict="$(gh api "$runs/attempts/$attempt/jobs?per_page=50" --paginate --slurp |
+                  jq -er --argjson id "$id" --argjson attempt "$attempt" --arg source "$source" --arg kind "$kind" '
+                    [.[].jobs[]] as $jobs | ($jobs | length) as $count |
+                    def positive: type == "number" and . > 0 and . == floor and . <= 9007199254740991;
+                    def one($name): [$jobs[] | select(.name == $name)] | length == 1;
+                    def green($name): one($name) and all($jobs[] | select(.name == $name); .status == "completed" and .conclusion == "success");
+                    def active: has("conclusion") and .conclusion == null and
+                      (.status | IN("requested", "waiting", "pending", "queued", "in_progress")) and
+                      ($kind != "ready" or (.name | IN("Linux / macOS checks", "Linux / CI gate", "Linux / Report main health", "Linux / Start Desk release")));
+                    def allowed_skip: .conclusion == "skipped" and
+                      (if $kind == "linux" or $kind == "windows" then
+                         (.name | IN("Quick checks", "CI gate", "Windows suite", "Windows suite scope", "macOS checks", "Linux / macOS checks") or startswith("desk runtime pack (") | not)
+                       else .name == "Linux / Windows" end);
+                    if type == "array" and $count > 0 and $count <= 500 and length <= 10 and
+                      all(to_entries[]; (.value.total_count | positive and . <= 500) and (.value.jobs | type == "array") and
+                        (.value.jobs | length) == ([50, ([0, .value.total_count - .key * 50] | max)] | min)) and
+                      ($jobs | unique_by(.id) | length) == $count and
+                      all($jobs[]; (.id | positive) and (.name | type == "string" and test("\\S")) and
+                        .run_id == $id and .run_attempt == $attempt and .head_sha == $source and
+                        (if .status == "completed" then .conclusion == "success" or allowed_skip else active end))
+                    then
+                      if (map(.total_count) | unique | length) > 1 then "changed"
+                      else .[0].total_count == $count and length == ($count / 50 | ceil) and
+                        (if $kind == "linux" then one("macOS checks") else true end) and
+                        (if $kind == "ready" or $kind == "mac" then one("Linux / macOS checks") else true end) and
+                        (if $kind == "ready" then green("Linux / Release checks") and green("Linux / Main Windows / Windows suite") else true end)
+                      end
+                    else false end' | tr -d '\r')" || return 1
+                [ "$verdict" = changed ] || break
+              done
+              [ "$verdict" = true ] || return 1
+              gh api "$runs" | jq -e --argjson id "$id" --argjson attempt "$attempt" --arg source "$source" --arg kind "$kind" '
+                .id == $id and .run_attempt == $attempt and .head_sha == $source and .head_branch == "main" and
+                (if $kind == "linux" then .event == "workflow_dispatch" and .path == ".github/workflows/desk-mcp-tests.yml"
+                 elif $kind == "windows" then .event == "workflow_dispatch" and .path == ".github/workflows/desk-windows-suite.yml"
+                 else .event == "push" and .path == ".github/workflows/main-tests.yml" end) and
+                (if .status == "completed" then .conclusion == "success"
+                 else (.status | IN("requested", "waiting", "pending", "queued", "in_progress")) and has("conclusion") and .conclusion == null end)' >/dev/null || return 1
+            done
+          }
+          check_runs() {
+            local passed suite latest workflow page found ref verdict commit
             while read -r commit; do
               passed=true
               for suite in desk-mcp-tests.yml desk-windows-suite.yml; do
@@ -391,14 +443,28 @@ jobs:
                 for workflow in main-tests.yml "$suite"; do
                   for page in {1..10}; do
                     found="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&head_sha=$commit&per_page=100&page=$page" --jq '
+                      if (.total_count | type) != "number" or (.workflow_runs | type) != "array" or
+                        (.workflow_runs | length) != ([100, (.total_count - 100 * ('"$page"' - 1))] | min)
+                      then error("Incomplete workflow history") else . end |
                       .workflow_runs | {count: length, latest: (map(select(.head_branch == "main" and .head_sha == "'"$commit"'" and
                         (.event == "push" or (.event == "workflow_dispatch" and (.display_title | startswith("Partial:") | not))))) |
                         sort_by(.created_at, .id) | last)} |
                       if .latest == null then (if .count == 100 then "next" else "none" end)
+                      elif (.latest.event == "workflow_dispatch" or .latest.run_attempt > 1) and .latest.status != "completed" then
+                        "\(.latest.created_at) pending \(.latest.id):\(.latest.run_attempt):\(.latest.head_sha)"
                       else .latest.created_at + " " + (if .latest.status != "completed" or .latest.conclusion == "cancelled" or .latest.conclusion == "skipped" then "pending"
                         else .latest.conclusion end) end')"
                     [ "$found" = next ] || break
                   done
+                  if [[ "$found" == *" pending "* ]]; then
+                    case "$workflow" in
+                      main-tests.yml) ref="${found##* }:main" ;;
+                      desk-mcp-tests.yml) ref="${found##* }:linux" ;;
+                      desk-windows-suite.yml) ref="${found##* }:windows" ;;
+                    esac
+                    if [[ " ${WATCH:-} " != *" $ref "* ]]; then WATCH="${WATCH:-} $ref"; fi
+                    found="${found% *}"
+                  fi
                   case "$found" in
                     none) ;;
                     20*" "*) if [[ -z "$latest" || "$found" > "$latest" ]]; then latest="$found"; fi ;;
@@ -413,7 +479,7 @@ jobs:
                 esac
               done
               if [ "$passed" = true ]; then break; fi
-            done < "$RUNNER_TEMP/newer-commits"
+            done
           }
           # Rebuild only the bookkeeping parent when main races the atomic push. Never change the checked release.
           prepare_refs() {
@@ -437,7 +503,8 @@ jobs:
             if [ "$BASE" != "$current" ]; then
               # Never stamp unverified marketplace code. The second parent preserves release ancestry and PR attribution.
               [ "$carry" = true ] || { echo "::error::Only an automatic stable release with full main CI can ship an ancestor."; exit 1; }
-              if [ "$current" != "$CONFIRMED" ]; then check_new_tip; fi
+              git merge-base --is-ancestor "$CONFIRMED" "$current"
+              git rev-list --first-parent "$BASE..$current" > "$RUNNER_TEMP/newer-commits"
               tree="$(git write-tree)"
               main="$(git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email="$bot" commit-tree "$tree" -p "$current" -p "$SHA" -m "Record Desk $version on main")"
             fi
@@ -456,6 +523,9 @@ jobs:
           echo "::add-mask::$credential"
           attempt=1
           while true; do
+            if [ "$BASE" != "$current" ]; then check_runs < "$RUNNER_TEMP/newer-commits"; fi
+            check_runs <<< "$VERIFIED"
+            check_pending || { echo "::error::A main attempt failed, changed or could not be checked since confirmation. Nothing was pushed."; exit 1; }
             set +e
             result="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential" git -c core.hooksPath=/dev/null push --atomic --porcelain --no-verify origin "${refspecs[@]}" 2> "$RUNNER_TEMP/push-error.txt")"
             code=$?
@@ -505,7 +575,7 @@ jobs:
     name: Start the automatic releases again
     needs: push
     if: always() && github.event_name == 'workflow_dispatch' && inputs.stage != 'auto' && needs.push.outputs.handed_off != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
@@ -525,7 +595,7 @@ jobs:
     name: Mark the pull requests the releases carry
     needs: [main-ci, build, push]
     if: always() && needs.build.result == 'success' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.build.outputs.released != 'true' || needs.push.result == 'success') && needs.push.outputs.handed_off != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Two runs marking together would each miss the other's comment and post it twice. Runs wait here instead of being replaced.
     concurrency:
@@ -601,7 +671,7 @@ jobs:
     name: Report the failed release
     needs: [main-ci, build, confirm, push, announce]
     if: always() && contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       # Only to open and comment on the "Desk release needs attention" issue.

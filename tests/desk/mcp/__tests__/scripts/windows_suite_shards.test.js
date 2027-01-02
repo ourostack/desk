@@ -3,14 +3,14 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs"
+import { globSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
-const { assignShards, shardFiles, loadDurations, defaultTablePath, shardsNeeded, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
+const { assignShards, shardFiles, loadDurations, defaultTablePath, shardsNeeded, SHARD_TARGET_SECONDS, windowsSharedJobs } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
@@ -84,11 +84,35 @@ test("every file lands on exactly one shard, for the real suite at every shard c
   assert.deepEqual(shardFiles(files, 1, 8, real), assignShards(files, 8, real)[0].files)
 })
 
+test("sharing machines goes without changing any Windows test group or its time budget", () => {
+  const files = suiteFiles(testsRoot)
+  const durations = loadDurations()
+  const before = assignShards(files, shardsNeeded(files, durations), durations)
+  const jobs = windowsSharedJobs(files, durations)
+  assert.ok(jobs.length < before.length / 2)
+  assert.ok(jobs.every(job => job.length > 0 && job.length <= 4))
+  for (const file of ["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"]) {
+    const machine = jobs.find(job => job.some(group => group.files.includes(file)))
+    assert.equal(machine.length, 1, `${file} must not check process exit while other groups start processes`)
+  }
+  assert.deepEqual(jobs.flat().sort((a, b) => a.files[0].localeCompare(b.files[0])), before.sort((a, b) => a.files[0].localeCompare(b.files[0])))
+  assert.deepEqual(jobs.flatMap(job => job.flatMap(group => group.files)).sort(), [...files].sort())
+
+  const count = (share) => {
+    const result = spawnSync(process.execPath, [path.join(scripts, "suite-durations.mjs"), "shards"], { encoding: "utf8", env: { ...process.env, SHARE_MACHINES: share } })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  for (const [share, total] of [["true", jobs.length], ["false", before.length], ["", before.length]]) {
+    assert.equal(count(share), `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`)
+  }
+})
+
 test("sync delivery groups run once on separate Windows shards and each fits the shard target (#3638)", () => {
   const durations = loadDurations()
   const files = suiteFiles(testsRoot)
   const plan = assignShards(files, shardsNeeded(files, durations), durations)
-  const groups = ["publication", "recovery", "replay", "workers"]
+  const groups = ["publication", "recovery", "replay", "workers_part1", "workers_part2"]
   const owners = new Set()
   for (const group of groups) {
     const file = `runtime/sync_deliver_${group}.test.js`
@@ -98,6 +122,34 @@ test("sync delivery groups run once on separate Windows shards and each fits the
     owners.add(assigned[0])
   }
   assert.equal(owners.size, groups.length, "do not stack delivery groups on one Windows shard")
+})
+
+test("round-robin test groups leave no missing or repeated part in the suite (#4710)", () => {
+  // Start from the cases, not just the entry points: losing every part must also fail.
+  const groups = new Map()
+  for (const helper of globSync("**/_*.js", { cwd: testsRoot })) {
+    const cases = path.resolve(testsRoot, helper)
+    if (/^export function tests\(test\)/mu.test(readFileSync(cases, "utf8"))) groups.set(cases, [])
+  }
+  for (const file of suiteFiles(testsRoot)) {
+    const label = file.match(/_part(\d+)(?:of(\d+))?\.test\.js$/u)
+    if (!label) continue
+    const source = readFileSync(path.join(testsRoot, file), "utf8")
+    if (!source.includes("/_part.js")) continue
+    const helper = source.match(/import\s*\{\s*tests\s*\}\s*from\s*["']([^"']+)["']/u)
+    const registrations = [...source.matchAll(/tests\(\s*part\(\s*(\d+),\s*(\d+)\s*\)\s*\)/gu)]
+    assert.ok(helper, `missing test group in ${file}`)
+    assert.equal(registrations.length, 1, `expected one part in ${file}`)
+    assert.equal(registrations[0][1], label[1], `wrong part number in ${file}`)
+    if (label[2]) assert.equal(registrations[0][2], label[2], `wrong part count in ${file}`)
+    const cases = path.resolve(testsRoot, path.dirname(file), helper[1])
+    assert.ok(groups.has(cases), `unknown test group in ${file}`)
+    groups.get(cases).push(registrations[0].slice(1).map(Number))
+  }
+  for (const [cases, parts] of groups) {
+    assert.ok(parts.length, `no parts run ${cases}`)
+    assert.deepEqual(parts.sort(([a], [b]) => a - b), Array.from({ length: parts.length }, (_, i) => [i + 1, parts.length]), cases)
+  }
 })
 
 test("more shards than files leaves empty shards, and a shard count that is not a positive integer is refused", () => {
@@ -197,7 +249,7 @@ test("refresh takes the median per file, so one outlier run does not set the wei
 test("the Windows suite skips only the docs no test reads", () => {
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
-  // through its scope job (the required "Windows suite" check must still report), on main through paths-ignore.
+  // through Quick checks (the required "Windows suite" check must still report), on main through paths-ignore.
   const main = load(readFileSync(path.join(scripts, "..", "workflows", "main-tests.yml"), "utf8"))
   assert.equal(main.on.push.paths, undefined)
   const tests = load(readFileSync(path.join(scripts, "..", "workflows", "desk-mcp-tests.yml"), "utf8"))
@@ -209,7 +261,7 @@ test("the Windows suite skips only the docs no test reads", () => {
   const scope = workflow.jobs.scope.steps.find((step) => step.id === "scope")
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
   assert.deepEqual(/changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(scope.run)[1].split(" "), outside)
-  assert.equal(workflow.jobs["windows-suite"].if, "needs.scope.outputs.code == 'true'")
+  assert.match(workflow.jobs["windows-suite"].if, /needs\.scope\.outputs\.code == 'true'/u)
   // A test reads the root README (superpowers_callers.test.js), so a README change is never skipped.
   assert.ok(!ignored.includes("README.md"))
 })
@@ -248,7 +300,9 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.equal(step(cache, "Restore installed dependencies").with.key, step(shard, "Restore installed dependencies").with.key)
   assert.equal(step(cache, "Restore installed dependencies").with.path, step(shard, "Restore installed dependencies").with.path)
   assert.equal(step(cache, "Set up Node").with["node-version"], step(shard, "Set up Node").with["node-version"])
-  assert.equal(cache["runs-on"], shard["runs-on"])
+  // The image main's shards name; a pull request's `windows-latest` is the same one.
+  assert.equal(cache["runs-on"], "windows-2025")
+  assert.ok(shard["runs-on"].includes(`'${cache["runs-on"]}'`))
   assert.deepEqual(warm.on.push.branches, ["main"])
   assert.ok(warm.on.push.paths.includes("plugins/desk/mcp/package-lock.json"))
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")

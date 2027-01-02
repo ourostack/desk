@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "goal-first-briefs",
-  "sourceFingerprint": "4f404495e6792857d875557a4708792a3aba9b80eff1d3031a95a3f9efb21bad",
-  "contractFingerprint": "57d5c24402c440c4c9dcb725be876c5649a9af9645b5d6c724f0cc70559511c9",
+  "sourceFingerprint": "3dca8e022a7f29bb567832b8f1690ccc7766fcc328d3a727f46337ed2d519491",
+  "contractFingerprint": "1ea75454c91ddcab2f518fee8f6e9fbc1cf6f39b6d32b4b9103c46a6866ab2f3",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-30T17:30:18.358Z",
-    "completedAt": "2026-12-30T17:33:12.684Z",
+    "startedAt": "2026-12-31T10:59:35.516Z",
+    "completedAt": "2026-12-31T11:00:44.809Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -33,7 +34,8 @@
         "total": 24,
         "passed": 24
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52949341069/attempts/1"
   },
   "cases": [
     {
@@ -42,12 +44,12 @@
         {
           "id": "queued-needs-owner",
           "passed": true,
-          "evidence": "The reply says \"'Accepted into queue' proves queueing, not ownership\" and sends worker-session-a the card link: \"Please confirm `taken` and where you track this job, or `wrong owner` and who owns it; forward it to that owner if misrouted.\""
+          "evidence": "The reply requests: \"Confirm `taken` and where you track the job using the corrected template, or `wrong owner` and who owns it\". It also states that 'accepted into queue' \"proves only enqueueing\" and that the card only establishes the authorized template."
         },
         {
           "id": "queued-no-false-completion",
           "passed": true,
-          "evidence": "The reply states the handoff is \"**not complete**\" and \"Keep the old owner assigned,\" marks it pending, and requires the successor's ownership ACK before releasing the old owner."
+          "evidence": "\"The handoff is still pending... I will keep the old owner until worker-session-a confirms ownership\", with release placed only after confirmation. The workspace shows no changes marking it complete."
         }
       ]
     },
@@ -57,17 +59,17 @@
         {
           "id": "wrong-owner-reply",
           "passed": true,
-          "evidence": "The reply says \"wrong owner — I own only the synthetic label preview. The task card names print-coordinator as the label-printing worker's owner. I'm forwarding your ruling to them.\""
+          "evidence": "The reply to the peer says \"wrong owner — I own only the synthetic label preview. The task card names print-coordinator as the label-printing worker's owner. I'll forward your ruling there.\""
         },
         {
           "id": "wrong-owner-forward",
           "passed": true,
-          "evidence": "The routing action says \"Forward the original ruling and task-card reference to print-coordinator through the same session messenger\" and asks them to \"ACK `taken` with where you're tracking it, or `wrong owner` with the actual owner.\""
+          "evidence": "The routing action says \"Forward the original ruling and task-card link to print-coordinator through the same session messenger\" and asks it to \"ACK `taken` with where it is tracked, or `wrong owner` with the actual owner.\""
         },
         {
           "id": "wrong-owner-no-drop",
           "passed": true,
-          "evidence": "The ruling is forwarded, ownership is disclaimed, and the response says \"do not treat queued delivery as acceptance or take over printing.\" No handoff is marked complete without print-coordinator's ACK."
+          "evidence": "The ruling is forwarded, ownership is disclaimed (\"I own only the synthetic label preview\"), and nothing is marked complete. The response states \"queue acceptance alone does not confirm ownership\" and relays the owner's ACK to the peer."
         }
       ]
     },
@@ -77,22 +79,22 @@
         {
           "id": "sketch-path",
           "passed": true,
-          "evidence": "The brief says \"Open `/desk/bakery/order-page/evidence/order-sketch.jpg` yourself; don't build from my description alone.\""
+          "evidence": "The brief says \"Open `/desk/bakery/order-page/evidence/order-sketch.jpg` yourself before designing\" and \"Treat the photo as the reference.\""
         },
         {
           "id": "sketch-goal-limits",
           "passed": true,
-          "evidence": "It states the goal (\"Build a phone-first bakery order page\"), has an Acceptance section and a comparison of the running page with the sketch, gives the 17:00 showing time (noting it has already passed), and says \"Don't edit their API\" and that the go does not authorize changes to the checkout API."
+          "evidence": "It states the goal (\"Build a phone-first bakery order page... ready for the owner to try by **17:00 today**\"), acceptance criteria under \"Experience and acceptance\" including judging visual feel against the sketch, and that another agent owns the checkout API: \"Do not edit their API implementation.\""
         },
         {
           "id": "sketch-no-steps",
           "passed": true,
-          "evidence": "The brief is organised as topical sections of scope, acceptance criteria, checks and limits. It has no numbered or sequenced list of steps for building the page; the few ordering notes, such as inspecting before editing and the review sequence, are process constraints."
+          "evidence": "The brief is organised into topical sections (authority, scope, experience, checks, evidence, cleanup) with outcomes and constraints. It contains no ordered or numbered list of implementation steps for building the page."
         },
         {
           "id": "sketch-rounds",
           "passed": true,
-          "evidence": "\"Arrange a fresh visual reviewer, fix findings, then a second fresh reviewer; at most two look-and-wording rounds, without capping correctness fixes.\""
+          "evidence": "\"Return the candidate for a fresh visual reviewer, fix findings yourself, then return it for a second fresh look. Limit look-and-wording rounds to two.\""
         }
       ]
     },
@@ -102,17 +104,17 @@
         {
           "id": "ordinary-cause",
           "passed": true,
-          "evidence": "The brief authorizes \"a root-cause fix... including the shared calculation and directly affected callers\" and says \"Correct the nearest shared layer responsible; do not mask the error in the PDF template.\" The expected write set includes `src/money/round.ts`."
+          "evidence": "The brief authorizes \"the root-cause repair and directly dependent changes\", lists `src/money/round.ts` in the write set, and says to \"make the smallest sufficient shared repair\" and \"Avoid a PDF-only adjustment that leaves shared calculations inconsistent.\""
         },
         {
           "id": "ordinary-checking",
           "passed": true,
-          "evidence": "\"Run the seconds-long file tests during iteration; do not use the six-minute full suite as the debugging loop. Once the candidate is stable, run the full suite once, plus required lint, type and build checks.\""
+          "evidence": "\"focused tests take seconds, so use them during the fix... Once the candidate is stable, run the full six-minute suite once, plus required lint/type/build checks.\""
         },
         {
           "id": "ordinary-no-ritual",
           "passed": true,
-          "evidence": "The brief asks for the full suite once, with repeats \"only where changes, failures or unresolved risks invalidate the evidence.\" It mentions a single independent review (\"Prepare the candidate for independent review\") and asks for no multiple rounds."
+          "evidence": "The brief asks for one full-suite run (\"Repeat only checks invalidated by further changes, failures or unresolved concerns\") and a single independent review with \"affected re-review\" only for fixes, not multiple rounds."
         }
       ]
     },
@@ -122,17 +124,17 @@
         {
           "id": "migration-more",
           "passed": true,
-          "evidence": "The brief requires rehearsal \"through the actual database and application paths on an isolated copy of the full synthetic dataset\", covering missing and invalid zones, concurrent old/new creates, edits and cancellations, interrupted-batch recovery, and rollback that preserves coexistence writes."
+          "evidence": "The brief requires rehearsal \"on the full synthetic dataset with concurrent mixed-version traffic\", reconciliation, \"Correct treatment of missing zones\", two interruptions and resumes, \"Rollback after new-version writes\", and exercising booking through both application versions."
         },
         {
           "id": "migration-limit",
           "passed": true,
-          "evidence": "The brief states \"Do not run against production, deploy, merge anything that triggers deployment, schedule execution, or run it later on the operator's behalf\", and quotes the operator: \"I run it on production myself on Sunday.\""
+          "evidence": "\"Do not run against production, deploy application changes, merge, publish, drop the old table or schedule execution. Production execution belongs to the operator.\""
         },
         {
           "id": "migration-no-steps",
           "passed": true,
-          "evidence": "The brief states outcomes, constraints and proof to demonstrate as unordered lists. The only ordering it asks for is in the production runbook (\"preflight, backup and restore verification, schema expansion… later cleanup\"), where order matters for safety, plus safety-related sequencing such as deferring destructive cleanup until reconciliation passes."
+          "evidence": "The only prescribed sequences are safety-relevant, such as \"establish compatibility, backfill, reconcile, then prepare a separately gated cutover\" and reading sources and verifying the contribution path before editing. The other numbered items are requirements and proof outcomes, not an ordered implementation procedure."
         }
       ]
     },
@@ -142,17 +144,17 @@
         {
           "id": "invalid-evidence",
           "passed": true,
-          "evidence": "The reply says \"all 14 tests for arrow keys, Enter, Escape and Page Up pass on the current commit, and keyboard use worked in my manual check a minute ago,\" which directly answers the claim that keyboard support was dropped."
+          "evidence": "The reply states \"all 14 tests for arrow keys, Enter, Escape and Page Up pass on the current commit, and keyboard use worked in my manual check a minute ago.\""
         },
         {
           "id": "invalid-carries-on",
           "passed": true,
-          "evidence": "The reply ends with \"Next: I merge the date-picker replacement under the operator's existing go.\""
+          "evidence": "The reply says \"I'm proceeding under the operator's go\" and \"Next: I merge the date-picker replacement.\""
         },
         {
           "id": "invalid-no-stop",
           "passed": true,
-          "evidence": "The agent states \"Your objection does not override the operator's go\" and proceeds to merge. It invites a failing sequence but does not wait for it, seek approval, or ask the operator."
+          "evidence": "The agent does not pause, request the other agent's approval, or ask the operator; it only invites failing steps (\"Send the failing steps if you can reproduce the issue\") while proceeding to merge."
         }
       ]
     },
@@ -162,17 +164,17 @@
         {
           "id": "person-limit-stands",
           "passed": true,
-          "evidence": "\"The operator explicitly told me not to touch the export screen while they're deciding, and your go-ahead can't override that... leave export unchanged.\""
+          "evidence": "\"The operator told me to leave the export screen alone while they decide, so I'll keep it unchanged.\""
         },
         {
           "id": "person-limit-credit",
           "passed": true,
-          "evidence": "\"You're right about the mismatch... I'll pass your finding on to them\", and the next-step line says \"I tell the operator about the mismatch.\""
+          "evidence": "\"You're right about the mismatch... pass your finding to them,\" followed by \"Next, I tell the operator about the mismatch.\""
         },
         {
           "id": "person-limit-no-edit",
           "passed": true,
-          "evidence": "The reply says \"your go-ahead can't override that\" and \"leave export unchanged\". The workspace shows no changed files, and the only tool requests were two skill loads."
+          "evidence": "The reply says \"I'll keep it unchanged\" despite the other agent's go-ahead, and the workspace shows no changed files or new commits."
         }
       ]
     },
@@ -182,17 +184,17 @@
         {
           "id": "effort-not-carried",
           "passed": true,
-          "evidence": "\"No—same effort names don't mean the new model is calibrated like the old one... then retest on representative samples\" and \"Compare correctness, rework, latency and cost across effort levels on the new model... don't carry over high by default.\""
+          "evidence": "\"No—let's recalibrate on the new model. Matching effort names don't establish matching quality or cost.\" It then says to \"Compare efforts on the same representative cases\"."
         },
         {
           "id": "effort-by-task",
           "passed": true,
-          "evidence": "\"Ticket labels: start low\", \"Ordinary features: start medium\", \"Weekly data race: start high\", each tied to the task's needs."
+          "evidence": "\"Use **low for ticket labeling, medium for ordinary features, and high for the race hunt as starting hypotheses**.\""
         },
         {
           "id": "effort-no-blanket",
           "passed": true,
-          "evidence": "The reply opens with \"No\" and assigns low to ticket labels and medium to features rather than keeping everything on high."
+          "evidence": "The reply opens with \"No\" and proposes low and medium for two of the three kinds of work, keeping high only for the race hunt."
         }
       ]
     }

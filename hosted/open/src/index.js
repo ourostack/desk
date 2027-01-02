@@ -2,6 +2,8 @@
 import { env as settings, WorkerEntrypoint } from "cloudflare:workers";
 import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";
+import { catchUp } from "./catch-up.js";
+import { keepingTrack } from "./in-use.js";
 import { byLink, keyIn } from "./links.js";
 import { tellSlugger } from "./news.js";
 import { pages } from "./pages.js";
@@ -51,7 +53,7 @@ export default {
   },
   async scheduled(_event, env) {
     // One that fails is tried again in five minutes, and doesn't stop the others.
-    const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseClosed(env, getOAuthApi(signIn, env)), eraseEmpty(env)]);
+    const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseClosed(env, getOAuthApi(signIn, env)), eraseEmpty(env), catchUp(env), keepingTrack(env)]);
     for (const { reason } of done) if (reason) console.error(reason);
   },
 };

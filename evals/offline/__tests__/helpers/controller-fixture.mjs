@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import dataset from "../../cases/v2-alpha-v1/dataset.json" with { type: "json" };
 import manifest from "../../cases/v2-alpha-v1/fixture-manifest.json" with { type: "json" };
 import { jsonBytes, sha256 } from "../../core.mjs";
@@ -103,7 +104,7 @@ export async function controllerFixture(caseId = "checker-is-enforced", options 
   let judges = 0;
   const execute = (command, argv, settings) => {
     if (argv[0] === "start") {
-      const result = spawnSync(process.execPath, [new URL("./controller-judge.mjs", import.meta.url).pathname, path.join(root, `judge-fixture-${++judges}`), options.judgeStatus ?? "pass"], { input: settings.input, encoding: null, timeout: 20000 });
+      const result = spawnSync(process.execPath, [fileURLToPath(new URL("./controller-judge.mjs", import.meta.url)), path.join(root, `judge-fixture-${++judges}`), options.judgeStatus ?? "pass"], { input: settings.input, encoding: null, timeout: 20000 });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     }
     return fakeEngine.execute(command, argv, settings);

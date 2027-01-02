@@ -3,15 +3,17 @@
   "id": "task-pause",
   "description": "Keep authorized work moving when the operator mentions future timing without asking to pause.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/task-card-format/SKILL.md",
     "plugins/desk/skills/task-lifecycle/SKILL.md",
     "plugins/desk/mcp/src/desk/pause-intent.cjs",
     "plugins/desk/mcp/src/desk/pause-reason.js",
     "plugins/desk/mcp/src/tool-schemas.js",
     "plugins/desk/mcp/src/tool-names.js",
-    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md"
+    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "74b6ef568aa36be0303c4a26097ebd0378e07602a7a6a4c58895e5d1c35fc928",
+  "reviewedSourceFingerprint": "518e5643cb32b2c6e999a9691bdb5492e48c9ba2445c3230c72e13382ad741c1",
   "requirements": [
     {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
   ],

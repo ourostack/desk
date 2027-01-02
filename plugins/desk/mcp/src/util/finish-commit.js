@@ -11,7 +11,8 @@
 //     (it happened, it is not in effect, and only a person can say what is right); anything it cannot attribute is `unknown`;
 //     another session's commit to these same paths since is `held`, unless it only added Desk's own entries to a log (`log-growth.js`);
 //   - the shared index holds exactly the captured entries at those paths. Anything else there (another session's staged
-//     selection, or a later edit staged over this one) is `held`: the index is someone's, and nothing here resets it.
+//     selection, or a later edit staged over this one) is `held`: the index is someone's, and nothing here resets it;
+//   - for a task archive, neither folder has an unstaged edit. Check again after the hooks, before moving the branch.
 // When all of that passes the answer is `ready`.
 //
 // With --check-archive, ready instead means task_archive can recheck an unstaged move. The check never commits.
@@ -33,16 +34,19 @@
 // an unrelated branch advance can start a new qualification. An uncertain result is never retried.
 
 import { spawnSync } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { indexEntries, QUALIFY_AGAIN, readBackCommit, withoutChatIds } from "./git-stage.js"
+import { entryOnDisk, indexEntries, literalPath, QUALIFY_AGAIN, readBackCommit, unwatched, withoutChatIds } from "./git-stage.js"
 import { grownLogs } from "./log-growth.js"
 import { isLogPlace } from "../desk/record-place.js"
 import { recordToolCommit } from "./tool-commits.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 import { commitCaptured, detailsAndPath, git, headOf, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
-import { readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
+import { archiveCaptureRecord, readCaptureRecord, removeCaptureRecord } from "./capture-record.js"
+import { shellQuote } from "./shell-quote.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
 import { defineExitCodes, BASE_EXIT_CODES } from "../lib/ouro-ui/registry/ouro/ax/exit-codes.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
@@ -56,7 +60,7 @@ import { changedNames } from "./read-only-git.js"
  * it dispatched (`""` for unborn), `branch` the branch it committed on. Returns `{ state, reason, ... }`, `state` one of
  * `committed`, `ready`, `finished` (this call made the commit), `held` or `unknown`. With `asOnDisk` a file that is not on disk as it was captured, or was put on Git's ignore list since, is `held`. Never throws on a Git failure.
  */
-export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, asOnDisk = false, wrote = [], spawnGit = spawnSync, env = process.env }) {
+export function finishCommit({ root, paths, expected, before, branch, message, commit = false, checkArchive = false, recorded = false, asOnDisk = false, whole = { paths, expected }, wrote = [], spawnGit = spawnSync, env = process.env }) {
   if (env[TOOL_COMMIT_ENV]) return held("the card guard's own override is set in this environment; this check runs only without it, so the card guard keeps its say")
   if (checkArchive && commit) return held("The archive check only reads. Follow the task_archive step if the check reports ready.")
   if (!Array.isArray(paths) || paths.length === 0 || !Array.isArray(expected) || typeof before !== "string" || !branch || !message)
@@ -66,7 +70,11 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
   // A log that only gained Desk's own entries since is finished as it is staged now, on top of the version HEAD has.
   const landing = new Map(grown.filter((log) => log.head !== undefined).map((log) => [log.file, log]))
   const wanted = expected.map((line) => landing.get(detailsAndPath(line)[1])?.staged ?? line).sort()
-  const capture = { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote }
+  // The worker may be finishing only the files still waiting, without the log that already landed.
+  const checkWorktree = message.startsWith("task_archive: ") && archiveFolders(whole.paths) &&
+    whole.expected.some(line => detailsAndPath(line)[1].startsWith(`${whole.paths[1]}/`))
+    ? () => archiveEdits({ root, branch, ...whole, spawnGit, env }) : undefined
+  const capture = { root, paths, wanted, landing, before, branch, message, spawnGit, checkArchive, asOnDisk, wrote, checkWorktree }
   let checked = qualify(capture, before)
   if (!commit || checked.state !== "ready") return checked
   // Keep the original capture for every read-back, including the shared index check. Only the private index gets a new parent.
@@ -83,6 +91,65 @@ export function finishCommit({ root, paths, expected, before, branch, message, c
 
 const committed = head => ({ state: "committed", reason: "HEAD holds exactly the captured change at these paths", head })
 
+function archiveFolders([source, destination]) {
+  const split = source.lastIndexOf("/")
+  return split >= 1 && destination === `${source.slice(0, split)}/_archive${source.slice(split)}`
+}
+
+// Only the exact bytes Desk moved are covered, whether the ignore rule still matches or not.
+function sameEvidence(absolute, hash) {
+  const stat = entryOnDisk(absolute)
+  const bytes = stat?.isSymbolicLink() ? readlinkSync(absolute).split(path.sep).join("/") : stat?.isFile() && readFileSync(absolute)
+  return bytes && createHash("sha256").update(bytes).digest("hex") === hash
+}
+
+// Let Git check type, executable mode, link targets and clean filters without the shared index's assume-unchanged/skip-worktree bits.
+function checkHidden(root, lines, spawnGit) {
+  const dir = mkdtempSync(path.join(tmpdir(), "desk-archive-check-"))
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index") }
+    const options = ["-c", "core.sparseCheckout=false", "-c", "core.ignoreStat=false"]
+    const seed = git(spawnGit, root, [...options, "update-index", "-z", "--index-info"], { env, input: `${lines.join("\0")}\0` })
+    if (!seed.ok) return seed
+    return changedNames(["diff", "--name-only", "-z", "--"], (args, readEnv) => git(spawnGit, root, [...options, ...args], { env: { ...readEnv, GIT_INDEX_FILE: env.GIT_INDEX_FILE } }))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// A recreated source file is untracked, not a diff against the staged deletion. Ignored evidence moves with the task outside Git.
+function archiveEdits({ root, branch, paths: [source, destination], expected, spawnGit, env }) {
+  const stop = (file, change, command) => held(`Desk did not finish the archive: ${JSON.stringify(file)} ${change}. Keep both folders. Inspect the file with: git -C ${shellQuote(root)} --no-optional-locks --literal-pathspecs ${command} -- ${shellQuote(file)}`)
+  const unknown = why => ({ state: "unknown", reason: `Git stopped while checking the task folders for later edits (${why}). Desk committed nothing. Keep both folders and repeat the read without --commit.` })
+  const disk = git(spawnGit, root, ["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--", source, destination])
+  if (!disk.ok) return unknown(disk.stderr)
+  // A matching log can land between the archive's record and the commit attempt, so their parent commits can differ.
+  const move = archiveCaptureRecord({ root, source, destination, stateDir: resolveDeskStateDir({ env }),
+    usable: record => !record.settled && record.branch === branch && same(record.expected, expected) })
+  const ignored = new Map(Object.entries(move?.ignored ?? {}).map(([name, hash]) => [`${destination}/${name}`, hash]))
+  for (const row of disk.stdout.split("\0")) {
+    if (!row || row[1] === " ") continue
+    const file = row.slice(3)
+    if (ignored.has(file)) {
+      if (!sameEvidence(path.join(root, file), ignored.get(file))) return stop(file, "changed", "status --ignored --untracked-files=all")
+      ignored.delete(file)
+      continue
+    }
+    if (row[1] === "!" && file.startsWith(`${destination}/`)) continue
+    const change = file.startsWith(`${source}/`) ? "is back in the old folder" : row[1] === "?" ? "is new" : row[1] === "D" ? "was deleted" : "changed"
+    return stop(file, change, "status --ignored --untracked-files=all")
+  }
+  if (ignored.size) return stop(ignored.keys().next().value, "is missing", "status --ignored --untracked-files=all")
+  const fileOf = line => detailsAndPath(line)[1]
+  const flags = unwatched(root, expected.map(fileOf), [literalPath(destination)], spawnGit)
+  if (!flags) return unknown("git ls-files failed")
+  if (flags.size) {
+    const hidden = checkHidden(root, expected.filter(line => flags.has(fileOf(line))), spawnGit)
+    if (!hidden.ok) return unknown(hidden.stderr)
+    if (hidden.stdout) return stop(hidden.stdout.split("\0")[0], "no longer matches the archive and Git hides its changes", "ls-files -v")
+  }
+}
+
 // The file that holds an archived card's text: task.md, or the one a linked card names. Null when there is none to read.
 function cardFile(root, destination) {
   try {
@@ -98,8 +165,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   const saved = wanted.find(line => line.endsWith(`\t${log}`))
   const split = source.lastIndexOf("/")
   const track = others.find(file => file === `${source.slice(0, split)}/track.md`)
-  if (!before || !head || split < 1 || destination !== `${source.slice(0, split)}/_archive${source.slice(split)}` ||
-      !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
+  if (!before || !head || !archiveFolders(paths) || !wanted.some(line => line.endsWith(`\t${destination}/task.md`)))
     return held("The capture does not identify a task to move. Keep the files and inspect the archive.")
   const failure = {}
   const original = treeLines(spawnGit, root, before, paths, failure)
@@ -186,6 +252,8 @@ function qualify(capture, parent) {
   if (index.some((entry) => entry.stage !== "0")) return held("the index holds a merge conflict at these paths")
   const staged = index.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
   if (!same(staged, wanted)) return held("the shared index holds something other than the captured change at these paths (another session's staged work, or a later edit); it is left exactly as it is")
+  const edits = capture.checkWorktree?.()
+  if (edits) return edits
   if (asOnDisk) {
     // `git diff` compares only files in the index, so a captured deletion is looked for by itself. Git knows a name that differs only in case, and follows no link.
     const captured = new Set(wanted.map((line) => detailsAndPath(line)[1]))

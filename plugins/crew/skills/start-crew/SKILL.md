@@ -34,7 +34,7 @@ Every member, the founder first, runs `platform.install.copilot` from `status` (
 
 ## Start
 
-1. Run `status` on the team's clone. `crew` means there is nothing to set up (teammates use `crew:join-crew`); `not_crew` means continue, with the tooling repository existing first if dual-repo.
+1. Run `status` on the team's clone. `crew` means there is nothing to set up (teammates use `crew:join-crew`). A path named `desks` alone is not a crew. On `refused`, or if `not_crew` names an obstacle, stop and show the message. Don't move the team's files or follow a link. Otherwise continue, with the tooling repository existing first if dual-repo.
 2. Read the repository's own `README.md` and `AGENTS.md` and its top-level folders.
 3. Run `start` without `--apply`. The plan lists every file it adds, whether it appends to `AGENTS.md`, and, under `outside`, the top-level folders outside Crew's shape.
 4. Add `--founder <alias>=<identity>` only when the first member should join in the same change.

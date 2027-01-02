@@ -87,6 +87,11 @@ test("a join preview names a new desk Git ignores and doesn't promise the apply"
   const plan = await joinWorkspace(join(repo))
   assert.equal(plan.state, "refused")
   assert.match(plan.message, /^desks\/newbie\/AGENTS\.md, .* are ignored by Git.*run with --apply/u)
+  git(repo.clone, ["remote", "remove", "origin"])
+  const offline = await joinWorkspace(join(repo))
+  assert.equal(offline.state, "refused")
+  assert.match(offline.message, /ignored by Git/u)
+  assert.doesNotMatch(offline.message, /run with --apply/u)
 })
 
 test("a join copies the committed template, not an ignored file beside it", async () => {
@@ -108,6 +113,26 @@ test("a join checks the roster's path before it pushes the desk", async () => {
   assert.equal(bareGit(repo.bare, ["rev-parse", "main"]), before)
 })
 
+test("a template's own ignore rules can exclude or allow a new desk file before it is written", async () => {
+  for (const allow of [false, true]) {
+    const repo = await adopted()
+    await fs.writeFile(path.join(repo.clone, ".gitignore"), allow ? "/desks/newbie/README.md\n" : "")
+    await fs.writeFile(path.join(repo.clone, "desks/_template/.gitignore"), allow ? "!README.md\n" : "README.md\n")
+    git(repo.clone, ["add", "-A"])
+    git(repo.clone, ["commit", "-qm", "template rules"])
+    git(repo.clone, ["push", "-q", repo.bare, "main"])
+    for (const apply of allow ? [false, true] : [false, true, true]) {
+      const result = await joinWorkspace(join(repo, { apply }))
+      assert.equal(result.state, allow ? (apply ? "joined" : "plan") : "refused", result.message)
+      if (!allow) {
+        assert.match(result.message, /desks\/newbie\/README\.md is ignored/u)
+        await assert.rejects(fs.access(path.join(repo.clone, "desks/newbie")), { code: "ENOENT" })
+      }
+    }
+    assert.equal(mainFiles(repo.bare).includes("desks/newbie/README.md"), allow)
+  }
+})
+
 test("a join in a partial checkout without the template says how to get it", async () => {
   const repo = await adopted()
   git(repo.clone, ["sparse-checkout", "set", "_meta", "desks/test-founder"])
@@ -115,8 +140,8 @@ test("a join in a partial checkout without the template says how to get it", asy
   for (const apply of [false, true]) {
     const result = await joinWorkspace(join(repo, { apply }))
     assert.equal(result.state, "refused")
-    advised = /with git (sparse-checkout add [^:]+):/u.exec(result.message)?.[1]
-    assert.equal(advised, "sparse-checkout add desks/_template desks/newbie", result.message)
+    advised = /Run git (sparse-checkout disable)/u.exec(result.message)?.[1]
+    assert.equal(advised, "sparse-checkout disable", result.message)
   }
   git(repo.clone, advised.split(" "))
   assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
@@ -133,9 +158,9 @@ test("a join in a full clone uses a template file Git was told to skip, and says
     const result = await joinWorkspace(join(repo, { apply }))
     assert.equal(result.state, "refused")
     advised = /with git (checkout --ignore-skip-worktree-bits -- [^:]+):/u.exec(result.message)?.[1]
-    assert.equal(advised, `checkout --ignore-skip-worktree-bits -- "${file}"`, result.message)
+    assert.equal(advised, `checkout --ignore-skip-worktree-bits -- ${file}`, result.message)
   }
-  git(repo.clone, advised.replaceAll('"', "").split(" "))
+  git(repo.clone, advised.split(" "))
   assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
   assert.ok(mainFiles(repo.bare).includes("desks/newbie/AGENTS.md"))
 })
@@ -241,11 +266,76 @@ test("a member finishes their own join after the template changed", async () => 
     if (!behind) {
       git(repo.clone, ["fetch", "-q", repo.bare, "main"])
       git(repo.clone, ["merge", "-q", "--ff-only", "FETCH_HEAD"])
+      await fs.writeFile(path.join(repo.clone, "desks/newbie/notes.md"), "More work\n")
+      git(repo.clone, ["add", "desks/newbie/notes.md"])
+      git(repo.clone, ["commit", "-qm", "Member note\n\nCrew-Identity: newbie_example"])
+      git(repo.clone, ["push", "-q", repo.bare, "main"])
     }
     const result = await joinWorkspace(join(repo, { apply: true }))
     assert.equal(result.state, "joined", result.message)
     assert.match(onMain(repo.bare, "_meta/desks.md"), /\| newbie \|/u)
   }
+})
+
+test("a retry can't register a desk whose original files were removed after publication", async () => {
+  const repo = await adopted()
+  const failed = await joinWorkspace(join(repo, { apply: true, gh: fakeGh(repo.bare, { create: { code: 1, stderr: "HTTP 502" } }).gh }))
+  assert.equal(failed.state, "failed")
+  git(repo.clone, ["rm", "-q", "desks/newbie/AGENTS.md"])
+  git(repo.clone, ["commit", "-qm", "incomplete desk"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /Restore desks\/newbie\/AGENTS\.md/u)
+    assert.doesNotMatch(onMain(repo.bare, "_meta/desks.md"), /newbie/u)
+  }
+})
+
+for (const shape of ["absent", "folder", "link", "linked template"]) test(`a matching identity cannot register incomplete instructions: ${shape}`, { skip: process.platform === "win32" && shape.includes("link") }, async () => {
+  const repo = await adopted()
+  if (shape === "linked template") {
+    git(repo.clone, ["mv", "desks/_template", "instructions"])
+    await fs.symlink("../instructions", path.join(repo.clone, "desks/_template"))
+  }
+  await fs.mkdir(path.join(repo.clone, "desks/newbie"))
+  await fs.writeFile(path.join(repo.clone, "desks/newbie/README.md"), "partial\n")
+  if (shape === "folder") {
+    await fs.mkdir(path.join(repo.clone, "desks/newbie/AGENTS.md"))
+    await fs.writeFile(path.join(repo.clone, "desks/newbie/AGENTS.md/notes.md"), "not the instructions")
+  }
+  if (shape === "link") await fs.symlink("gone", path.join(repo.clone, "desks/newbie/AGENTS.md"))
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", "Incomplete desk\n\nCrew-Identity: newbie_example"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /Restore .*desks\/newbie\/AGENTS\.md/u)
+    assert.doesNotMatch(onMain(repo.bare, "_meta/desks.md"), /newbie/u)
+  }
+})
+
+for (const marked of [false, true]) test(`a later identity cannot stand in for missing ${marked ? "template" : "ownership"} at creation`, async () => {
+  const repo = await teamRepo({ "_meta/crew.json": "{}\n" })
+  await fs.mkdir(path.join(repo.clone, "desks/newbie"), { recursive: true })
+  await fs.writeFile(path.join(repo.clone, "desks/newbie/README.md"), "old desk\n")
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", marked ? "Old desk\n\nCrew-Identity: newbie_example" : "Old desk"])
+  await fs.mkdir(path.join(repo.clone, "desks/_template"))
+  await fs.writeFile(path.join(repo.clone, "desks/_template/README.md"), "template\n")
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", "New template"])
+  await fs.writeFile(path.join(repo.clone, "desks/newbie/note.md"), "note\n")
+  git(repo.clone, ["add", "desks/newbie/note.md"])
+  git(repo.clone, ["commit", "-qm", "Note\n\nCrew-Identity: newbie_example"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused")
+    assert.match(result.message, marked ? /original template could not be verified/u : /original desk commit could not be verified/u)
+  }
+  assert.equal(onMain(repo.bare, "_meta/desks.md"), null)
 })
 
 test("a join in a clone behind GitHub copies the template GitHub has now", async () => {
@@ -443,7 +533,7 @@ test("the template is copied whole: hidden and nested files, and only {{alias}} 
   assert.equal(onMain(repo.bare, "_meta/desks.md"), "# Desks\n\n| alias | identity | path |\n|---|---|---|\n| pat | pat_example | desks/pat |\n| newbie | newbie_example | desks/newbie |\n\nNotes after the table stay.\n")
 })
 
-test("a workspace whose desks/ folder has no roster file yet gets one with the first row", async () => {
+test("a legacy desk template without a declaration or roster gets its first row", async () => {
   const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n" })
   const result = await joinWorkspace(join(repo, { apply: true, gh: fakeGh(repo.bare).gh }))
   assert.equal(result.state, "joined", result.message)

@@ -22,6 +22,8 @@ export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 /** Where an app on the person's own computer waits for its answer. */
 export const HERE = "http://127.0.0.1:51999/answer";
 export const KEY = "made-up-key";
+export const CHECK_ADDRESS = "sign-up-check@mail.example";
+export const CHECK_KEY = "made-up-check-key";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWCOMERS = "00000000-0000-4000-8000-000000000003";
@@ -34,7 +36,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0 };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0, looks: [], slow: {} };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     // Without CONTENT_LENGTH, Git reads to the end. Told a length, it waits for the rest for ever, on a whole core, when this process dies halfway through a push.
@@ -48,6 +50,8 @@ function github(folder) {
       const { Status: status = "200", ...rest } = headers;
       if (path.endsWith("/git-upload-pack")) state.taken.push(all.length - end - 4);
       if (path.endsWith("/git-receive-pack")) await state.pushed?.(all.subarray(end + 4).toString());
+      // What it read is as old as its answer is late.
+      await delay(state.slow[path.split("/").at(-1)] ?? 0);
       response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
     });
     // Git may answer without reading the whole request, and then its answer says why.
@@ -102,6 +106,7 @@ function github(folder) {
       const one = state.repositories.find(({ full_name }) => full_name === name);
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
       if (rest === "/git-receive-pack") state.pushes += 1;
+      if (rest === "/info/refs") state.looks.push(name);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
       // It answers `sends` more downloads.
@@ -125,8 +130,8 @@ async function outside(store) {
   const deliveries = new Set();
   const sign = (claims, audience, forged) => new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(forged ? stranger : privateKey);
   /** Asks the Worker about someone new, as Microsoft does before it makes their sign-in. */
-  const askAbout = async ({ email, ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
-    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities: email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [] } } }) });
+  const askAbout = async ({ email, identities = email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [], ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
+    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities } } }) });
   const state = { askAbout, signedUp, person: null, news: [], newsAttempts: [], newsReplyLost: false, newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
@@ -138,6 +143,8 @@ async function outside(store) {
     if (url.pathname.startsWith("/github/")) return hub.answer(request, url, whole, json, response);
     if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
+    // A test can put pages of its own in place of signing in at once.
+    if (state.pages && /\/(authorize|pages\/\w+)$/.test(url.pathname)) return state.pages(url, new URLSearchParams(body), response);
     if (url.pathname.endsWith("/authorize")) {
       if (state.stuck) return response.end("Microsoft's own page, with an error");
       state.asked = Object.fromEntries(url.searchParams);
@@ -217,7 +224,7 @@ export async function startService({ signUps = "open", entry } = {}) {
   const start = async () => {
     if (child) throw new Error("The Worker is already running.");
     const since = log.length;
-    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, CHECK_ADDRESS, CHECK_KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
     // In a file, because every program on the computer can read what a command is given.
     const settings = join(store, "settings.env");
     writeFileSync(settings, Object.entries(vars).map(([name, value]) => `${name}="${value}"\n`).join(""), { mode: 0o600 });
@@ -325,7 +332,7 @@ export async function startService({ signUps = "open", entry } = {}) {
     /** For before each test, so that one that failed halfway leaves nothing stopped or refused for the next. */
     async renew() {
       Object.assign(ouro.hub, { answer });
-      Object.assign(ouro.hub.state, { down: false, halfway: false, wholeOnly: false, sends: Infinity });
+      Object.assign(ouro.hub.state, { down: false, halfway: false, wholeOnly: false, sends: Infinity, slow: {} });
       await stopping?.catch(() => {});
       if (!child) await start();
     },

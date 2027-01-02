@@ -7,6 +7,7 @@ updates:
     directories:
       - /plugins/desk/mcp
       - /hosted
+      - /hosted/open
       - /ax
       - /tools/unused-code
     schedule:
@@ -20,7 +21,8 @@ updates:
 
   # No pull requests here, not even for security fixes; GitHub still shows the alerts. This is a frozen eval fixture
   # (evals/fixtures/README.md), and its lockfile is part of the fingerprint in evals/engineering-v2-kernel.json, so any
-  # update fails the checks until those evals are reviewed and run again. Only evals install it.
+  # update fails the checks until those evals are reviewed and run again. Only evals install it. Dismiss its alerts as a
+  # tolerable risk with that reason, so they don't count as open work.
   - package-ecosystem: npm
     directory: /evals/fixtures/unicode-slug
     schedule:

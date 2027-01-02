@@ -6,6 +6,7 @@ import { strict as assert } from "node:assert"
 import { readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { publicationRecovery } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import {
   readSyncStatus,
   runPushWorker,
@@ -261,6 +262,7 @@ test("Wave4 C-cap: MAX_PENDING_ISOLATIONS full fails closed before pushing witho
   const capRes = deliver({ root: capFix.desk, env: process.env, publicationClock: capServer.clock, spawnGit: capServer.spawnGit })
   assert.equal(capRes.state, "failed")
   assert.equal(capRes.reason, "publication_blocked")
+  assert.ok(capRes.error.startsWith(`Run ${publicationRecovery(capFix.desk)} after closing or merging`), capRes.error)
   assert.match(capRes.error, /8\/8/u)
   // Initial push was refused by guard (1 push); isolated candidate push MUST NOT have been attempted (still 1 push)!
   assert.equal(capServer.pushes.length, pushesBefore + 1, "must fail closed BEFORE pushing new isolated candidate when cap is full")
@@ -348,7 +350,9 @@ test("Wave4 C-rollback & collapsed requalify: write_failed, beforePush rollback,
   const wfOut = deliver({ root: wfFix.desk, env: badStateEnv, publicationClock: wfServer.clock, spawnGit: wfServer.spawnGit })
   assert.equal(wfOut.state, "failed")
   assert.equal(wfOut.reason, "publication_blocked")
+  assert.ok(wfOut.error.startsWith(`Run ${publicationRecovery(wfFix.desk)} after restoring write access`), wfOut.error)
   assert.match(wfOut.error, /could not persist the publication receipt/u)
+  assert.equal(wfServer.pushes.length, 1, "only the admission check may push before the receipt write fails")
 
   // beforePush: true (invalid remote URL) clears tentative receipt cleanly.
   const bpOut = deliver({

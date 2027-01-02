@@ -524,11 +524,16 @@ test("a replayed commit whose id Git could not read in time is never published: 
   git(shared.elsewhere, ["push", "-q", "origin", "main"])
   await commit(shared.desk, "tasks/mine.md", "saved\n", "desk: save")
   const server = publicationServer(shared)
-  const result = deliver({ root: shared.desk, spawnGit: cutReadsInReplay(shared, server, 99), publicationClock: server.clock })
-  assert.equal(result.state, "failed")
-  assert.equal(result.reason, "deadline")
-  assert.deepEqual(server.pushes, [])
-  assert.equal(git(shared.desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  const truncated = (cmd, args, opts) => args[1] !== shared.desk && args.at(-2) === "rev-parse" && args.at(-1) === "HEAD"
+    ? { status: 0, stdout: "abc123\n" }
+    : server.spawnGit(cmd, args, opts)
+  for (const spawnGit of [cutReadsInReplay(shared, server, 99), truncated]) {
+    const result = deliver({ root: shared.desk, spawnGit, publicationClock: server.clock })
+    assert.equal(result.state, "failed")
+    assert.equal(result.reason, "deadline")
+    assert.deepEqual(server.pushes, [])
+    assert.equal(git(shared.desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  }
 })
 
 test("a Git read the clock cut off once is asked again, and the delivery goes through", async () => {

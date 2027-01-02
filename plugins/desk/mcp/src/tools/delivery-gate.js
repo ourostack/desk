@@ -39,6 +39,7 @@
 import { execFile } from "node:child_process"
 import { accessSync, constants as fsConstants, statSync } from "node:fs"
 import * as path from "node:path"
+import { linkTargets, withoutPullRequestCitations } from "../desk/card-links.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "../runtime/spend-ledger.js"
 import { envValue } from "../util/env-value.js"
@@ -51,10 +52,13 @@ const GITHUB_PR = /^https:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/p
 const MERGE = Object.freeze({ kind: "merge" })
 const PR_IN_TEXT = /https:\/\/(?:www\.)?github\.com\/([^/\s?#()]+)\/([^/\s?#()]+)\/pull\/(\d+)/giu
 
-/** Every distinct GitHub pull request URL inside some text, as `{ repo, number, url }`, in order. */
+/** Every distinct GitHub pull request in the text, excluding citations, as `{ repo, number, url }`, in order. */
 export function findPullRequests(text) {
   const found = new Map()
-  for (const match of text.matchAll(PR_IN_TEXT)) found.set(match[0].toLowerCase(), { repo: `${match[1]}/${match[2]}`, number: Number(match[3]), url: match[0] })
+  const targets = withoutPullRequestCitations(linkTargets(text))
+  for (const [url, owner, name, number] of targets.matchAll(PR_IN_TEXT)) {
+    found.set(url.toLowerCase(), { repo: `${owner}/${name}`, number: Number(number), url })
+  }
   return [...found.values()]
 }
 

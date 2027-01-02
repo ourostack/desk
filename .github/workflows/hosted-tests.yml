@@ -13,6 +13,8 @@ on:
       - ".github/workflows/hosted-tests.yml"
       - ".github/workflows/hosted-deploy-cloudflare.yml"
       - ".github/workflows/identity-checks.yml"
+      - ".github/scripts/open-desk-tests.mjs"
+      - ".github/scripts/suite-shards.mjs"
   push:
     branches:
       - main
@@ -23,6 +25,8 @@ on:
       - ".github/workflows/hosted-tests.yml"
       - ".github/workflows/hosted-deploy-cloudflare.yml"
       - ".github/workflows/identity-checks.yml"
+      - ".github/scripts/open-desk-tests.mjs"
+      - ".github/scripts/suite-shards.mjs"
   workflow_dispatch:
 
 concurrency:
@@ -110,13 +114,18 @@ jobs:
             if [ "$count" -lt 1 ] || [ "$count" -ne "$memory" ]; then echo "Every $suite store test must pass against Azurite as well as in memory" >&2; exit 1; fi
           done
 
-  # my.ouro.bot (hosted/open), in Cloudflare's local simulator with a made-up sign-in: its tests, then the same X-ray and action claims
-  # Desk's other MCP servers get.
+  # my.ouro.bot (hosted/open), in Cloudflare's local simulator with a made-up sign-in. Each test file starts its own, so the files are
+  # split over the shards by how long they take.
   open-tests:
-    name: Open Desk tests
+    name: Open Desk tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # Passing takes 13. The rest is for tests that fail by waiting too long, so that the ones after them still say how they went.
-    timeout-minutes: 30
+    # The longest shard is planned for under five minutes. Leave time for later files if a test waits too long.
+    timeout-minutes: 25
+    strategy:
+      # On main every shard says how it went.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     permissions:
       contents: read
     steps:
@@ -140,8 +149,34 @@ jobs:
         run: for folder in hosted hosted/open plugins/desk/mcp; do (cd "$folder" && npm ci --no-audit --no-fund); done
 
       - name: Run the tests
-        working-directory: hosted/open
-        run: npm test
+        run: node .github/scripts/open-desk-tests.mjs ${{ matrix.shard }} ${{ strategy.job-total }}
+
+  # The same X-ray and action claims Desk's other MCP servers get.
+  open-xray:
+    name: Open Desk X-ray
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+          cache-dependency-path: |
+            hosted/package-lock.json
+            hosted/open/package-lock.json
+            plugins/desk/mcp/package-lock.json
+
+      - name: Install dependencies
+        run: for folder in hosted hosted/open plugins/desk/mcp; do (cd "$folder" && npm ci --no-audit --no-fund); done
 
       - name: Ouro AX X-ray and action claims
         run: |

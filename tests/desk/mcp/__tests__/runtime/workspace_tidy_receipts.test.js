@@ -200,14 +200,23 @@ test("R7 an exact delivery endpoint cannot be rewritten to another repository fo
   assert.ok(git(f.root, "--git-dir", f.remote, "rev-parse", "topic"))
 })
 
+function removalDetails(f, w, report) {
+  const detail = (text) => text.replaceAll(f.root, "<fixture>").slice(0, 200)
+  return JSON.stringify({
+    expectedRemoval: path.basename(w.directory),
+    left: report.left.map((entry) => ({ path: path.basename(entry.path), reason: detail(entry.reason) })),
+    issues: report.issues.map(detail),
+  })
+}
+
 test("R3 two repairs preserve squash branch and removed-resource evidence until canonical acknowledgement", async () => {
   const { f, w } = await squashFixture()
   git(f.repo, "push", "origin", "--delete", "topic")
   const first = await runRepair(f.desk)
-  assert.equal(first.removed.length, 1)
+  assert.equal(first.removed.length, 1, removalDetails(f, w, first))
   assert.match(first.left[0].reason, /branch retained/)
   const second = await runRepair(f.desk)
-  assert.equal(second.removed.length, 1)
+  assert.equal(second.removed.length, 1, removalDetails(f, w, second))
   assert.match(second.left[0].reason, /branch retained/)
   assert.equal(git(f.repo, "rev-parse", "topic"), w.record.head)
   const file = reportPath(f.desk, git(f.desk, "rev-parse", "--absolute-git-dir"))
@@ -479,12 +488,7 @@ test("F1-I01 exhausted canonical capacity refuses before cleanup and acknowledge
     await acknowledgeRepair(f.desk, { id: entry.id, digest: entry.digest, canonicalEvidence: "task.md#resources" })
   }
   const resumed = await runRepair(f.desk)
-  const detail = (text) => text.replaceAll(f.root, "<fixture>").slice(0, 200)
-  assert.ok(resumed.removed.some((entry) => entry.path === w.directory), JSON.stringify({
-    expectedRemoval: path.basename(w.directory),
-    left: resumed.left.map((entry) => ({ path: path.basename(entry.path), reason: detail(entry.reason) })),
-    issues: resumed.issues.map(detail),
-  }))
+  assert.ok(resumed.removed.some((entry) => entry.path === w.directory), removalDetails(f, w, resumed))
   const after = await readReport(file)
   assert.deepEqual(after.resources.filter((entry) => entry.path !== w.directory), historical.slice(4))
   assert.ok((await fs.stat(file)).size <= 1_048_576)

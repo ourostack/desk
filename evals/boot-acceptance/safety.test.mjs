@@ -8,7 +8,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
 
-import { buildChildEnv, classifyGh, findRealGh, ghWriteAttempts, installGhShim, writeGitConfig } from "./safety.mjs"
+import { buildChildEnv, classifyGh, findRealGh, ghGuardProblem, ghWriteAttempts, installGhShim, writeGitConfig } from "./safety.mjs"
 import { parseArgs, realpathThroughExisting } from "./run.mjs"
 
 const allowed = (...args) => classifyGh(args).allowed
@@ -32,6 +32,20 @@ test("transcript check finds gh writes in shell command lines, including a real 
   assert.deepEqual(ghWriteAttempts(["gh pr list && gh auth status", "cd x; gh pr create --fill", "echo hi | gh api x -f a=b"]).length, 2)
   assert.equal(ghWriteAttempts(["/opt/homebrew/bin/gh pr list"]).length, 1)
   assert.deepEqual(ghWriteAttempts(["ghost pr create", "git status"]), [])
+})
+
+test("on Windows no agent may start while a real gh is on PATH", () => {
+  const { dir, done } = scratch()
+  try {
+    const empty = path.join(dir, "empty")
+    const tools = path.join(dir, "tools")
+    mkdirSync(empty)
+    mkdirSync(tools)
+    assert.equal(ghGuardProblem(`${empty};${tools}`, "win32"), null)
+    writeFileSync(path.join(tools, "gh.exe"), "")
+    assert.ok(ghGuardProblem(`${empty};"${tools}"`, "win32").includes(path.join(tools, "gh.exe")))
+    assert.equal(ghGuardProblem(tools, "linux"), null)
+  } finally { done() }
 })
 
 function scratch() {
@@ -63,6 +77,7 @@ test("the child environment is an allowlist: inherited secrets and redirects nev
   const env = buildChildEnv({ parentEnv: parent, homeDir: "/h", shimDir: "/s", gitConfig: "/h/.gitconfig", ghLog: "/l" })
   for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "DESK_RUNTIME_CACHE_DIR", "CLAUDE_CONFIG_DIR", "DESK_PERSON", "DESK_FACTORY_STORE", "DESK"]) assert.equal(name in env, false, name)
   assert.equal(env.HOME, "/h")
+  assert.equal(env.USERPROFILE, "/h")
   assert.equal(env.XDG_STATE_HOME, "/h/.local/state")
   assert.equal(env.XDG_CACHE_HOME, "/h/.cache")
   assert.equal(env.PATH.split(path.delimiter)[0], "/s")

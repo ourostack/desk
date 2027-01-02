@@ -36,7 +36,7 @@ function secret() {
 async function check({ url, file }) {
   const post = async (step, method, params, within = CALL_MS) => {
     try {
-      const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(within) });
+      const reply = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": "hosted-desk-check" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(within) });
       if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
       const { result, error } = await reply.json();
       if (error) throw new Error(`error ${error.code}`);

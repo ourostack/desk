@@ -88,7 +88,7 @@
         },
         {
           "code": "someone-is-connected",
-          "means": "For 20 minutes someone was using hosted Desk, or its log could not be read, so the next Worker was not changed, and anything already changed goes back; exit 1.",
+          "means": "For about 20 minutes someone was using hosted Desk, or that could not be told, so the next Worker was not changed, and anything already changed goes back; exit 1.",
           "fix": "Run node hosted/infra/connected.mjs to see which, and deploy again once it says nobody connected."
         }
       ]
@@ -489,8 +489,13 @@
       "errors": [
         {
           "code": "in-use",
-          "means": "The line starts BUSY: a person's client called in the last 15 minutes, or a Crew's container is up; exit 75.",
+          "means": "The line starts BUSY: in about the last 15 minutes a person's client called, or someone signed in or used a page of my.ouro.bot that needs signing in, or a Crew's container is up; exit 75.",
           "fix": "Wait, and run it again in a few minutes."
+        },
+        {
+          "code": "calls-unread",
+          "means": "The line starts UNREAD: my.ouro.bot's note of when someone last used it could not be read or trusted, so someone could be on a desk there; exit 78.",
+          "fix": "Do what the line says. If it says the read was refused, give CLOUDFLARE_API_TOKEN D1 and Workers Scripts read, then run it again."
         },
         {
           "code": "log-unread",
@@ -528,6 +533,67 @@
           "code": "needs-a-pipe",
           "means": "Its output, some 4 GB for git fast-import, was about to go to a terminal; exit 1.",
           "fix": "Pipe it into git fast-import as the comment at the top of the script shows."
+        }
+      ]
+    },
+    {
+      "id": "cli:node hosted/open/sign-up-check.mjs",
+      "group": "hosted-cli-identity",
+      "when": "Finding out whether someone new can sign up at my.ouro.bot by email right now, by really trying it and stopping before an account is made. Keep every line it prints out of public places",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "no-settings",
+          "means": "The check's settings file is missing, or has no address or no letters command, so nothing was tried; exit 78.",
+          "fix": "Fill in ~/.ouro/sign-up-check/settings.json as hosted/open/README.md describes, then run it again."
+        },
+        {
+          "code": "settings-not-read",
+          "means": "Microsoft's sign-in settings could not be read through az, so no code was entered; exit 78.",
+          "fix": "Read the line: if az gave no access, sign it in or correct the az command in the settings; if Microsoft didn't answer, leave az alone and look again later."
+        },
+        {
+          "code": "microsoft-error",
+          "means": "Newcomers get an error on Microsoft's page; exit 1.",
+          "fix": "If the line has 'seen at', tell the owner now. If not, look once more, and tell them if that is DOWN too. Only they decide on node hosted/open/newcomers.mjs off, which drops the daily limit."
+        },
+        {
+          "code": "no-code",
+          "means": "Microsoft's emailed code did not arrive in time, though the mailbox could be read; exit 1.",
+          "fix": "If the line has 'seen at', tell the owner now that newcomers get no code. If not, look once more, and tell them if that is DOWN too."
+        },
+        {
+          "code": "question-half-set-up",
+          "means": "Microsoft has only part of what makes it ask Desk about newcomers; exit 1.",
+          "fix": "Ask the owner, then run node hosted/open/newcomers.mjs off and after it node hosted/open/newcomers.mjs on."
+        },
+        {
+          "code": "desk-refuses-newcomers",
+          "means": "Desk's own answer to Microsoft failed, so newcomers read that Desk can't take new people right now; exit 1.",
+          "fix": "Read the my.ouro.bot Worker's log and check its database."
+        },
+        {
+          "code": "account-made",
+          "means": "The code signed the check in without Desk being asked, so it may have made an account, and later looks try nothing; exit 1 or 78.",
+          "fix": "Ask the owner. Then delete that one user in Entra, run node hosted/open/newcomers.mjs off, then on, and only then this check with the word again. The line holds a private address."
+        },
+        {
+          "code": "already-looking",
+          "means": "Another look is still running on this computer, so this one tried nothing; exit 78.",
+          "fix": "Wait for that look to end, which takes at most 50 minutes."
+        }
+      ]
+    },
+    {
+      "id": "cli:node hosted/open/sign-up-check.mjs again",
+      "group": "hosted-cli-identity",
+      "when": "Clearing what the sign-up check remembers, only after the user it made was deleted and newcomers.mjs was run with off and then on",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "unknown-word",
+          "means": "A word other than again was given, so nothing was tried or cleared; exit 2.",
+          "fix": "Run node hosted/open/sign-up-check.mjs with the word again after it to clear what it remembers, or with no word for a look."
         }
       ]
     }

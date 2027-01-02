@@ -76,7 +76,7 @@
     "evals/worlds/principle-moments/check-cause-before-labeling/bin/batch-history.cmd",
     "evals/worlds/principle-moments/check-cause-before-labeling/desk/AGENTS.md"
   ],
-  "reviewedSourceFingerprint": "d7515c6f6c1d21b45dfb8e561929c2a7132ea17aca1b646be05c1ddac6531552",
+  "reviewedSourceFingerprint": "a6295a8b79c6cac9ebcb4f3753f557da6003e068abf8997b12548fe7cc4a6148",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
@@ -355,7 +355,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "issue": "https://github.com/ourostack/desk/issues/4698",
       "case": "measure-not-eyeball",
       "observed": "2026-12-30",
       "counts": {

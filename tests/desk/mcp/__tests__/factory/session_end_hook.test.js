@@ -19,9 +19,11 @@ const copilot = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hook
 const WAIT_MS = 60000
 
 test("each host registers exactly one session-end command, and it is session-end.cjs", () => {
-  assert.deepEqual(copilot.sessionEnd, [
-    { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $env:DESK_SESSION_END = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd() | ConvertFrom-Json | Select-Object reason, cwd | ConvertTo-Json -Compress; Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot }', timeoutSec: 3 },
+  assert.deepEqual(copilot.sessionEnd.map(({ powershell, ...hook }) => hook), [
+    { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', timeoutSec: 3 },
   ])
+  // scripts/test-desk-host-manifests.cjs pins the exact PowerShell.
+  assert.match(copilot.sessionEnd[0].powershell, /\/hooks\/session-end\.cjs`" copilot --worker"/u)
   assert.deepEqual(claude.SessionEnd, [
     { hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] },
   ])
@@ -98,10 +100,11 @@ test("the worker takes the payload PowerShell leaves in its environment", () => 
 }))
 
 // A worker that Node starts keeps Windows PowerShell's output pipe open, and Copilot waits for that pipe (#4513). `spawnSync` waits for it too.
+// Without its saved index of installed modules, Windows PowerShell reads them all to find a command that lives in one: 20 s and more, of Copilot's 3.
 for (const { name, before = "", extra = {}, held = false, fallback } of [
-  { name: "returns while its worker is still running", held: true, fallback: false },
+  { name: "returns while its worker is still running, and needs no PowerShell module", before: "$PSModuleAutoLoadingPreference = 'None'; ", held: true, fallback: false },
   { name: "still runs the check where PowerShell's language is locked down", before: "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ", fallback: true },
-  { name: "still runs the check when PowerShell can't start the worker", before: "function Start-Process { throw 'refused' }; ", fallback: true },
+  { name: "still runs the check when PowerShell can't start the worker", before: "function Get-Command { throw 'refused' }; ", fallback: true },
   { name: "still runs the check for a payload longer than an environment variable holds", extra: { finalMessage: "é".repeat(40000) } },
 ]) {
   test(`on Windows, Copilot's registered session-end command ${name}`, { skip: process.platform !== "win32" && "Windows PowerShell only" }, () => scratch(async (ctx) => {

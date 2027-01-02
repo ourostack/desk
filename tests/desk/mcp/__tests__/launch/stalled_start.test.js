@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
 import { git, makeGitDesk, startDesk } from "../runtime/_admission_fixtures.js"
 
-// The first call covers the server's launch as well as its 10 s wait, which a loaded runner can stretch past the usual limit.
-const SLOW_RUNNER = { timeout: 60_000 }
+// The first call covers the server's launch as well as its 45 s wait, which a loaded runner can stretch past the usual limit.
+const SLOW_RUNNER = { timeout: 90_000 }
 const preload = fileURLToPath(new URL("./stalled_start_preload.cjs", import.meta.url))
 
 test("a server stuck starting is replaced after it answers, and resending the refused call saves the entry once on the same connection (#4199)", async (t) => {
@@ -55,7 +55,7 @@ test("a start slower than one call's wait finishes between tries, even when each
   const session = await startDesk(fixture, {
     entry: "bootstrap",
     args: ["--root", fixture.desk],
-    env: { NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_STALLED_START: file, DESK_TEST_SLOW_START: "20000", DESK_MCP_IDLE_MS: "3000" },
+    env: { NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_STALLED_START: file, DESK_TEST_SLOW_START: "52000", DESK_MCP_IDLE_MS: "3000" },
   })
   t.after(() => session.close())
   const call = { track: "ops", slug: "harbor-lights", log: "Ferry departed late" }

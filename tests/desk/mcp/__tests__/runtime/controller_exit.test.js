@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -32,6 +32,27 @@ test("controllerPids names only the controller children whose owner record is re
   assert.throws(() => controllerPids([root], { list: () => { throw unreadable } }), unreadable)
   assert.throws(() => controllerPids([root], { read: () => { throw unreadable } }), unreadable)
   assert.deepEqual(controllerPids([root], { read: () => { throw Object.assign(new Error("gone"), { code: "ENOENT" }) } }), [])
+})
+
+test("a file or folder Windows refuses while it is being deleted is skipped, and one that stays refused is thrown", (t) => {
+  const root = mkdtempSync(path.join(realpathSync(os.tmpdir()), "desk-controller-refused-"))
+  t.after(() => removeTree(root))
+  record(root, "a", { owner: { kind: "controller_child", pid: 111 } })
+  record(root, "going", { owner: { kind: "controller_child", pid: 222 } })
+  const coded = (code) => Object.assign(new Error(code), { code })
+  // Refuses `name` with each code in turn, then answers as the real call does.
+  const refusing = (real, name, codes) => (target, options) => {
+    if (target.includes(name) && codes.length > 0) throw coded(codes.shift())
+    return real(target, options)
+  }
+  let waited = 0
+  const wait = (ms) => { waited += ms }
+  assert.deepEqual(controllerPids([root], { wait, list: refusing(readdirSync, "going", ["EPERM", "ENOENT"]) }), [111], "a folder that is then gone")
+  assert.deepEqual(controllerPids([root], { wait, read: refusing(readFileSync, "going", ["EPERM", "ENOENT"]) }), [111], "an owner record that is then gone")
+  assert.deepEqual(controllerPids([root], { wait, list: refusing(readdirSync, "going", ["EPERM"]) }).sort(), [111, 222], "a folder that can then be read")
+  waited = 0
+  assert.throws(() => controllerPids([root], { wait, list: refusing(readdirSync, "going", Array(1000).fill("EPERM")) }), { code: "EPERM" })
+  assert.ok(waited > 500 && waited < 5000, `waited ${waited} ms before giving up`)
 })
 
 test("processAlive tells a live process from a gone one and from one owned by someone else", () => {

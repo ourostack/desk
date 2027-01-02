@@ -43,6 +43,8 @@ export function stageAndCommitFile(filePath, message, spawnGit, deskRoot, compan
 export function stageAndCommitFiles(dir, names, message, spawnGit, deskRoot = dir) {
   const staged = stagePaths(dir, names, spawnGit)
   const committed = staged.ok ? commitPaths(dir, names, message, spawnGit) : staged
+  // Matching this branch's HEAD says nothing about a conflict on the default branch.
+  if (committed.newer) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
   if (committed.ok || committed.inHead || ((staged.ok || !hasUnstagedWork(dir, names, spawnGit)) && headHoldsStaged(dir, names, spawnGit))) return undefined
   if (staged.ok) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
   return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot, reason: staged.stderr }) }

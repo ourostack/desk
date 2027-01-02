@@ -18,7 +18,7 @@ const LOCAL_MS = 10_000
 const REMOTE_MS = 10_000
 const BUDGET_MS = 15_000
 const AT_ONCE = 4
-const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+export const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
 
 // Whether a sentence forbids this push isn't worked out here: people say it in too many ways, and a miss sends the agent against its
 // instructions. A card that mentions the subject at all gets no command, and its agent is told to read those lines first. No list of

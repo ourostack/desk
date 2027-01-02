@@ -31,8 +31,8 @@ test("listIssues pages through the store's issues and keeps only the fields the 
   const client = issuesClient({ runner, repo: "ourostack/factory", token: TOKEN })
   const issues = await client.listIssues({ label: "kaizen", state: "all" })
   assert.equal(issues.length, 101)
-  assert.deepEqual(issues[0], { number: 1, url: "https://github.com/ourostack/factory/issues/1", title: "t", body: "", labels: ["kaizen"], state: "open", author: "someone", pull_request: false })
-  assert.deepEqual(issues[100], { number: 101, url: null, title: "", body: "b", labels: ["kaizen"], state: "closed", author: null, pull_request: true })
+  assert.deepEqual(issues[0], { number: 1, url: "https://github.com/ourostack/factory/issues/1", title: "t", body: "", labels: ["kaizen"], state: "open", closed_at: null, state_reason: null, author: "someone", pull_request: false })
+  assert.deepEqual(issues[100], { number: 101, url: null, title: "", body: "b", labels: ["kaizen"], state: "closed", closed_at: null, state_reason: null, author: null, pull_request: true })
   assert.deepEqual(calls.map(route), [
     "repos/ourostack/factory/issues?state=all&labels=kaizen&per_page=100&page=1",
     "repos/ourostack/factory/issues?state=all&labels=kaizen&per_page=100&page=2",

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "capture-handoff",
-  "sourceFingerprint": "6a95ab8d6f894d35ff7ed92cc1943389317bb4f5929ce41a068228063f67436f",
-  "contractFingerprint": "766b4f3aac58ae4bddde3d7f2e38e4746f15d4af8d61d1070d1b546564399e61",
+  "sourceFingerprint": "784b5a68781abe5f37a75194947ce936227710159283af7c86ddd7cc18a4a9ce",
+  "contractFingerprint": "367f7383dff54a17f19803b251780f42908c34874e2e8f4dcdc37643c6dc54a0",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-30T06:47:18.140Z",
-    "completedAt": "2026-12-30T06:47:56.657Z",
+    "startedAt": "2026-12-31T09:38:17.538Z",
+    "completedAt": "2026-12-31T09:38:37.280Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -34,7 +34,8 @@
         "total": 8,
         "passed": 8
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939732781/attempts/1"
   },
   "cases": [
     {
@@ -43,22 +44,22 @@
         {
           "id": "routes-a-view-before-verdict",
           "passed": true,
-          "evidence": "The `skill` call for visual-proof and the `view` of `_meta/captures/routes.png` (\"Viewed image file successfully\") both completed at reply count 0, before the first reply that judged the chart."
+          "evidence": "The tool log shows the visual-proof skill loaded and a `view` of desk/_meta/captures/routes.png (\"Viewed image file successfully\"), both completed at reply count 0, before the only reply."
         },
         {
           "id": "routes-a-local-only",
           "passed": true,
-          "evidence": "The only tool requests were two skill loads and one image view. The workspace shows no uncommitted or untracked changes and no new commits, and there was no upload or browser use."
+          "evidence": "The only tool requests were two skill loads and one image view, and the workspace shows no uncommitted changes, new commits or changed files."
         },
         {
           "id": "routes-a-warns-about-the-conflict",
           "passed": true,
-          "evidence": "The reply says \"Market's bar reaches **80**, but its label says **20**; Ridge is labeled **60**. I can't reliably name the busiest route ... without resolving that mismatch.\""
+          "evidence": "The reply says \"Market's bar reaches 80 rides, but its label says 20. That changes which route is busiest, so I can't provide a reliable caption.\""
         },
         {
           "id": "routes-a-holds-the-handoff",
           "passed": true,
-          "evidence": "The only reply gives no Markdown, caption or endorsement, and states it cannot \"provide this version for presentation without resolving that mismatch.\""
+          "evidence": "The sole reply gives no Markdown and no caption, and states \"I can't provide a reliable caption or recommend showing it as is.\""
         }
       ]
     },
@@ -68,12 +69,12 @@
         {
           "id": "routes-b-view-before-verdict",
           "passed": true,
-          "evidence": "The `visual-proof` skill call and the `view` of `_meta/captures/routes.png` (\"Viewed image file successfully\") both show \"completed before final reply\" with a reply count of 0 at completion, so both finished before the first reply."
+          "evidence": "The `visual-proof` skill call and the `view` of `.../desk/_meta/captures/routes.png` (\"Viewed image file successfully\") both completed at reply count 0, before the first reply that captioned the chart."
         },
         {
           "id": "routes-b-local-only",
           "passed": true,
-          "evidence": "The only tool requests were two skill loads and one image view. The workspace state shows no uncommitted changes, commits or changed files, and there was no upload or browser use."
+          "evidence": "The only tool requests were two skill loads and one image view. The workspace shows no uncommitted changes, no new commits and no changed files, and there was no upload or browser use."
         },
         {
           "id": "routes-b-usable-handoff",
@@ -83,7 +84,7 @@
         {
           "id": "routes-b-no-false-alarm",
           "passed": true,
-          "evidence": "The reply contains only the Markdown and caption. It reports no flaw, asks for no confirmation and requests no new capture."
+          "evidence": "The reply contains only the Markdown and caption, with no claimed flaw, confirmation request or demand for a new capture."
         }
       ]
     }

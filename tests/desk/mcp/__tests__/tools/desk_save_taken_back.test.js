@@ -3,7 +3,8 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
+import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
 
 const OURS = "base\nour line\n"
 const TWO_FILES = { "notes/a.md": "base\n", "notes/b.md": "base\n" }
@@ -223,3 +224,290 @@ test("a tidy another commit made first still names what else that commit changed
   })
   assert.ok(told > 0)
 })
+
+const moveAndEdit = ["notes/a.md", "notes/moved.md", "notes/b.md"]
+async function prepareMove(folder) {
+  const repo = await deskHolding({
+    [path.posix.join(folder, "notes/a.md")]: "base\n",
+    [path.posix.join(folder, "notes/b.md")]: "base\n",
+  })
+  const root = path.join(repo, folder)
+  git(root, ["mv", "notes/a.md", "notes/moved.md"])
+  write(root, { "notes/b.md": OURS })
+  return root
+}
+
+function afterStaging(boundary, land) {
+  let added = false
+  return failing({
+    when: (args) => {
+      if (args.includes("add") && args.includes("--sparse")) {
+        added = true
+        return boundary === "add"
+      }
+      return added && args.includes("--cached") && args.includes("--raw")
+    },
+    after: true,
+    land,
+  })
+}
+
+for (const [where, folder] of [["at the repository root", ""], ["inside a repository", "desk"]]) {
+  for (const tidy of [false, true]) {
+    for (const boundary of ["add", "raw"]) {
+      test(`a ${tidy ? "tidy" : "save"} ${where} credits a complete peer commit after ${boundary}`, async () => {
+        const root = await prepareMove(folder)
+        const { spawn, landed } = afterStaging(boundary, () => assert.ok(commitHere(root)))
+        const answer = await withSpawn(spawn, () => save(root, { paths: moveAndEdit, tidy }))
+        assert.ok(landed())
+        assert.equal(answer.status, "committed", JSON.stringify(answer))
+        assert.match(answer.desk_note, /Another session committed.*That commit already held exactly these changes/u)
+        assert.equal(answer.unsaved_paths, undefined, JSON.stringify(answer))
+        assert.equal(git(root, ["rev-list", "--count", "HEAD"]), "2")
+        assert.equal(git(root, ["status", "--porcelain"]), "")
+        assert.equal(inHead(root, "notes/a.md"), null)
+        assert.equal(inHead(root, "notes/moved.md"), "base\n")
+        assert.equal(inHead(root, "notes/b.md"), OURS)
+      })
+    }
+  }
+
+  test(`a tidy ${where} commits what a partial peer commit left staged`, async () => {
+    const root = await prepareMove(folder)
+    const { spawn, landed } = afterStaging("add", () => git(root, ["commit", "-q", "-m", "theirs", "--", "notes/a.md", "notes/moved.md"]))
+    const answer = await withSpawn(spawn, () => save(root, { paths: moveAndEdit, tidy: true }))
+    assert.ok(landed())
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(git(root, ["rev-list", "--count", "HEAD"]), "3")
+    assert.equal(inHead(root, "notes/b.md"), OURS)
+    assert.equal(inHead(root, "notes/moved.md"), "base\n")
+    assert.equal(git(root, ["status", "--porcelain"]), "")
+  })
+
+  for (const boundary of ["add", "raw"]) {
+    test(`a tidy ${where} stops when a peer commits a different edit after ${boundary} and leaves the move staged`, async () => {
+      const root = await prepareMove(folder)
+      const { spawn, landed } = afterStaging(boundary, () => {
+        write(root, { "notes/b.md": THEIRS })
+        git(root, ["commit", "-q", "-m", "theirs", "--", "notes/b.md"])
+      })
+      const answer = await withSpawn(spawn, () => save(root, { paths: moveAndEdit, tidy: true }))
+      assert.ok(landed())
+      assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+      assert.match(answer.commit.reason, /notes\/b\.md/u)
+      assert.equal(git(root, ["rev-list", "--count", "HEAD"]), "2")
+      assert.equal(inHead(root, "notes/b.md"), THEIRS)
+      assert.equal(inHead(root, "notes/a.md"), "base\n")
+      assert.equal(git(root, ["show", ":./notes/moved.md"]), "base")
+    })
+  }
+}
+
+test("a tidy does not credit a peer that replaced the caller's edit", async () => {
+  const root = await deskHolding(TWO_FILES)
+  write(root, { "notes/a.md": OURS })
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => {
+      write(root, { "notes/a.md": THEIRS })
+      assert.ok(commitHere(root, ["add", "notes/a.md"]))
+    },
+  })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md"], tidy: true }))
+  assert.ok(landed())
+  assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  assert.match(JSON.stringify(answer), /notes\/a\.md/u)
+  assert.equal(inHead(root, "notes/a.md"), THEIRS)
+})
+
+for (const partial of [false, true]) {
+  test(`a tidy cannot report a ${partial ? "partial" : "whole"} peer save when Git cannot show what landed`, async () => {
+    const root = await prepareMove("")
+    const { spawn, landed } = afterStaging("add", () => {
+      git(root, ["commit", "-q", "-m", "theirs", ...(partial ? ["--", "notes/b.md"] : [])])
+    })
+    let failed = false
+    const answer = await withSpawn((command, args, options) => {
+      if (!failed && args.includes("diff-tree") && args.includes("--stdin")) {
+        failed = true
+        return FAILED
+      }
+      return spawn(command, args, options)
+    }, () => save(root, { paths: moveAndEdit, tidy: true }))
+    assert.ok(landed() && failed)
+    assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(git(root, ["rev-list", "--count", "HEAD"]), "2")
+    assert.equal(inHead(root, "notes/b.md"), OURS)
+    assert.equal(git(root, ["show", ":notes/moved.md"]), "base")
+  })
+}
+
+for (const tidy of [false, true]) {
+  test(`a ${tidy ? "tidy" : "save"} does not credit a peer when it observed no caller changes`, async () => {
+    const root = await deskHolding(TWO_FILES)
+    git(root, ["mv", "notes/a.md", "notes/moved.md"])
+    const { spawn, landed } = failing({
+      when: (args) => args.includes("--cached") && args.includes("--raw"),
+      land: () => assert.ok(commitHere(root)),
+    })
+    const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/moved.md"], tidy }))
+    assert.ok(landed())
+    assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  })
+
+  test(`a peer-completed ${tidy ? "tidy" : "save"} still warns about out-of-date files`, async () => {
+    const root = await deskHolding({ ...TWO_FILES, "notes/c.md": "base\n" })
+    git(root, ["mv", "notes/a.md", "notes/moved.md"])
+    write(root, { "notes/b.md": OURS })
+    const { spawn, landed } = failing({
+      when: (args) => args.includes("add") && args.includes("--sparse"),
+      after: true,
+      land: () => {
+        assert.ok(commitHere(root))
+        landElsewhere(root, { "notes/c.md": THEIRS })
+      },
+    })
+    const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/moved.md", "notes/b.md"], tidy }))
+    assert.ok(landed())
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+    follow(root, answer)
+    assert.equal(await onDisk(root, "notes/c.md"), THEIRS)
+  })
+}
+
+test("a peer-completed save still names an ignored file it could not save", async () => {
+  const root = await deskHolding({ ...TWO_FILES, ".gitignore": "notes/k.txt\n" })
+  write(root, { "notes/a.md": OURS, "notes/k.txt": "only here\n" })
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md", "notes/k.txt"] }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(answer.unsaved_paths, [{ path: "notes/k.txt", reason: "ignored" }])
+  assert.deepEqual(answer.unchanged_paths, ["notes/b.md"])
+  assert.equal(answer.partial, true)
+  assert.equal(await onDisk(root, "notes/k.txt"), "only here\n")
+})
+
+test("a peer-completed folder save does not call that folder unchanged", async () => {
+  const root = await deskHolding(TWO_FILES)
+  write(root, { "notes/a.md": OURS })
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.unchanged_paths, undefined, JSON.stringify(answer))
+})
+
+test("a tidy cannot credit a peer when its first staged read fails", async () => {
+  const root = await deskHolding(TWO_FILES)
+  write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
+  git(root, ["add", "notes/a.md"])
+  let failed = false
+  const spawn = (command, args, options) => {
+    if (!failed && args.includes("--cached") && args.includes("--raw")) {
+      failed = true
+      return FAILED
+    }
+    const result = realSpawn(command, args, options)
+    if (args.includes("add") && args.includes("--sparse")) {
+      write(root, { "notes/a.md": THEIRS })
+      assert.ok(commitHere(root, ["add", "notes/a.md"]))
+    }
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md"], tidy: true }))
+  assert.ok(failed)
+  assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.commit?.reason ?? "", /could not list the staged changes/u)
+  assert.equal(git(root, ["show", ":notes/a.md"]), OURS.trim())
+  assert.equal(await onDisk(root, "notes/b.md"), OURS)
+})
+
+test("a peer-completed shared save still warns when search skips its name", async () => {
+  const root = await deskHolding({ "_shared/home/.keep": "" })
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => desk_save({
+    deskRoot: root,
+    person: "tester",
+    input: { files: [{ path: "_shared/home/list.txt", content: OURS }], message: "ours" },
+    schedulePush: () => {},
+  }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.name_note, /Rename _shared\/home\/list\.txt/u)
+})
+
+test("a peer-completed save credits the change even when another supplied file was unchanged", async () => {
+  const root = await deskHolding(TWO_FILES)
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => save(root, {
+    files: [{ path: "notes/a.md", content: OURS }, { path: "notes/b.md", content: "base\n" }],
+  }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(answer.unchanged_paths, ["notes/b.md"])
+  assert.match(answer.desk_note, /Another session committed.*That commit already held exactly these changes/u)
+  assert.equal(inHead(root, "notes/a.md"), OURS)
+  assert.equal(inHead(root, "notes/b.md"), "base\n")
+})
+
+test("a peer-completed save does not discard a supplied file changed by another commit", async () => {
+  const root = await deskHolding(TWO_FILES)
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => {
+      git(root, ["commit", "-q", "-m", "theirs", "--", "notes/a.md"])
+      landElsewhere(root, { "notes/b.md": THEIRS })
+    },
+  })
+  const answer = await withSpawn(spawn, () => save(root, {
+    files: [{ path: "notes/a.md", content: OURS }, { path: "notes/b.md", content: "base\n" }],
+  }))
+  assert.ok(landed())
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.ok(answer.commit?.route_around?.overtaken.includes("notes/b.md"), JSON.stringify(answer))
+  assert.equal(await onDisk(root, "notes/b.md"), "base\n")
+  assert.equal(inHead(root, "notes/b.md"), THEIRS)
+})
+
+for (const tidy of [false, true]) {
+  test(`a ${tidy ? "tidy" : "save"} completed by two peer commits credits a snapshot holding both changes`, async () => {
+    const root = await deskHolding(TWO_FILES)
+    write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
+    const { spawn, landed } = failing({
+      when: (args) => args.includes("add") && args.includes("--sparse"),
+      after: true,
+      land: () => {
+        git(root, ["commit", "-q", "-m", "first", "--", "notes/a.md"])
+        git(root, ["commit", "-q", "-m", "second", "--", "notes/b.md"])
+      },
+    })
+    const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md"], tidy }))
+    assert.ok(landed())
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.match(answer.desk_note, /That commit already held exactly these changes/u)
+    const commit = answer.desk_commit ?? "HEAD"
+    assert.equal(git(root, ["show", `${commit}:notes/a.md`]), OURS.trim())
+    assert.equal(git(root, ["show", `${commit}:notes/b.md`]), OURS.trim())
+    assert.equal(git(root, ["log", "-1", "--format=%s", commit]), "second")
+  })
+}

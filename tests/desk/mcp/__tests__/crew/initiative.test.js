@@ -17,6 +17,7 @@ const TEMPLATE = fileURLToPath(new URL("../../../../../plugins/crew/skills/share
 const NOW = () => Date.UTC(2026, 10, 13)
 
 const WORKSPACE = {
+  "_meta/crew.json": "{\"schema_version\":1}\n",
   "desks/alex/notes.md": "# Notes\n",
   "_shared/tracks/README.md": "# Tracks\n",
   "_shared/tracks/engineering-needs/track.md": "# Engineering needs\n",
@@ -172,7 +173,7 @@ test("a repository that is not a Crew workspace is told how to start one", async
 
   // What a failed start left on disk is not a crew either.
   await fs.mkdir(path.join(repo.clone, "desks", "_template"), { recursive: true })
-  await fs.writeFile(path.join(repo.clone, "desks", "_template", "AGENTS.md"), "x\n")
+  await fs.writeFile(path.join(repo.clone, "desks", "_template", "AGENTS.md"), "# {{alias}}\n")
   assert.equal(newInitiative({ repo: repo.clone, slug: "x", now: NOW }).state, "not_crew")
   assert.equal(await exists(repo.clone, "_shared"), false)
 })

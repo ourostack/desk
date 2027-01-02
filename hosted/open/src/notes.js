@@ -1,5 +1,5 @@
 // What is in a note's file: top lines between two ---, which it may not have, then its text.
-const TOP = /^---\r?\n(?=[\w-]+:)[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const TOP = /^---\r?\n(?=(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[\w-]+:)[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 // The states of a task card, and of a note left for someone, as the Desk plugin writes them. Any it has that isn't here is still open, but a track, which holds tasks, is nothing to do itself.
 const STATE = { __proto__: null, active: null, closed: null, waiting: "waiting", paused: "waiting", blocked: "waiting", done: "done", cancelled: "done", acknowledged: "done" };
 const CARD = { open: "processing", waiting: "paused", done: "done" };

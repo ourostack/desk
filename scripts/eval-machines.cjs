@@ -4,16 +4,13 @@
 // `node scripts/eval-machines.cjs <macos|linux|suite> <folder the suites are read from> <suite>...`. With `suite`, each suite decides: a
 // Mac when it says `"machine": "macos"`, Linux otherwise.
 
-const fs = require("node:fs");
-const path = require("node:path");
+const { findEntry } = require("./skill-evals.cjs");
 
 const systems = { macos: "macos-latest", linux: "ubuntu-latest" };
 
 function machineOf(suite, root) {
-  const file = path.resolve(root, suite.endsWith(".json") ? suite : path.join("evals", `${suite}.json`));
-  // A suite that isn't there has no say, and the preview has already reported it. Nor has `--changed`: the run stops and names a suite in it
-  // that needs a Mac.
-  return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).machine === "macos" ? "macos" : "linux";
+  // For --changed the runner itself stops and names any suite that needs a Mac.
+  return suite !== "--changed" && findEntry(root, suite).suite.machine === "macos" ? "macos" : "linux";
 }
 
 const [choice, root, ...suites] = process.argv.slice(2);

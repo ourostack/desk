@@ -1,4 +1,5 @@
 // The rarer ways a stopped archive, what was written here since and what was done elsewhere in its old folder can meet (#4143, #4239).
+import { realGit } from "./_real_git.js"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
@@ -27,7 +28,7 @@ const movesIt = other => {
 // Runs `act` once, after the first Git call that `when` picks has answered.
 const during = (when,act) => {
   const spawnGit = (command,args,options) => {
-    const answer = spawnSync(command,args,options)
+    const answer = realGit(command,args,options)
     if (!spawnGit.done && when(args)) { spawnGit.done = true; act() }
     return answer
   }
@@ -35,7 +36,7 @@ const during = (when,act) => {
 }
 const cutOff = when => during(when,() => { throw new Error("cut off") })
 const updates = suffix => args => args.includes("update-ref") && !args.includes("-d") && args.some(arg => arg.endsWith(suffix))
-const failing = when => (command,args,options) => when(args) ? failed : spawnSync(command,args,options)
+const failing = when => (command,args,options) => when(args) ? failed : realGit(command,args,options)
 // Everything is taken in and written, and then Git can't stage it.
 const beforeCommit = failing(args => args.includes("--index-info"))
 async function cut(f,spawnGit) {
@@ -64,6 +65,20 @@ test("#4143: a retry that began on one branch and goes on from another takes eac
   elsewhere(logs(3))
   assertFinished(f,await follow(f))
   assert.deepEqual(onMain(f,log).stdout.match(/^other \d$/gmu),["other 1","other 2","other 3"])
+})
+
+test("#4067: a retry asks Git once whether one commit holds another, however many files it takes in",async () => {
+  const f = await withFiles({"one.md":"one\n","two.md":"two\n","three.md":"three\n"}), elsewhere = await onBranch(f,{main:true}), asked = new Map()
+  for (const name of ["one.md","two.md","three.md"]) elsewhere(lines(name,"theirs"))
+  await stopsBeforeCommit(f)
+  const spawnGit = (command,args,options) => {
+    const fixed = args.slice(2).join(" ")
+    if (fixed.startsWith("merge-base --is-ancestor")) asked.set(fixed,(asked.get(fixed) ?? 0) + 1)
+    return realGit(command,args,options)
+  }
+  assertFinished(f,await retry(f,{...CANCEL,spawnGit}))
+  assert.ok(asked.size > 0)
+  assert.deepEqual([...asked].filter(([,times]) => times > 1),[])
 })
 
 test("#4143: what a retry took in on the default branch isn't taken in again from another one",async () => {
@@ -313,7 +328,7 @@ test("#4143: nothing is published when Git can't read what the default branch ha
   let pushed = false
   const result = await retry(f,{...CANCEL,spawnGit(command,args,options) {
     if (!pushed && args.includes("--index-info")) { pushed = true; elsewhere(lines("companion.txt","theirs")) }
-    return pushed && args.includes("ls-tree") && args.some(arg => arg === git(f.root,"rev-parse","HEAD")) ? failed : spawnSync(command,args,options)
+    return pushed && args.includes("ls-tree") && args.some(arg => arg === git(f.root,"rev-parse","HEAD")) ? failed : realGit(command,args,options)
   }})
   assert.equal(result.status,"archive_pending")
   assert.match(JSON.stringify(result),/no readable base tree/u)

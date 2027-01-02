@@ -144,6 +144,26 @@ test("#4384: several lost updates that changed one file back and forth are recov
   assert.equal(await read(desk, "changed.md"), "changed.md two\n")
 })
 
+test("#4673: two interrupted moves in the same second recover the version written by the first", { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await behind()
+  await write(desk, "changed.md", git(desk, ["show", "origin/main:changed.md"]))
+  // Both reflog entries belong to the file's change second, not the clock when Git runs.
+  const at = Math.floor((await fs.stat(path.join(desk, "changed.md"))).ctimeMs / 1000)
+  const moveWithoutIndex = () => {
+    const result = spawnSync("git", ["-C", desk, "update-ref", "-m", "desk: catch up with delivered commits", "refs/heads/main", "origin/main", "HEAD"], {
+      encoding: "utf8", env: { ...env, GIT_COMMITTER_DATE: `${at} +0000` },
+    })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  moveWithoutIndex()
+  await publishNext(desk, elsewhere)
+  moveWithoutIndex()
+
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
+  assert.equal(await read(desk, "changed.md"), "changed.md three\n")
+  assert.deepEqual(status(desk), [])
+})
+
 test("#4384: a desk whose Git keeps no log of HEAD still catches up", async () => {
   const { desk } = await behind()
   await fs.rm(path.join(desk, ".git/logs/HEAD"))

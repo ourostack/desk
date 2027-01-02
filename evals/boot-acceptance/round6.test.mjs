@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process"
 import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 
 import { buildContext, loadRunContext, parseStreamJson, runTurns } from "./run.mjs"
 import { rescoreAll } from "./rescore.mjs"
@@ -243,11 +244,11 @@ test("rescore and loadRunContext read the scenario transcript for the checks and
     assert.equal(loadRunContext(good).ghDenials.length, 0)
     assert.equal(loadRunContext(critiqueWrites).ghDenials.length, 1)
     // The command-line entry point prints one line per run and exits 0.
-    const cli = spawnSync(process.execPath, [new URL("./rescore.mjs", import.meta.url).pathname, "--out-dir", dir], { encoding: "utf8" })
+    const cli = spawnSync(process.execPath, [fileURLToPath(new URL("./rescore.mjs", import.meta.url)), "--out-dir", dir], { encoding: "utf8" })
     assert.equal(cli.status, 0)
     assert.match(cli.stdout, /say-hi\/run-1: pass/)
     assert.match(cli.stdout, /say-hi\/run-2: fail/)
-    const noArg = spawnSync(process.execPath, [new URL("./rescore.mjs", import.meta.url).pathname], { encoding: "utf8" })
+    const noArg = spawnSync(process.execPath, [fileURLToPath(new URL("./rescore.mjs", import.meta.url))], { encoding: "utf8" })
     assert.notEqual(noArg.status, 0)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

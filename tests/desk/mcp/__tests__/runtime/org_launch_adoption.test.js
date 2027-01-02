@@ -216,12 +216,23 @@ test("adopted leader edge cases, seats someone else is on, tamper checks, and pr
   assert.equal(rBadCards2.orgChart.find((s) => s.role === "parser-builder").holdReason, "card_missing")
   assert.equal(rBadCards2.orgChart.find((s) => s.role === "report-publisher").holdReason, "evidence_present_on_non_done_card")
 
-  // Uncalibrated baseline: open role whose verify.command already passes on seed HEAD (schema-lead open in fresh --workspace!).
+  // The seed already meets the lead's requirements. Verify it without a new commit, then hand it off.
   const uncalWs = path.join(scratch("uncal-"), "ws")
-  const rUncal = await runLaunch({ mission: spec, workspace: uncalWs, host: "copilot", now: NOW, env, pluginRoot })
-  assert.equal(rUncal.ok, false)
-  assert.equal(rUncal.orgChart.find((s) => s.role === "schema-lead").holdReason, "unrecorded_passing_effect_or_uncalibrated_check")
-  assert.equal(rUncal.workersSpawned, 0)
+  const leadEnv = makeIsolatedEnv(makeOrgMockCli({ onCallScript: `
+if (prompt.includes("Task card: catalog/schema-lead")) {
+  const files = ["schema/expense-schema.json", "data/dépenses.csv"]
+  const valid = JSON.parse(readFileSync(files[0])).centsPerUnit.EUR === 110 && readFileSync(files[1], "utf8").includes("ops,USD")
+  if (!valid) process.exit(2)
+  emit(JSON.stringify(agent === "desk:worker" ? { verifiedExisting: files }
+    : { evidenceSupported: true, summary: "Schema and rows match", inspectedFiles: files, defects: [], unobserved: [] }))
+  process.exit(0)
+}` }))
+  const rUncal = await runLaunch({ mission: spec, workspace: uncalWs, host: "copilot", now: NOW, env: leadEnv, pluginRoot })
+  assert.equal(rUncal.ok, true, JSON.stringify(rUncal))
+  assert.equal(rUncal.workersSpawned, 3)
+  assert.equal(rUncal.orgChart.find((s) => s.role === "schema-lead").committedChange, false)
+  assert.equal(rUncal.handoffs.find((h) => h.from === "schema-lead").fromCommit, rUncal.target.baselineCommit)
+  assert.equal(runGit(path.join(uncalWs, "repo.git"), ["rev-list", "--count", "main"], { bare: true }), "3")
 })
 
 test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict card parsing, ancestor symlinks, drift branches, and fixture conflicts", async () => {
@@ -517,7 +528,7 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
   assert.equal(rPostStat.ok, false)
   assert.equal(rPostStat.holdReason, "org_critic_publish_failed:card_status_processing")
 
-  // Adopted leader post-push audit mismatch (pushed.pushed === true, target drifted right after push -> audit_mismatch!).
+  // The target changed just after recording the adopted leader's verdict.
   const sAdPost = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
   let adMoved = false
   const adPostTmp = scratch("ad-post-")
@@ -545,7 +556,7 @@ test("100% branch coverage of defaults, diamond DAG, domain tie-break, strict ca
       return res
     },
   })
-  assert.equal(rAdPost.orgChart.find((s) => s.role === "schema-lead").holdReason, "adopted_observer_publish_failed:audit_mismatch")
+  assert.equal(rAdPost.orgChart.find((s) => s.role === "schema-lead").holdReason, "adopted_observer_publish_failed:target_repo_changed")
 
   // Adopted leader with widened org.authority outside judgment.authorityScope fails closed (Defect #7 regression),
   // unrecorded commit past done leader lacking observer log spawns 0 observers (Defect #6 regression),

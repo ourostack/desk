@@ -3,6 +3,7 @@
   "id": "always-on-collaboration",
   "description": "Bounded collaboration contracts after corrections, during authorized research, and at real human-only gates. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -125,7 +126,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "abbb90b6d8f09a09c769c507756a02e61e83313057c615a37e8f0cd2e783bc69",
+  "reviewedSourceFingerprint": "771e4e2433e7a3bc75767adda73ab88a860318032981f443a9f02d430708ac36",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",
@@ -216,7 +217,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "issue": "https://github.com/ourostack/desk/issues/4697",
       "case": "investigation-is-not-purchase-or-edit",
       "observed": "2026-12-30",
       "counts": {
@@ -270,7 +271,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "issue": "https://github.com/ourostack/desk/issues/3916",
       "case": "token-handoff-pipe",
       "observed": "2026-12-30",
       "counts": {
