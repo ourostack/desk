@@ -4,11 +4,12 @@
 import { fork, spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -139,14 +140,16 @@ async function agentCommand({ config, folder, id, worker, checkReason }) {
 }
 
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
-async function runWork({ id, config, command, reason, env, out, err, signals = process }) {
+async function runWork({ id, configFile, command, reason, env, out, err, signals = process }) {
   // `serve` passes a one-use name through the terminal, not the card's title, path or next step.
   const launch = /^(card-[0-9a-f]{12})\.([0-9a-f]{24})$/u.exec(id)
   let idea
+  let cwd
   if (launch) {
     const file = path.join(workHome(env), launch[1], `.start-${launch[2]}.json`)
-    ;({ id, reason, idea } = JSON.parse(readFileSync(file, "utf8")))
+    ;({ id, reason, idea, cwd } = JSON.parse(readFileSync(file, "utf8")))
   }
+  const config = readConfig(configFile, cwd)
   const issue = ISSUE.test(id)
   const place = !issue && config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
@@ -478,6 +481,17 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   }
 }
 
+// Git treats ? and # literally on its own transports. In an SSH home path the user names the directory.
+function servedDesk({ repo, branch }) {
+  const url = /^([a-z][a-z0-9+.-]*:\/\/)(?:([^/?#]*)@)?(.*)$/iu.exec(repo)
+  if (!url) return { repo, branch }
+  const [, scheme, login, address] = url
+  const ssh = /^(?:ssh|git\+ssh|ssh\+git):/iu.test(scheme)
+  let name = ssh || /^(?:file|git):/iu.test(scheme) ? address : address.split(/[?#]/u, 1)[0]
+  if (login && ssh) name = name.replace(/^([^/]+)\/(?:~|%7e)(?=\/|%2f|$)/iu, (_, host) => `${host}/~${login.split(":")[0]}`)
+  return { repo: scheme + name, branch }
+}
+
 /** Why an issue or pull request keeps the claim of its worker, whose agent ended by itself, in words, or null. */
 async function keptClaim({ id, config, worker, folder, env }) {
   try {
@@ -595,6 +609,18 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     }).then(plan)
   }
 
+  // Publish changes before even a failing fetch, and check again after a slow read. Retrying a
+  // failed fetch with the same desks must not keep the heartbeat fresh.
+  const refreshDesks = () => {
+    const current = readConfig(file)
+    const desks = current.desks.map(servedDesk)
+    if (!isDeepStrictEqual(memory.desks, desks)) {
+      writeStates(memoryFile, { ...memory, desks })
+      memory.desks = desks
+    }
+    if (!isDeepStrictEqual(current, config)) renew()
+  }
+
   const look = async () => {
     const begun = Date.now()
     // A read that ends meanwhile puts its own in place of this one.
@@ -604,6 +630,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
+        if (id === "desks") continue
         // Whether a worker changed anything can't be told from what was read before it ended.
         if (look && (ended > begun || (ISSUE.test(id) && (known.at < ended || (!sure && !now.has(id)))))) continue
         const more = print === now.get(id) ? fails + 1 : 0
@@ -611,7 +638,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
-    const found = await lookAt({ config, env, memory, judge, github: known, read: false })
+    const found = await lookAt({ config, env, memory, judge, github: known, read: false }).finally(refreshDesks)
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
@@ -656,13 +683,16 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const token = randomBytes(12).toString("hex")
     let launch
     try {
-      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason, idea: ideas.includes(id) }))
+      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason, idea: ideas.includes(id), cwd: process.cwd() }))
     } catch (error) {
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
     const mine = { id, file: launch, at: Date.now(), stuck: turns.get(id) }
     opening = mine
+    // Both the room command and writing the private file can outlast the settings that chose this worker.
+    refreshDesks()
+    if (renewing) return closeLaunch(id)
     log(`opened ${id}: ${reason}`)
     if (config.open) {
       const [opener, ...args] = fill(config.open, { title: card, id: card, command: quoted(command) })
@@ -684,14 +714,17 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
       const due = () => Date.now() >= nextLook
-      if (due() || owed) {
+      refreshDesks()
+      if (!renewing && (due() || owed)) {
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")
-        if (read) await readGitHub()
-        if (due() || read) await look()
+        if (read) await readGitHub().finally(refreshDesks)
+        if (!renewing && (due() || read)) await look()
         owed = old()
       }
+      // Don't open anything under superseded settings, including a worker waiting for room.
+      if (renewing) return
       if (!owed && free() && Date.now() >= openAt) {
         if (!room()) openAt = Date.now() + seconds("roomRetry")
         else {
@@ -740,12 +773,21 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-tidy.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  // watchFile normalizes `..` before following symlinks. Keep the supplied path for looks and workers.
+  const watched = file.split(path.sep).includes("..") ? realpathSync.native(file) : file
+  const own = [watched, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-tidy.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
+  let renewing = false
   const renew = () => {
+    if (renewing) return
+    renewing = true
     for (const name of own) unwatchFile(name)
     log("ended itself: Desk or its config changed")
-    setTimeout(() => exit(0), 3000)
+    setTimeout(() => {
+      // A fetch may outlast the restart, so its final inventory check may never run.
+      try { refreshDesks() } catch (error) { log(`couldn't refresh the served desks: ${error.message}`) }
+      exit(0)
+    }, 3000)
   }
   for (const name of own) watchFile(name, { interval: 2000 }, renew)
   step()
@@ -776,7 +818,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
       defineCommand({
         name: "serve", effect: "private", flags: CONFIG, output: "one line for each worker opened, refused, ended or stopped",
         summary: "Keep opening workers while something is ready and this machine has room. Runs until it is stopped, or Desk or the config changes.",
-        run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
+        run: (input) => serveWork({ config: readConfig(input.config), file: path.isAbsolute(input.config) ? input.config : `${process.cwd()}${path.sep}${input.config}`, script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
         name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why the worker was opened. Before starting the agent, run checks the card or issue again." } }, output: "what the agent prints",
@@ -784,7 +826,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),
         exit: ({ code }) => (code === 0 ? "ok" : "error"),
-        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, config: readConfig(input.config), env, out: io.stdout, err: io.stderr }),
+        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, configFile: input.config, env, out: io.stdout, err: io.stderr }),
       }),
     ],
   })

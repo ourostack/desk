@@ -14,6 +14,18 @@ node <desk>/plugins/desk/mcp/src/runtime/run.mjs work run <id> --config <file> [
 
 An `<id>` is `<desk>/<track>/<slug>`, or `<owner>/<repo>#<number>`.
 
+## Which desks the starter serves
+
+At each completed look, `work serve` replaces `ouroboros-skills/desk/work/serve.json` under `$XDG_STATE_HOME` (by default `~/.local/state`). Its `desks` field lists the repositories and branches the starter checks, for example:
+
+```json
+{ "desks": [{ "repo": "https://github.com/example/desk.git", "branch": "main" }] }
+```
+
+Use the file's modification time to check freshness. Read just `desks`: the other keys record work by id. The first look after a config change replaces the list even if old clones remain or a fetch fails. Repeated failed fetches alone don't refresh the file. An empty list means no desks; only a missing field calls for an older Desk's clone check.
+
+Match the branch exactly. `repo` is the configured Git address with local paths made absolute and URL login details omitted. Web queries and fragments are omitted too. Git treats `?` and `#` in file, Git and SSH paths literally, so those stay. An SSH path relative to a user's home names that home explicitly: `ssh://robin@example.org/~/desk.git` becomes `ssh://example.org/~robin/desk.git`.
+
 ## The config
 
 A JSON file on each machine:
