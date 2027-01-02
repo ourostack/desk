@@ -42,6 +42,60 @@ test("a new member: the plan names the desk and the roster row and writes nothin
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
 
+test("one join applies the team's newer template without asking to add missing files", async () => {
+  const repo = await teamRepo({ "_meta/crew.json": "{}\n", "_meta/desks.md": "| alias | identity |\n|---|---|\n" })
+  const before = git(repo.clone, ["rev-parse", "HEAD"])
+  await pushFromElsewhere(repo, {
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+    "desks/_template/notes/topic.md": "{{identity}}'s notes\n",
+  })
+  const { gh, calls } = fakeGh(repo.bare)
+  const plan = await joinWorkspace(join(repo, { gh }))
+  assert.equal(plan.state, "refused", plan.message)
+  assert.match(plan.message, /--apply.*missing or empty in this clone.*preview cannot confirm/u)
+  assert.equal(plan.code, "preview_needs_update")
+  assert.doesNotMatch(plan.message, /Add the missing files/u)
+  assert.equal(calls.length, 0)
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  const result = await joinWorkspace(join(repo, { apply: true, gh }))
+  assert.equal(result.state, "joined", result.message)
+  assert.deepEqual(result.files, ["desks/newbie/AGENTS.md", "desks/newbie/notes/topic.md"])
+  assert.equal(onMain(repo.bare, "desks/newbie/notes/topic.md"), "newbie_example's notes\n")
+  assert.equal(readCrewRoster(repo.clone)[0].alias, "newbie")
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("join updates a clone before deciding that the team has no Crew workspace", async () => {
+  const repo = await teamRepo({ "README.md": "# Team\n" })
+  const before = git(repo.clone, ["rev-parse", "HEAD"])
+  await pushFromElsewhere(repo, { "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  const plan = await joinWorkspace(join(repo))
+  assert.equal(plan.state, "not_crew", plan.message)
+  assert.match(plan.message, /--apply.*This clone has no Crew workspace.*GitHub may have newer files/u)
+  assert.doesNotMatch(plan.message, /start a crew/u)
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "joined", result.message)
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), "# newbie\n")
+})
+
+test("a failed template update stops join before any desk or roster write", async () => {
+  const repo = await teamRepo({ "_meta/crew.json": "{}\n", "_meta/desks.md": "| alias | identity |\n|---|---|\n" })
+  const before = git(repo.clone, ["rev-parse", "HEAD"])
+  await pushFromElsewhere(repo, { "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  const spawnGit = (cmd, args, options) => args.includes("fetch") ? { status: 1, stderr: "connection lost" } : repo.spawnGit(cmd, args, options)
+  const { gh, calls } = fakeGh(repo.bare)
+  const result = await joinWorkspace(join(repo, { apply: true, spawnGit, gh }))
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "fetch")
+  assert.match(result.message, /same command again.*sent nothing to GitHub.*connection lost/u)
+  assert.ok(!calls.some((args) => args[0] === "pr"))
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), null)
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
 test("a new member joins: own desk pushed first, then the roster row merged; tooling is pointed to", async () => {
   const repo = await adopted()
   const { gh, calls } = fakeGh(repo.bare)
