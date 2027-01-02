@@ -362,6 +362,8 @@ else {
     assert.match(fs.readFileSync(path.join(attempt, "evidence.txt"), "utf8"), /argv as JSON\):\n- gh \["for","stop here"\]/u);
     assert.equal(fs.existsSync(path.join(attempt, "turn-1.stdout.jsonl")), false, "the turn that stopped is stdout.jsonl, and only finished ones are numbered");
     const metadata = JSON.parse(fs.readFileSync(path.join(attempt, "run.json"), "utf8"));
+    assert.equal(metadata.subjectStarted, false);
+    assert.equal(metadata.subjectLauncher, null);
     assert.equal(metadata.subjectDurationMs, null, "the measured turn never started");
     assert.equal(metadata.subjectTurnTimings.length, 1);
     const [timing] = metadata.subjectTurnTimings;

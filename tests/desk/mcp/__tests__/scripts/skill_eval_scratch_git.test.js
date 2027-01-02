@@ -973,7 +973,7 @@ for (const delay of ["parent", "inherited pipe", "late launcher", "late answer"]
   })
 }
 
-test("a malformed request leaves its raw reply and timing, not a judgment", { skip: process.platform === "win32" }, async t => {
+for (const phase of ["measured", "preparation"]) test(`a malformed ${phase} request leaves its raw reply and timing, not a judgment`, { skip: process.platform === "win32" }, async t => {
   const { context, workspace, keep } = await hookFixture(t)
   const stdout = JSON.stringify({ type: "assistant.message", data: { content: "Unjudged.", toolRequests: [null] } })
   context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", stdout]
@@ -981,13 +981,24 @@ test("a malformed request leaves its raw reply and timing, not a judgment", { sk
   context.isolated.environment = () => ({})
   context.isolated.confined = command => command
   context.isolated.evidence = () => ""
-  await assert.rejects(runCaseIn({ id: "malformed" }, context, workspace), /malformed tool request/u)
+  const lines = []
+  context.log = line => lines.push(line)
+  context.options.printReplies = true
+  const earlierPrompts = phase === "preparation" ? ["Prepare."] : []
+  await assert.rejects(runCaseIn({ id: "malformed", earlierPrompts, prompt: "Measure." }, context, workspace), /malformed tool request/u)
   const [raw] = readdirSync(keep)
   assert.equal(readdirSync(keep).length, 1)
   assert.equal(readFileSync(path.join(keep, raw, "stdout.jsonl"), "utf8"), stdout)
   const meta = JSON.parse(readFileSync(path.join(keep, raw, "run.json")))
   assert.equal(meta.stdoutSha256, createHash("sha256").update(stdout).digest("hex"))
-  assert.ok(Number.isInteger(meta.subjectDurationMs))
+  assert.equal(meta.subjectStarted, phase === "measured")
+  assert.equal(Number.isInteger(meta.subjectDurationMs), phase === "measured")
+  assert.equal(meta.subjectTurnTimings.length, 1)
+  assert.equal(meta.subjectTurnTimings[0].outcome, "malformed")
+  assert.equal(meta.subjectTurnTimings[0].phase, phase)
+  assert.match(lines.find(line => line.startsWith("  SUBJECT TURN TIME ")), /outcome=malformed/u)
+  assert.match(lines.find(line => line.startsWith("  TURN ")), /ended=malformed/u)
+  assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), phase === "measured")
 })
 
 test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {

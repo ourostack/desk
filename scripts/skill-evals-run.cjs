@@ -1020,10 +1020,12 @@ function errorForPublicLog(text) {
   return text.split("\n").map((line) => forPublicLog(line).replace(/^(\s*):(?=:)/u, "$1: ")).join("\n");
 }
 
-function turnEnd(run, response) {
+function turnEnd(run, testCase) {
   if (run.timedOut) return "timed-out";
   if (run.started === false) return "launch-failed";
   if (run.code !== 0) return `exit-${run.code}`;
+  const { response, malformed } = parseTranscript(run.stdout, testCase);
+  if (malformed) return "malformed";
   return response === "" ? "no-reply" : "ok";
 }
 
@@ -1039,7 +1041,7 @@ function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns
   context.log(`  TURNS ${tag}: ${runs.filter((run) => run.started === true).length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
     const { response, messages, tools } = parseTranscript(run.stdout, testCase);
-    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
+    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, testCase)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
   }
   if (runs.length < wanted || runs.at(-1).started !== true) return;
   // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
@@ -2383,8 +2385,8 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
     subjectTimedOut: subjectRun.started !== false && subjectRun.timedOut,
-    subjectStarted: subjectRun.started ?? null,
-    subjectLauncher: subjectRun.launcher ?? null,
+    subjectStarted: runs.length === measuredTurn ? subjectRun.started ?? null : false,
+    subjectLauncher: runs.length === measuredTurn ? subjectRun.launcher ?? null : null,
     subjectDurationMs: runs.length === measuredTurn && subjectRun.started !== false ? subjectRun.durationMs ?? null : null,
     subjectTurnTimings: runs.map((run, index) => ({
       turn: index + 1,
@@ -2392,7 +2394,7 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
       started: run.started ?? null,
       launcher: run.launcher ?? null,
       durationMs: run.started === false ? null : run.durationMs ?? null,
-      outcome: turnEnd(run, finalReply(run, testCase) ?? ""),
+      outcome: turnEnd(run, testCase),
     })),
     stdoutSha256: sha256(subjectRun.stdout),
     stderrSha256: sha256(subjectRun.stderr),
@@ -2653,14 +2655,14 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
       if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
     }
     subjectRun = await prepared.run();
-    const reply = finalReply(subjectRun, testCase);
+    const outcome = turnEnd(subjectRun, testCase);
     const phase = index === turns.length - 1 ? "measured" : "preparation";
     const elapsed = subjectRun.started ? `${subjectRun.durationMs} ms` : subjectRun.launcher?.started ? "start unobserved (launcher started)" : "not started";
-    context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${elapsed}; outcome=${turnEnd(subjectRun, reply ?? "")}`);
+    context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${elapsed}; outcome=${outcome}`);
     // A preparation failure must never supply a duration for an unstarted measured turn.
     if (phase === "measured" && subjectRun.started) context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
     if (turns.length > 1 && subjectRun.started) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
-    if (reply === null) break;
+    if (outcome !== "ok") break;
   }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
