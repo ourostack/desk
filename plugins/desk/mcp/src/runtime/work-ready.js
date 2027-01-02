@@ -121,6 +121,7 @@ const REVIEW = "state submittedAt commit{oid}"
 const PULL = `fragment pull on PullRequest{id number title body state url createdAt headRefName headRefOid isDraft mergeable repository{nameWithOwner viewerPermission} labels(first:30){nodes{name}}
  latestOpinionatedReviews(first:20){pageInfo{hasNextPage} nodes{${REVIEW}}} viewerLatestReview{submittedAt}
  queued:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
+ unqueued:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:30){pageInfo{hasPreviousPage} nodes{body createdAt updatedAt viewerDidAuthor author{__typename}}} reviewThreads(first:50){pageInfo{hasNextPage} nodes{isResolved}}
  commits(last:1){nodes{commit{committedDate statusCheckRollup{id state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const checksOf = (number, after = "") => `... on StatusCheckRollup{
@@ -300,7 +301,8 @@ async function readInto(refs, names, env, attempt) {
     pull.reviewsRead = false
     await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
   }
-  const failed = open.filter((pull) => setToMerge(pull) && pull.requiredFailure === undefined && failedRollup(pull))
+  for (const pull of open) if (pull.requiredFailure === undefined) pull.requiredFailure = queueFailure(pull)
+  const failed = open.filter((pull) => (pull.autoMergeRequest || setToMerge(pull)) && pull.requiredFailure === undefined && failedRollup(pull))
   for (let at = 0; at < failed.length; at += 20) {
     const some = failed.slice(at, at + 20)
     // Together they cost as much as one. Those it can't tell, or that have more checks, are asked one by one.
@@ -346,6 +348,11 @@ async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
 const isTheirs = (pull) => ["READ", "TRIAGE"].includes(pull.repository.viewerPermission)
 /** Whether `pull` is set to merge, or was when it left the merge queue: GitHub clears auto-merge then. A commit since the queue has to be set again. */
 const setToMerge = (pull) => !pull.isDraft && Boolean(pull.autoMergeRequest || pull.queued?.nodes[0]?.createdAt > pull.commits.nodes[0]?.commit.committedDate)
+/** When the merge queue dropped `pull` over a failed check, or undefined. The queue checks a commit of its own, so the pull request's own checks can all be green. */
+function queueFailure(pull) {
+  const left = pull.unqueued?.nodes[0]
+  return !pull.autoMergeRequest && setToMerge(pull) && left?.reason === "failed_checks" && left.createdAt > pull.queued.nodes[0].createdAt ? Date.parse(left.createdAt) : undefined
+}
 const automatic = (pull) => pull.autoMergeRequest || pull.mergeQueueEntry
 const going = (pull) => (automatic(pull) ? "merges by itself" : "waits for its maintainers")
 /** Whether a reviewer still asks for changes, with no commit or comment of ours since. */
@@ -361,6 +368,7 @@ function stoppedBy(pull) {
   if (pull.mergeQueueEntry) return null
   if (pull.mergeable === "CONFLICTING") return "has a conflict"
   if (pull.autoMergeRequest ? pull.requiredFailure : failedRollup(pull)) return "failed a check"
+  if (pull.requiredFailure) return "failed a check in the merge queue"
   if (pull.reviewThreads.nodes.some((thread) => !thread.isResolved)) return "has an open review comment"
   if (isTheirs(pull)) {
     if (pull.isDraft) return "is still a draft"
