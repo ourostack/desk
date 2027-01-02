@@ -3255,8 +3255,8 @@ test("a drain hears that an answer came on an issue held by a claim that only wa
   }
 })
 
-test("an undelivered word of an answer survives other news, and goes once the issue is claimed again or released", async () => {
-  for (const next of ["news", "a claim", "a release", "the other ask"]) {
+test("an undelivered word of an answer survives other news, and goes once somebody else has the issue or it is released", async () => {
+  for (const next of ["news", "a renewal", "a stranger's claim", "a quoted marker", "a takeover", "a release", "the other ask"]) {
     const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 1 }
     const held = `${claimPost(70, owner.claimAs, T(1)).body}\n\nBlocked: the host has to say what the files are.\nLook again by: 2026-11-15T08:00Z\n\n${DRAIN_STATUS_MARKER}`
     const comments = [{ ...by("MEMBER", claimPost(70, owner.claimAs, T(1))), body: held }]
@@ -3268,13 +3268,16 @@ test("an undelivered word of an answer survives other news, and goes once the is
     const first = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: ["node", "drains.js"] })
     assert.match(first.wakes[0].message, /An answer may have come on #7/u)
     ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
-    if (next === "a claim") comments.push({ ...by("MEMBER", claimPost(72, owner.claimAs, T(6))), body: held })
+    if (next === "a renewal") comments.push({ ...by("MEMBER", claimPost(72, owner.claimAs, T(6))), body: held })
+    if (next === "a stranger's claim") comments.push({ ...by("NONE", claimPost(72, "stranger", T(6))), user: { login: "stranger", type: "User" }, body: `Taken over by stranger from ${owner.claimAs}: mine now\n\n<!-- ouro-claim: stranger -->` })
+    if (next === "a quoted marker") comments.push({ ...by("MEMBER", claimPost(72, "x", T(6))), body: "See `<!-- ouro-claim-release: widget-drain -->`." })
+    if (next === "a takeover") comments.push({ ...by("MEMBER", claimPost(72, "next-worker", T(6))), body: `Taken over by next-worker from ${owner.claimAs}: it stopped\n\n<!-- ouro-claim: next-worker -->` })
     if (next === "a release") comments.push(by("MEMBER", releasePost(72, owner.claimAs, T(6))))
     if (next === "the other ask") comments.push({ ...answeredAsk(72, T(6)), body: "**Time to look.**\n\n<!-- waiting-label: no time -->" })
     comments.push({ id: 73, user: { login: "casey", type: "User" }, author_association: "MEMBER", body: "Is it still needed?", created_at: T(6), updated_at: T(6) })
     Object.assign(row, { updated_at: T(6), comments: comments.length })
     const message = (await w.poll(NOW + 1_200_000)).wakes.map(wake => wake.message).join(" ")
-    assert.equal(/An answer may have come/u.test(message), ["news", "the other ask"].includes(next), next)
+    assert.equal(/An answer may have come/u.test(message), !["a takeover", "a release"].includes(next), next)
     assert.equal(/Look now at #7/u.test(message), next === "the other ask", next)
   }
 })

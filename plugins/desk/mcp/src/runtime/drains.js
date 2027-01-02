@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { ACTIVITY_PAGE, MERGE_KEEPER, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
+import { ACTIVITY_PAGE, MERGE_KEEPER, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimHolder, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, issuesNamed, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
@@ -2463,10 +2463,14 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           // While GitHub refuses the list, a claim can turn up in a read made for another reason.
           if (before && state.seeded && !unread && (before.unjudged || judged.replies.some(reply => reply.isNew))) item.baseline = false
         }
-        const lastClaimSince = asked => asked && replies.filter(reply => reply.created_at > asked.created_at && /<!-- ouro-claim(?:-release)?: /u.test(reply.body))
+        const asked = replies.findLast(asksForLook)
+        const people = trustedIssueNotes(self, replies)
+        const lastClaim = asked && replies.filter(reply => people.has(reply) && reply.created_at > asked.created_at && /^\s*<!-- ouro-claim(?:-release)?: /mu.test(reply.body))
           .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1)
-        lookOver = !issue.labels?.some(label => /^waiting$/iu.test(label?.name ?? label ?? "")) || Boolean(lastClaimSince(replies.findLast(asksForLook))?.body.includes("<!-- ouro-claim: "))
-        answerOver = Boolean(lastClaimSince(replies.findLast(asksAboutAnswer)))
+        lookOver = !issue.labels?.some(label => /^waiting$/iu.test(label?.name ?? label ?? "")) || Boolean(lastClaim?.body.includes("<!-- ouro-claim: "))
+        // The word of an answer is for whoever had the issue when it was asked. Their own renewal doesn't show that they've read it.
+        const told = replies.findLast(asksAboutAnswer)
+        answerOver = Boolean(told) && claimHolder(self, replies) !== claimHolder(self, replies.filter(reply => reply.created_at <= told.created_at))
         const progressNotes = drainProgress(self, replies)
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
           ? trustedIssueNotes(self, replies) : undefined
@@ -2600,7 +2604,6 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       // A look that hasn't gone out yet is over once the label is off or somebody has claimed the issue since.
       if (lookOver) seen[key].lookOver = true
       else delete seen[key].lookOver
-      // The word of an answer is for whoever had the issue then, so a release ends it too.
       if (answerOver) seen[key].answerOver = true
       else delete seen[key].answerOver
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), ...(rules.newsAt.has(issue.number) && { newsAt: rules.newsAt.get(issue.number) }), ...(look && { look: look.id }), ...(answered && { answered: answered.id }), why })
