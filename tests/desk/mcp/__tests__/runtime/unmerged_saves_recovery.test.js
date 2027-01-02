@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
-import { readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readSyncStatus, runPushWorker, schedulePush, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { savesFor, settleSaves, stuckLine, stuckSaves, withStuckSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
@@ -113,6 +114,88 @@ function fakeGh(origin, options = {}) {
 }
 
 const clockOf = () => { let now = 0; return { now: () => (now += 100_000), sleep: () => {} } }
+
+for (const tracked of [true, false]) test(`a feature checkout ${tracked ? "tracking main" : "without an upstream"} settles an earlier conflicting save with four-minute history without reviving withdrawn text (#4616)`, async () => {
+  const { origin, seed, desk, env } = await world("feature-slow-history")
+  env.COPILOT_AGENT_SESSION_ID = "feature-slow-history"
+  const onto = git(desk, ["rev-parse", "HEAD"])
+  await fs.writeFile(path.join(desk, "notes.md"), "shared notes\nwithdrawn line\n")
+  git(desk, ["add", "notes.md"])
+  const head = await appendTo(desk, "- mine", "earlier save")
+  const options = { pending: true, conflicting: true }
+  const gh = fakeGh(origin, options)
+  assert.throws(() => publish({ desk, env, gh, head, onto }), /checks still missing or pending/u)
+  await fs.writeFile(path.join(seed, "notes.md"), "shared notes\nwithdrawn line\n")
+  git(seed, ["add", "notes.md"])
+  git(seed, ["commit", "-q", "-m", "remote had this version"])
+  await fs.writeFile(path.join(seed, "notes.md"), "shared notes\nlater line\n")
+  await fs.appendFile(path.join(seed, "log.md"), "- theirs\n")
+  git(seed, ["commit", "-q", "-am", "withdraw old text and append theirs"])
+  git(seed, ["push", "-q", "origin", "HEAD:main"])
+  git(desk, ["checkout", "-q", "-b", "feature/work"])
+  if (tracked) git(desk, ["branch", "--set-upstream-to", "origin/main"])
+  await fs.writeFile(path.join(desk, "feature.md"), "feature work must stay local\n")
+  git(desk, ["add", "feature.md"])
+  git(desk, ["commit", "-q", "-m", "feature work"])
+  const featureHead = git(desk, ["rev-parse", "HEAD"])
+  await fs.writeFile(path.join(desk, "card.md"), "new card\n")
+  git(desk, ["add", "card.md"])
+  options.pending = false
+  const historyMs = 4 * MINUTE
+  const shortReads = []
+  const patientReads = []
+  const slow = (cmd, args, opts) => {
+    if (cmd === "git" && args.includes("log") && args.includes("--raw")) {
+      if (opts.timeout < historyMs) {
+        shortReads.push(opts.timeout)
+        return { status: null, error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+      }
+      patientReads.push(opts.timeout)
+    }
+    return gh(cmd, args, opts)
+  }
+  const started = performance.now()
+  const card = publishCardCommit({ root: desk, env, relPaths: ["card.md"], message: "save card", defaultBranch: "main", spawnGit: slow, clock: clockOf() })
+  assert.equal(card.ok, true, card.stderr)
+  assert.ok(performance.now() - started < 30_000, "the card write does not wait four minutes")
+  assert.ok(shortReads.length > 0, "the foreground encounters slow history")
+  assert.deepEqual(patientReads, [], "the foreground keeps its short history limits")
+  assert.equal(gh.prs.get(1).state, "OPEN")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), featureHead)
+  const scheduled = []
+  assert.equal(schedulePush({ root: desk, env, spawnWorker: request => scheduled.push(request) }), "pending")
+  assert.equal(scheduled.length, 1, "the feature checkout schedules settlement")
+
+  setPushHold(env, true)
+  assert.equal((await runPushWorker({ root: desk, env, spawnGit: slow, clock: { sleep: async () => {} } })).reason, "pushes_held")
+  assert.equal(gh.prs.get(1).state, "OPEN", "a push hold also holds settlement")
+  setPushHold(env, false)
+  options.pending = tracked
+  let retriedChecks = false
+  await runPushWorker({ root: desk, env, spawnGit: slow, debounceMs: 0, clock: { sleep: async ms => {
+    if (ms > 0) {
+      assert.equal(gh.prs.get(1).state, "CLOSED")
+      assert.ok([...gh.prs.values()].some(pr => pr.number !== 1 && pr.state === "OPEN"), "the replacement awaits its checks")
+      retriedChecks = true
+      options.pending = false
+    }
+  } }, publicationClock: clockOf(),
+    fileProblem: () => assert.fail("settlement should not file a problem") })
+  assert.equal(retriedChecks, tracked, "replacement checks are retried without another card write")
+  assert.ok(patientReads.length > 0, "background replay allows the four-minute history read")
+  assert.equal(git(origin, ["show", "refs/heads/main:log.md"]), "# Log\n\n- first\n- theirs\n- mine")
+  assert.equal(git(origin, ["show", "refs/heads/main:notes.md"]), "shared notes\nlater line")
+  assert.equal(git(origin, ["show", "refs/heads/main:card.md"]), "new card")
+  assert.equal(gh.prs.get(1).state, "CLOSED")
+  assert.equal(git(desk, ["branch", "--show-current"]), "feature/work")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), featureHead)
+  assert.equal(git(desk, ["show", "HEAD:feature.md"]), "feature work must stay local")
+  assert.equal(spawnSync("git", ["--git-dir", origin, "cat-file", "-e", "refs/heads/main:feature.md"]).status, 128)
+  assert.equal(schedulePush({ root: desk, env, spawnWorker: () => assert.fail("no publication remains") }), "skipped")
+  const delivered = git(origin, ["rev-parse", "refs/heads/main"])
+  await runPushWorker({ root: desk, env, spawnGit: gh, clock: { sleep: async () => {} }, publicationClock: clockOf() })
+  assert.equal(git(origin, ["rev-parse", "refs/heads/main"]), delivered, "another worker does not duplicate either line")
+})
 
 function publish({ desk, env, gh, head, onto, track = true, clock = clockOf() }) {
   return publishPullRequest({ git: runner(gh, desk), spawnGit: gh, root: desk, upstream, head, onto, policy, clock, ...(track ? { track: savesFor({ root: desk, env, now: Date.now }) } : {}) })

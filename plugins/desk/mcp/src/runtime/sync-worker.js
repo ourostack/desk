@@ -1086,7 +1086,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
   return { startedAt, acceptsUpstream, onOriginalBranch, pending, ageAfterBlock, patchIds, held, get target() { return target } }
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, retryRefused = false, delivery }) {
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, retryRefused = false, delivery, settled }) {
   const { acceptsUpstream } = delivery
   let pushedAt = null
   let deliveredCount = 0
@@ -1094,10 +1094,6 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   let partialDelivery = false
   let lastPartialPaths = []
   let lastPartialBlocking = []
-  // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock, patient: true })
-  const diagnostic = settlementDiagnostic(settled)
-  if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null
   if (settledPublication !== null) pushedAt = new Date().toISOString()
   const unverified = (checkout, observedDelivery) => {
@@ -1663,8 +1659,8 @@ async function runPushWorkerLoop(options) {
     // What a busy machine cut off is saved again here, so it does not wait for the next write. A log that cannot be staged usually waits for somebody else's text, so it gets one more look.
     // Another worker's record says nothing about them.
     const saveAgain = attempt < delays.length && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
-    if (!saveAgain && (result?.result !== "blocked" || result.preserved)) return result
-    const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
+    const pending = unsaved.publicationPending || (result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true)
+    if (!saveAgain && !pending && (result?.result !== "blocked" || result.preserved)) return result
     if (!saveAgain && !pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
     const effectiveDelays = pending && options.retryDelaysMs === undefined ? PENDING_RETRY_DELAYS_MS : delays
     await sleep(effectiveDelays[Math.min(attempt, effectiveDelays.length - 1)] ?? 60_000)
@@ -1759,8 +1755,15 @@ async function pushRound({
   // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
   unsaved.logs = deliveryIsPublication(root, spawnGit) ? null : logs
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
-  if (!pushable) return { result: { result: "skipped" }, logs }
-  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, retryRefused, delivery, onHeadObserved: (head) => { observedHead = head } })
+  // Recorded publications can be rebuilt without delivering the feature branch's own commits.
+  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock, patient: true })
+  const diagnostic = settlementDiagnostic(settled)
+  if (diagnostic !== "") stderr.write(diagnostic)
+  if (!pushable) {
+    unsaved.publicationPending = settled.pending?.length > 0
+    return { result: { result: "skipped" }, logs }
+  }
+  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, retryRefused, delivery, settled, onHeadObserved: (head) => { observedHead = head } })
   return { result, logs, observedHead }
 }
 
@@ -1844,8 +1847,8 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
   if (isLinkedCheckout(root)) return "skipped"
   if (logs) markLogsPending({ root, env })
   if (publicationDeferred(env)) return "deferred"
-  // Card commits from a checkout on a feature branch were already published to the default branch when they were written; a log entry's commit is the worker's to make.
-  if (!logs && deliveryIsPublication(root)) return "skipped"
+  // A feature checkout needs no branch push, but earlier recorded publications can still need settlement.
+  if (!logs && deliveryIsPublication(root) && !readSyncStatus({ root, env })?.unmerged_saves?.length) return "skipped"
   try {
     return spawnWorker({ root, env, debounceMs }) === "blocked" ? "blocked" : "pending"
   } catch (error) {
