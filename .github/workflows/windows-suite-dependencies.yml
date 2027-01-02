@@ -28,7 +28,7 @@ concurrency:
 jobs:
   cache:
     name: Cache the Windows suite's installed dependencies
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - name: Check out repository
