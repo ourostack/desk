@@ -225,3 +225,118 @@ test("a join whose own-desk push is refused stops before the roster", async () =
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
   await assert.rejects(fs.access(path.join(repo.clone, "desks", "newbie")))
 })
+
+test("join refuses differently cased Crew folders before any push, in preview and apply", async () => {
+  for (const [name, expected] of [["_Meta", "_meta"], ["Desks", "desks"]]) {
+    const repo = await teamRepo({
+      [`${name === "_Meta" ? name : "_meta"}/desks.md`]: "| alias | identity |\n|---|---|\n| pat | pat_example |\n",
+      [`${name === "Desks" ? name : "desks"}/_template/AGENTS.md`]: "# {{alias}}\n",
+    })
+    const head = git(repo.clone, ["rev-parse", "HEAD"])
+    const index = git(repo.clone, ["ls-files", "--stage"])
+    const { gh, calls } = fakeGh(repo.bare)
+    const spawnGit = (cmd, args, options) => {
+      assert.ok(!args.includes("push"), "no desk or roster push")
+      return repo.spawnGit(cmd, args, options)
+    }
+    for (const apply of [false, true]) {
+      const result = await joinWorkspace(join(repo, { apply, gh, spawnGit }))
+      assert.equal(result.state, "refused", result.message)
+      assert.ok(result.message.includes(`git mv ${name} crew-rename-tmp, then git mv crew-rename-tmp ${expected}`), result.message)
+      assert.match(result.message, /commit the change, then run the same Crew command again/u)
+    }
+    // The index must still catch the spelling if the disk presents a canonical name.
+    await fs.rename(path.join(repo.clone, name), path.join(repo.clone, "crew-rename-tmp"))
+    await fs.rename(path.join(repo.clone, "crew-rename-tmp"), path.join(repo.clone, expected))
+    const result = await joinWorkspace(join(repo, { apply: true, gh, spawnGit }))
+    assert.equal(result.state, "refused", result.message)
+    assert.ok(result.message.includes(`rename ${name} to ${expected}`), result.message)
+    assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), head)
+    assert.equal(git(repo.clone, ["ls-files", "--stage"]), index)
+    assert.equal(bareGit(repo.bare, ["rev-parse", "main"]), head)
+    assert.equal(calls.some((args) => args[0] === "pr" && args[1] === "create"), false)
+    assert.equal(mainFiles(repo.bare).some((file) => file.startsWith("desks/newbie/")), false)
+  }
+})
+
+test("a committed metadata link checked out as a plain file blocks join before a push", async () => {
+  const repo = await teamRepo({
+    "_meta": "metadata",
+    "metadata/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+  }, { cloneConfig: { "core.symlinks": "false" } })
+  const blob = git(repo.clone, ["rev-parse", "HEAD:_meta"])
+  git(repo.clone, ["update-index", "--cacheinfo", `120000,${blob},_meta`])
+  git(repo.clone, ["commit", "-qm", "linked metadata"])
+  const pushed = repo.spawnGit("git", ["-C", repo.clone, "push", "-q", "origin", "main"], { encoding: "utf8" })
+  assert.equal(pushed.status, 0, pushed.stderr)
+  const head = git(repo.clone, ["rev-parse", "HEAD"])
+  const index = git(repo.clone, ["ls-files", "--stage"])
+  const { gh, calls } = fakeGh(repo.bare)
+  const spawnGit = (cmd, args, options) => {
+    assert.ok(!args.includes("push"), "no desk or roster push")
+    return repo.spawnGit(cmd, args, options)
+  }
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply, gh, spawnGit }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /restore _meta as a regular directory and commit the change/u)
+    assert.match(result.message, /cannot verify the desks through a link/u)
+  }
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(repo.clone, ["ls-files", "--stage"]), index)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  assert.equal(bareGit(repo.bare, ["rev-parse", "main"]), head)
+  assert.equal(calls.some((args) => args[0] === "pr" && args[1] === "create"), false)
+})
+
+test("a metadata directory link on disk blocks join before any push", async () => {
+  const repo = await teamRepo({
+    "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+  })
+  await fs.rename(path.join(repo.clone, "_meta"), path.join(repo.clone, "metadata"))
+  await fs.symlink(path.join(repo.clone, "metadata"), path.join(repo.clone, "_meta"), process.platform === "win32" ? "junction" : "dir")
+  const before = git(repo.clone, ["status", "--porcelain"])
+  const head = git(repo.clone, ["rev-parse", "HEAD"])
+  const result = await joinWorkspace(join(repo, { apply: true, spawnGit: (cmd, args, options) => {
+    assert.ok(!args.includes("push"), "no desk or roster push")
+    return repo.spawnGit(cmd, args, options)
+  } }))
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /Check _meta with the team.*Restore regular, readable Crew files/u)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), before)
+  assert.equal(bareGit(repo.bare, ["rev-parse", "main"]), head)
+})
+
+test("a desk push retry checks a metadata link newly committed by the team", async () => {
+  const repo = await teamRepo({
+    "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n",
+    "metadata": "other-metadata",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+  }, { cloneConfig: { "core.symlinks": "false" } })
+  let pushes = 0
+  const spawnGit = (cmd, args, options) => {
+    if (args.includes("push")) {
+      pushes += 1
+      assert.equal(pushes, 1, "the changed layout blocks the retry before another push")
+      const other = path.join(repo.base, "racer")
+      assert.equal(spawnSync("git", ["clone", "-q", repo.bare, other]).status, 0)
+      git(other, ["rm", "-r", "--cached", "_meta"])
+      const blob = git(other, ["rev-parse", "HEAD:metadata"])
+      git(other, ["update-index", "--add", "--cacheinfo", `120000,${blob},_meta`])
+      git(other, ["-c", "user.email=other@example.com", "-c", "user.name=Other", "commit", "-qm", "linked metadata"])
+      git(other, ["push", "-q", "origin", "main"])
+    }
+    return repo.spawnGit(cmd, args, options)
+  }
+  const { gh, calls } = fakeGh(repo.bare)
+  const result = await joinWorkspace(join(repo, { apply: true, gh, spawnGit }))
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "roster")
+  assert.match(result.message, /restore _meta as a regular directory and commit the change/u)
+  assert.equal(pushes, 1)
+  assert.equal(calls.some((args) => args[0] === "pr" && args[1] === "create"), false)
+  assert.equal(mainFiles(repo.bare).some((file) => file.startsWith("desks/newbie/")), false)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})

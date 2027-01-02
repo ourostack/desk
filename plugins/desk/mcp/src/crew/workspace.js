@@ -250,25 +250,33 @@ const deskOf = (alias) => `desks/${alias}`
 export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
   const blocked = (problem, state = "refused") => ({ crew: false, state, problem, message: `${problem}.` })
   const workspace = crewEvidence(top)
-  if (workspace.obstacle) return blocked(`Check ${workspace.obstacle.split(path.sep).join("/")} with the team before setting up desks. Restore regular, readable Crew files and run status again before starting or joining`)
+  const spellingProblem = (name, expected) => `Ask the team to rename ${name} to ${expected} through a temporary name (git mv ${name} crew-rename-tmp, then git mv crew-rename-tmp ${expected}) and commit the change, then run the same Crew command again. Crew needs the exact folder name ${expected} on every disk`
+  for (const name of readdirSync(top)) {
+    const expected = name.toLowerCase()
+    if ((expected === "_meta" || (expected === "desks" && workspace.crew)) && name !== expected) return blocked(spellingProblem(name, expected))
+  }
 
   // A sparse checkout can hide the roster. With core.symlinks=false even a
-  // linked registry looks like an ordinary file with no members.
-  const paths = [ROSTER, CONFIG, workspace.crew ? TEMPLATE : ":(icase)desks"]
+  // linked metadata folder looks like an ordinary file on disk.
+  const paths = [":(icase)_meta", ":(icase)desks"]
   const index = git(["ls-files", "-t", "--stage", "-z", "--", ...paths])
   if (!index.ok) return blocked("Check the Git index and run status again before starting or joining. Crew could not check whether Git already tracks desks")
   let trackedDesks, missingTemplate
   for (const line of index.stdout.split("\0")) {
     const file = line.slice(line.indexOf("\t") + 1)
+    const name = file.split("/")[0]
+    const expected = name.toLowerCase()
+    if ((expected === "_meta" || (expected === "desks" && workspace.crew)) && name !== expected) return blocked(spellingProblem(name, expected))
     if (/^desks(?:\/|$)/iu.test(file)) trackedDesks = file.split("/")[0]
     if (workspace.crew && line.startsWith("S ") && file.startsWith(TEMPLATE)) {
       missingTemplate = `Run git sparse-checkout disable in a clean clone, then run status again before joining. This checkout leaves out ${file}, so Crew cannot copy the whole desk template`
       continue
     }
-    if (file !== ROSTER && file !== CONFIG && file !== `${TEMPLATE}AGENTS.md`) continue
+    if (!["_meta", ROSTER, CONFIG, `${TEMPLATE}AGENTS.md`].includes(file)) continue
     if (line.startsWith("S ")) return blocked(`Run git sparse-checkout disable in a clean clone, then run status again before starting or joining. This checkout leaves out ${file}, so Crew cannot verify the desks`)
-    if (line.startsWith("H 120000 ")) return blocked(`Ask the team to restore ${file} as a regular file and run status again before starting or joining. Crew cannot verify the desks through a link`)
+    if (line.startsWith("H 120000 ")) return blocked(`Ask the team to restore ${file} as a regular ${file === "_meta" ? "directory" : "file"} and commit the change, then run status again before starting or joining. Crew cannot verify the desks through a link`)
   }
+  if (workspace.obstacle) return blocked(`Check ${workspace.obstacle.split(path.sep).join("/")} with the team before setting up desks. Restore regular, readable Crew files and run status again before starting or joining`)
   // A returning member needs the roster, not a template for a new desk.
   if (workspace.crew) return { ...workspace, missingTemplate }
   const name = rootName(top, "desks") ?? trackedDesks
@@ -1370,11 +1378,9 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const adopted = byPullRequest && adopting && files.every((rel) => exists(top, rel)) && recordedAdoption(git, desk)
     if (!deskPushed || (adopting && !adopted)) {
       const writeDesk = () => {
-        if (adopting) {
-          const current = holders()
-          if (current.mine !== undefined) return null
-          if (current.other !== undefined) throw new Failed("alias", taken(current.other))
-        }
+        const current = holders()
+        if (current.mine !== undefined) return null
+        if (current.other !== undefined) throw new Failed("alias", taken(current.other))
         // Rebuilt after a teammate's push: the same desk pushed from this identity's other machine is reused.
         if (exists(top, desk)) {
           const claim = deskProblem()
