@@ -1382,6 +1382,23 @@ test("together: one the open list leaves out is read every time, and still lands
   assert.deepEqual(world.untested, [])
 })
 
+test("together: a base that can't be read is no reason to skip a pull request or keep its last answer", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" }, { green: false })
+  const poll = await machine(world)
+  await busy(world, poll, 6)
+  const count = charged(world, 1)
+  onRead(world, (api, route, options) => {
+    if (route.endsWith("/git/ref/heads/main")) throw Object.assign(new Error("Bad gateway"), { status: 502 })
+    return api.get(route, options)
+  })
+  for (let i = 0; i < 3; i++, world.now += MIN) {
+    world.refs.set("somebody/else", `push-${world.now}`)
+    await poll()
+  }
+  assert.ok(count.full >= 2, `${count.full}`)
+})
+
 test("together: an answer that is behind the open list isn't kept", async () => {
   const world = fakeGithub()
   world.open(1, { a: "new" }, { green: false })
