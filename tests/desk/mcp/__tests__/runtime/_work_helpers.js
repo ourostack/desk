@@ -63,11 +63,17 @@ export function localGarden({ home, env }, repo) {
 
 // Answers searches from `issues` and `pulls`, a query by number from `refs`, and a comparison from `compare`.
 const GH = `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require("node:fs")
+const { appendFileSync, existsSync, readFileSync } = require("node:fs")
 const world = JSON.parse(readFileSync(${JSON.stringify("@WORLD@")}, "utf8"))
 const args = process.argv.slice(2)
 appendFileSync(${JSON.stringify("@WORLD@.log")}, args.join(" ").slice(0, 60).replaceAll("\\n", " ") + (args.at(-1).startsWith("q=") ? args.at(-1) : "") + "\\n")
-if (world.slow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, world.slow)
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+if (world.slow) pause(world.slow)
+// Answers once the test has removed this file, and logs that it waits for that.
+if (world.held && existsSync(world.held)) {
+  appendFileSync(${JSON.stringify("@WORLD@.log")}, "held: " + args.at(-1).replaceAll("\\n", " ") + "\\n")
+  while (existsSync(world.held)) pause(50)
+}
 const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {

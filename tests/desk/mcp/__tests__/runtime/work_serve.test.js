@@ -347,12 +347,15 @@ test("serve goes on opening while GitHub is being read, one at a time, and then 
   await until(() => pids(dir).length === 1, { say })
   writeFileSync(full, "")
   // It was asked for, so it goes before the cards as soon as serve knows of it.
-  github({ issues: [issue("o/r#1", { labels: ["asked-for"] })], slow: 6000 })
+  const held = path.join(dir, "held")
+  writeFileSync(held, "")
+  github({ issues: [issue("o/r#1", { labels: ["asked-for"] })], held })
   await sleep(3000)
   rmSync(full)
-  await until(() => count(asked(), "is:issue") === 2, { say })
+  const reads = () => asked().split("\n").filter((line) => line.startsWith("held: ") && line.includes("is:issue")).length
+  await until(() => reads() === 1, { say })
   await until(() => pids(dir).length === 3, { say })
-  assert.equal(count(asked(), "is:issue"), 2, "one read at a time")
+  assert.equal(reads(), 1, "one read at a time")
   // From here on a full machine: it opens nobody, whatever a read brings.
   writeFileSync(full, "")
   const before = count(serve.text, "opened ")
@@ -360,6 +363,7 @@ test("serve goes on opening while GitHub is being read, one at a time, and then 
   process.kill(pids(dir)[0], "SIGKILL")
   await until(() => /(?:ended|stopped) home\/garden\/a/u.test(serve.text), { say })
   assert.doesNotMatch(serve.text, /opened o\/r#1/u)
+  rmSync(held)
   await sleep(7000)
   assert.equal(count(serve.text, "opened "), before)
   github({ issues: [issue("o/r#1", { labels: ["asked-for"] })] })
