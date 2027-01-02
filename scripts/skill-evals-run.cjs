@@ -27,12 +27,15 @@ const defaultJudgeModel = "claude-sonnet-5.6";
 const defaultReasoningEffort = "medium";
 const subjectTimeoutSeconds = 600;
 const judgeTimeoutSeconds = 300;
+
 // The judge only reads, so asking it again is cheap beside rerunning a suite; a judge process that fails gets one more try.
 const judgeReplyLimit = 4;
 const judgeProcessLimit = 2;
+
 const defaultConcurrency = 12;
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
+
 // Raised from 30000 and 60 on 2026-12-29 by slugger-mini-ouroboros-4104: one ordinary drain attempt made about 97 requests, so its judge never
 // saw the last 37. Three times that attempt, with room; a margin, not measured.
 const maxResponseCharacters = 90000;
@@ -2751,8 +2754,19 @@ async function runSuite(entry, context, api) {
   const progress = { started: 0, finished: 0 };
   const isolated = context.model === null ? null : isolatedSuite(template.directory, suite, context);
   // The isolated subject execs the harness by absolute path (its sandbox PATH cannot find a bare name); every other use keeps context.command.
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
+  const suiteContext = {
+    ...context,
+    suiteId: suite.id,
+    sources: suite.sources,
+    deadline: Date.now() + options.suiteTimeoutSeconds * 1000,
+    pluginDirs: pluginDirectories(suite, context.pluginsRoot),
+    isolated,
+    command: isolated?.command ?? context.command,
+    template,
+    suiteFingerprint,
+  };
   if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
+
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -2969,7 +2983,19 @@ async function runCommand(args, api) {
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   if (options.oneAttempt) claimSingleAttempt(options.keep, entries, api.fail);
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
+  const context = {
+    options,
+    root,
+    inputRoot,
+    pluginsRoot: options.pluginsRoot ?? root,
+    command,
+    version,
+    source,
+    model,
+    log,
+    limit: createLimiter(options.concurrency),
+    cleanup: [],
+  };
   signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
@@ -3010,7 +3036,68 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, bootResult, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = {
+  runCommand,
+  parseOptions,
+
+  cloneTemplate,
+  prepareSubject,
+  subjectEnvironment,
+  subjectArguments,
+  subjectTurns,
+  judgeArguments,
+
+  parseTranscript,
+  traceSteps,
+  labelMatchers,
+  classifyCommand,
+  stripCdPrefix,
+  commandOrderSteps,
+  standInEntries,
+  standInCalls,
+  receivedRecords,
+  readCommandOrder,
+  commandOrderReport,
+  commandOrderLines,
+  emitHostedTrace,
+
+  attemptVerification,
+  suppliedImages,
+  parseVerdict,
+  judgePrompt,
+  changedEntries,
+
+  heldOutEvidence,
+  commitBaseline,
+  seedWorld,
+  seedHome,
+  commitWorld,
+  branchAndWorktreeEvidence,
+  boundedText,
+  copyRunnerScripts,
+  statusReference,
+  taskEvidence,
+
+  killProcessTree,
+  stopAbandoned,
+  stopScratchProcesses,
+  warmCopilotCache,
+  fixtureAuthority,
+  hookEvents,
+  bootResult,
+  retainAttempt,
+  runCaseIn,
+  environmentWithoutLoginTokens,
+  harnessReadableDirs,
+  harnessProgram,
+  captureHookSuccess,
+  intakeReminder,
+  readRetainedHooks,
+  workspaceEvidence,
+  runProcess,
+  skillDescription,
+  skillDescriptionProblems,
+};
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
