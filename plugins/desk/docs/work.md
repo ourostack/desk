@@ -108,7 +108,7 @@ A card goes there too while a step it can do now names such an issue, and the is
 
 A step with `task:<track>/<slug>` in its evidence is in that card's hands: it waits until that card is finished, and so does every step that depends on it. The card's other steps go on. A `blocked` step with nothing but that link is ready once the other card is finished, cancelled or gone, because somebody has to settle it. A card with `depends_on` or `blocked_by` in its frontmatter waits as a whole.
 
-An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue a card only waits for stays ready, as does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
+An issue named in an unfinished step of a `processing` or `validating` card belongs to that card and gets no agent of its own. On a card without steps, or with every step settled, the next step counts the same way. An issue that any step of the card waits for stays ready, even if another of its steps names it, unless the waiting step depends on that other step. So does one whose open pull request the step waits for, and one that an asked-for card waits for stays ready though another card's step names it.
 
 Before starting an agent, `run` reads the published card again. For an issue it reads the issue, its labels, comments and what it waits for again after claiming it. If another machine renewed the wait, the issue is closed or GitHub can't be read, `run` starts no agent and gives back the claim. If it can't give it back, it says so and names the worker. Work with nothing to do waits until `serve` has read GitHub again, or until its card changes. So does an issue or pull request that another machine's agent has had since `serve` last read GitHub. Your own command after `--` still runs without this check.
 
@@ -133,7 +133,7 @@ Something small that an agent thought of and nobody asked for would wait behind 
 
 ## Stop everything
 
-Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, and their words. Every machine that has the desk in its config then opens nothing, `ready` shows everything as waiting with those words, and running agents are told to stop, with a minute to push their branch. Take the file away and the work is ready again. Make one only when a person said stop. To stop one card, set that card's status.
+Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, and their words. Every machine that has the desk in its config then opens nothing, `ready` shows everything as waiting with those words, and running agents are told to stop, with a minute to push their branch. Take the file away and the work is ready again. Make one only when a person said stop. To stop one card, set that card's status. An issue it names may then get an agent of its own, so label that issue `blocked` if it must stop too.
 
 ## When an agent is ended
 
