@@ -75,6 +75,8 @@ For a `blocked` step, put the wait in `reason`. When a step already has a reason
 
 A link to a pull request comment, discussion thread or review is a citation. It doesn't change the step's state or give an agent that pull request to work on. To track delivery, link to the pull request itself, its files or its commits. An explicit `Waits for` still counts.
 
+Mentioning a pull request in the next step or in a step that isn't `in review` leaves it in line for an agent if it stops. A card keeps pull requests on its own branch and those it has `in review`, even while paused. If a review names several pull requests, one it explicitly waits for is a prerequisite and stays in line. To wait without taking a pull request, use `Waits for owner/repo#12 to merge` without naming it as review evidence too.
+
 A draft waits for the steps it depends on, unless one of them waits for that draft or a `Look again by:` has passed. Another pull request on the same step can still need work.
 
 A GitHub cloud agent's draft, on a `copilot/` branch, is one job with the open issues its prompt says it's for (`> This is for <issue links>`), though GitHub links none of them. They wait for two hours after its last push, because the cloud agent may still be at work.

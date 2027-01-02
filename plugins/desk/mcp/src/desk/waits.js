@@ -9,7 +9,7 @@ const TIME = String.raw`(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?))
 const LOOK_AGAIN = new RegExp(String.raw`\blook again by:? ${TIME}(?![\w:+])`, "giu")
 const DATE = new RegExp(`^${TIME}$`, "iu")
 const REF = /([\w.-]+\/[\w.-]+)?#(\d+)/gu
-const githubRefs = (text) => text.replace(/<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#][^\s,;>)]*(?<![.!?]))?>?(?=[\s.,;)!?]|$)/gu, "$1#$2")
+const githubRefs = (text) => text.replace(/<?https:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#][^\s,;>)]*(?<![.!?]))?>?(?=[\s.,:;)!?]|$)/giu, "$1#$2")
 const REF_WAIT = /^([\w.-]+\/[\w.-]+)?#(\d+)(?: to (?:be )?(?:merged?|(closed?)|(released) in (\S+)))?$/iu
 
 const RUN = /^<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/actions\/runs\/\d+)(?:[/?#][^\s>]*)?>?(?: to (?:end|finish))?$/iu
