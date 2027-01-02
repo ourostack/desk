@@ -2243,8 +2243,8 @@ test("new issues are read first on every poll of a long inventory, and the saved
   assert.deepEqual(done.wakes, [])
   assert.deepEqual(pages, [1, 2, 2, 2])
   const since = w.deltaCalls.map(([, from]) => from)
-  assert.deepEqual(since.length, 2)
-  assert.equal(since[1], "2026-11-13T07:01:00Z")
+  // However old the cursor, the first read starts where the listing began: the pages hold everything before that.
+  assert.deepEqual(since, ["2026-11-13T06:58:00Z", "2026-11-13T07:01:00Z"])
   assert.equal(w.state().cursor, arrival.updated_at)
   assert.equal(w.state().refresh, undefined)
 })

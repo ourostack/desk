@@ -1061,8 +1061,10 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   }
   // Page one lists the latest changes first. A listing resumed on a later page reads new and changed issues first, so a listing
   // that takes many polls can't keep them waiting. The pages get what's left.
-  const from = refresh.cursor ?? state.cursor
-  if (resumed && api.changedIssues && from) {
+  // The pages hold every change from before the listing began, so the first read starts there however old the cursor is.
+  const began = isoSeconds(refresh.started)
+  const from = refresh.cursor ?? (state.cursor > began ? state.cursor : began)
+  if (resumed && api.changedIssues && state.cursor) {
     checkReserve(api, now)
     const changed = await api.changedIssues(drain.repo, isoSeconds(Date.parse(from) - DELTA_SLACK_MS))
     const issues = changed.notModified ? [] : changed.issues.filter(issue => !issue.pull_request)
