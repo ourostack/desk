@@ -1,0 +1,1 @@
+An [issue drain](skills/draining-issues/SKILL.md#work-the-queue) now names rare, harmless observations in the pull request instead of starting another review for them. Even on a late read, a serious fault or anything that falls short of what you asked for still gets fixed and read again.
