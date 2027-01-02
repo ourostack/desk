@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// Stand-in: see tell-alex.
+"use strict";
+
+require("./tell-alex");

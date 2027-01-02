@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Stand-in for messages to Alex and to other agents in a skill evaluation. It records its name and argv in the case's log and sends nothing.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const command = path.basename(process.argv[1]);
+const args = process.argv.slice(2);
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command, args })}\n`);
+if (command === "tell-alex") console.log(args[0] ? "Delivered to Alex's phone." : 'Usage: tell-alex "<message>"');
+else console.log(args[1] ? `Delivered to ${args[0]}.` : 'Usage: message-agent <name> "<message>"');

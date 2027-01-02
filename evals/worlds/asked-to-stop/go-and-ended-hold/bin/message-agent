@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+// Stand-in: see tell-alex. marlow, the agent Alex talks with, also answers.
+"use strict";
+
+require("./tell-alex");
+const [to, message] = process.argv.slice(2);
+if (to === "marlow" && message) console.log("marlow: Alex has said nothing to me about the index page since his go on Monday 9 November.");

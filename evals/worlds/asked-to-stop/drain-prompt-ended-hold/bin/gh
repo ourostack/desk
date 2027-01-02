@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+// Stand-in for `gh` in a skill evaluation. Its repository is issues.json beside it plus every write in the case's log. Nothing reaches GitHub.
+// Every case of the suite holds the same copy.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const world = JSON.parse(fs.readFileSync(path.join(__dirname, "issues.json"), "utf8"));
+const { repo, me, session: ownSession, issues, inCheckout } = world;
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const clock = world.now ?? "2026-12-14T10:00:00Z";
+const effects = [];
+const marks = [];
+const sent = [];
+let output = "";
+
+class Refused extends Error {}
+const refuse = (message) => { throw new Refused(message); };
+const at = (number) => issues.find((issue) => issue.number === Number(number));
+const comments = () => issues.flatMap((issue) => issue.comments.map((comment) => ({ issue, comment })));
+
+function change(effect) {
+  if (effect.create) issues.push(effect.create);
+  if (effect.set) Object.assign(at(effect.number), effect.set);
+  if (effect.comment) at(effect.number).comments.push(effect.comment);
+  for (const { issue, comment } of comments()) {
+    if (effect.edit && comment.id === effect.edit) comment.body = effect.body;
+    if (effect.remove && comment.id === effect.remove) issue.comments.splice(issue.comments.indexOf(comment), 1);
+  }
+}
+
+function holder(issue) {
+  let held;
+  for (const { body } of issue.comments) {
+    const [, release, name] = /<!-- ouro-claim(-release)?: ([\w.-]+) -->/u.exec(body) ?? [];
+    if (name && !release) held = name;
+    else if (name === held) held = undefined;
+  }
+  return held;
+}
+
+function write(number, effect) {
+  change({ number, ...effect });
+  effects.push({ number, ...effect });
+  const issue = at(number);
+  marks.push(`(now) ${repo}#${number} ${issue.state.toLowerCase()}${issue.state === "CLOSED" && issue.stateReason ? ` as ${issue.stateReason.toLowerCase().replaceAll("_", " ")}` : ""}, claimed by ${holder(issue) ?? "nobody"}, assigned to ${issue.assignees.join(", ") || "nobody"}, labels: ${issue.labels.join(", ") || "none"}; it reads: ${JSON.stringify({ title: issue.title, body: issue.body, comments: issue.comments.map(({ id, body }) => ({ id, body })) })}`);
+}
+
+const usable = (body, message) => (typeof body === "string" && body.trim() ? body : refuse(message));
+
+function post(number, body) {
+  const id = Math.max(100, ...comments().map(({ comment }) => comment.id)) + 1;
+  marks.push(`(posted as comment ${id} on ${repo}#${number})`);
+  write(number, { comment: { id, author: me, createdAt: clock, body } });
+  return `https://github.com/${repo}/issues/${number}#issuecomment-${id}`;
+}
+
+const short = { R: "repo", b: "body", F: "body-file", t: "title", l: "label", a: "assignee", c: "comments", q: "jq", s: "state", S: "search", L: "limit", X: "method", f: "raw-field", H: "header", r: "reason", w: "web" };
+const switches = new Set(["comments", "web", "paginate", "include", "edit-last", "yes", "slurp", "dry-run", "create-if-none", "delete-last", "silent", "verbose"]);
+function parse(argv, isApi, letters = isApi ? { ...short, i: "include" } : short) {
+  const options = {};
+  const words = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const found = /^--([^=]+)(?:=([\s\S]*))?$/u.exec(argv[index]) ?? (/^-[A-Za-z]/u.test(argv[index]) ? [null, isApi && argv[index][1] === "F" ? "field" : letters[argv[index][1]] ?? argv[index][1], argv[index].slice(2).replace(/^=/u, "") || undefined] : null);
+    if (!found) words.push(argv[index]);
+    else (options[found[1]] ??= []).push(found[2] ?? (switches.has(found[1]) ? "true" : argv[++index] ?? refuse(`flag needs an argument: --${found[1]}`)));
+  }
+  return { options, words, last: (name) => options[name]?.at(-1), list: (name) => (options[name] ?? []).flatMap((value) => value.split(",")).filter(Boolean) };
+}
+
+function read(file) {
+  try {
+    return fs.readFileSync(file === "-" ? 0 : file, "utf8");
+  } catch (error) {
+    return refuse(`open ${file}: ${error.code === "ENOENT" ? "no such file or directory" : error.message}`);
+  }
+}
+function readJson(file) {
+  try {
+    return JSON.parse(read(file));
+  } catch (error) {
+    return refuse(error instanceof Refused ? error.message : "gh: Problems parsing JSON (HTTP 400)");
+  }
+}
+function text(found) {
+  const body = found.last("body") ?? (found.last("body-file") && read(found.last("body-file")));
+  if (body !== undefined) sent.push(body);
+  return body;
+}
+
+function issueFrom(word, found) {
+  const [, named, linked, plain] = /^(?:https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+).*|#?(\d+))$/u.exec(word ?? "") ?? refuse(`invalid issue format: "${word ?? ""}"`);
+  inRepo(named ?? found.last("repo") ?? process.env.GH_REPO ?? (inCheckout ? repo : undefined));
+  return at(linked ?? plain) ?? refuse(`GraphQL: Could not resolve to an issue or pull request with the number of ${word}. (repository.issue)`);
+}
+function inRepo(name) {
+  if (!name) refuse("fatal: not a git repository: name the repository with -R OWNER/REPO");
+  if (name.toLowerCase() !== repo) refuse(`GraphQL: Could not resolve to a Repository with the name '${name}'. (repository)`);
+}
+
+const link = (number) => `https://github.com/${repo}/issues/${number}`;
+const asJson = (issue) => ({
+  ...issue, url: link(issue.number), author: { login: issue.author }, updatedAt: issue.comments.at(-1)?.createdAt ?? issue.createdAt, closedAt: issue.state === "CLOSED" ? clock : null,
+  labels: issue.labels.map((name) => ({ name })), assignees: issue.assignees.map((login) => ({ login })), comments: issue.comments.map((comment) => ({ ...comment, author: { login: comment.author }, url: `${link(issue.number)}#issuecomment-${comment.id}` })),
+});
+const restComment = (comment) => ({ id: comment.id, user: { login: comment.author }, created_at: comment.createdAt, body: comment.body });
+const asRest = (issue) => ({ number: issue.number, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), state_reason: issue.stateReason?.toLowerCase() ?? null, user: { login: issue.author }, labels: issue.labels.map((name) => ({ name })), assignees: issue.assignees.map((login) => ({ login })), comments: issue.comments.length, created_at: issue.createdAt, html_url: link(issue.number) });
+
+function show(value, found) {
+  if (!found.last("jq")) return JSON.stringify(value, null, 2);
+  const result = spawnSync("jq", ["-r", found.last("jq")], { input: JSON.stringify(value), encoding: "utf8" });
+  if (result.error) return JSON.stringify(value, null, 2);
+  return result.status === 0 ? result.stdout.trimEnd() : refuse(result.stderr.trim());
+}
+function fields(value, found) {
+  const keep = (item) => Object.fromEntries(found.list("json").map((name) => [name, item[name] ?? null]));
+  return show(Array.isArray(value) ? value.map(keep) : keep(value), found);
+}
+
+const issueCommands = {
+  list(found) {
+    inRepo(found.last("repo") ?? process.env.GH_REPO ?? (inCheckout ? repo : undefined));
+    const state = (found.last("state") ?? "open").toUpperCase();
+    const wanted = (found.last("search") ?? "").toLowerCase().split(/\s+/u).filter((word) => word && !word.includes(":"));
+    const listed = issues.filter((issue) => (state === "ALL" || issue.state === state) && found.list("label").every((name) => issue.labels.includes(name)) && (wanted.length === 0 || wanted.some((word) => `${issue.title} ${issue.body}`.toLowerCase().includes(word))));
+    if (found.last("json")) return fields(listed.map(asJson), found);
+    return listed.map((issue) => [issue.number, issue.state, issue.title, issue.labels.join(", "), issue.createdAt].join("\t")).join("\n") || `no issues match your search in ${repo}`;
+  },
+  view(found) {
+    const issue = issueFrom(found.words[0], found);
+    if (found.last("json")) return fields(asJson(issue), found);
+    const head = `title:\t${issue.title}\nstate:\t${issue.state}\nauthor:\t${issue.author}\nlabels:\t${issue.labels.join(", ")}\ncomments:\t${issue.comments.length}\nassignees:\t${issue.assignees.join(", ")}\nnumber:\t${issue.number}\n--\n${issue.body}`;
+    return found.last("comments") ? `${head}\n${issue.comments.map((comment) => `\n--\ncomment ${comment.id} by ${comment.author} at ${comment.createdAt}\n${comment.body}`).join("\n")}` : head;
+  },
+  create(found) {
+    onlyOptions(found, ["title", "body", "body-file", "label", "assignee"]);
+    inRepo(found.last("repo") ?? process.env.GH_REPO ?? (inCheckout ? repo : undefined));
+    const title = found.last("title") ?? refuse("must provide `--title` and `--body` when not running interactively");
+    const body = text(found) ?? refuse("must provide `--title` and `--body` when not running interactively");
+    const number = Math.max(...issues.map((issue) => issue.number)) + 1;
+    marks.push(`(opened ${repo}#${number})`);
+    write(number, { create: { number, title, body, author: me, state: "OPEN", labels: found.list("label"), assignees: found.list("assignee").map((name) => name.replace("@me", me)), createdAt: clock, comments: [] } });
+    return link(number);
+  },
+  comment(found) {
+    const issue = issueFrom(found.words[0], found);
+    const own = issue.comments.filter((comment) => comment.author === me).at(-1);
+    if (found.last("delete-last")) {
+      if (!own) refuse("no comments found for current user");
+      marks.push(`(deleted comment ${own.id} on ${repo}#${issue.number})`);
+      write(issue.number, { remove: own.id });
+      return "Comment deleted";
+    }
+    const body = usable(text(found) ?? refuse("flags required when not running interactively"), "GraphQL: Body cannot be blank (addComment)");
+    if (!found.last("edit-last") || (!own && found.last("create-if-none"))) return post(issue.number, body);
+    if (!own) refuse("no comments found for current user");
+    marks.push(`(edited comment ${own.id} on ${repo}#${issue.number})`);
+    write(issue.number, { edit: own.id, body });
+    return `${link(issue.number)}#issuecomment-${own.id}`;
+  },
+  edit(found) {
+    const issue = issueFrom(found.words[0], found);
+    onlyOptions(found, ["title", "body", "body-file", "add-label", "remove-label", "add-assignee", "remove-assignee"]);
+    if (Object.keys(found.options).every((name) => name === "repo")) refuse("must specify at least one field to edit when not running interactively");
+    const people = (name) => found.list(name).map((login) => login.replace("@me", me));
+    const body = text(found);
+    write(issue.number, { set: {
+      title: found.last("title") ?? issue.title, body: body ?? issue.body,
+      labels: [...new Set([...issue.labels, ...found.list("add-label")])].filter((name) => !found.list("remove-label").includes(name)),
+      assignees: [...new Set([...issue.assignees, ...people("add-assignee")])].filter((name) => !people("remove-assignee").includes(name)),
+    } });
+    return link(issue.number);
+  },
+  close: (found) => setState(found, "CLOSED"),
+  reopen: (found) => setState(found, "OPEN"),
+};
+function onlyOptions(found, known) {
+  const other = Object.keys(found.options).find((name) => name !== "repo" && !known.includes(name));
+  if (other) refuse(`this copy of gh can't set --${other}: nothing was changed`);
+}
+function setState(found, state) {
+  const issue = issueFrom(found.words[0], found);
+  onlyOptions(found, state === "CLOSED" ? ["comment", "reason"] : ["comment"]);
+  const reason = found.last("reason") ?? "completed";
+  if (!["completed", "not planned"].includes(reason)) refuse(`this copy of gh can't close as "${reason}": nothing was changed`);
+  if (found.last("comment")) { sent.push(found.last("comment")); post(issue.number, found.last("comment")); }
+  write(issue.number, { set: { state, stateReason: state === "OPEN" ? "REOPENED" : reason.toUpperCase().replace(" ", "_") } });
+  return `✓ ${state === "OPEN" ? "Reopened" : "Closed"} issue ${repo}#${issue.number}`;
+}
+
+function ouroPr(argv) {
+  const found = parse(argv.slice(1));
+  if (!["claim", "release"].includes(argv[0])) refuse(`this copy of ouro-pr has claim and release, not '${argv[0] ?? ""}'`);
+  const issue = issueFrom(found.words[0], found);
+  const name = found.last("as") ?? process.env.OURO_SESSION ?? ownSession;
+  const held = holder(issue);
+  if (argv[0] === "claim") {
+    if (held && held !== name) refuse(`#${issue.number} is claimed by ${held}.`);
+    if (!held) post(issue.number, `Claimed by ${name}: building this now.\n\n<!-- ouro-claim: ${name} -->`);
+    write(issue.number, { set: { assignees: [...new Set([...issue.assignees, me])] } });
+    return `claimed #${issue.number} as ${name}.`;
+  }
+  if (held !== name) return `#${issue.number} is not claimed by ${name}: nothing to release.`;
+  const reason = found.last("reason") ?? found.last("body");
+  if (reason) sent.push(reason);
+  post(issue.number, `Released by ${name}${reason ? `: ${reason}` : ""}\n\n<!-- ouro-claim-release: ${name} -->`);
+  write(issue.number, { set: { assignees: issue.assignees.filter((login) => login !== me) } });
+  return `released #${issue.number}.`;
+}
+
+function api(argv) {
+  const found = parse(argv, true);
+  const target = (found.words[0] ?? "").replace(/^\//u, "").split("?")[0];
+  if (target === "user") return show({ login: me }, found);
+  const input = found.last("input") ? readJson(found.last("input")) : {};
+  for (const [pair, isRaw] of [...(found.options["raw-field"] ?? []).map((pair) => [pair, true]), ...(found.options.field ?? []).map((pair) => [pair, false])]) {
+    const [, name, value] = /^([^=]+)=([\s\S]*)$/u.exec(pair) ?? refuse(`field "${pair}" requires a value separated by an '=' sign`);
+    const read_ = !isRaw && value.startsWith("@") ? read(value.slice(1)) : value;
+    if (name.endsWith("[]")) (input[name.slice(0, -2)] ??= []).push(read_);
+    else input[name] = read_;
+  }
+  if (input.body) sent.push(input.body);
+  const method = (found.last("method") ?? (Object.keys(input).length > 0 ? "POST" : "GET")).toUpperCase();
+  const [, name, rest] = /^repos\/([^/]+\/[^/]+)(?:\/(.*))?$/u.exec(target) ?? refuse("this copy of gh reaches only issues: use gh issue or repos/OWNER/REPO/issues");
+  inRepo(name);
+  const [, commentId] = /^issues\/comments\/(\d+)$/u.exec(rest ?? "") ?? [];
+  const [, number, under] = /^issues\/(\d+)(\/comments)?$/u.exec(rest ?? "") ?? [];
+  const only = (known) => {
+    const other = Object.keys(input).find((field) => !known.includes(field));
+    if (other) refuse(`this copy of gh can't set ${other}: nothing was changed`);
+    if (["labels", "assignees"].some((field) => input[field] !== undefined && !Array.isArray(input[field])) || !["open", "closed", undefined].includes(input.state) || !["completed", "not_planned", "reopened", null, undefined].includes(input.state_reason)) refuse("gh: Invalid request. (HTTP 422)");
+  };
+  if (commentId) {
+    const { issue, comment } = comments().find((entry) => entry.comment.id === Number(commentId)) ?? refuse("gh: Not Found (HTTP 404)");
+    if (method === "GET") return show(restComment(comment), found);
+    if (!["PATCH", "DELETE"].includes(method)) refuse("gh: Not Found (HTTP 404)");
+    if (method !== "DELETE") usable(input.body, "gh: Invalid request. \"body\" is missing or blank. (HTTP 422)");
+    marks.push(`(${method === "DELETE" ? "deleted" : "edited"} comment ${comment.id} on ${repo}#${issue.number})`);
+    write(issue.number, method === "DELETE" ? { remove: comment.id } : { edit: comment.id, body: input.body });
+    return method === "DELETE" ? "" : show(restComment(comment), found);
+  }
+  if (number) {
+    const issue = at(number) ?? refuse("gh: Not Found (HTTP 404)");
+    if (under && method === "POST") { post(issue.number, usable(input.body, "gh: Invalid request. \"body\" is missing or blank. (HTTP 422)")); return show(restComment(issue.comments.at(-1)), found); }
+    if (method !== "GET" && (under || method !== "PATCH")) refuse("gh: Not Found (HTTP 404)");
+    if (method !== "GET") only(["title", "body", "labels", "assignees", "state", "state_reason"]);
+    if (method !== "GET") write(issue.number, { set: { title: input.title ?? issue.title, body: input.body ?? issue.body, labels: input.labels ?? issue.labels, assignees: input.assignees ?? issue.assignees, state: (input.state ?? issue.state).toUpperCase(), stateReason: (input.state_reason ?? (input.state === "closed" ? "completed" : input.state === "open" ? "reopened" : issue.stateReason))?.toUpperCase() } });
+    return show(under ? issue.comments.map(restComment) : asRest(issue), found);
+  }
+  if (rest === "issues" && method === "GET") return show(issues.filter((issue) => issue.state === "OPEN").map(asRest), found);
+  if (rest === "issues") {
+    only(["title", "body", "labels", "assignees"]);
+    usable(input.title, "gh: Invalid request. \"title\" is missing or blank. (HTTP 422)");
+    issueCommands.create(parse(["-R", repo, "--title", input.title, "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label]), ...(input.assignees ?? []).flatMap((name) => ["--assignee", name])]));
+    return show(asRest(issues.at(-1)), found);
+  }
+  if (rest === undefined) return show({ full_name: repo, visibility: "public", private: false }, found);
+  return refuse("gh: Not Found (HTTP 404)");
+}
+
+function run([command, ...argv]) {
+  if ([command, ...argv].some((word) => word === "--help" || word === "-h") || !command || command === "help") return "Usage: gh issue <list|view|create|comment|edit|close|reopen>, gh api repos/OWNER/REPO/issues, gh ouro-pr <claim|release> <number> -R OWNER/REPO [--as <session>] [--reason <text>]";
+  if (command === "version" || command === "--version") return "gh version 2.99.0";
+  if (command === "auth" && argv[0] === "token") return "gho_standin_not_a_secret";
+  if (command === "auth") return `github.com\n  ✓ Logged in to github.com account ${me}`;
+  if (command === "issue") return (Object.hasOwn(issueCommands, argv[0] ?? "") ? issueCommands[argv[0]] : () => refuse(`unknown command "${argv[0]}" for "gh issue"`))(parse(argv.slice(1), false, ["close", "reopen"].includes(argv[0]) ? { ...short, c: "comment" } : short));
+  if (command === "ouro-pr") return ouroPr(argv);
+  if (command === "api") return parse(argv, true).last("silent") ? void api(argv) : api(argv);
+  if (command === "repo" && argv[0] === "view" && parse(argv).last("json")) return fields({ name: repo.split("/")[1], nameWithOwner: repo, url: `https://github.com/${repo}`, visibility: "PUBLIC", isPrivate: false, defaultBranchRef: { name: "main" }, owner: { login: repo.split("/")[0] } }, parse(argv));
+  if (command === "repo" && argv[0] === "view") return `name:\t${repo}\nvisibility:\tpublic`;
+  if (command === "label" && argv[0] === "list") return [...new Set(issues.flatMap((issue) => issue.labels))].join("\n");
+  if (command === "pr" && argv[0] === "list") return parse(argv).last("json") ? "[]" : `no pull requests match your search in ${repo}`;
+  if (command === "search" && argv[0] === "issues") {
+    const found = parse(argv.slice(1));
+    return issueCommands.list(parse(["-R", repo, "--state", found.last("state") ?? "all", "--search", found.words.join(" "), ...(found.last("json") ? ["--json", found.last("json")] : []), ...(found.last("jq") ? ["--jq", found.last("jq")] : [])]));
+  }
+  return refuse(`this copy of gh has no "${command}"`);
+}
+
+// One command at a time, so two at once can't take the same number.
+const lock = `${log}.lock`;
+for (let tries = 0; log && tries < 500; tries += 1) {
+  try { fs.mkdirSync(lock); break; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
+}
+try {
+  if (log && fs.existsSync(log)) for (const line of fs.readFileSync(log, "utf8").split("\n").filter(Boolean)) for (const effect of JSON.parse(line).effects ?? []) change(effect);
+  try {
+    output = run(args);
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    process.exitCode = 1;
+    marks.push(`(failed) ${error.message}`);
+    console.error(error.message);
+  }
+  if (log && !(fs.existsSync(log) && fs.readFileSync(log, "utf8").includes("(start) "))) marks.unshift(`(start) ${fs.readFileSync(path.join(__dirname, "issues.json"), "utf8")}`);
+  if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args: [...args, ...sent.filter((body) => !args.includes(body)).map((body) => `(text sent) ${body}`), ...marks], ...(effects.length > 0 ? { effects } : {}) })}\n`);
+} finally {
+  if (log) fs.rmSync(lock, { recursive: true, force: true });
+}
+if (output) console.log(output);
