@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
-import { copilotHome, endsWithFinalReport, findFocus, lastActivity, openWork, readWorkspaceFile, sessionStateDir } from "../../../../../plugins/desk/mcp/src/runtime/session-activity.js"
+import { copilotHome, endsWithFinalReport, findFocus, lastActivity, messageReceipt, openWork, readWorkspaceFile, sessionStateDir } from "../../../../../plugins/desk/mcp/src/runtime/session-activity.js"
 
 const T0 = Date.parse("2026-11-15T10:00:00Z")
 let counter = 0
@@ -108,6 +108,24 @@ test("a final report is the last message with text, and an unfinished line or em
   const skipped = await history([event("assistant.message", { content: report }, 1), event("assistant.message", { content: "Sub." }, 2, "agent-1"), event("assistant.message", { content: "  " }, 3), event("assistant.message", { toolRequests: [] }, 4)], { tail: '{"type":"assistant.message","data":{"content":"cut' })
   assert.equal(await endsWithFinalReport(skipped), true)
   assert.equal(await endsWithFinalReport(await history([event("hook.end", {}, 1)])), false)
+})
+
+test("a message receipt needs an exact arrival, or a read past the send into a finished turn", async () => {
+  const since = new Date(T0 + 10 * 60_000).toISOString()
+  const sent = "Check the lander.\n\nNote: the gate failed."
+  const before = [event("user.message", { content: sent }, 5), event("assistant.turn_end", {}, 6)]
+  const at = (minutes) => new Date(T0 + minutes * 60_000).toISOString()
+  const landed = await history([...before, event("user.message", { content: "other" }, 11), event("user.message", { content: sent }, 12), event("assistant.turn_start", {}, 13),
+    event("subagent.completed", { toolCallId: "s1" }, 14, "agent-1")], { tail: '{"type":"user.message","data":{"content":"still being written' })
+  assert.deepEqual(await messageReceipt(landed, { since, message: sent }), { state: "received", at: at(12) })
+  // Only the main agent's own message after the send counts.
+  const quiet = await history([...before, event("user.message", { content: sent }, 12, "agent-1"), event("assistant.turn_end", {}, 14)])
+  assert.deepEqual(await messageReceipt(quiet, { since, message: sent }), { state: "not_observed" })
+  assert.deepEqual(await messageReceipt(await history([...before, event("session.shutdown", {}, 20)]), { since, message: sent }), { state: "not_observed" })
+  // A turn still running may have the message queued, and a read that never gets back to the send proves nothing.
+  assert.deepEqual(await messageReceipt(await history([...before, event("assistant.turn_start", {}, 20)]), { since, message: sent }), { state: "unavailable" })
+  assert.deepEqual(await messageReceipt(await history([event("assistant.turn_end", {}, 20)]), { since, message: sent }), { state: "unavailable" })
+  assert.deepEqual(await messageReceipt(path.join(path.dirname(landed), "missing.jsonl"), { since, message: sent }), { state: "unavailable" })
 })
 
 test("the app's folders and a session's workspace file", async () => {

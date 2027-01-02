@@ -7,7 +7,7 @@ import { createHash } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
-import { clearDeadLock, copyIndex, lockIndex } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, lockIndex, unlockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
@@ -313,7 +313,7 @@ export async function stageLocked(git, before, expected, update, waits, recheck)
   } finally {
     // A Git that was killed leaves its own lock on the prepared index.
     try { for (const file of [`${prepared}.lock`, prepared]) removeWithRetry(file, { force: true }) }
-    finally { removeWithRetry(lock, { force: true }) }
+    finally { unlockIndex(index) }
   }
 }
 // The archive's index update is what `git mv` does, written in one step: every path not in `expected` leaves the index and every

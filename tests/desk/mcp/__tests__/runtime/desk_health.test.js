@@ -620,6 +620,60 @@ test("#4284: an ignored file in the way stops the fast-forward unless it already
   assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "fast_forwarded", commits: 1 })
 })
 
+test("#4611: moving the upstream after the file check installs only the checked commit and preserves ignored bytes", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  git(root, "fetch", "-q", "origin")
+  const checked = git(root, "rev-parse", "origin/main")
+  const other = path.join(base, "later-upstream")
+  execFileSync("git", ["clone", "-q", upstream, other], { stdio: "ignore" })
+  await fs.writeFile(path.join(other, "personal.txt"), "upstream bytes\n")
+  git(other, "add", "personal.txt")
+  git(other, "commit", "-q", "-m", "track personal file")
+  const later = git(other, "rev-parse", "HEAD")
+  await fs.writeFile(path.join(root, ".git", "info", "exclude"), "/personal.txt\n")
+  const personal = Buffer.from("ignored personal bytes\0\n")
+  await fs.writeFile(path.join(root, "personal.txt"), personal)
+  let moved = false
+  const moveBeforeCheckout = async (options) => {
+    if (options.args[0] === "read-tree") {
+      git(other, "push", "-q", "origin", "main")
+      git(root, "fetch", "-q", "origin")
+      moved = true
+    }
+    return runGit(options)
+  }
+  assert.deepEqual(await fastForwardStateBranch({ env, root, git: moveBeforeCheckout }), { result: "fast_forwarded", commits: 1 })
+  assert.equal(moved, true, "the upstream moves between the file check and the real checkout")
+  assert.deepEqual(readFileSync(path.join(root, "personal.txt")), personal)
+  assert.equal(git(root, "rev-parse", "HEAD"), checked)
+  assert.equal(git(root, "rev-parse", "origin/main"), later)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("an upstream commit that cannot be resolved after fetching leaves the checkout alone", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
+  for (const timedOut of [false, true]) {
+    let checkedOut = false
+    const unreadableTarget = (options) => {
+      if (options.args[0] === "read-tree") checkedOut = true
+      return options.args[0] === "rev-parse" && options.args.includes("--verify") && options.args.includes("@{upstream}^{commit}")
+        ? Promise.resolve({ ok: false, timedOut, exitCode: timedOut ? undefined : 128, stdout: "", stderr: "" })
+        : runGit(options)
+    }
+    assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: unreadableTarget }), { result: "skipped", reason: "no_upstream" })
+    assert.equal(checkedOut, false)
+    assert.equal(git(root, "rev-parse", "HEAD"), before)
+  }
+  assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /git rev-parse timed out/u)
+})
+
 test("no upstream, a failed fetch, another state branch, a subfolder and a non-checkout are skipped with a reason", async () => {
   const { fastForwardStateBranch } = await load()
   const { base, env } = await fixture()
