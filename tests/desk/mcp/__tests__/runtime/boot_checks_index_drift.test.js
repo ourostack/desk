@@ -59,11 +59,13 @@ test("a check that stages a file mid-run produces a Desk problem: index-drift bl
     },
     checks: [{ id: "probe", budgetMs: 50, run: async () => { git("add", "stray.txt"); return {} } }],
   })
-  assert.deepEqual(snapshots, ["", "stray.txt\n", "stray.txt\n"], "the new path is also staged on recheck")
+  assert.equal(snapshots[0], "")
+  assert.match(snapshots[1], /\tstray\.txt\n$/)
+  assert.equal(snapshots[2], snapshots[1], "the new entry is also staged on recheck")
   assert.match(line, /Desk problem: index-drift — unexpected file staged during probe/)
   assert.match(line, /stray\.txt/)
   assert.match(line, /index changed between two reads of the same HEAD/)
-  assert.match(line, /Staged on recheck: 1 of 1/)
+  assert.match(line, /On recheck, same staged entry: 1/)
   assert.doesNotMatch(line, /may have staged/)
   assert.doesNotMatch(line, /staged a file it should never touch/)
   assert.doesNotMatch(line, /unexpectedly staged/)
@@ -94,7 +96,7 @@ test("an index-drift block queues the detached filer, never awaiting it, and rep
   const { command } = launched[0]
   const reason = command[command.indexOf("--reason") + 1]
   assert.match(reason, /1 path.*index changed between two reads of the same HEAD/)
-  assert.match(reason, /Staged on recheck: 1 of 1/)
+  assert.match(reason, /On recheck, same staged entry: 1/)
   assert.doesNotMatch(reason, /stray|[0-9a-f]{40}/)
 })
 
@@ -118,16 +120,16 @@ test("the registry rechecks only newly observed paths against current HEAD, keep
     launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
   })
   assert.match(line, /Desk problem: index-drift .*during probe/)
-  assert.match(line, /Staged on recheck: 1 of 2/)
+  assert.match(line, /first \(no longer staged\), second \(same staged entry\)/)
   assert.match(line, /git diff --cached.*; finished$/)
   assert.equal(reasons.length, 1)
-  assert.match(reasons[0], /Staged on recheck: 1 of 2/)
+  assert.match(reasons[0], /On recheck, no longer staged: 1, same staged entry: 1/)
   assert.doesNotMatch(reasons[0], /earlier|first|second|[0-9a-f]{40}/)
   assert.deepEqual(git("ls-files", "--stage"), finalIndex)
 })
 
 test("an overlapping writer can finish or a recheck can fail without losing the observed warning", async (t) => {
-  for (const failed of [false, true]) {
+  for (const outcome of ["committed", "failed", "truncated"]) {
     const { repo, env, git } = fixture(t)
     writeFileSync(path.join(repo, "private.txt"), "work\n")
     const reasons = []
@@ -137,20 +139,89 @@ test("an overlapping writer can finish or a recheck can fail without losing the 
       checkBudgets: { "desk-health": 5000 }, totalBudgetMs: 10000,
       spawnGit(command, args) {
         if (args.includes("--cached") && ++reads === 2) git("add", "private.txt")
-        if (reads === 3 && failed) return { status: 1, stdout: "" }
+        if (reads === 3 && outcome === "failed") return { status: 1, stdout: "" }
+        if (reads === 3 && outcome === "truncated") return { status: 0, stdout: ":100644" }
         const stdout = execFileSync(command, args, { env, encoding: "utf8" })
-        if (reads === 2 && args.includes("--cached") && !failed) git("commit", "-qm", "done")
+        if (reads === 2 && args.includes("--cached") && outcome === "committed") git("commit", "-qm", "done")
         return { status: 0, stdout }
       },
       launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
     })
-    const evidence = failed ? /could not recheck the staged diff/ : /No affected paths were staged on recheck/
+    const evidence = outcome === "committed" ? /On recheck, no longer staged: 1/ : /could not recheck the staged diff/
     assert.match(line, /Desk problem: index-drift .*during desk-health/)
     assert.match(line, evidence)
     assert.equal(reasons.length, 1)
     assert.match(reasons[0], evidence)
     assert.doesNotMatch(reasons[0], /private|[0-9a-f]{40}/)
-    assert.equal(git("diff", "--cached", "--name-only").toString().trim(), failed ? "private.txt" : "")
+    assert.equal(git("diff", "--cached", "--name-only").toString().trim(), outcome === "committed" ? "" : "private.txt")
+  }
+})
+
+test("a different blob on the same path and an unmerged entry are not mistaken for the original staging", async (t) => {
+  const { repo, env, git } = fixture(t)
+  const runGit = untimedGit(t, env)
+  const file = path.join(repo, "committed.md")
+  git("switch", "-qc", "other")
+  writeFileSync(file, "other\n")
+  git("commit", "-qam", "other")
+  git("switch", "-q", "main")
+  writeFileSync(file, "mine\n")
+  git("commit", "-qam", "mine")
+  const reasons = []
+  const line = await runBootChecks({
+    ...quiet, env, spawnGit: runGit,
+    checks: [
+      { id: "probe", budgetMs: 50, run() {
+        assert.throws(() => git("merge", "other"))
+        writeFileSync(path.join(repo, "named"), "one\n")
+        git("add", "named")
+      } },
+      { id: "later", budgetMs: 50, run() {
+        writeFileSync(path.join(repo, "named"), "two\n")
+        git("add", "named")
+      } },
+    ],
+    launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
+  })
+  assert.match(line, /committed\.md \(unmerged\), named \(different staged entry\)/)
+  assert.match(reasons[0], /different staged entry: 1, unmerged: 1/)
+  assert.doesNotMatch(reasons[0], /named|committed\.md|[0-9a-f]{40}/)
+  assert.equal(git("show", ":named").toString(), "two\n")
+  assert.ok(git("ls-files", "-u").length)
+})
+
+test("a clean fast-forward between the HEAD and diff reads neither invents nor hides staging", async (t) => {
+  for (const advanceAt of [1, 2]) {
+    const { repo, env, git } = fixture(t)
+    const file = path.join(repo, "committed.md")
+    git("switch", "-qc", "ahead")
+    writeFileSync(file, "incoming\n")
+    git("commit", "-qam", "next")
+    git("switch", "-q", "main")
+    if (advanceAt === 1) {
+      writeFileSync(path.join(repo, "prior"), "already staged\n")
+      git("add", "prior")
+    }
+    const run = untimedGit(t, env)
+    let reads = 0
+    const line = await runBootChecks({
+      ...quiet, env, spawnGit(command, args) {
+        if (args.includes("--cached") && ++reads === advanceAt) git("merge", "-q", "--ff-only", "ahead")
+        return run(command, args)
+      },
+      checks: [{ id: "probe", budgetMs: 50, run() {
+        if (advanceAt === 1) {
+          writeFileSync(file, "manual\n")
+          git("add", "committed.md")
+        }
+      } }],
+    })
+    if (advanceAt === 1) {
+      assert.match(line, /could not compare HEAD/)
+      assert.doesNotMatch(line, /prior|index changed between/)
+      assert.equal(git("show", ":prior").toString(), "already staged\n")
+      assert.equal(git("show", ":committed.md").toString(), "manual\n")
+    } else assert.equal(line, "")
   }
 })
 

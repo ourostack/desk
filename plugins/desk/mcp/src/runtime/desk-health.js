@@ -21,15 +21,15 @@
 // as the Desk server resolves it, else `main`), that has tracked changes, a Git
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
-// that again and that no ignored file is in the way, and then runs
-// `git merge --ff-only --no-squash --no-autostash @{u}`. A fast-forward is recorded in Desk's
+// that again and that no ignored file is in the way, then updates the clean
+// checkout under Git's HEAD and branch locks. A fast-forward is recorded in Desk's
 // `repairs.log`, as are failed Git commands in the background update.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import * as path from "node:path"
 
 import { appendRepairLog, lastStartPath, resolveDeskStateDir } from "./last-start.js"
-import { lostToCheckout } from "./deliver.js"
+import { lostToCheckout, updateUnderHeadLock } from "./deliver.js"
 import { isStateBranchName, runGit } from "./state-branch.js"
 import { resolveStartupStateBranch } from "./startup-resolve.js"
 import { recordFetchOk } from "./sync-worker.js"
@@ -183,22 +183,43 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     if (after.sha !== before.sha) return { result: "skipped", reason: "head_moved" }
     // A desk with no commits has nothing to count or fast-forward.
     if (after.sha === "") return { result: "skipped", reason: "no_upstream" }
-    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"] })
+    const upstreamTip = () => run({ cwd: toplevel, args: ["rev-parse", "--verify", "@{upstream}^{commit}"] })
+    const target = await upstreamTip()
+    if (!target.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(target.stdout)) return { result: "skipped", reason: "no_upstream" }
+    const local = { GIT_NO_REPLACE_OBJECTS: "1" }
+    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", `${after.sha}...${target.stdout}`], env: { ...env, ...local } })
     const [ahead, behind] = counts.stdout.split(/\s+/u).map(Number)
     if (!counts.ok || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return { result: "skipped", reason: "no_upstream" }
     if (ahead > 0) return { result: "skipped", reason: "diverged" }
     if (behind === 0) return { result: "up_to_date" }
-    // The sync worker, which moves the checkout too, names these files.
-    const lost = lostToCheckout({ root: toplevel, from: "HEAD", to: "@{upstream}" })
-    if (lost === null) logFailure("background state-branch update: the check for files in the way failed")
-    if (lost?.length !== 0) return { result: "skipped", reason: "files_in_way" }
-    // Git writes the index before it locks the branch. The branch lock is shared across worktrees, HEAD.lock is not.
-    const lock = await run({ cwd: toplevel, args: ["rev-parse", "--path-format=absolute", "--git-path", `refs/heads/${branch}.lock`] })
-    if (!lock.ok || !path.isAbsolute(lock.stdout) || existsSync(lock.stdout) || existsSync(path.join(gitDir, "HEAD.lock")))
-      return { result: "skipped", reason: "operation_in_progress" }
-    // Squash would leave the update staged; autostash can lose partial staging made after inspection.
-    const merged = await run({ cwd: toplevel, args: ["merge", "--ff-only", "--no-squash", "--no-autostash", "--quiet", "@{upstream}"] })
-    if (!merged.ok) return { result: "skipped", reason: "merge_refused" }
+    // A merge writes the index before locking HEAD and can inherit squash or autostash.
+    // Prepare the exact ref update first, then check which branch Git actually locked.
+    if (["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]))
+      return { result: "skipped", reason: "not_a_checkout" }
+    let reason = "operation_in_progress"
+    const advanced = await updateUnderHeadLock({
+      root: toplevel, local, head: after.sha, target: target.stdout, timeoutMs, reflog: "desk: fast-forward state branch",
+      async install(locked) {
+        const current = await inspect(run, toplevel, gitDir, branch, logFailure)
+        if (current.skip || current.sha !== after.sha) {
+          reason = current.skip ?? "head_moved"
+          return false
+        }
+        const tip = await upstreamTip()
+        const lost = tip.ok && tip.stdout === target.stdout ? lostToCheckout({ root: toplevel, from: after.sha, to: target.stdout, env: local }) : null
+        if (lost === null) logFailure("background state-branch update: the check for files in the way failed")
+        if (lost?.length !== 0) {
+          reason = "files_in_way"
+          return false
+        }
+        reason = "merge_refused"
+        return locked() && (await run({ cwd: toplevel, args: ["read-tree", "-m", "-u", after.sha, target.stdout], env: { ...env, ...local } })).ok
+      },
+    })
+    if (!advanced) {
+      logFailure("background state-branch update: Git did not confirm the fast-forward")
+      return { result: "skipped", reason }
+    }
     try {
       appendRepairLog({ stateDir: resolveDeskStateDir({ env }), root, line: `fast-forwarded ${branch} to ${upstream.stdout} (${behind} commit${behind === 1 ? "" : "s"})` })
     } catch {

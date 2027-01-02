@@ -350,7 +350,7 @@ async function runBootChecks(options = {}) {
   // Index tracing (spec.md §3): resolved once, the same way
   // `deskHealthCheck` resolves its own desk root, and only watched when it
   // is itself a Git repository.
-  const { traceBootIndex, bootStagedPaths, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
+  const { traceBootIndex, bootStagedEntries, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
   const driftRoot = await boundRoot({ env, host: options.host, sessionFolder: options.sessionFolder, shared });
   const trace = typeof driftRoot === "string" ? { root: driftRoot, spawnGit, remaining } : null;
   const drifts = [];
@@ -443,8 +443,7 @@ async function runBootChecks(options = {}) {
   }
   // Recheck once, after the other checks have had their time but before starting our repairs.
   // Keep every warning in its original position even when the recheck fails or runs out of time.
-  const later = drifts.some(({ change }) => change.headMoved === false) ? bootStagedPaths(trace) : null;
-  const recheck = later ? new Set(later) : null;
+  const recheck = drifts.some(({ change }) => change.entries) ? bootStagedEntries(trace) : null;
   for (const { position, label, change } of drifts) {
     lines[position] = await formatIndexDriftProblem({ kind: "boot check", label, ...change, recheck, env, host: options.host, fileProblem: indexDriftFileProblem });
   }
