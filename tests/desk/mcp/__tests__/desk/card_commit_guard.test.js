@@ -506,7 +506,42 @@ test("a card whose staged frontmatter does not parse can be repaired by hand; th
   }
 })
 
-test("a core.hooksPath that holds tracked files is left alone with a remedy; uninstall restores a chained hook", () => {
+for (const [label, failure] of [
+  ["times out", { status: null, signal: "SIGTERM", stdout: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) }],
+  ["fails with partial output", { status: 128, stdout: ".githooks/pre-commit\n", stderr: "index unavailable" }],
+  ["reports a spawn error", { status: 0, stdout: "", error: new Error("cannot start git") }],
+]) {
+  test(`card guard leaves all hooks untouched when ls-files ${label}`, () => {
+    const root = makeDesk()
+    try {
+      const hooks = path.join(root, ".githooks")
+      mkdirSync(hooks)
+      for (const name of ["pre-commit", "pre-push"]) writeFileSync(path.join(hooks, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      assert.equal(sh(root, ["config", "core.hooksPath", ".githooks"]).status, 0)
+      assert.equal(sh(root, ["add", ".githooks"]).status, 0)
+      const snapshot = (dir) => readdirSync(dir).sort().map((name) => {
+        const file = path.join(dir, name)
+        const stat = statSync(file)
+        return [name, readFileSync(file, "utf8"), stat.mode, stat.mtimeMs]
+      })
+      const before = snapshot(hooks)
+      const commonBefore = snapshot(path.join(root, ".git", "hooks"))
+      const config = readFileSync(path.join(root, ".git", "config"), "utf8")
+      const spawnGit = (cmd, args, opts) => args.includes("ls-files") ? failure : spawnSync(cmd, args, opts)
+      const result = installCardGuard(root, { spawnGit })
+      assert.equal(result.state, "failed")
+      assert.match(result.reason, /git ls-files.*Desk left it alone.*Run git ls-files/u)
+      assert.ok(result.reason.includes(failure.error?.message || failure.stderr))
+      assert.deepEqual(snapshot(hooks), before)
+      assert.deepEqual(snapshot(path.join(root, ".git", "hooks")), commonBefore)
+      assert.equal(readFileSync(path.join(root, ".git", "config"), "utf8"), config)
+    } finally {
+      removeWithRetry(root, { recursive: true, force: true })
+    }
+  })
+}
+
+test("a core.hooksPath that holds tracked files is left alone with an inactive common push guard and a remedy", () => {
   const root = makeDesk()
   try {
     assert.equal(sh(root, ["config", "core.hooksPath", ".githooks"]).status, 0)
@@ -518,9 +553,145 @@ test("a core.hooksPath that holds tracked files is left alone with a remedy; uni
     assert.equal(result.state, "tracked")
     assert.doesNotMatch(result.remedy, /DESK_TOOL_COMMIT/)
     assert.match(result.remedy, /hookScript\(\)/)
+    assert.match(result.remedy, /installed but inactive/u)
+    assert.equal(readFileSync(result.pushPath, "utf8"), prePushHookScript())
+    const mtime = statSync(result.pushPath).mtimeMs
+    assert.equal(installCardGuard(root).pushPath, result.pushPath)
+    assert.equal(statSync(result.pushPath).mtimeMs, mtime)
     assert.equal(readFileSync(path.join(root, ".githooks", "pre-commit"), "utf8"), "#!/bin/sh\nexit 0\n")
     assert.equal(sh(root, ["status", "--porcelain"]).stdout, "")
   } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+test("a tracked pre-push can delegate to the common card guard without losing either hook's input or failures", () => {
+  const { root, remote } = makeDeskWithRemote()
+  try {
+    const hooks = path.join(root, ".githooks")
+    mkdirSync(hooks)
+    writeFileSync(path.join(hooks, "pre-push"), `#!/bin/sh
+input=$(cat)
+printf '%s\\n' "$@" > tracked-args.log
+printf '%s\\n' "$input" > tracked-input.log
+[ ! -f refuse-tracked ] || exit 7
+printf '%s\\n' "$input" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+`, { mode: 0o755 })
+    const commonPush = path.join(root, ".git", "hooks", "pre-push")
+    writeFileSync(commonPush, `#!/bin/sh
+printf '%s\\n' "$@" > common-args.log
+cat > common-input.log
+[ ! -f refuse-common ] || exit 9
+`, { mode: 0o755 })
+    assert.equal(sh(root, ["config", "core.hooksPath", ".githooks"]).status, 0)
+    quiet(commitAll(root, "repository push hook"))
+    const trackedBefore = readFileSync(path.join(hooks, "pre-push"), "utf8")
+    assert.equal(installCardGuard(root).state, "tracked")
+    writeFileSync(cardPath(root), CARD.replace("processing", "done"))
+    quiet(commitAll(root, "done without evidence", { [TOOL_COMMIT_ENV]: "1" }))
+    noted(sh(root, ["push", "origin", "main"]))
+    assert.equal(readFileSync(path.join(root, "tracked-args.log"), "utf8"), readFileSync(path.join(root, "common-args.log"), "utf8"))
+    assert.equal(readFileSync(path.join(root, "tracked-input.log"), "utf8"), readFileSync(path.join(root, "common-input.log"), "utf8"))
+    assert.match(readFileSync(path.join(root, "common-input.log"), "utf8"), /refs\/heads\/main/u)
+    writeFileSync(path.join(root, "README.md"), "more\n")
+    quiet(sh(root, ["add", "README.md"]))
+    quiet(sh(root, ["commit", "-q", "-m", "more"]))
+    const remoteBefore = sh(remote, ["rev-parse", "main"]).stdout
+    for (const flag of ["refuse-tracked", "refuse-common"]) {
+      writeFileSync(path.join(root, flag), "")
+      assert.notEqual(sh(root, ["push", "origin", "main"]).status, 0)
+      assert.equal(sh(remote, ["rev-parse", "main"]).stdout, remoteBefore)
+      rmSync(path.join(root, flag))
+    }
+    assert.equal(readFileSync(path.join(hooks, "pre-push"), "utf8"), trackedBefore)
+    assert.equal(uninstallCardGuard(root).state, "removed")
+    assert.match(readFileSync(commonPush, "utf8"), /refuse-common/u)
+    assert.equal(readFileSync(path.join(hooks, "pre-push"), "utf8"), trackedBefore)
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+    removeWithRetry(remote, { recursive: true, force: true })
+  }
+})
+
+test("a failed tracking check on the common push guard also leaves both hook folders alone", () => {
+  const root = makeDesk()
+  try {
+    const hooks = path.join(root, ".githooks")
+    mkdirSync(hooks)
+    writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 0\n")
+    assert.equal(sh(root, ["add", ".githooks"]).status, 0)
+    assert.equal(sh(root, ["config", "core.hooksPath", ".githooks"]).status, 0)
+    const spawnGit = (cmd, args, opts) => args.includes("ls-files") && args.at(-1) === path.join(root, ".git", "hooks")
+      ? { status: null, stdout: "", error: new Error("ETIMEDOUT") }
+      : spawnSync(cmd, args, opts)
+    assert.equal(installCardGuard(root, { spawnGit }).state, "failed")
+    assert.equal(existsSync(path.join(root, ".git", "hooks", "pre-push")), false)
+    assert.deepEqual(readdirSync(hooks), ["pre-push"])
+    assert.equal(readFileSync(path.join(hooks, "pre-push"), "utf8"), "#!/bin/sh\nexit 0\n")
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+test("a common hooks directory alias cannot bypass protection for tracked hooks", () => {
+  const root = makeDesk()
+  try {
+    for (const name of [".githooks", ".teamhooks"]) {
+      mkdirSync(path.join(root, name))
+      writeFileSync(path.join(root, name, "pre-push"), "#!/bin/sh\nexit 0\n")
+    }
+    assert.equal(sh(root, ["add", ".githooks", ".teamhooks"]).status, 0)
+    assert.equal(sh(root, ["config", "core.hooksPath", ".githooks"]).status, 0)
+    const common = path.join(root, ".git", "hooks")
+    removeWithRetry(common, { recursive: true, force: true })
+    symlinkSync(path.join(root, ".teamhooks"), common, process.platform === "win32" ? "junction" : "dir")
+    const before = statSync(path.join(root, ".teamhooks", "pre-push")).mtimeMs
+    for (const operation of [installCardGuard, uninstallCardGuard]) {
+      const result = operation(root)
+      assert.equal(result.state, "failed")
+      assert.match(result.reason, /common hooks folder holds tracked files/u)
+      assert.deepEqual(readdirSync(common), ["pre-push"])
+      assert.equal(readFileSync(path.join(common, "pre-push"), "utf8"), "#!/bin/sh\nexit 0\n")
+      assert.equal(statSync(path.join(common, "pre-push")).mtimeMs, before)
+    }
+    assert.equal(installSessionTrailerHooks(root).state, "tracked")
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+  }
+})
+
+test("both installers check shared hooks from the owning repository in a linked worktree", () => {
+  const root = makeDesk()
+  const linked = `${root}-linked`
+  try {
+    assert.equal(sh(root, ["worktree", "add", "-q", "-b", "linked", linked]).status, 0)
+    assert.equal(installCardGuard(linked).state, "installed")
+    assert.equal(installSessionTrailerHooks(linked).state, "ok")
+    const hooks = path.join(linked, ".githooks")
+    mkdirSync(hooks)
+    writeFileSync(path.join(hooks, "pre-push"), "#!/bin/sh\nexit 0\n")
+    assert.equal(sh(linked, ["add", ".githooks"]).status, 0)
+    assert.equal(sh(linked, ["config", "core.hooksPath", ".githooks"]).status, 0)
+    const result = installCardGuard(linked)
+    assert.equal(result.state, "tracked")
+    assert.equal(result.pushPath, path.join(root, ".git", "hooks", "pre-push"))
+    assert.equal(installSessionTrailerHooks(linked).state, "tracked")
+    assert.deepEqual(readdirSync(hooks), ["pre-push"])
+    assert.equal(readFileSync(path.join(hooks, "pre-push"), "utf8"), "#!/bin/sh\nexit 0\n")
+    const teamHooks = path.join(root, ".teamhooks")
+    mkdirSync(teamHooks)
+    writeFileSync(path.join(teamHooks, "pre-push"), "#!/bin/sh\nexit 0\n")
+    assert.equal(sh(root, ["add", ".teamhooks"]).status, 0)
+    assert.equal(sh(linked, ["ls-files", "--", ".teamhooks"]).stdout, "", "the owning worktree's index, not the linked index, protects its hooks")
+    const common = path.join(root, ".git", "hooks")
+    removeWithRetry(common, { recursive: true, force: true })
+    symlinkSync(teamHooks, common, process.platform === "win32" ? "junction" : "dir")
+    assert.equal(installCardGuard(linked).state, "failed")
+    assert.equal(uninstallCardGuard(linked).state, "failed")
+    assert.deepEqual(readdirSync(teamHooks), ["pre-push"])
+    assert.equal(readFileSync(path.join(teamHooks, "pre-push"), "utf8"), "#!/bin/sh\nexit 0\n")
+  } finally {
+    removeWithRetry(linked, { recursive: true, force: true })
     removeWithRetry(root, { recursive: true, force: true })
   }
 })

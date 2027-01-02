@@ -20,7 +20,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs"
 import * as path from "node:path"
 
-import { writeHookAtomic } from "../util/write-hook.js"
+import { hookTrackingFailure, readHookTracking, writeHookAtomic } from "../util/write-hook.js"
 
 const SESSION_MARKER = "# desk-session-trailer"
 const HOOK_VERSION = 6
@@ -269,8 +269,10 @@ export function installSessionTrailerHooks(folder, { spawnGit = spawnSync } = {}
     const hooksPath = git(spawnGit, folder, ["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
     if (hooksPath.status !== 0 || hooksPath.stdout.trim() === "") return { state: "skipped", reason: "not a git repository" }
     const dir = hooksPath.stdout.trim()
-    const tracked = git(spawnGit, folder, ["ls-files", "--", dir])
-    if (tracked.status === 0 && tracked.stdout.trim() !== "") return { state: "tracked", reason: `core.hooksPath (${dir}) holds tracked files, so Desk left it alone` }
+    const tracked = readHookTracking(folder, dir, (args) => git(spawnGit, folder, args))
+    const failure = hookTrackingFailure(tracked, dir)
+    if (failure) return { state: "failed", reason: failure }
+    if (tracked.stdout.trim() !== "") return { state: "tracked", reason: `core.hooksPath (${dir}) holds tracked files, so Desk left it alone` }
     return {
       state: "ok",
       hooks: [installHook(dir, "prepare-commit-msg", prepareCommitMsgScript()), installHook(dir, "commit-msg", commitMsgScript()), installHook(dir, "pre-push", prePushScript())],

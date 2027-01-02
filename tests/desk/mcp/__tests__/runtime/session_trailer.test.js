@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -141,6 +141,37 @@ test("a git that cannot run is reported as failed, never thrown", () => {
   const result = installSessionTrailerHooks(".", { spawnGit: () => { throw new Error("no git") } })
   assert.deepEqual(result, { state: "failed", reason: "no git" })
 })
+
+for (const [label, failure] of [
+  ["times out", { status: null, signal: "SIGTERM", stdout: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) }],
+  ["fails with partial output", { status: 128, stdout: ".githooks/pre-push\n", stderr: "index unavailable" }],
+  ["reports a spawn error", { status: 0, stdout: "", error: new Error("cannot start git") }],
+]) {
+  test(`session trailer leaves all hooks untouched when ls-files ${label}`, async () => {
+    const dir = await repo()
+    const hooks = path.join(dir, ".githooks")
+    mkdirSync(hooks)
+    for (const name of ["prepare-commit-msg", "commit-msg", "pre-push"]) writeFileSync(path.join(hooks, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    ok(git(dir, ["config", "core.hooksPath", ".githooks"]))
+    ok(git(dir, ["add", ".githooks"]))
+    const snapshot = (folder) => readdirSync(folder).sort().map((name) => {
+      const file = path.join(folder, name)
+      const stat = statSync(file)
+      return [name, readFileSync(file, "utf8"), stat.mode, stat.mtimeMs]
+    })
+    const before = snapshot(hooks)
+    const commonBefore = snapshot(path.join(dir, ".git", "hooks"))
+    const config = readFileSync(path.join(dir, ".git", "config"), "utf8")
+    const spawnGit = (cmd, args, opts) => args.includes("ls-files") ? failure : spawnSync(cmd, args, opts)
+    const result = installSessionTrailerHooks(dir, { spawnGit })
+    assert.equal(result.state, "failed")
+    assert.match(result.reason, /git ls-files.*Desk left it alone.*Run git ls-files/u)
+    assert.ok(result.reason.includes(failure.error?.message || failure.stderr))
+    assert.deepEqual(snapshot(hooks), before)
+    assert.deepEqual(snapshot(path.join(dir, ".git", "hooks")), commonBefore)
+    assert.equal(readFileSync(path.join(dir, ".git", "config"), "utf8"), config)
+  })
+}
 
 async function pushFixture() {
   const dir = await repo()
