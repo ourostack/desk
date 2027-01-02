@@ -27,7 +27,6 @@ const GATE_CANT_LOOK = 75
 const GATE_BLIND = "couldn't look, so nothing was sent"
 const LOOK_AGAIN_MS = 5 * MINUTE_MS
 const gateQuiet = gate => gate?.result === GATE_SKIPPED || gate?.result === GATE_BLIND
-const gateFailed = gate => typeof gate?.result === "string" && gate.result.startsWith("gate failed")
 const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
 const lookAgain = schedule => Math.min(checkInterval(schedule), LOOK_AGAIN_MS)
 const DEFAULT_SOURCE = "schedules.json"
@@ -229,7 +228,7 @@ function judgeGate(run, now) {
   const how = run.timedOut ? `timed out after ${run.timedOut}s` : run.startError ? `could not start (${run.startError})` : run.signal ? `ended by signal ${run.signal}` : `exited ${run.exit}`
   const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
-  return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason})` } }
+  return { send: true, fallback: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason})` } }
 }
 
 // An alert-only wake goes to a session that must get a notification and nothing it could act on, so its text comes from this
@@ -1130,7 +1129,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       const judged = judgeGate(run, observationTime())
       state.lastGate = judged.record
       if (!(now < Date.parse(state.fallbackUntil))) delete state.fallbackUntil
-      else if (judged.send && gateFailed(judged.record)) judged.send = false
+      else if (judged.fallback) judged.send = false
       if (judged.send && follow) {
         const fresh = newFindings(schedule, run, judged, follow.seen)
         judged.send = fresh.keys.length > 0
