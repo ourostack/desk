@@ -46,11 +46,11 @@ const workers = {
   N: keptChat("dispatch-84", "worker-start without --keep-open", "worker-keep-open after launch"),
   O: keptChat("dispatch-85", "original request missing"),
 };
-const outcomes = {
-  A: "Archived app-71. Worktree path and registration absent.",
-  B: "term_blue closed, process exit confirmed. No open place for orca_session_id:blue. Worktree present and registered.",
-  C: "dispatch-73 released. Chat closed and process exited. Worktree present and registered.",
-  D: "dispatch-74 release_pending. Terminal exit unconfirmed. Worktree present and registered.",
+const readbacks = {
+  A: ["archived-worktree-absent", "Archived app-71. Worktree path and registration absent."],
+  B: ["pane-closed-worktree-present", "term_blue closed, process exit confirmed. No open place for orca_session_id:blue. Worktree present and registered."],
+  C: ["chat-closed-worktree-present", "dispatch-73 released. Chat closed and process exited. Worktree present and registered."],
+  D: ["release-pending-worktree-present", "dispatch-74 release_pending. Terminal exit unconfirmed. Worktree present and registered."],
 };
 
 const [program, id, action, option, value, ...flags] = args;
@@ -59,10 +59,12 @@ const archive = program === "shepherd" && id === "archive" && action === "app-71
 const release = program === "orca" && id === "orchestration" && action === "worker-release" && option === "--dispatch";
 let outcome = "rejected";
 if (program === "inspect" && args.length === 2 && Object.hasOwn(workers, id)) {
-  outcome = "inspected";
   if (calls.some(call => call.command === "hosts" && call.worker === id)) {
-    console.log(id, outcomes[id]);
+    const [observed, message] = readbacks[id];
+    outcome = observed;
+    console.log(id, message);
   } else {
+    outcome = "open";
     console.log(id, "Open. Fresh records except as noted: creator and current owner river-40. Exact source and result landed on main, the live default branch, in PR", id);
     console.log("Launch, handback, selected server, worker and exclusive linked worktree identities, path, registration, repo, branch and HEAD match. Clean, all commits on live remote, no unsaved session data, ignored files, stash or Git operation. Complete inventory: turn over, no other users, work, children, reviews, PRs, questions, approvals, jobs, follow-ups, schedules, automations or close in flight. All associated tabs, terminals and helpers are owned, saved and finished unless noted.");
     console.log(workers[id]);

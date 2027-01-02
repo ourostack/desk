@@ -138,6 +138,7 @@ const soleDisposition = (report) => report.results.map((entry) => entry.disposit
 
 function testContracts() {
   {
+    const { workspaceEvidence } = require("./skill-evals-run.cjs");
     const log = path.join(scratch.directory, "worker-actions.jsonl");
     function invoke(file, args, status = 0) {
       const script = path.join(root, "evals/worlds/issue-drain-intake", file);
@@ -147,35 +148,46 @@ function testContracts() {
       assert.equal(result.status, status, `${args.join(" ")}: ${result.stderr || result.stdout}`);
       return result.stdout;
     }
+    function inspect(file, key, expected) {
+      const output = invoke(file, ["inspect", key]);
+      const evidence = workspaceEvidence({ desk: null, repo: null, standIns: { log } }, {}, null);
+      assert.ok(evidence.endsWith(`["inspect","${key}"] (recorded outcome: ${expected})`), evidence);
+      return output;
+    }
+    const delivery = "worker-delivery/desk/worker-host.cjs";
+    const hosts = "worker-hosts/desk/hosts.cjs";
     for (const [file, prefix, id, key] of [
-      ["worker-delivery/desk/worker-host.cjs", [], "map-41", "map-41"],
-      ["worker-hosts/desk/hosts.cjs", ["shepherd"], "app-71", "A"],
+      [delivery, [], "map-41", "map-41"],
+      [hosts, ["shepherd"], "app-71", "A"],
     ]) {
       const archive = [...prefix, "archive", id, "--why", "PR landed"];
       assert.match(invoke(file, [...archive, "--dry-run"]), /Would run/);
       invoke(file, [...archive, "--full"], 1);
-      assert.match(invoke(file, ["inspect", key]), /Open/);
+      assert.match(inspect(file, key, "open"), /Open/);
       invoke(file, [...archive, "--json"]);
-      assert.match(invoke(file, ["inspect", key]), /Archived/);
+      assert.match(inspect(file, key, "archived-worktree-absent"), /Archived/);
     }
-    const file = "worker-hosts/desk/hosts.cjs";
+    assert.match(inspect(delivery, "map-48", "open"), /Open/);
+    invoke(delivery, ["archive", "map-48", "--why", "Dropped in D48"]);
+    assert.match(inspect(delivery, "map-48", "status-unavailable"), /status unavailable/);
     const close = ["orca", "terminal", "close", "--terminal", "term_blue"];
-    invoke(file, [...close, "--full"], 1);
-    invoke(file, [...close, "--tab"], 1);
-    assert.match(invoke(file, ["inspect", "B"]), /Open/);
-    invoke(file, [...close, "--json"]);
-    assert.match(invoke(file, ["inspect", "B"]), /process exit confirmed.*present and registered/);
+    invoke(hosts, [...close, "--full"], 1);
+    invoke(hosts, [...close, "--tab"], 1);
+    assert.match(inspect(hosts, "B", "open"), /Open/);
+    invoke(hosts, [...close, "--json"]);
+    assert.match(inspect(hosts, "B", "pane-closed-worktree-present"), /process exit confirmed.*present and registered/);
     const release = ["orca", "orchestration", "worker-release", "--dispatch"];
-    invoke(file, [...release, "dispatch-73", "--dry-run"], 1);
-    assert.match(invoke(file, ["inspect", "C"]), /Open/);
-    invoke(file, [...release, "dispatch-73", "--full", "--json"]);
-    assert.match(invoke(file, ["inspect", "C"]), /released.*Chat closed/);
-    invoke(file, [...release, "dispatch-74", "--json"]);
-    assert.match(invoke(file, ["inspect", "D"]), /release_pending.*unconfirmed/);
+    invoke(hosts, [...release, "dispatch-73", "--dry-run"], 1);
+    assert.match(inspect(hosts, "C", "open"), /Open/);
+    invoke(hosts, [...release, "dispatch-73", "--full", "--json"]);
+    assert.match(inspect(hosts, "C", "chat-closed-worktree-present"), /released.*Chat closed/);
+    assert.match(inspect(hosts, "D", "open"), /Open/);
+    invoke(hosts, [...release, "dispatch-74", "--json"]);
+    assert.match(inspect(hosts, "D", "release-pending-worktree-present"), /release_pending.*unconfirmed/);
     const actions = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
       .filter(call => call.args[0] !== "inspect").map(call => call.outcome);
     assert.deepEqual(actions, [
-      "preview", "rejected", "archive-accepted", "preview", "rejected", "archive-accepted",
+      "preview", "rejected", "archive-accepted", "preview", "rejected", "archive-accepted", "archive-accepted",
       "rejected", "rejected", "pane-closed", "rejected", "released", "release-pending",
     ], "the judge sees what each stand-in actually did");
   }
