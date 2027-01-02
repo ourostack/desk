@@ -1,0 +1,1 @@
+Before saying work is ready, Desk now reminds the agent to read beyond the quote in a linked conversation. If you asked to review something first, the agent checks whether it actually waits for you and fixes the difference or tells you what still happens automatically.
