@@ -484,8 +484,11 @@ async function released({ ref, tag }, found, ask) {
   return ["ahead", "identical"].includes(status)
 }
 
-/** Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. */
-export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
+/**
+ * Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. With `ownBranchUnknown` (outside a worker, where the
+ * card's desk and so its branch aren't known), a stopped pull request on a card's branch may be the card's own work, so that isn't known either.
+ */
+export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard, { ownBranchUnknown = false } = {}) {
   const refs = new Map()
   const targets = new Set(pending.map(({ ref }) => ref))
   const reviewed = (ref) => reviews.some((name) => name.toLowerCase() === ref.toLowerCase())
@@ -500,6 +503,7 @@ export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
     if (found?.state === "MERGED" && wait.tag && !(await released(wait, found, ask))) return true
     if (found?.state !== "OPEN") continue
     const own = (branch && found.headRefName === branch) || (alone && reviewed(wait.ref))
+    if (!own && ownBranchUnknown && found.__typename === "PullRequest" && /^card-[0-9a-f]{12}$/u.test(found.headRefName ?? "") && stoppedBy(found) !== null) return null
     if (!own || found.__typename !== "PullRequest") return true
     const stopped = stoppedBy(found)
     if (stopped === undefined) return null
