@@ -609,6 +609,18 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     }).then(plan)
   }
 
+  // Publish changes before even a failing fetch, and check again after a slow read. Retrying a
+  // failed fetch with the same desks must not keep the heartbeat fresh.
+  const refreshDesks = () => {
+    const current = readConfig(file)
+    const desks = current.desks.map(servedDesk)
+    if (!isDeepStrictEqual(memory.desks, desks)) {
+      writeStates(memoryFile, { ...memory, desks })
+      memory.desks = desks
+    }
+    if (!isDeepStrictEqual(current, config)) renew()
+  }
+
   const look = async () => {
     const begun = Date.now()
     // A read that ends meanwhile puts its own in place of this one.
@@ -627,6 +639,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       }
     }
     const found = await lookAt({ config, env, memory, judge, github: known, read: false })
+    refreshDesks()
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
@@ -699,17 +712,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
       const due = () => Date.now() >= nextLook
-      if (due() || owed) {
-        // Even the initial GitHub read can fail fetching a desk. Publish a changed list first,
-        // without keeping the heartbeat fresh just because a failing fetch is retried.
-        const current = readConfig(file)
-        const desks = current.desks.map(servedDesk)
-        if (!isDeepStrictEqual(memory.desks, desks)) {
-          writeStates(memoryFile, { ...memory, desks })
-          memory.desks = desks
-        }
-        // Don't start work from a new desk with the old starter's settings.
-        if (!isDeepStrictEqual(current, config)) return renew()
+      refreshDesks()
+      if (!renewing && (due() || owed)) {
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")
@@ -717,6 +721,8 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (due() || read) await look()
         owed = old()
       }
+      // Don't open anything under superseded settings, including a worker waiting for room.
+      if (renewing) return
       if (!owed && free() && Date.now() >= openAt) {
         if (!room()) openAt = Date.now() + seconds("roomRetry")
         else {

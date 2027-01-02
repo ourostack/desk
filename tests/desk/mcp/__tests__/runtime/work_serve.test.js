@@ -80,6 +80,20 @@ test("a look during restart reports new desks without opening workers under the 
   assert.equal(statSync(file).mtimeMs, 1000)
 })
 
+test("a pending first GitHub read cannot restore a removed desk or open its worker", { skip }, async (t) => {
+  const { host, publish, asked } = world({ slow: 800 })
+  publish({ a: open("a") })
+  const oak = host("oak", { issues: "org:o" })
+  const serve = oak.start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  await until(() => asked().includes("is:issue"), { say: () => serve.text })
+  host("oak", { desks: [], room: ["false"] })
+  await until(() => serve.text.includes("ended itself"), { say: () => serve.text })
+  await serve.ended
+  assert.deepEqual(JSON.parse(read(path.join(workHome(oak.env), "serve.json"))).desks, [])
+  assert.doesNotMatch(serve.text, /opened/u)
+})
+
 test("the inventory distinguishes Git home directories and literal file URL paths", async (t) => {
   const { desk, host, publish } = world()
   publish({ a: card("a", { status: "done" }) })
