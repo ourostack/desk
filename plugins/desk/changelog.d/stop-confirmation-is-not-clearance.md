@@ -1,0 +1,1 @@
+**A stop note keeps who can confirm it apart from what ends it.** When a drain edits, replaces or adds to a note about a person's stop whose name is withheld, it keeps the public contact who can confirm the stop. It no longer says that the owner or that contact can end a stop that ends only when the person who asked says so.
