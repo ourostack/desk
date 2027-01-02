@@ -246,11 +246,9 @@ export function world(state = {}) {
   let watch
   const processes = path.join(dir, "processes")
   function watched(env) {
-    // The detached worker and its group guard are exercised on Unix.
-    if (process.platform === "win32") return env
     if (!watch) {
       mkdirSync(processes)
-      const child = spawn(process.execPath, [fileURLToPath(lifetime), processes], { detached: true, stdio: ["pipe", "ignore", "inherit"] })
+      const child = spawn(process.execPath, [fileURLToPath(lifetime), processes], { detached: true, windowsHide: true, stdio: ["pipe", "ignore", "inherit"] })
       watch = { child, exited: once(child, "exit") }
     }
     return { ...env, DESK_TEST_WORK_PROCESSES: processes, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${lifetime}` }

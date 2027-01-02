@@ -1,40 +1,60 @@
 // A test can lose a worker to a terminal, a serve restart or an interruption.
 // Register before running any of its code, not when its agent gets around to reporting a PID.
-import { mkdirSync, readdirSync, renameSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, renameSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import { readProcessStartSync } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
+import { readProcessStart } from "../../../../../plugins/desk/mcp/src/readiness/process-start.js"
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const dir = process.argv[2]
+async function stopWorker(name) {
+  const [id, encoded] = name.split(" ")
+  const pid = Number(id)
+  const start = decodeURIComponent(encoded)
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !start) throw new Error(`Invalid test worker: ${name}`)
+  let sent
+  const finish = Date.now() + 10_000
+  for (;;) {
+    try {
+      process.kill(pid, 0)
+      if (Date.now() >= finish) throw new Error(`Couldn't confirm exit of test worker ${pid}`)
+      // A second TERM can interrupt coverage reporting. Only escalate if the same worker is stuck.
+      const signal = Date.now() < finish - 5000 ? "SIGTERM" : "SIGKILL"
+      if (sent !== signal) {
+        const current = await readProcessStart(pid)
+        // Unreadable isn't gone. Try again, but don't signal it.
+        if (current && current !== start) return
+        if (current) {
+          process.kill(pid, signal)
+          sent = signal
+        }
+      }
+    } catch (error) {
+      if (error.code === "ESRCH") return
+      throw error
+    }
+    await sleep(100)
+  }
+}
+
+async function stopWorkers(dir) {
   // Only the test holds the other end, even when it dies without running its hooks.
-  const deadline = setTimeout(() => process.stdin.destroy(), 300_000)
   await new Promise((resolve) => process.stdin.on("close", resolve).resume())
-  clearTimeout(deadline)
   // A late terminal either registered before the rename or can't start work.
   const closed = `${dir}-closed`
   renameSync(dir, closed)
-  const workers = readdirSync(closed).map((name) => {
-    const [id, start] = name.split(" ")
-    return { pid: Number(id), start }
-  })
-  const alive = ({ pid, start }) => readProcessStartSync(pid) === start
-  // A second TERM can interrupt coverage reporting. Only escalate if the same worker is stuck.
-  let left = workers.filter(alive)
-  for (const signal of ["SIGTERM", "SIGKILL"]) {
-    for (const { pid, start } of left) {
-      if (readProcessStartSync(pid) !== start) continue
-      try { process.kill(pid, signal) } catch (error) { if (error.code !== "ESRCH") throw error }
-    }
-    for (const end = Date.now() + 5000; left.length && Date.now() < end;) {
-      await sleep(100)
-      left = left.filter(alive)
-    }
-  }
-  if (left.length) throw new Error(`Test workers still running: ${left.map(({ pid }) => pid)}`)
+  await Promise.all(readdirSync(closed).map(stopWorker))
+}
+
+const dir = process.env.DESK_TEST_WORK_PROCESSES
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  await stopWorkers(process.argv[2])
 } else if (process.argv[2] === "work" && ["run", "serve"].includes(process.argv[3])) {
-  const start = readProcessStartSync(process.pid)
+  const start = await readProcessStart(process.pid)
   if (!start) throw new Error("Couldn't identify the test worker")
-  mkdirSync(path.join(process.env.DESK_TEST_WORK_PROCESSES, `${process.pid} ${start}`))
+  mkdirSync(path.join(dir, `${process.pid} ${encodeURIComponent(start)}`))
+} else {
+  // A stand-in agent can start before its guard knows its PID. A claim check can outlive a paused runner.
+  const check = () => { if (!existsSync(dir)) process.exit(1) }
+  check()
+  setInterval(check, 500).unref()
 }
