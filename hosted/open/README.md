@@ -1,6 +1,6 @@
 # my.ouro.bot
 
-A private desk for anyone, inside the AI app they already have. Someone adds `https://my.ouro.bot/mcp` to the app, signs in with Apple or an emailed code, and gets a desk of their own: their assistant saves notes there and finds them in later chats. Only Claude has really been connected so far, and the front page tells people on other apps what to do. It needs no GitHub account and nobody sets it up by hand.
+A private desk for anyone, inside the AI app they already have. Someone adds `https://my.ouro.bot/mcp` to the app, signs in with Apple or an emailed code, and gets a desk of their own: their assistant saves notes there and finds them in later chats. Only Claude has really been connected so far, and the front page tells people on other apps what to do. A VS Code 1.151.1 trial on Windows on 2 January 2027 stopped before the first chat: no signed-in Copilot model was available. Starting Desk reported "Cannot start an MCP server before the session runtime has been created. Send a message first." A save and a find in separate chats remain unverified ([#4451](https://github.com/ourostack/desk/issues/4451)). It needs no GitHub account and nobody sets it up by hand.
 
 It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 
