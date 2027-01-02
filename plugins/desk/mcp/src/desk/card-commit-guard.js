@@ -38,8 +38,9 @@
 //
 // A foreign tool that rewrites a hook later (husky regenerating its hooks) is handled by the next install: the new foreign hook
 // replaces the stale chained one, the old chained file is kept as `<name>.desk-chained.bak-<timestamp>`, and Desk's hook goes
-// back in front. A `core.hooksPath` that points into tracked files is never modified: the install reports "tracked" and the boot
-// gives the manual remedy. `uninstallCardGuard` removes Desk's hooks and puts any chained hook back.
+// back in front. A `core.hooksPath` that points into tracked files is never modified: the install reports "tracked", installs
+// the push guard in the common hooks folder, and gives the manual remedy to connect it. A failed tracking check writes nothing.
+// `uninstallCardGuard` removes Desk's hooks and puts any chained hook back.
 
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -47,7 +48,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync
 import * as path from "node:path"
 
 import { DEFERRED_TOOLS_LOAD_HINT } from "../util/deferred-tools.js"
-import { writeHookAtomic } from "../util/write-hook.js"
+import { hookTrackingFailure, readHookTracking, writeHookAtomic } from "../util/write-hook.js"
 
 /** The environment variable Desk's own commit path sets for the git call. */
 export const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT"
@@ -811,13 +812,26 @@ function installPrePushHook(dir) {
   return state
 }
 
+function commonHooksDir(spawnGit, root, configuredDir) {
+  const common = git(spawnGit, root, ["rev-parse", "--git-common-dir"])
+  if (common.status !== 0 || common.error || common.signal || !common.stdout?.trim()) throw Object.assign(new Error("Run git rev-parse --git-common-dir successfully before retrying the install; Git did not say where its common hooks live, so Desk left them alone"), { code: "hooks_common_unknown" })
+  const dir = path.resolve(root, common.stdout.trim(), "hooks")
+  if (real(dir) === real(configuredDir)) throw Object.assign(new Error("Call prePushHookScript() from the repository-owned pre-push hook; the common hooks folder is the tracked core.hooksPath, so Desk left it alone"), { code: "hooks_common_tracked" })
+  const tracked = readHookTracking(root, dir, (args) => git(spawnGit, root, args))
+  const failure = hookTrackingFailure(tracked, dir)
+  if (failure) throw new Error(failure)
+  if (tracked.stdout.trim() !== "") throw Object.assign(new Error("Call prePushHookScript() from the repository-owned pre-push hook; the common hooks folder holds tracked files, so Desk left it alone"), { code: "hooks_common_tracked" })
+  return dir
+}
+
 /**
- * Makes sure the desk at `root` has Desk's pre-commit and pre-push card-guard hooks. Returns `{ state, path?, chained?, reason?, remedy? }`:
+ * Makes sure the desk at `root` has Desk's pre-commit and pre-push card-guard hooks. Returns `{ state, path?, pushPath?, chained?, reason?, remedy? }`:
  *   - "skipped": `root` is not the top of a git work tree (not a repository, or a folder inside another one), so there is nothing to guard;
  *   - "installed" / "updated" / "current": the hooks were written, rewritten (an older Desk version, CRLF line endings) or already as they should be;
  *     `chained: true` when a pre-existing pre-commit hook was moved to `pre-commit.desk-chained` (a stale chained hook is kept as a timestamped backup);
  *     "current" with `via: "legacy"` when the pre-commit framework holds Desk's pre-commit hook as `pre-commit.legacy` and runs it;
- *   - "tracked": `core.hooksPath` points at files the repository tracks; nothing was changed, `remedy` says what to do by hand;
+ *   - "tracked": `core.hooksPath` points at files the repository tracks; that folder was left alone. `pushPath` names the
+ *     guard installed in the common hooks folder, inactive until the tracked hook calls it; `remedy` says how;
  *   - "failed": the hooks could not be written, with the reason.
  * Never throws.
  */
@@ -831,13 +845,18 @@ export function installCardGuard(root, { spawnGit = spawnSync } = {}) {
     const dir = path.resolve(root, hooksPath.stdout.trim())
     const file = path.join(dir, "pre-commit")
     const wanted = hookScript()
-    const tracked = git(spawnGit, root, ["ls-files", "--", dir])
-    if (tracked.status === 0 && tracked.stdout.trim() !== "") {
+    const tracked = readHookTracking(root, dir, (args) => git(spawnGit, root, args))
+    const failure = hookTrackingFailure(tracked, dir)
+    if (failure) return { state: "failed", reason: failure }
+    if (tracked.stdout.trim() !== "") {
+      const commonDir = commonHooksDir(spawnGit, root, dir)
+      installPrePushHook(commonDir)
       return {
         state: "tracked",
         path: file,
+        pushPath: path.join(commonDir, "pre-push"),
         reason: `core.hooksPath (${hooksPath.stdout.trim()}) holds tracked files, so Desk left it alone`,
-        remedy: "to get Desk's notes about hand card commits here, call the scripts from hookScript() and prePushHookScript() (plugins/desk/mcp/src/desk/card-commit-guard.js) in the tracked pre-commit and pre-push hooks",
+        remedy: 'the push guard is installed but inactive until the repository-owned pre-push calls it. After that hook reads its input, pass the same input and "$@" to "$(git rev-parse --git-common-dir)/hooks/pre-push" and preserve any failure. For hand card commit notes, call the script from hookScript() (plugins/desk/mcp/src/desk/card-commit-guard.js) in the tracked pre-commit hook',
       }
     }
     let state = "installed"
@@ -884,7 +903,11 @@ export function uninstallCardGuard(root, { spawnGit = spawnSync } = {}) {
   try {
     const hooksPath = git(spawnGit, root, ["rev-parse", "--git-path", "hooks"])
     if (hooksPath.status !== 0 || hooksPath.stdout.trim() === "") return { state: "absent", reason: "not a git repository" }
-    const dir = path.resolve(root, hooksPath.stdout.trim())
+    let dir = path.resolve(root, hooksPath.stdout.trim())
+    const tracked = readHookTracking(root, dir, (args) => git(spawnGit, root, args))
+    const failure = hookTrackingFailure(tracked, dir)
+    if (failure) return { state: "failed", reason: failure }
+    if (tracked.stdout.trim() !== "") dir = commonHooksDir(spawnGit, root, dir)
     const file = path.join(dir, "pre-commit")
     let removed = false
     if (present(file) && isDeskHook(readFileSync(file, "utf8"))) {
