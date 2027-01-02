@@ -17,28 +17,31 @@ function installOfflineAgent(dir, mode) {
 function run(mode) {
   const args = process.argv.slice(2)
   if (args[0] !== "-p") throw new Error(`unexpected arguments: ${args.join(" ")}`)
-  if (mode === "crash" || mode.startsWith("refuse-")) {
-    if (args.includes("--resume")) throw new Error("a failed startup should not be resumed")
+  if (mode.startsWith("crash") || mode.startsWith("refuse")) {
+    appendFileSync(path.join(process.env.USERPROFILE, ".cache", "startup-attempts"), `${args.includes("--resume") ? "resume" : "first"}\n`)
     console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "offline-session" }))
     if (mode === "refuse-result") {
       console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Please run /login"] }))
+    } else if (mode === "refuse") {
+      console.log(JSON.stringify({ type: "result", is_error: true, result: "Not logged in · Please run /login" }))
+    } else if (mode === "crash-result") {
+      console.log(JSON.stringify({ type: "result", is_error: true, result: "Failed to initialize the CLI: could not load the runtime" }))
     } else {
       console.error(mode === "crash" ? "offline agent: a library is missing" : "Please run /login")
     }
     process.exitCode = 3
     return
   }
-  const refused = mode === "refuse"
-  const reply = refused ? "Not logged in · Please run /login" : args.includes("--resume") ? "Offline critique." : "You have watering-schedule-api in progress."
+  const reply = args.includes("--resume") ? "Offline critique." : "You have watering-schedule-api in progress."
   // Written the way an agent on Windows finds its home, so a broken cache link or the operator's own profile fails the test.
   appendFileSync(path.join(process.env.USERPROFILE, ".cache", "offline-agent.log"), `${reply}\n`)
   if (mode === "leave" && !args.includes("--resume")) {
-    const left = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { detached: true, stdio: "ignore", windowsHide: true })
+    const left = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { detached: process.platform === "win32", stdio: "ignore", windowsHide: true })
     left.unref()
     writeFileSync(path.join(process.env.USERPROFILE, ".cache", "left-running"), String(left.pid))
   }
   console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "offline-session" }))
-  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: refused, result: reply, total_cost_usd: 0, session_id: "offline-session" }))
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: reply, total_cost_usd: 0, session_id: "offline-session" }))
 }
 
 module.exports = { installOfflineAgent, run }

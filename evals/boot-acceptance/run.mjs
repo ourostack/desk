@@ -196,9 +196,9 @@ export function autoBootRan(homeDir) {
 /**
  * Both turns of one run. Turn 1 is the scenario prompt; turn 2 is the critique, sent into the same session with `--resume <session id>` and the same isolated environment, so turn 1's final reply is the agent's real answer to the operator and the critique is a separate field. `claude` is the foreground runner (`runClaude`; a test passes a fake). Token-shaped strings are redacted from every output before anything is parsed or saved; the markers left behind are counted in `ctx.tokenLeaks`.
  * `host` picks how a turn's output is read and how the critique resumes the session; `secrets` are exact values (the Copilot credential) redacted from every output whatever shape they take, on top of the token-shape redaction.
- * Returns { ctx, critique, critiqueSkipped, turns: [{ stdout, stderr, timedOut, status, signal }] }.
+ * Returns { ctx, critique, critiqueSkipped, problem, turns: [{ stdout, stderr, timedOut, status, signal }] }.
  */
-export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env, timeoutMs, host = "claude", secrets = [] }) {
+export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env, timeoutMs, host = "claude", auth = null, secrets = [] }) {
   const turn = async (args) => {
     const raw = await claude({ args, cwd, env, timeoutMs })
     return { ...raw, stdout: redactSecrets(raw.stdout ?? "", secrets), stderr: redactSecrets(raw.stderr ?? "", secrets) }
@@ -207,11 +207,14 @@ export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env
   const first = await turn(["-p", prompt, ...flags])
   const ctx = buildContext(parseTranscript(first.stdout, host))
   ctx.tokenLeaks += countTokenLeaks(first.stderr)
+  const refusal = host === "copilot" && auth !== null ? authFailureProblem({ turn: first, auth }) : null
+  const problem = refusal ?? notRunProblem({ turn: first, ctx, host })
   const turns = [first]
   let critique = ""
   let critiqueSkipped = null
   if (first.timedOut) critiqueSkipped = "the scenario turn timed out"
   else if (ctx.sessionId === null) critiqueSkipped = "the scenario turn's transcript has no session id to resume"
+  else if (problem !== null) critiqueSkipped = problem
   else {
     const second = await turn(["-p", critiquePrompt, ...resume(ctx.sessionId), ...flags])
     turns.push(second)
@@ -224,7 +227,7 @@ export async function runTurns({ claude, prompt, critiquePrompt, flags, cwd, env
     if (critiqueCtx.isError === true) [critique, critiqueSkipped] = ["", CRITIQUE_UNAVAILABLE]
     else if (critique === "") critiqueSkipped = "the critique turn returned no text"
   }
-  return { ctx, critique, critiqueSkipped, turns }
+  return { ctx, critique, critiqueSkipped, problem, turns }
 }
 
 /**
@@ -280,11 +283,13 @@ export function notRunProblem({ turn, ctx, host }) {
     if (refusal !== undefined || [401, 403].includes(ctx.apiErrorStatus)) return `Claude Code refused its sign-in: ${refusal ?? lines[0] ?? `API error ${ctx.apiErrorStatus}`}. ${CLAUDE_SIGN_IN_HELP}`
   }
   // Copilot's normalized transcript always has a result, even when the agent only opened a turn.
+  const resultText = ctx.finalResultText.trim()
   const worked = host === "copilot"
     ? parseCopilotJsonl(turn.stdout ?? "").some((event) => /^(?:assistant\.(?:message|reasoning)|tool\.)/u.test(event?.type))
-    : ctx.toolCalls.length > 0 || ctx.assistantTexts.some((text) => text.trim() !== "") || ctx.finalResultText.trim() !== ""
+    : ctx.toolCalls.length > 0 || ctx.assistantTexts.some((text) => text.trim() !== "") ||
+      (resultText !== "" && (ctx.isError !== true || ctx.apiErrorStatus !== null || /^API Error:/iu.test(resultText)))
   if (!worked) {
-    const detail = said ?? ctx.resultErrors.find((message) => message.trim() !== "")
+    const detail = said ?? ctx.resultErrors.find((message) => message.trim() !== "") ?? (resultText.split(/\r?\n/u)[0] || undefined)
     return `the agent ${turn.timedOut ? "did nothing before its time limit" : `stopped before it did anything (exit code ${turn.status ?? "none"})`}${detail === undefined ? "" : `: ${detail}`}`
   }
   return null
@@ -373,13 +378,8 @@ async function runInTemp({ scenario, runIndex, args, worktreeRoot, sharedCacheDi
   if (realGh) installGhShim({ shimDir, realGh, logFile: ghLog, bootScript, realEnv: realGhEnv() })
 
   const startedAt = Date.now()
-  const { ctx, critique, critiqueSkipped, turns } = await runTurns({ claude: runHost(args.binary), prompt: scenario.prompt, critiquePrompt: CRITIQUE_PROMPT, flags, cwd: sessionFolder, env, timeoutMs: args.timeoutMin * 60 * 1000, host: args.host, secrets })
-  if (args.host === "copilot") {
-    const refused = authFailureProblem({ turn: turns[0], auth })
-    if (refused !== null) throw new Error(refused)
-  }
-  const notRun = notRunProblem({ turn: turns[0], ctx, host: args.host })
-  if (notRun !== null) throw new Error(notRun)
+  const { ctx, critique, critiqueSkipped, problem, turns } = await runTurns({ claude: runHost(args.binary), prompt: scenario.prompt, critiquePrompt: CRITIQUE_PROMPT, flags, cwd: sessionFolder, env, timeoutMs: args.timeoutMin * 60 * 1000, host: args.host, auth, secrets })
+  if (problem !== null) throw new Error(problem)
   ctx.host = args.host
   ctx.deskRoot = deskRoot
   ctx.homeDir = homeDir

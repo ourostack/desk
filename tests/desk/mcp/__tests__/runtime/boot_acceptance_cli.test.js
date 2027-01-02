@@ -80,6 +80,7 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
 for (const [what, agent, message] of [
   ["isn't installed", null, /no agent was started: Claude Code isn't on PATH/u],
   ["stops after initialization", "crash", /the agent stopped before it did anything \(exit code 3\): offline agent: a library is missing/u],
+  ["reports a startup error as result text", "crash-result", /stopped before it did anything \(exit code 3\): Failed to initialize the CLI/u],
   ["refuses its sign-in", "refuse", /Claude Code refused its sign-in: Not logged in .* Set CLAUDE_CODE_OAUTH_TOKEN/u],
   ["reports sign-in refusal in its result errors", "refuse-result", /Claude Code refused its sign-in: Please run \/login\. Set CLAUDE_CODE_OAUTH_TOKEN/u],
   ["reports sign-in refusal on stderr", "refuse-stderr", /Claude Code refused its sign-in: Please run \/login\. Set CLAUDE_CODE_OAUTH_TOKEN/u],
@@ -90,6 +91,7 @@ for (const [what, agent, message] of [
     assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`)
     assert.match(result.stderr, message)
     assert.deepEqual(summaries(out), [])
+    if (agent !== null) assert.equal(readFileSync(path.join(out, ".shared-runtime-cache", "startup-attempts"), "utf8"), "first\n")
     assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("boot-acceptance-")), [], result.stderr)
   })
 }
