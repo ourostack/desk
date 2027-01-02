@@ -3248,16 +3248,16 @@ test("a drain hears that an answer came on an issue held by a claim that only wa
     const before = whoHasIt()
     const [wake] = (await say(answeredAsk(72, T(7)), T(7), NOW + 120_000)).wakes
     assert.match(wake.message, /Not offered: #7 \(waiting\)\. .*An answer may have come on #7: .*If the claim is yours or your worker's, read that comment.*If somebody else has the claim, leave it to them\. A date or a stop that a person gave still stands\./u, who)
-    assert.doesNotMatch(wake.message, /Look now at/u)
+    assert.doesNotMatch(wake.message, /Look now at|unless the review below|another agent's note|Start a worker on it/u, "nothing that could end somebody else's wait")
     assert.deepEqual(before.times, ["2026-11-15T08:00Z"])
     assert.deepEqual(whoHasIt(), before, "the claim, its wait and its time stay as they were")
     assert.deepEqual((await w.poll(NOW + 1_200_000)).wakes, [], "one look for one ask")
   }
 })
 
-test("an undelivered word of an answer survives other news, and goes once somebody claims the issue again", async () => {
-  for (const again of [false, true]) {
-    const row = { ...issue(7, T(3)), state: "open", labels: [], assignees: [], comments: 1 }
+test("an undelivered word of an answer survives other news, and goes once the issue is claimed again or released", async () => {
+  for (const next of ["news", "a claim", "a release", "the other ask"]) {
+    const row = { ...issue(7, T(3)), state: "open", labels: [{ name: "waiting" }], assignees: [], comments: 1 }
     const held = `${claimPost(70, owner.claimAs, T(1)).body}\n\nBlocked: the host has to say what the files are.\nLook again by: 2026-11-15T08:00Z\n\n${DRAIN_STATUS_MARKER}`
     const comments = [{ ...by("MEMBER", claimPost(70, owner.claimAs, T(1))), body: held }]
     const w = await world([row], { comments: { 7: comments }, drain: owner })
@@ -3268,11 +3268,14 @@ test("an undelivered word of an answer survives other news, and goes once somebo
     const first = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: ["node", "drains.js"] })
     assert.match(first.wakes[0].message, /An answer may have come on #7/u)
     ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
-    if (again) comments.push({ ...by("MEMBER", claimPost(72, owner.claimAs, T(6))), body: held })
+    if (next === "a claim") comments.push({ ...by("MEMBER", claimPost(72, owner.claimAs, T(6))), body: held })
+    if (next === "a release") comments.push(by("MEMBER", releasePost(72, owner.claimAs, T(6))))
+    if (next === "the other ask") comments.push({ ...answeredAsk(72, T(6)), body: "**Time to look.**\n\n<!-- waiting-label: no time -->" })
     comments.push({ id: 73, user: { login: "casey", type: "User" }, author_association: "MEMBER", body: "Is it still needed?", created_at: T(6), updated_at: T(6) })
     Object.assign(row, { updated_at: T(6), comments: comments.length })
     const message = (await w.poll(NOW + 1_200_000)).wakes.map(wake => wake.message).join(" ")
-    assert.equal(/An answer may have come/u.test(message), !again)
+    assert.equal(/An answer may have come/u.test(message), ["news", "the other ask"].includes(next), next)
+    assert.equal(/Look now at #7/u.test(message), next === "the other ask", next)
   }
 })
 
