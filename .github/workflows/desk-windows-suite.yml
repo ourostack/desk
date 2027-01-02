@@ -148,7 +148,10 @@ jobs:
       - name: Count the shards the measured test times need
         id: shards
         working-directory: ${{ steps.checkout.outcome == 'success' && '.' || 'checkout-copy' }}
-        run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe-tests/ci"
+          cp tests/desk/mcp/__tests__/ci/changed_scope.test.js "$RUNNER_TEMP/probe-tests/ci/"
+          node .github/scripts/suite-durations.mjs shards --tests-root "$RUNNER_TEMP/probe-tests" >> "$GITHUB_OUTPUT"
       # A missing copy matters only to a shard or verdict whose own checkout stalls (#3966).
       - name: Bundle the copy
         id: copy-bundle
