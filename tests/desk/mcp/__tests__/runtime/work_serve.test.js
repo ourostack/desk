@@ -116,16 +116,22 @@ test("a relative address uses the same repository for the inventory and the clon
   }
 })
 
-test("when a worker ends, serve keeps the desks alongside the worker's record", { skip }, async (t) => {
-  const { desk, host, publish } = world()
+test("a terminal in another directory uses the reported desk and preserves it when the worker ends", { skip }, async (t) => {
+  const { dir, desk, host, publish } = world()
   publish({ a: open("a") })
-  const oak = host("oak", { debounceSeconds: 60 })
-  const serve = oak.start("serve")
+  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", process.argv[1]], { cwd: "..", stdio: "ignore" }).unref()`, "{command}"]
+  const oak = host("oak", { debounceSeconds: 60, open: opener, desks: [{ name: "home", repo: "../desk.git", branch: "main" }] })
+  symlinkSync(path.join(dir, "seed"), path.join(oak.home, "link"))
+  renameSync(oak.config, path.join(dir, "work.json"))
+  const alias = path.join(dir, "alias.cjs")
+  writeFileSync(alias, `if (process.argv.includes("serve")) process.argv[process.argv.indexOf("--config") + 1] = "link/../work.json"`)
+  const serve = oak.start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${alias}"` })
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
   await until(() => serve.text.includes("ended home/garden/a: exit 0"), { say: () => serve.text })
   const state = JSON.parse(read(path.join(workHome(oak.env), "serve.json")))
   assert.ok(state["home/garden/a"].ended)
-  assert.deepEqual(state.desks, [{ repo: desk, branch: "main" }])
+  assert.deepEqual(state.desks, [{ repo: `${oak.home}/../desk.git`, branch: "main" }])
+  assert.equal(realpathSync.native(state.desks[0].repo), realpathSync.native(desk))
 })
 
 test("neither the terminal, work run nor the agent gets card words or the brief in its arguments", { skip }, async (t) => {

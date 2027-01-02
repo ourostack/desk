@@ -4,7 +4,7 @@
 import { fork, spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, unwatchFile, watchFile, writeFileSync } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -137,14 +137,16 @@ async function agentCommand({ config, folder, id, worker, checkReason }) {
 }
 
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
-async function runWork({ id, config, command, reason, env, out, err, signals = process }) {
+async function runWork({ id, configFile, command, reason, env, out, err, signals = process }) {
   // `serve` passes a one-use name through the terminal, not the card's title, path or next step.
   const launch = /^(card-[0-9a-f]{12})\.([0-9a-f]{24})$/u.exec(id)
   let idea
+  let cwd
   if (launch) {
     const file = path.join(workHome(env), launch[1], `.start-${launch[2]}.json`)
-    ;({ id, reason, idea } = JSON.parse(readFileSync(file, "utf8")))
+    ;({ id, reason, idea, cwd } = JSON.parse(readFileSync(file, "utf8")))
   }
+  const config = readConfig(configFile, cwd)
   const issue = ISSUE.test(id)
   const place = !issue && config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
@@ -621,7 +623,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const token = randomBytes(12).toString("hex")
     let launch
     try {
-      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason, idea: ideas.includes(id) }))
+      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason, idea: ideas.includes(id), cwd: process.cwd() }))
     } catch (error) {
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
@@ -748,7 +750,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
       defineCommand({
         name: "serve", effect: "private", flags: CONFIG, output: "one line for each worker opened, refused, ended or stopped",
         summary: "Keep opening workers while something is ready and this machine has room. Runs until it is stopped, or Desk or the config changes.",
-        run: (input) => serveWork({ config: readConfig(input.config), file: path.resolve(input.config), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
+        run: (input) => serveWork({ config: readConfig(input.config), file: path.join(realpathSync.native(path.dirname(input.config)), path.basename(input.config)), script, env, log: (line) => io.stdout.write(`${new Date().toISOString()} ${line}\n`) }),
       }),
       defineCommand({
         name: "run", effect: "private", flags: { ...CONFIG, reason: { type: "string", placeholder: "<text>", description: "Why the worker was opened. Before starting the agent, run checks the card or issue again." } }, output: "what the agent prints",
@@ -756,7 +758,7 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         summary: "Be the one worker on a card or issue until its agent ends. Refused, with who has it, when somebody already is.",
         text: ({ code, why }) => (why ? `Stopped: ${why}.` : `The agent ended with exit code ${code}.`),
         exit: ({ code }) => (code === 0 ? "ok" : "error"),
-        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, config: readConfig(input.config), env, out: io.stdout, err: io.stderr }),
+        run: (input) => runWork({ id: input.id, command: input.command, reason: input.reason, configFile: input.config, env, out: io.stdout, err: io.stderr }),
       }),
     ],
   })

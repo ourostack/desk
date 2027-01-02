@@ -52,7 +52,7 @@ export const asksOf = ({ open, quotes }) => [...open, ...quotes].map((words) => 
 export const sameWork = (record, asks) => asks.every((ask) => record?.asked?.includes(ask))
 
 /** The config in `file`, with `~/` written out and the times it leaves out filled in. */
-export function readConfig(file) {
+export function readConfig(file, cwd = process.cwd()) {
   let config
   try {
     config = JSON.parse(readFileSync(file, "utf8"), (_, value) => (typeof value === "string" ? value.replace(/^~(?=\/)/u, os.homedir()) : value))
@@ -61,7 +61,7 @@ export function readConfig(file) {
   }
   // Use the same address for the clone key and the inventory. Let Git follow `..` through symlinks.
   for (const desk of config.desks ?? []) {
-    if (!path.isAbsolute(desk.repo) && !/^[^/]+:/u.test(desk.repo)) desk.repo = `${process.cwd()}${path.sep}${desk.repo}`
+    if (!path.isAbsolute(desk.repo) && !/^[^/]+:/u.test(desk.repo)) desk.repo = `${cwd}${path.sep}${desk.repo}`
   }
   return { ...SECONDS, host: os.hostname(), desks: [], watch: [], reach: "https://api.github.com/", ...config, turn: config.turn && { every: 20, ...config.turn } }
 }
