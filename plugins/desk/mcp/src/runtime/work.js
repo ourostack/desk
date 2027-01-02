@@ -20,7 +20,7 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksOf, cardName, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, beforeTurn, cardName, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -139,9 +139,10 @@ async function agentCommand({ config, folder, id, worker, checkReason }) {
 async function runWork({ id, config, command, reason, env, out, err, signals = process }) {
   // `serve` passes a one-use name through the terminal, not the card's title, path or next step.
   const launch = /^(card-[0-9a-f]{12})\.([0-9a-f]{24})$/u.exec(id)
+  let idea
   if (launch) {
     const file = path.join(workHome(env), launch[1], `.start-${launch[2]}.json`)
-    ;({ id, reason } = JSON.parse(readFileSync(file, "utf8")))
+    ;({ id, reason, idea } = JSON.parse(readFileSync(file, "utf8")))
   }
   const issue = ISSUE.test(id)
   const place = !issue && config.desks.find(({ name }) => id.startsWith(`${name}/`))
@@ -255,6 +256,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     idle = noop
     const posix = process.platform !== "win32"
     guarded.watch(child.pid)
+    if (launch && config.turn) try { noteStarts(env, (starts) => (idea ? 0 : starts + 1)) } catch { /* then the next turn comes one start later */ }
     serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
@@ -480,6 +482,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   // `turns` is what `lookAt` says of the asks. `went` is the line that the last one to start came from, so it's the other line's turn.
   let turns = { begun: [], fresh: [] }
   let went = "fresh"
+  let ideas = []
   let nextLook = 0
   // Whether a look went without GitHub because nobody could be opened then.
   let owed = false
@@ -551,6 +554,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
+    ideas = found.ideas
     queue = found.ready
     nextLook = Math.min(nextLook, Math.max(found.at, Date.now() + 1000))
     const now = found.problems.join("; ")
@@ -577,6 +581,12 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   }
   // Chosen only now, because whoever was refused or already runs has left the queue since it was made.
   const next = () => {
+    const idea = config.turn && beforeTurn(config, env) === 0 ? queue.findIndex(({ id }) => id === ideas.find((one) => queue.some((item) => item.id === one))) : -1
+    if (idea >= 0) {
+      // If it's refused, somebody else goes before the next idea is tried.
+      noteStarts(env, () => config.turn.every - 2)
+      return queue.splice(idea, 1)[0]
+    }
     const lines = went === "begun" ? ["fresh", "begun"] : ["begun", "fresh"]
     const first = (line) => queue.findIndex(({ id }) => id === turns[line].find((one) => queue.some((other) => other.id === one)))
     const turn = lines.some((line) => turns[line].includes(queue[0].id)) ? lines.find((line) => first(line) >= 0) : undefined
@@ -587,7 +597,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const token = randomBytes(12).toString("hex")
     let launch
     try {
-      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason }))
+      launch = await privateFile(await workFolder(env, id), `.start-${token}.json`, () => JSON.stringify({ id, reason, idea: ideas.includes(id) }))
     } catch (error) {
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
@@ -700,7 +710,11 @@ export async function runWorkCli({ argv, script, env = process.env, io = process
         exit: ({ problems }) => (problems ? "error" : "ok"),
         text: ({ ready, waiting, problems = [] }) => [`${ready.length} ready${problems.length > 0 ? ", and there may be more:" : ""}`, ...problems.map((problem) => `  ${problem}`), ...ready.map(({ id, reason }) => `  ${id}: ${reason}`), `${waiting.length} waiting`, ...waiting.map(({ id, reason }) => `  ${id}: ${reason}`)].join("\n"),
         run: async (input) => {
-          const { ready, waiting, problems } = await lookAt({ config: readConfig(input.config), env, memory: readStates(path.join(workHome(env), "serve.json")) })
+          const config = readConfig(input.config)
+          const { ready, ideas, waiting, problems } = await lookAt({ config, env, memory: readStates(path.join(workHome(env), "serve.json")) })
+          // The next idea stands where its turn comes, unless it has a better place already.
+          const at = ready.findIndex(({ id }) => id === ideas[0])
+          if (at >= 0) ready.splice(Math.min(at, beforeTurn(config, env)), 0, ...ready.splice(at, 1))
           return { ready, waiting, ...(problems.length > 0 && { problems }) }
         },
       }),

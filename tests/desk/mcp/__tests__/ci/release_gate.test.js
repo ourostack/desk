@@ -24,7 +24,8 @@ const prRun = (base) => run("success", { id: 70, run_attempt: 1, path: ".github/
 
 let sequence = 0
 const job = (name, extra = {}) => ({ id: ++sequence, name, run_id: 70, run_attempt: 1, head_sha: prHead, status: "completed", conclusion: "success", ...extra })
-const windowsJob = (conclusion) => job("Windows suite", { conclusion })
+const windowsVerdict = { name: "Fail unless every shard reported and every file passed", status: "completed", conclusion: "success" }
+const windowsJob = (conclusion) => job("Windows suite", { conclusion, steps: [windowsVerdict] })
 const marker = { name: `Tested pull request 7 on main at merge ${tested}`, conclusion: "success", status: "completed" }
 const ci = job("CI gate", { steps: [marker] })
 const merge = { sha: tested, parents: [{ sha: parent }, { sha: prHead }], commit: { tree: { sha: tree } } }
@@ -78,6 +79,18 @@ test("a pull request run counts only when its Windows suite passed, so a draft's
   assert.equal(judge([...others, { name: "Windows suite starts when this is ready", conclusion: "success" }]), false)
   for (const conclusion of ["failure", "cancelled", "skipped", null]) assert.equal(judge([windowsJob(conclusion)]), false, String(conclusion))
   assert.equal(judge([]), false)
+})
+
+test("a docs exemption above an untested merge cannot release the combination as a full Windows pass", () => {
+  const docs = { ...windowsJob("success"), steps: [{ ...windowsVerdict, conclusion: "skipped" }] }
+  const jobs = [ci, docs, job("Windows", { conclusion: "skipped" })]
+  const placeholder = run("skipped", { id: 69, head_sha: parent, run_attempt: 1 })
+  const mainRuns = { "main-tests.yml": [placeholder, run("success", { id: 68, head_sha: "e".repeat(40) })] }
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, jobs, mainRuns }) }).release, false)
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, jobs, mainRuns: green }) }).release, true)
+  for (const steps of [undefined, [], [windowsVerdict, windowsVerdict], [{ ...windowsVerdict, conclusion: "failure" }]]) {
+    assert.equal(decide({ api: fakeApi({ prs: mergedPr, jobs: [ci, { ...docs, steps }] }) }).release, false)
+  }
 })
 
 // After #4766 merged, run 53119913153 still had both verdicts and the tested merge still existed, but pull_requests was [].
