@@ -12,7 +12,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const require = createRequire(import.meta.url)
 const scratchPath = require.resolve("../../../../../scripts/skill-evals-scratch.cjs")
 const runnerPath = require.resolve("../../../../../scripts/skill-evals-run.cjs")
-const { markScratch, removeAbandoned, suiteScratch } = require(scratchPath)
+const { markScratch, removeAbandoned } = require(scratchPath)
 const { stopAbandoned } = require(runnerPath)
 const childProcesses = require("node:child_process")
 
@@ -37,6 +37,7 @@ test("only complete records of confirmed-dead runners are removed", async () => 
     const unknown = make("unknown", record(104))
     const denied = make("denied", record(105))
     const otherForm = make("other-form", record(106))
+    const changed = make("changed", record(107))
     const broken = make("broken", "{")
     const invalid = make("invalid", record(101, "unreadable"))
     const unmarked = make("unmarked")
@@ -67,13 +68,18 @@ test("only complete records of confirmed-dead runners are removed", async () => 
       kill: pid => {
         if (pid === 101) throw Object.assign(new Error("gone"), { code: "ESRCH" })
         if (pid === 105) throw Object.assign(new Error("denied"), { code: "EPERM" })
+        if (pid === 107) {
+          fs.renameSync(path.join(changed, ".skill-eval-runner.json"), path.join(changed, "old-record.json"))
+          fs.writeFileSync(path.join(changed, ".skill-eval-runner.json"), record(107, later))
+          throw Object.assign(new Error("gone"), { code: "ESRCH" })
+        }
       },
       startOf: pid => ({ 102: later, 103: start, 104: null, 106: process.platform === "darwin" ? "linux:00000000-0000-0000-0000-000000000001:123" : "darwin:2026-01-01T00:00:00.000Z", [process.pid]: JSON.parse(fs.readFileSync(path.join(own, ".skill-eval-runner.json"))).start })[pid],
     })
     assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
     assert.deepEqual(removedIsolated, [isolated])
     for (const directory of [absent, reused, isolated, emptied]) assert.equal(fs.existsSync(directory), false)
-    for (const directory of [live, unknown, denied, otherForm, broken, invalid, unmarked, markedByFolder, retained, used, own]) assert.equal(fs.existsSync(directory), true)
+    for (const directory of [live, unknown, denied, otherForm, changed, broken, invalid, unmarked, markedByFolder, retained, used, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
     removeTreeSync(root)
   }
@@ -357,7 +363,7 @@ function deadScratch(root, name, isolated) {
   return directory
 }
 
-test("Windows startup retries a briefly busy runner record but leaves one it cannot read", { skip: process.platform !== "win32" }, async t => {
+test("startup retries a briefly busy runner record but leaves one it cannot read", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-busy-record-"))
   t.after(() => {
     t.mock.restoreAll()
@@ -454,14 +460,14 @@ test("Windows startup retries a briefly busy runner record but leaves one it can
     stop: directory => { stopped.push(directory) },
   })
   assert.deepEqual(new Set(stopped), new Set([readable, opened, read, replacedOnRemove]))
-  assert.equal(ownershipProbes, 7, "a busy record must not repeat ownership checks")
+  assert.equal(ownershipProbes, process.platform === "win32" ? 8 : 0, "a busy record must not repeat ownership checks")
   const retained = [...busy, live, replaced, replacedOnRemove]
   assert.deepEqual(fs.readdirSync(root).sort(), [...retained, unrelated].map(directory => path.basename(directory)).sort())
   for (const directory of retained) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
   for (const directory of [replaced, replacedOnRemove]) assert.equal(fs.readFileSync(recordPath(directory), "utf8"), liveRecord)
 })
 
-test("Windows startup requires a complete runner record, not a valid prefix", { skip: process.platform !== "win32" }, async t => {
+test("startup requires a complete runner record, not a valid prefix", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-record-end-"))
   t.after(() => {
     t.mock.restoreAll()
@@ -471,7 +477,22 @@ test("Windows startup requires a complete runner record, not a valid prefix", { 
   const oversized = deadScratch(root, "oversized-record", false)
   const growing = deadScratch(root, "growing-record", false)
   const changedAfterRead = deadScratch(root, "changed-after-eof", false)
+  const swappedBeforeOpen = deadScratch(root, "swapped-before-open", false)
+  const swappedAfterOpen = deadScratch(root, "swapped-after-open", false)
+  const refusedOpen = deadScratch(root, "refused-open", false)
   const recordPath = directory => path.join(directory, ".skill-eval-runner.json")
+  const swap = directory => {
+    fs.renameSync(recordPath(directory), path.join(directory, "old-record.json"))
+    fs.writeFileSync(recordPath(directory), JSON.stringify({ pid: process.pid, start: deadStart, isolated: false }))
+  }
+  const { openSync } = fs
+  t.mock.method(fs, "openSync", (file, ...args) => {
+    if (file === recordPath(refusedOpen)) throw Object.assign(new Error("denied"), { code: "EACCES", syscall: "open" })
+    if (file === recordPath(swappedBeforeOpen)) swap(swappedBeforeOpen)
+    const fd = openSync(file, ...args)
+    if (file === recordPath(swappedAfterOpen)) swap(swappedAfterOpen)
+    return fd
+  })
   fs.appendFileSync(recordPath(oversized), " ".repeat(8192))
   const growingInode = fs.statSync(recordPath(growing)).ino
   const changingInode = fs.statSync(recordPath(changedAfterRead)).ino
@@ -493,10 +514,10 @@ test("Windows startup requires a complete runner record, not a valid prefix", { 
     stop: directory => { stopped.push(directory) },
   })
   assert.deepEqual(stopped, [readable])
-  for (const directory of [growing, oversized, changedAfterRead]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
+  for (const directory of [growing, oversized, changedAfterRead, swappedBeforeOpen, swappedAfterOpen, refusedOpen]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
 })
 
-test("Windows startup recognises a runner record whose stat by name has no volume", { skip: process.platform !== "win32" }, async t => {
+test("startup recognises a runner record whose stat by name has no volume", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-no-volume-"))
   t.after(() => {
     t.mock.restoreAll()
@@ -634,23 +655,37 @@ test("a normal finish that can't remove its scratch fails and names it", { skip:
   }
 })
 
-test("a removal refused after its record has gone is tried again", { skip: process.platform === "win32" }, t => {
+test("a removal refused after its record has gone is tried again, unless its folder changed meanwhile", { skip: process.platform === "win32" }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-refused-"))
   t.after(() => removeTreeSync(root))
   const directory = deadScratch(root, "refused", false)
+  const vanished = deadScratch(root, "vanished", false)
+  const replaced = deadScratch(root, "replaced", false)
+  const moved = path.join(root, "moved-away")
   const { rmdirSync } = fs
-  let left = null
-  // Node 22's rmSync calls fs.rmdirSync too, so refuse only the folder the record has left.
+  const left = new Map()
+  // Node 22's rmSync calls fs.rmdirSync too, so refuse only the folders the records have left.
   t.mock.method(fs, "rmdirSync", (target, ...rest) => {
-    if (left === null && String(target) === `${directory}.removing`) {
-      left = fs.readdirSync(target)
+    const owner = [directory, vanished, replaced].find(candidate => String(target) === `${candidate}.removing`)
+    if (owner !== undefined && !left.has(owner)) {
+      left.set(owner, fs.readdirSync(target))
+      if (owner === vanished) fs.renameSync(target, moved)
+      if (owner === replaced) {
+        fs.renameSync(target, path.join(root, "replaced-original"))
+        fs.mkdirSync(path.join(target, "new"), { recursive: true })
+      }
       throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
     }
     return rmdirSync(target, ...rest)
   })
-  suiteScratch(directory).removeSuite()
-  assert.deepEqual(left, [])
-  assert.deepEqual(fs.readdirSync(root), [])
+  await removeAbandoned(root, {
+    kill: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }) },
+    startOf: () => deadStart,
+    stop: () => {},
+  })
+  assert.deepEqual([...left.values()], [[], [], []])
+  assert.deepEqual(fs.readdirSync(root).sort(), ["moved-away", "replaced-original", "skill-eval-replaced.removing"])
+  assert.deepEqual(fs.readdirSync(path.join(root, "skill-eval-replaced.removing")), ["new"])
 })
 
 test("the real harness tests, killed partway in a disposable checkout, leave nothing untracked and are cleared by the next run", { timeout: 300000 }, async () => {
