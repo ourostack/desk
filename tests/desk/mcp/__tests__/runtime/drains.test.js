@@ -6039,7 +6039,11 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
       "if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it.",
       "First read the issue and every comment on it, and open nothing if you can't.",
       "claim it first, and leave it if somebody else has it. If its claim says it belongs in another pull request, take it there.",
-      `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file <file>\``,
+      `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file -\``,
+      "`pr-surface-hygiene` (PSH-015)",
+      "make a fresh private folder (for example with `mktemp -d`)",
+      "publish from the exact file there only after writing it succeeds",
+      "read the saved text back from GitHub and compare all of it, including the title for a pull request",
       'has refused nothing, even if its error says "permission denied"',
       "the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands.",
       '"An authorized publisher" with no name is nobody',
@@ -6047,6 +6051,8 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
       "Put these rules in the brief of each worker you start",
       "This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review.",
     ]) assert.equal(message.split(said).length, 2, `${name}: ${said}`)
+    assert.deepEqual(message.match(/--body-file [^`]+/gu), ["--body-file -"], name)
+    assert.ok(message.indexOf("PSH-015") < message.indexOf("--body-file -"), name)
     if (events.includes(local)) assert.match(message, /Local waits: #8[^]*For these issues, do not publish\./u, name)
     if (offer.pickupHeld) assert.match(message, /Do not start these issues from this wake[^.]*\. Opening a reviewed change's pull request, as said above, isn't starting its issue\./u, name)
     // The literal error from a tool that couldn't sign in must not also read as a refusal that stands.
