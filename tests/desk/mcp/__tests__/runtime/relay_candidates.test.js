@@ -1364,6 +1364,24 @@ test("together: a push to another branch doesn't make the relay read every waiti
   await costs("a push", () => world.repush(1, { a: "newer" }))
 })
 
+test("together: one the open list leaves out is read every time, and still lands", async () => {
+  const world = fakeGithub()
+  world.open(1, { a: "new" }, { green: false })
+  const poll = await machine(world)
+  onRead(world, async (api, route, options) => {
+    const answer = await api.get(route, options)
+    return route.includes("/pulls?state=open") && !answer.notModified ? { ...answer, body: [] } : answer
+  })
+  await busy(world, poll, 4)
+  const count = charged(world, 1)
+  await busy(world, poll, 6)
+  assert.ok(count.full >= 3, `${count.full}`)
+  world.repush(1, { a: "newer" })
+  await run(world, poll, 60)
+  assert.deepEqual(landed(world), [1])
+  assert.deepEqual(world.untested, [])
+})
+
 test("together: an answer that is behind the open list isn't kept", async () => {
   const world = fakeGithub()
   world.open(1, { a: "new" }, { green: false })
