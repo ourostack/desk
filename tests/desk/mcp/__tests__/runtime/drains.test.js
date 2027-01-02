@@ -63,6 +63,7 @@ async function world(issues, { comments = {}, events = {}, drain = DRAIN } = {})
     pull: (...args) => w.pull(...args),
     claimRefs: noClaims,
     get: async route => {
+      if (route.includes("/pulls?state=closed")) return { body: [] }
       const row = w.issues.find(item => item.number === Number(route.split("/").at(-1)))
       if (!row) throw Object.assign(new Error("GitHub answered HTTP 404"), { status: 404 })
       return { body: { state: "open", labels: [], assignees: [], comments: 0, ...row } }
@@ -3531,7 +3532,7 @@ async function releasedWorld(claimAs, numbers = [7], options = {}) {
   const w = await world(rows, { drain: { ...DRAIN, claimAs, ...options } })
   w.notes = notes
   w.comments = async (_, number) => notes[number] ?? []
-  w.api.get = async endpoint => ({ body: w.issues.find(row => row.number === Number(endpoint.split("/").at(-1))) })
+  w.api.get = async endpoint => ({ body: endpoint.includes("/pulls?state=closed") ? [] : w.issues.find(row => row.number === Number(endpoint.split("/").at(-1))) })
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   w.run = at => pollDrains({ paths: w.paths, connect: w.connect, now: NOW + at * 1000, ackCommand: ["node", "drains.js"] })
   assert.deepEqual((await w.run(0)).errors, [])
@@ -4205,7 +4206,7 @@ async function gitWorld(issues, commits, comments = {}, drain = owner) {
   // As GitHub does once a drain is running: only what changed is listed, and an issue can be read by itself.
   w.listChanges = () => {
     w.api.changedIssues = async (_, since) => ({ issues: w.issues.filter(item => item.updated_at >= since) })
-    w.api.get = async route => ({ body: { state: "open", labels: [], ...w.issues.find(item => route.endsWith(`/${item.number}`)) } })
+    w.api.get = async route => route.includes("/pulls?state=closed") ? { body: [] } : ({ body: { state: "open", labels: [], ...w.issues.find(item => route.endsWith(`/${item.number}`)) } })
   }
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   return w
@@ -4226,7 +4227,14 @@ async function peerWorld(notes, commits = {}, drain = owner) {
   w.reads = []
   const api = await gitApi((url, init) => {
     if (isGraphql(url)) {
-      const { query } = JSON.parse(init.body)
+      const { query, variables } = JSON.parse(init.body)
+      if (query.includes("textEdits")) return Response.json({ data: { nodes: variables.ids.map(id => w.texts?.[id] ?? null) } })
+      if (query.includes("userContentEdits(first: 100)")) {
+        return Response.json({ data: { nodes: variables.ids.map(id => {
+          const nodes = w.edits?.[id]
+          return nodes ? { id, userContentEdits: { totalCount: nodes.length, nodes: nodes.toReversed() } } : null
+        }) } })
+      }
       const repository = {}
       for (const [, key] of query.matchAll(/ i(\d+): issue\(/gu)) {
         const row = rows.find(row => row.number === Number(key))
@@ -4240,15 +4248,16 @@ async function peerWorld(notes, commits = {}, drain = owner) {
       return Response.json({ data })
     }
     const { pathname, searchParams } = new URL(url)
+    if (pathname === "/repos/acme/widgets") return Response.json({ default_branch: "main" })
     w.reads.push(pathname)
-    if (pathname.endsWith("/pulls")) return Response.json(w.pulls)
+    if (pathname.endsWith("/pulls")) return Response.json(searchParams.get("state") === "closed" ? w.closed ?? [] : w.pulls)
     if (pathname.endsWith("/activity")) {
       const at = w.pushes.get(searchParams.get("ref"))
       return at ? Response.json(Array.isArray(at) ? at : [{ timestamp: at }]) : Response.json({}, { status: 503 })
     }
     return Response.json(rows.find(row => pathname.endsWith(`/issues/${row.number}`)))
   })
-  Object.assign(w.api, { get: api.get, openPulls: api.openPulls, claimChecks: api.claimChecks })
+  Object.assign(w.api, { get: api.get, openPulls: api.openPulls, claimChecks: api.claimChecks, earlierTexts: api.earlierTexts, pullTexts: api.pullTexts })
   w.at = async minute => (await w.poll(NOW + minute * 60_000)).wakes.flatMap(wake => wake.events.map(event => [event.number, event.why]))
   return w
 }
@@ -4383,8 +4392,556 @@ test("the merge keeper's push doesn't keep another worker's claim", async () => 
   ]) {
     const w = await peerWorld({ 7: [note] })
     w.pushes.set("refs/heads/worker/fix", pushes)
+    w.pushes.set("refs/heads/worker", []) // no such branch
     assert.deepEqual(await w.at(121), offered)
   }
+})
+
+// Waits are judged by what they name from 18:00 on 3 January 2027. `hour` counts from midnight after that.
+const waitHour = hour => new Date(Date.parse("2027-01-04T00:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+const waitFor = (first, until, more = "") => `\n\n${first}\nLook again by: ${waitHour(until).slice(0, 16)}Z${more && `\n${more}`}`
+async function waitWorld(texts, { things = {}, notes = [], renewals = [], when = waitHour } = {}) {
+  const first = claimPost(1, "peer", when(0))
+  const commits = [first, ...texts.map(([hour, text], i) => about(i + 2, "says", 1, when(hour), `${first.body}${text}`)),
+    ...renewals.map((hour, i) => ({ ...claimPost(8 - i, "peer", when(hour)) }))].sort((a, b) => a.created_at < b.created_at ? -1 : 1)
+  const w = await peerWorld({ 7: notes }, { 7: commits })
+  w.issues[0].assignees = []
+  // GitHub dates an issue no earlier than its newest comment, and Desk waits for the rest until it does.
+  w.issues[0].updated_at = when(0)
+  const { get } = w.api
+  w.things = things
+  w.api.get = async (route, ...rest) => {
+    const key = Object.keys(w.things).find(key => route === `/repos/acme/widgets/${key}`)
+    if (key) w.reads.push(route)
+    return key ? { body: w.things[key] } : get(route, ...rest)
+  }
+  await w.poll(Date.parse(when(Math.max(0, ...texts.map(([hour]) => hour)) + 0.01)))
+  w.offered = async hour => (await w.poll(Date.parse(when(hour)))).wakes.flatMap(wake => wake.events.filter(event => event.why === "claim lapsed" || event.lapsed).map(event => event.number))
+  return w
+}
+
+test("a peer's real wait keeps its claim until its time, and a later time needs something new beside it", async () => {
+  for (const real of ["a release: the first one with #12 in it", "a person: the owner, see the question", "a date: the week of ordinary use ends", "something outside GitHub: access to the host"]) {
+    const line = `Waiting for ${real}`
+    const until = await waitWorld([[1, waitFor(line, 10)]])
+    assert.deepEqual(await until.offered(9), [], real)
+    assert.deepEqual(await until.offered(9.99), [], `${real}, just before its time`)
+    assert.deepEqual(await until.offered(10.02), [7], `${real}, a minute after it`)
+    const moved = await waitWorld([[1, waitFor(line, 4)], [3, waitFor(line, 20)]])
+    assert.deepEqual(await moved.offered(3.9), [], `${real}, moved: the earlier time stands`)
+    assert.deepEqual(await moved.offered(4.02), [7], `${real}, moved with nothing new`)
+    const looked = await waitWorld([[1, waitFor(line, 4)], [3, waitFor(line, 20, "Checked: it still isn't there.")]])
+    assert.deepEqual(await looked.offered(19), [], `${real}, moved with what was checked`)
+    const again = await waitWorld([[1, waitFor(line, 4, "Checked: no.")], [3, waitFor(line, 20, "Checked: no.")]])
+    assert.deepEqual(await again.offered(4.02), [7], `${real}, moved with the same words`)
+  }
+})
+
+test("a peer's wait for an issue, pull request or run counts only while that is open", async () => {
+  for (const [line, key, open, over] of [
+    ["Waiting for #12", "issues/12", { state: "open" }, { state: "closed", closed_at: waitHour(5) }],
+    ["Waiting for [#12](https://github.com/acme/widgets/pull/12) to merge", "issues/12", { state: "open" }, { state: "closed", closed_at: waitHour(5) }],
+    ["Waiting for https://github.com/acme/widgets/actions/runs/77/job/5", "actions/runs/77", { status: "in_progress" }, { status: "completed", updated_at: waitHour(5) }],
+    ["Waiting for https://github.com/acme/widgets/actions/runs/77", "actions/runs/77", { status: "in_progress" }, { status: "completed", updated_at: waitHour(5) }],
+  ]) {
+    const w = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: open } })
+    assert.deepEqual(await w.offered(4), [], line)
+    w.things = { [key]: over }
+    assert.deepEqual(await w.offered(6.9), [], `${line}, ended less than two hours ago`)
+    assert.deepEqual(await w.offered(7.1), [7], `${line}, ended two hours ago`)
+    for (const unread of [{}, { state: "closed", status: "completed" }]) {
+      const dark = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: unread } })
+      assert.deepEqual(await dark.offered(10), [], `${line}, can't be read`)
+      assert.equal(dark.state().lastErrorCode, "drains_claim_unverified")
+      dark.reads.length = 0
+      assert.deepEqual(await dark.offered(10.1), [])
+      assert.deepEqual(dark.reads, [], "it isn't asked for again on every poll")
+      assert.deepEqual(await dark.offered(20.02), [], `${line}, can't be read, so it may have ended just before its time`)
+      assert.deepEqual(await dark.offered(22.02), [7], `${line}, can't be read, and that is over too`)
+    }
+  }
+})
+
+test("a peer's wait for its own worker, for nothing named or for its own issue keeps nothing", async () => {
+  for (const line of ["Waiting for the original author's integrated revision.", "Blocked: the queue replays the old commit.", "Waiting for a release", "Waiting for #7",
+    "Waiting for https://github.com/acme/widgets/issues/12#issuecomment-5"]) {
+    const w = await waitWorld([[1, waitFor(line, 20)]], { things: { "issues/12": { state: "open" } } })
+    assert.deepEqual(await w.offered(1.9), [], line)
+    assert.deepEqual(await w.offered(2.1), [7], line)
+  }
+  const told = await waitWorld([[1, waitFor("Waiting for the author.", 20)]])
+  const [wake] = (await told.poll(Date.parse(waitHour(2.1)))).wakes
+  assert.match(wake.message, /#7 Issue 7 \(claim lapsed\)/u)
+  assert.doesNotMatch(wake.message, /Not offered/u)
+  const bare = await waitWorld([[1, "\n\nWaiting for the author."]])
+  assert.deepEqual(await bare.offered(2.1), [7], "with no time")
+  const renewed = await waitWorld([[1, waitFor("Waiting for the author.", 20)]], { renewals: [1.5] })
+  assert.deepEqual(await renewed.offered(3.4), [], "a renewal keeps the claim whatever its wait says")
+  assert.deepEqual(await renewed.offered(3.6), [7])
+})
+
+test("a peer's wait made earlier counts only that long, and one that never counted holds nothing against a real one", async () => {
+  const line = "Waiting for a date: x"
+  const back = await waitWorld([[0.5, waitFor(line, 20)], [1, waitFor(line, 4)], [1.5, waitFor(line, 20)]])
+  assert.deepEqual(await back.offered(3.9), [])
+  assert.deepEqual(await back.offered(4.02), [7])
+  for (const on of ["Waiting on a date: x", "Waiting on #12", "Waiting for #12 to merge, because this needs its change", "Waiting for a person: a reader, because nobody else has read it"]) {
+    const w = await waitWorld([[1, waitFor(on, 20)]], { things: { "issues/12": { state: "open" } } })
+    assert.deepEqual(await w.offered(19), [], on)
+  }
+  const worker = await waitWorld([[1, waitFor("Waiting on the author.", 20)]])
+  assert.deepEqual(await worker.offered(2.1), [7])
+  const own = await waitWorld([[0.5, waitFor("Waiting for #7", 4)], [1, waitFor(line, 20)]])
+  assert.deepEqual(await own.offered(19), [])
+})
+
+test("a refused read of what a peer waits for keeps its claim, and isn't tried again on every poll", async () => {
+  for (const status of [404, 502]) {
+    const w = await waitWorld([[1, waitFor("Waiting for #12", 20)]], { things: { "issues/12": {} } })
+    const { get } = w.api
+    let asked = 0
+    w.api.get = async (route, ...rest) => {
+      if (!route.endsWith("/issues/12")) return get(route, ...rest)
+      asked++
+      throw Object.assign(new Error("refused"), { code: "drains_github_refused", status })
+    }
+    assert.deepEqual(await w.offered(10), [])
+    assert.deepEqual(await w.offered(10.2), [])
+    assert.equal(asked, 1, `HTTP ${status}`)
+    assert.deepEqual(await w.offered(11.1), [])
+    assert.equal(asked, 2)
+  }
+})
+
+test("a wait or a hold in a claim still holds the issue once the claim is released", async () => {
+  for (const more of ["", "Hold: h7:build", "Paused by the owner.", "Local review only. Do not publish."]) for (const line of ["Waiting for a person: the owner has to choose", "Waiting for a date: x"]) {
+    const first = claimPost(1, "peer", waitHour(0))
+    const w = await peerWorld({ 7: [] }, { 7: [first, about(2, "says", 1, waitHour(1), `${first.body}${waitFor(line, 20, more)}`), releasePost(3, "peer", waitHour(2))] })
+    Object.assign(w.issues[0], { assignees: [], updated_at: waitHour(2) })
+    await w.poll(Date.parse(waitHour(3)))
+    assert.equal(Boolean(w.state().seen[7].released), true)
+    assert.equal(w.state().seen[7].releaseHeld, true, `${line} ${more}`)
+  }
+})
+
+test("a claim's text says when its wait ends, for `work` too", async () => {
+  const { waitEnds } = await import("../../../../../plugins/desk/mcp/src/runtime/issue-claims.js")
+  const ends = (line, at = waitHour(0)) => waitEnds(waitFor(line, 20), at)
+  assert.equal(ends("Waiting for a date: x"), Date.parse(waitHour(20)))
+  assert.equal(ends("Waiting on #12"), Date.parse(waitHour(20)))
+  assert.equal(ends("Waiting for the author."), 0)
+  assert.equal(ends("Waiting for the author.", "2027-01-01T00:00:00Z"), Date.parse(waitHour(22)))
+  assert.equal(waitEnds("Building this now.", "2027-01-01T00:00:00Z"), 0)
+})
+
+// Another worker's claim in a comment, made at midnight and then given these texts, with GitHub's record of them.
+async function editedWorld(texts, { things = {}, pushes, edits = list => list } = {}) {
+  const first = claimPost(71, "peer", waitHour(0))
+  const list = [[0, ""], ...texts].map(([hour, text]) => ({ diff: `${first.body}${text}`, editedAt: waitHour(hour) }))
+  const w = await peerWorld({ 7: [{ ...first, node_id: "C_71", body: list.at(-1).diff, updated_at: list.at(-1).editedAt }] })
+  Object.assign(w.issues[0], { assignees: [], updated_at: list.at(-1).editedAt })
+  w.edits = { C_71: edits(list) }
+  if (pushes) {
+    w.pulls = [{ number: 43, state: "open", body: "Fixes #7", head: { ref: "one", repo: { full_name: "acme/widgets" } } }]
+    w.pushes.set("refs/heads/one", pushes)
+  }
+  const { get } = w.api
+  w.api.get = async (route, ...rest) => {
+    const key = Object.keys(things).find(key => route === `/repos/acme/widgets/${key}`)
+    return key ? { body: things[key] } : get(route, ...rest)
+  }
+  await w.poll(Date.parse(list.at(-1).editedAt) + 60_000)
+  w.lapsed = async hour => {
+    await w.poll(Date.parse(waitHour(hour)))
+    return w.sent.some(([, message]) => message.includes("claim lapsed"))
+  }
+  return w
+}
+
+test("a claim that has run out stays so, whatever its thing, its words or GitHub's record say later", async () => {
+  const closed = { "issues/12": { state: "closed", closed_at: waitHour(3) } }
+  const later = [10, waitFor("Waiting for a date: x", 50, "Checked: not yet.")]
+  assert.equal(await (await editedWorld([[1, waitFor("Waiting for #12", 30)], later], { things: closed })).lapsed(11), true, "what it named ended long before the next wait")
+  const git = await waitWorld([[1, waitFor("Waiting for #12", 30)], later], { things: closed })
+  await git.offered(11)
+  assert.ok(git.sent.some(([, message]) => message.includes("claim lapsed")), "the same in git")
+  const push = [workerPush(waitHour(19))]
+  assert.equal(await (await editedWorld([[1, waitFor("Waiting for #12", 20)]], { things: closed, pushes: push })).lapsed(20.5), true, "a push after that, once its time is over too")
+  assert.equal(await (await editedWorld([[1, waitFor("Waiting for #12", 20)]], { things: { "issues/12": { state: "open" } }, pushes: push })).lapsed(20.5), false, "but it counts when the thing was still open")
+  assert.equal(await (await editedWorld([[0.5, waitFor("Waiting for a date: x", 4)], [1.5, waitFor("Waiting for a date: x", 20)]])).lapsed(5), true, "a time moved within two hours needs something new too")
+  assert.equal(await (await editedWorld([[7, "\n\nI'm working on this."]])).lapsed(7.5), true, "its worker's words")
+  assert.equal(await (await editedWorld([[1.5, "\n\nI'm working on this."]])).lapsed(3), false, "but they count while it stands")
+})
+
+test("what a worker said, and pushes to a pull request that has closed since, count as they came", async () => {
+  const words = "\n\nI'm building this."
+  assert.equal(await (await editedWorld([[1.5, words], [3, `${words}\nHalf of it is done.`]])).lapsed(3.1), false, "said at 1.5, and again while that counted")
+  assert.equal(await (await editedWorld([[1.5, words], [3, `${words}\nHalf of it is done.`]])).lapsed(5.1), true)
+  const pull = (number, ref, more = {}) => ({ number, state: "open", body: "Part of #7", head: { ref, repo: { full_name: "acme/widgets" } }, ...more })
+  for (const [closed, late] of [[[pull(41, "a", { closed_at: waitHour(3), updated_at: waitHour(3) })], false], [[], true], [[pull(41, "a", { body: "Part of #8", closed_at: waitHour(3), updated_at: waitHour(3) })], true]]) {
+    const w = await editedWorld([])
+    w.pulls = [pull(42, "b")]
+    w.closed = closed
+    w.pushes.set("refs/heads/a", [workerPush(waitHour(1.5))])
+    w.pushes.set("refs/heads/b", [workerPush(waitHour(3.2))])
+    assert.equal(await w.lapsed(3.3), late)
+  }
+  const many = await editedWorld([])
+  many.pulls = [pull(42, "b")]
+  many.closed = Array(100).fill(pull(9, "x", { body: "", closed_at: waitHour(1.8), updated_at: waitHour(1.8) }))
+  many.pushes.set("refs/heads/b", [workerPush(waitHour(3.2))])
+  assert.equal(await many.lapsed(3.3), false, "a full page of closed ones may leave out the one that kept it")
+  assert.equal(await many.lapsed(5.3), true)
+})
+
+test("nothing that kept a claim is missed because it has closed, moved or been reworded since", async () => {
+  const pull = (number, ref, more = {}) => ({ number, state: "open", body: "Part of #7", head: { ref, repo: { full_name: "acme/widgets" } }, ...more })
+  const shut = (at, more = {}) => pull(41, "a", { state: "closed", closed_at: waitHour(at), updated_at: waitHour(at), ...more })
+  const at = (w, ref, ...hours) => w.pushes.set(`refs/heads/${ref}`, hours.map(hour => workerPush(waitHour(hour))))
+  const alone = await editedWorld([])
+  alone.closed = [shut(1.9)]
+  at(alone, "a", 1.8)
+  assert.equal(await alone.lapsed(2.1), false, "the only push was to one that has closed")
+  assert.equal(await alone.lapsed(3.9), true)
+  const after = await editedWorld([])
+  after.closed = [shut(1.9)]
+  at(after, "a", 3.8, 1.8)
+  assert.equal(await after.lapsed(3.9), true, "a push to its branch after it closed is somebody else's")
+  const fork = await editedWorld([])
+  fork.closed = [shut(1.9, { head: { ref: "a", repo: null } })]
+  assert.equal(await fork.lapsed(3), false, "nobody can read a deleted fork's pushes, which may have come until it closed")
+  assert.equal(await fork.lapsed(4), true)
+  const moved = await editedWorld([[1, "\n\nBranch: `one`"], [2.5, "\n\nBranch: `two`"]])
+  at(moved, "one", 1.5)
+  at(moved, "two", 3.2)
+  assert.equal(await moved.lapsed(3.6), false, "its first branch kept it until its second")
+  const first = claimPost(71, "peer", waitHour(0))
+  const note = { ...first, id: 72, node_id: "C_72", body: "Halfway.", created_at: waitHour(1.5), updated_at: waitHour(1.8) }
+  const reworded = await peerWorld({ 7: [first, note] })
+  Object.assign(reworded.issues[0], { assignees: [], updated_at: waitHour(1.8) })
+  reworded.edits = { C_72: [{ diff: "I'm building this.", editedAt: waitHour(1.5) }, { diff: "Halfway.", editedAt: waitHour(1.8) }] }
+  await reworded.poll(Date.parse(waitHour(1.9)))
+  await reworded.poll(Date.parse(waitHour(3)))
+  assert.ok(!reworded.sent.some(([, message]) => message.includes("claim lapsed")), "words that were edited away counted when they were said")
+  await reworded.poll(Date.parse(waitHour(3.6)))
+  assert.ok(reworded.sent.some(([, message]) => message.includes("claim lapsed")))
+})
+
+test("a branch linked in any trusted comment since the claim counts, but the default branch doesn't", async () => {
+  const linked = async (link, { role = "MEMBER", ref = "lane/a", when = 1 } = {}) => {
+    const note = { ...statusComment(72, waitHour(when)), created_at: waitHour(when), author_association: role, user: { login: role === "MEMBER" ? "maintainer" : "stranger" }, body: `Its branch: https://github.com/${link}` }
+    const w = await peerWorld({ 7: [claimPost(71, "peer", waitHour(0)), note] })
+    Object.assign(w.issues[0], { assignees: [], updated_at: waitHour(when) })
+    const { get } = w.api
+    w.api.get = async (route, ...rest) => route === "/repos/acme/widgets" ? { body: { default_branch: "main" } } : route.includes("/activity") ? { body: route.includes(encodeURIComponent(`refs/heads/${ref}`) + "&") ? [workerPush(waitHour(1.5))] : [] } : get(route, ...rest)
+    await w.poll(Date.parse(waitHour(1.6)))
+    await w.poll(Date.parse(waitHour(3)))
+    return w.sent.some(([, message]) => message.includes("claim lapsed"))
+  }
+  assert.equal(await linked("acme/widgets/tree/lane/a"), false)
+  assert.equal(await linked("acme/widgets/tree/lane/a/docs"), false, "a folder on it")
+  for (const after of [".", ",", "**", "), which is ready"]) assert.equal(await linked(`acme/widgets/tree/lane/a${after}`), false, `with ${after} after it`)
+  assert.equal(await linked("acme/widgets/tree/main", { ref: "main" }), true)
+  assert.equal(await linked("acme/other/tree/lane/a"), true, "another repository's")
+  assert.equal(await linked("acme/widgets/tree/lane/a", { role: "NONE" }), true, "a stranger's comment")
+})
+
+test("a pull request counts until its description stopped naming the issue, or the claim named another", async () => {
+  const pushed = [workerPush(waitHour(1.5))]
+  const rewritten = async (was, stopped, updated = 3) => {
+    const w = await editedWorld([])
+    w.timeline = async () => [{ event: "labeled" }, { event: "cross-referenced", source: { issue: { node_id: "PR_9", pull_request: {}, updated_at: waitHour(updated), repository: { full_name: "acme/widgets" } } } }]
+    w.texts = { PR_9: { id: "PR_9", number: 9, body: "Something else", closedAt: null, headRefName: "nine", headRepository: { nameWithOwner: "acme/widgets" }, textEdits: { totalCount: 2, nodes: [{ diff: "Something else", editedAt: waitHour(stopped) }, { diff: was, editedAt: waitHour(0) }] } } }
+    w.pushes.set("refs/heads/nine", pushed)
+    return w
+  }
+  const named = await rewritten("Part of #7", 1.6)
+  assert.equal(await named.lapsed(3.4), false)
+  assert.equal(await named.lapsed(3.6), true)
+  assert.equal(await (await rewritten("Part of #7", 1.4)).lapsed(3.4), true, "pushed to only after it stopped")
+  const unread = await rewritten("Part of #8", 1.6)
+  unread.texts = {}
+  assert.equal(await unread.lapsed(3.4), false, "its texts can't be read, so it may have named the issue until it last changed")
+  assert.equal(await unread.lapsed(5.1), true)
+  const fork = await rewritten("Part of #7", 1.6)
+  fork.texts.PR_9.headRepository = null
+  assert.equal(await fork.lapsed(3.4), false, "a deleted fork's pushes may have come until it stopped naming the issue")
+  assert.equal(await fork.lapsed(3.7), true)
+  const many = await rewritten("Part of #8", 1.6)
+  many.texts.PR_9.textEdits.totalCount = 120
+  assert.equal(await many.lapsed(3.4), false, "one of the texts left out may have named it")
+  for (const [what, change] of [["without the edits", pull => { delete pull.textEdits }], ["without the words of one", pull => { pull.textEdits.nodes[1].diff = null }]]) {
+    const short = await rewritten("Part of #8", 1.6)
+    change(short.texts.PR_9)
+    assert.equal(await short.lapsed(3.4), false, what)
+    assert.equal(await short.lapsed(5.1), true, what)
+  }
+  assert.equal(await (await rewritten("Part of #8", 1.6)).lapsed(3.4), true, "never named it")
+  assert.equal(await (await rewritten("Part of #7", 1.6, -1)).lapsed(3.4), true, "not touched since the claim")
+  for (const [pull, lapsed] of [[{ state: "open" }, false], [{ state: "closed", closed_at: waitHour(1.6) }, false], [{ state: "closed", closed_at: waitHour(1.4) }, true], [{ state: "closed", closed_at: waitHour(-1) }, true]]) {
+    const w = await editedWorld([[0.1, "\n\nPull request: #43"], [1.7, "\n\nHalfway."]])
+    w.pull = async (_, number) => number === 43 ? { number, head: { ref: "one", repo: { full_name: "acme/widgets" } }, ...pull } : {}
+    w.pushes.set("refs/heads/one", pushed)
+    assert.equal(await w.lapsed(3.4), lapsed, JSON.stringify(pull))
+    const git = await waitWorld([[0.1, "\n\nPull request: #43"], [1.7, "\n\nHalfway."]])
+    git.pull = w.pull
+    git.pushes = w.pushes
+    await git.offered(3.4)
+    assert.equal(git.sent.some(([, message]) => message.includes("claim lapsed")), lapsed, `in git: ${JSON.stringify(pull)}`)
+  }
+})
+
+test("a wait from before the rule keeps its terms when something else in the claim changes", async () => {
+  const start = hour => new Date(Date.parse("2027-01-03T09:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+  const old = "\n\nWaiting for the author.\nLook again by: 2027-01-04T12:00Z"
+  const due = async (texts, hour) => {
+    const w = await waitWorld(texts, { when: start })
+    await w.offered(hour)
+    return w.sent.some(([, message]) => message.includes("claim lapsed"))
+  }
+  assert.equal(await due([[1, old], [10, `${old}\nCI is green.`]], 28.9), false, "until two hours after its time")
+  assert.equal(await due([[1, old], [10, `${old}\nCI is green.`]], 29.1), true)
+  assert.equal(await due([[1, old], [10, old.replace("04T12", "05T12")]], 27.5), false, "a new time leaves the old one its two hours")
+  assert.equal(await due([[1, old], [10, old.replace("04T12", "05T12")]], 29.1), true)
+  assert.equal(await due([[1, old], [10, old.replace("the author", "the owner")]], 28.9), false, "so do new words")
+  assert.equal(await due([[1, old], [10, old.replace("04T12", "04T01")]], 18.1), true, "a sooner one ends sooner")
+  assert.equal(await due([[1, old], [10, old.replace("04T12", "05T12")], [11, "\n\nCI is green."]], 13.1), true, "until it's taken out")
+  assert.equal(await due([[1, `${old}\nLook again by: tomorrow`]], 60), false, "a second time nobody can read holds as it did")
+  assert.equal(await due([[1, "\n\nWaiting for the owner."], [10, "\n\nWaiting for the owner.\nCI is green."]], 60), false, "one that gave no time holds as it did")
+  assert.equal(await due([[1, "\n\nWaiting for the owner."], [10, "\n\nCI is green."]], 13), true, "until it's taken away")
+  assert.equal(await due([[1, "\n\nLook again by: tomorrow"], [10, "\n\nLook again by: tomorrow\nCI is green."]], 60), false, "so does a time nobody can read")
+  assert.equal(await due([[1, "\n\nLook again by: tomorrow"], [10, "\n\nCI is green."]], 13), true)
+  assert.equal(await due([[5, old]], 28.9), false, "also when the claim had run out by then")
+  assert.equal(await due([[5, old]], 29.1), true)
+})
+
+test("a time written with a space keeps a claim as one with a T does", async () => {
+  for (const [time, lapsed] of [["T20:00Z", false], [" 20:00Z", false], [" 20:00 UTC", false], [" at eight", true]]) {
+    const w = await waitWorld([[1, `\n\nWaiting for a date: x\nLook again by: ${waitHour(20).slice(0, 10)}${time === " at eight" ? time : time.replace("20:00", waitHour(20).slice(11, 16))}`]])
+    await w.offered(12)
+    assert.equal(w.sent.some(([, message]) => message.includes("claim lapsed")), lapsed, time)
+  }
+})
+
+test("what a worker said before an edit nobody can read may have kept its claim for two hours", async () => {
+  const w = await editedWorld([[1.8, "\n\nHalfway."]], { edits: () => undefined })
+  assert.equal(await w.lapsed(3.7), false)
+  assert.equal(await w.lapsed(3.9), true)
+})
+
+test("a later Checked line doesn't make an earlier time count, which would lift the claim up by itself", async () => {
+  const line = "Waiting for a date: x"
+  const post = (id, hours) => {
+    const first = claimPost(id, "peer", waitHour(hours[0][0]))
+    const edits = hours.map(([hour, text]) => ({ diff: `${first.body}${text}`, editedAt: waitHour(hour) }))
+    return { edits, note: { ...first, node_id: `C_${id}`, body: edits.at(-1).diff, updated_at: edits.at(-1).editedAt } }
+  }
+  const claim = post(71, [[0, ""], [1, waitFor(line, 3)], [1.9, waitFor(line, 7)]])
+  const renewal = post(72, [[2, ""], [6, waitFor(line, 10, "Checked: not yet.")]])
+  const w = await peerWorld({ 7: [claim.note, renewal.note] })
+  Object.assign(w.issues[0], { assignees: [], updated_at: waitHour(6) })
+  w.edits = { C_71: claim.edits, C_72: renewal.edits }
+  await w.poll(Date.parse(waitHour(6.1)))
+  await w.poll(Date.parse(waitHour(7.5)))
+  assert.ok(w.sent.some(([, message]) => message.includes("claim lapsed")))
+})
+
+test("a branch linked in an ordinary comment still counts once the link is edited away", async () => {
+  for (const [ref, lapsed] of [["old", false], ["else", true]]) {
+    const first = claimPost(71, "peer", waitHour(0))
+    const note = { ...first, id: 72, node_id: "C_72", body: "Halfway.", created_at: waitHour(0.5), updated_at: waitHour(2) }
+    const w = await peerWorld({ 7: [first, note] })
+    Object.assign(w.issues[0], { assignees: [], updated_at: waitHour(2) })
+    w.edits = { C_72: [{ diff: `Its branch: https://github.com/acme/widgets/tree/${ref}`, editedAt: waitHour(0.5) }, { diff: "Halfway.", editedAt: waitHour(2) }] }
+    const { get } = w.api
+    w.api.get = async (route, ...rest) => route === "/repos/acme/widgets" ? { body: { default_branch: "main" } } : route.includes("/activity") ? { body: route.includes("heads%2Fold&") ? [workerPush(waitHour(110 / 60))] : [] } : get(route, ...rest)
+    await w.poll(Date.parse(waitHour(2.01)))
+    await w.poll(Date.parse(waitHour(140 / 60)))
+    assert.equal(w.sent.some(([, message]) => message.includes("claim lapsed")), lapsed, ref)
+    await w.poll(Date.parse(waitHour(231 / 60)))
+    assert.ok(w.sent.some(([, message]) => message.includes("claim lapsed")))
+  }
+})
+
+test("an issue a claim names, and a branch nobody can read any more, keep nothing for good", async () => {
+  const named = await editedWorld([[1, "\n\nPull request: #43 for #7"]])
+  named.pulls = [{ number: 43, state: "open", body: "", head: { ref: "one", repo: { full_name: "acme/widgets" } } }]
+  named.pushes.set("refs/heads/one", [workerPush(waitHour(-1))])
+  assert.equal(await named.lapsed(2.1), true, "#7 is the issue itself")
+  const gone = await editedWorld([[1, "\n\nBranch: https://github.com/acme/gone/tree/fix"], [1.5, "\n\nBranch: `two`"]])
+  gone.pushes.set("refs/heads/two", [workerPush(waitHour(1.6))])
+  const { get } = gone.api
+  gone.api.get = async (route, ...rest) => {
+    if (route.includes("/acme/gone/")) throw Object.assign(new Error("GitHub answered HTTP 404"), { status: 404 })
+    return get(route, ...rest)
+  }
+  assert.equal(await gone.lapsed(3.5), false)
+  assert.equal(await gone.lapsed(3.7), true)
+})
+
+test("a branch the claim still names in a repository nobody here can read leaves it unknown, and a default branch elsewhere keeps nothing", async () => {
+  const world = async (where, answer) => {
+    const w = await editedWorld([[1, `\n\nBranch: https://github.com/acme/${where}`]])
+    const { get } = w.api
+    w.api.get = async (route, ...rest) => route.includes("/repos/acme/other") || route.includes("/repos/acme/private") ? answer(route) : get(route, ...rest)
+    return w
+  }
+  const shut = await world("private/tree/fix", () => { throw Object.assign(new Error("GitHub answered HTTP 404"), { status: 404 }) })
+  assert.equal(await shut.lapsed(3.1), false)
+  assert.equal(await shut.lapsed(6), false)
+  for (const [name, lapsed] of [["main", true], ["trunk", false]]) {
+    const w = await world("other/tree/main/tools", route => ({ body: route.includes("/activity") ? route.includes("heads%2Fmain&") ? [workerPush(waitHour(1.9))] : [] : { default_branch: name } }))
+    assert.equal(await w.lapsed(3.5), lapsed, name)
+  }
+})
+
+test("a wait that names one thing counts in the other words people use", async () => {
+  for (const line of ["Blocked by #12", "Blocked: #12", "Waiting for PR #12", "Waiting for issue #12", "Waiting for: #12", "- Waiting for #12", "Waiting for #12's merge", "Waiting for <https://github.com/acme/widgets/issues/12>",
+    "Waiting for https://github.com/acme/widgets/pull/12/files", "Waiting for https://github.com/acme/widgets/pull/12/changes", "Waiting for [acme/widgets#12](https://github.com/acme/widgets/pull/12/checks)", "Blocked: see below.\nWaiting for #12"]) {
+    const w = await waitWorld([[1, waitFor(line, 20)]], { things: { "issues/12": { state: "open" } } })
+    assert.deepEqual(await w.offered(6), [], line)
+  }
+})
+
+test("what a claim waits for can end early, and its worker then has two hours", async () => {
+  for (const [ended, hour, free] of [[5, 6.9, []], [5, 7.1, [7]], [0.5, 2.6, [7]], [7.9, 9.8, []], [8.5, 8.1, [7]]]) {
+    const w = await waitWorld([[1, waitFor("Waiting for #12", 8)]], { things: { "issues/12": { state: "closed", closed_at: waitHour(ended) } } })
+    assert.deepEqual(await w.offered(hour), free, `ended at ${ended}, asked at ${hour}`)
+  }
+})
+
+test("a later wait for something else needs a new Checked line too", async () => {
+  const things = { "issues/12": { state: "open" }, "issues/13": { state: "open" } }
+  const plain = await waitWorld([[1, waitFor("Waiting for #12", 3)], [2, waitFor("Waiting for #13", 9)]], { things })
+  assert.deepEqual(await plain.offered(3.1), [7])
+  const checked = await waitWorld([[1, waitFor("Waiting for #12", 3)], [2, waitFor("Waiting for #13", 9, "Checked: #12 is in, and #13 is open.")]], { things })
+  assert.deepEqual(await checked.offered(8.9), [])
+  assert.deepEqual(await checked.offered(9.1), [7])
+})
+
+test("a link to a part of a run names the run", async () => {
+  for (const [part, at] of [["actions/runs/77?pr=5", "actions/runs/77"], ["actions/runs/77/job/5?pr=5", "actions/runs/77"], ["actions/runs/77#summary", "actions/runs/77"]]) {
+    const w = await waitWorld([[1, waitFor(`Waiting for https://github.com/acme/widgets/${part}`, 20)]])
+    const { get } = w.api
+    const asked = []
+    w.api.get = async (route, ...rest) => {
+      if (!route.endsWith(at)) return get(route, ...rest)
+      asked.push(route)
+      return { body: { status: "in_progress" } }
+    }
+    await w.offered(6)
+    assert.ok(!w.sent.some(([, message]) => message.includes("claim lapsed")), part)
+    assert.ok(asked.length, part)
+  }
+})
+
+test("an old wait that gave no time held until it got one", async () => {
+  const before = hour => new Date(Date.parse("2027-01-02T09:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+  const w = await waitWorld([[1, "\n\nWaiting for the owner."], [20, "\n\nWaiting for the owner.\nLook again by: 2027-01-04T10:00Z"]], { when: before })
+  await w.offered(30)
+  assert.ok(!w.sent.some(([, message]) => message.includes("claim lapsed")))
+  await w.offered(51.1)
+  assert.ok(w.sent.some(([, message]) => message.includes("claim lapsed")))
+})
+
+test("a wait written after a claim ran out counts once the same worker claims again", async () => {
+  const w = await waitWorld([[5, waitFor("Waiting for a date: x", 20)]], { renewals: [6] })
+  await w.offered(12)
+  assert.ok(!w.sent.some(([, message]) => message.includes("claim lapsed")))
+})
+
+test("a claim whose earlier texts may be missing is never offered while they could matter, and is offered after", async () => {
+  const full = list => [...list.slice(0, 1), ...Array.from({ length: 98 }, () => list[1]), list.at(-1)]
+  for (const edits of [full, () => undefined, list => list.map(edit => ({ ...edit, diff: null }))]) {
+    const w = await editedWorld([[1, waitFor("Waiting for a date: x", 9)], [7, waitFor("Waiting for a date: x", 9)]], { edits })
+    assert.equal(await w.lapsed(8.1), false)
+    assert.equal(w.state().lastErrorCode, "drains_claim_unverified")
+    w.reads.length = 0
+    assert.equal(await w.lapsed(8.2), false)
+    assert.deepEqual(w.reads, [], "it isn't asked for again on every poll")
+    assert.equal(await w.lapsed(9.1), true)
+  }
+})
+
+test("a full page of the merge keeper's pushes hides older ones only while those could matter", async () => {
+  const w = await editedWorld([[1, "\n\nBranch: `one`"]], { pushes: Array(100).fill(keeperPush(waitHour(3))) })
+  assert.equal(await w.lapsed(4), false)
+  assert.equal(await w.lapsed(5.1), true)
+})
+
+test("no edit brings a peer's claim back once it has run out, in git or in a comment", async () => {
+  const line = "Waiting for a date: x"
+  const checked = until => waitFor(line, until, "Checked: not yet.")
+  for (const [texts, offered, why] of [
+    [[[1, waitFor(line, 4)], [7, waitFor(line, 20)]], [7], "a new time"],
+    [[[1, waitFor(line, 4)], [7, checked(20)]], [7], "a new time and something new beside it"],
+    [[[7, waitFor(line, 20)]], [7], "a first wait"],
+    [[[1, waitFor(line, 8)], [7, checked(20)]], [], "moved while it still stood"],
+  ]) {
+    const git = await waitWorld(texts)
+    await git.offered(9)
+    assert.equal(git.sent.some(([, message]) => message.includes("claim lapsed")), offered.length > 0, `${why}, in git`)
+    const first = claimPost(71, "peer", waitHour(0))
+    const edits = [[0, ""], ...texts].map(([hour, text]) => ({ diff: `${first.body}${text}`, editedAt: waitHour(hour) }))
+    const note = { ...first, node_id: "C_71", body: edits.at(-1).diff, updated_at: edits.at(-1).editedAt }
+    for (const known of [true, false]) {
+      const w = await peerWorld({ 7: [note] })
+      w.issues[0].assignees = []
+      w.issues[0].updated_at = note.updated_at
+      w.edits = known ? { C_71: edits } : {}
+      await w.poll(Date.parse(waitHour(7.1)))
+      await w.poll(Date.parse(waitHour(9)))
+      assert.equal(w.sent.some(([, message]) => message.includes("claim lapsed")), known && offered.length > 0, `${why}, in a comment${known ? "" : " whose earlier texts GitHub doesn't give"}`)
+    }
+  }
+})
+
+test("a peer's wait that is taken out stops counting at once", async () => {
+  const commits = [claimPost(1, "peer", waitHour(0)), about(2, "says", 1, waitHour(1), `${claimPost(1, "peer", waitHour(0)).body}${waitFor("Waiting for a date: x", 20)}`)]
+  const w = await peerWorld({ 7: [] }, { 7: commits })
+  w.issues[0].assignees = []
+  const offered = async hour => (await w.poll(Date.parse(waitHour(hour)))).wakes.flatMap(wake => wake.events.map(event => event.number))
+  await offered(1.1)
+  assert.deepEqual(await offered(3), [])
+  commits.push(about(3, "says", 1, waitHour(4), claimPost(1, "peer", waitHour(0)).body))
+  await offered(4.1)
+  assert.deepEqual([...await offered(4.2), ...w.state().history.filter(event => event.lapsed || event.why === "claim lapsed").map(event => event.number)].includes(7), true)
+})
+
+test("a hold, a stop or a time that isn't in the peer's claim still keeps the issue, and so does a wait from before the rule", async () => {
+  const line = "Waiting for the author."
+  const note = (id, body) => ({ id, body, created_at: waitHour(0), updated_at: waitHour(0), user: { login: "maintainer" }, author_association: "MEMBER" })
+  for (const [why, texts, options] of [
+    ["a hold", [[1, waitFor(line, 20, "Hold: h7:build")]]],
+    ["a local review", [[1, waitFor(line, 20, "Local review only. Do not publish.")]]],
+    ["a stop in the claim", [[1, waitFor(line, 20, "Stop work on this.")]]],
+    ["a hold further down", [[1, waitFor(line, 20, "Checked: no.\nHold: h7:build")]]],
+    ["a stop", [[1, waitFor(line, 20)]], { notes: [note(91, "Stop work on this.")] }],
+    ["another person's time", [[1, waitFor(line, 20)]], { notes: [{ ...note(91, `Ask the owner.\nLook again by: ${waitHour(20).slice(0, 16)}Z`), user: { login: "somebody" } }] }],
+    ["another note's time", [[1, waitFor(line, 20)]], { notes: [note(91, `Ask the owner.\nLook again by: ${waitHour(20).slice(0, 16)}Z`)] }],
+    ["another note's wait", [[1, waitFor(line, 20)]], { notes: [note(91, "Waiting for the owner.")] }],
+  ]) {
+    const w = await waitWorld(texts, options)
+    assert.deepEqual(await w.offered(10), [], why)
+    assert.equal(w.state().lastErrorCode, undefined, `${why}: the issue was read`)
+    assert.equal(w.state().seen[7].claimed, true, `${why}: and so was its claim`)
+  }
+  const before = hour => new Date(Date.parse("2027-01-03T00:00:00Z") + hour * HOUR).toISOString().replace(".000", "")
+  const lost = { ...claimPost(91, "earlier", waitHour(-5)), author_association: "MEMBER" }
+  lost.body = `Waiting for #12\nLook again by: ${waitHour(20).slice(0, 16)}Z\n\n${lost.body}`
+  const after = await waitWorld([], { notes: [lost], things: { "issues/12": { state: "open" } } })
+  assert.deepEqual(await after.offered(1.9), [])
+  assert.deepEqual(await after.offered(2.1), [7], "a wait of somebody who lost the issue keeps nothing")
+  const old = await waitWorld([[1, `\n\n${line}\nLook again by: 2027-01-03T20:00Z`]], { when: before })
+  assert.deepEqual(await old.offered(19), [])
+  const passed = await waitWorld([[1, `\n\n${line}\nLook again by: 2027-01-03T10:00Z`]], { when: before })
+  assert.deepEqual(await passed.offered(11.9), [], "its time and two hours more, as it had")
+  assert.deepEqual(await passed.offered(12.1), [7], "but not for good")
+  const bare = await waitWorld([[1, "\n\nLook again by: 2027-01-03T10:00Z"]], { when: before })
+  assert.deepEqual(await bare.offered(11.9), [], "a time with no wait line")
+  assert.deepEqual(await bare.offered(12.1), [7], "ends like any other")
+  const timeless = await waitWorld([[1, `\n\n${line}`]], { when: before })
+  assert.deepEqual(await timeless.offered(15), [], "one that gave no time holds as it did")
 })
 
 test("an issue kept out for an assignment is judged again at the next inventory", async () => {
@@ -4664,12 +5221,14 @@ test("every PR carrying a peer's issue must be readable, including a named PR in
   }
   assert.deepEqual(await w.at(30), [])
   assert.match(w.state().lastError, /pull request's branch/u)
-  w.pull = async () => ({ state: "closed" })
-  assert.deepEqual(await w.at(31), [])
+  w.pull = async () => ({ state: "closed", closed_at: isoAt(-60), head: null })
+  assert.deepEqual(await w.at(31), [], "what nobody here can read is asked for again within the hour, not on every poll")
+  assert.match(w.state().lastError ?? "", /^$/u)
+  assert.deepEqual(await w.at(91), [])
   assert.match(w.state().lastError, /last push/u)
   const get = w.api.get
   w.api.get = async path => path.includes("fix-43") ? { body: [] } : get(path)
-  assert.deepEqual(await w.at(32), [[7, "claim lapsed"]])
+  assert.deepEqual(await w.at(92), [[7, "claim lapsed"]])
 })
 
 test("a late peer renewal still protects the original branch and named pull request", async () => {
@@ -6089,7 +6648,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If a test needs the merge or release, or only decides when to close the issue, record it on the open issue. Use `Relates to #n` instead of `Fixes #n` and merge when everything else is clear.",
     "For an evaluation required before merging, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
     "If you cannot run it, say why. Open the pull request with auto-merge off from the start, report the pending evaluation there and do not merge until it passes.",
-    "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    "write `Waiting for <one thing>` on its own line in the claim: `#12` or a link,",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. The app's pull request tool failing as described below is not a refusal.",
     "Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check. An app's pull request tool that couldn't sign in hasn't refused.",
@@ -7019,14 +7578,18 @@ function branchActivity(w, pushes) {
   return reads
 }
 const keeperPush = at => ({ timestamp: at, activity_type: "push", actor: { login: "ouro-merge-keeper[bot]" } })
+// Pushes every hour and a half since T(0), which keep a claim made then standing until now, newest first.
+const keptUp = last => [last, ...[-90, -180, -270].map(isoAt)].map(workerPush)
 const workerPush = at => ({ timestamp: at, activity_type: "push", actor: { login: "maintainer" } })
 
 test("the merge keeper's pushes show nothing about a claim's worker", async () => {
   const keeper = minute => keeperPush(isoAt(minute))
   for (const [pushes, offered, why] of [
     [[keeper(10), workerPush(isoAt(-180))], true, "only the keeper pushed since"],
-    [[keeper(10), workerPush(isoAt(9))], false, "the worker pushed before the keeper"],
-    [[workerPush(isoAt(10)), keeper(9)], false, "the worker pushed after the keeper"],
+    [[keeper(10), ...keptUp(isoAt(0))], false, "the worker pushed before the keeper"],
+    [[...keptUp(isoAt(0)).slice(0, 1), keeper(-1), ...keptUp(isoAt(0)).slice(1)], false, "the worker pushed after the keeper"],
+    [[workerPush(isoAt(0))], false, "a late push still keeps this drain's own claim"],
+    [Array(100).fill(workerPush(isoAt(0))), false, "older pushes that weren't listed may have kept it"],
     [Array(100).fill(keeper(10)), false, "a full page of the keeper's pushes can hide the worker's"],
     [{ unreadable: true }, false, "an answer that is no list says nothing"],
   ]) {
@@ -7386,7 +7949,7 @@ test("a lapsed claim comes back with its open pull request in the same wake; a p
   }
   // Pushing a commit written yesterday still keeps the claim alive.
   w.heads["acme/widgets#44"].commits = { nodes: [{ commit: { committedDate: old } }] }
-  const pushes = { "refs/heads/fix/43": old, "refs/heads/linked": old, "refs/heads/fix/44": iso(NOW - 30 * 60_000),
+  const pushes = { "refs/heads/fix/43": old, "refs/heads/linked": old, "refs/heads/fix/44": keptUp(iso(NOW - 30 * 60_000)),
     "refs/heads/fix/54": new Error("activity unavailable"), "refs/heads/fix/55": "invalid" }
   const reads = branchActivity(w, pushes)
   w.issues.find(item => item.number === 9).updated_at = iso(NOW - HOUR)
@@ -7407,7 +7970,7 @@ test("a lapsed claim comes back with its open pull request in the same wake; a p
   t.diagnostic(status.slice(status.indexOf("not offered:")))
   pushes["refs/heads/fix/43"] = iso(minutes(3))
   otherNews(w, 101)
-  assert.deepEqual(await w.at(4), [13, 101], "a push since brings the claim back to life")
+  assert.deepEqual(await w.at(4), [13, 101], "a push since brings this drain's own claim back to life")
 })
 
 test("only verified lapsed claims accompany news, respecting human stops but not historical drain notes", async () => {
@@ -7423,7 +7986,7 @@ test("only verified lapsed claims accompany news, respecting human stops but not
   }, { pulls: { "acme/widgets#43": "OPEN", "acme/widgets#44": "OPEN", "acme/widgets#45": { type: "INTERNAL" } } })
   w.issues.find(row => row.number === 10).body = stop
   w.heads = { "acme/widgets#43": pullHead("one"), "acme/widgets#44": pullHead("two") }
-  branchActivity(w, { "refs/heads/one": T(0), "refs/heads/two": new Date(minutes(2) - 2 * HOUR).toISOString() })
+  branchActivity(w, { "refs/heads/one": T(0), "refs/heads/two": [-118, -200, -270].map(isoAt).map(workerPush) })
   assert.deepEqual(await w.at(0), [])
   w.api.claimRefs = async () => { throw Object.assign(new Error("unlisted"), { status: 403 }) }
   otherNews(w, 100)
@@ -8512,7 +9075,7 @@ test("the CLI puts prior work beyond the oldest page first, even after a day, wi
   assert.ok(wake.message.startsWith(wake.replaces))
   assert.match(wake.message, /#65 .*quiet 29h.*#99 Fresh issue/u)
   assert.ok(wake.message.includes(work))
-  assert.match(wake.message, /review.*open the pull request.*blocked.*who.*release/iu)
+  assert.match(wake.message, /review.*open the pull request.*waiting for.*who.*release/iu)
   assert.match(wake.message, /do not start another writer/iu)
   t.diagnostic(wake.message)
   const ack = await cli(wake.done.slice(2), { now: () => NOW + 24 * HOUR })
