@@ -11,6 +11,7 @@
 // (desk/active-tasks.js), and replace_section can rewrite it. A caller may set any state. Where a step has a GitHub PR or a delegated card, Desk
 // reads `in review`, `merged` and `delivered` from it (desk/step-delivery.js), and `setDerived` writes what it read over what was set.
 
+import { isDeepStrictEqual } from "node:util"
 import { scan } from "../tools/task-body.js"
 import { isDerivable } from "./step-delivery.js"
 import { readWait } from "./waits.js"
@@ -200,7 +201,7 @@ export function stepAdvice(rows, { deliveredCards, blocks }, repo, runs = []) {
   const ready = new Set(readyOf(rows))
   const waiting = []
   // A cancelled run may have a replacement. Only count fresh answers for the whole run.
-  const finished = new Set(runs.filter(run => run.status === "completed" && run.conclusion !== "cancelled" && !run.note && !run.kind).map(run => run.url))
+  const finished = new Set(runs.filter(run => run.status === "completed" && !["cancelled", "unavailable"].includes(run.conclusion) && !run.note && !run.kind).map(run => run.url))
   for (const row of rows) {
     if (row.state !== "pending") continue
     if (stillWaiting(row, repo, finished) || unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
@@ -424,8 +425,9 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     out = lines
   }
   const before = readyOf(rows)
-  const hadWait = existing?.state === "pending" && existing.evidence !== evidence && stillWaiting(existing, repos[0])
-  const ready = readyOf(next).filter(item => !before.includes(item) || (item === id && hadWait))
+  const changedWait = existing?.state === "pending" && existing.evidence !== evidence && stillWaiting(existing, repos[0]) &&
+    !isDeepStrictEqual(readWait(existing.evidence, existing.repo ?? repos[0]).waits, readWait(evidence, repo ?? repos[0]).waits)
+  const ready = readyOf(next).filter(item => !before.includes(item) || (item === id && changedWait))
   // A code fence left open above the table hides it, so the step would be written where Desk can't read it.
   if (readSteps(out.join(read.eol)).rows === undefined) refuse(`Close the code fence that is left open in the card's body, with \`replace_section\` on the section it starts in: everything below it reads as code, so ${named} would be lost there`, { code: "steps_close_the_code_fence" })
   return { body: out.join(read.eol), row, blocked, notes, reopened, ready }

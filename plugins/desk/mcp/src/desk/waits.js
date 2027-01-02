@@ -20,12 +20,11 @@ const plain = (text) => linkTargets(text.replace(/\s*\(was: .*\)$/su, ""))
 // A note stays, and makes the wait unreadable, when dropping it could end the wait too early: it names an issue, link, date or time, or may add a condition or a next action.
 const NOTE = /(?<![.!?;])\s+\(([^()]*)\)/gu
 const NOTE_COUNTS = /#\d|https?:|\d{4}-\d\d-\d\d|\d:\d\d|(?:^|[.!?;])\s*(?:and|but|to)\b|\b(?:or|if|when|once|after|before|unless|until|only|plus|as well|whichever|then|closed?|released?)\b/iu
-const withoutNotes = (text, card = false) => text.replace(card ? /\s+\(([^()]*)\)/gu : NOTE, (note, said) =>
-  NOTE_COUNTS.test(said) || (card && /\d\s*[ap]\.?m\b|\b(?:also|requires?|approval|must|needs?)\b/iu.test(said)) ? note : "")
+const withoutNotes = text => text.replace(NOTE, (note, said) => NOTE_COUNTS.test(said) ? note : "")
 
 // Keep references in examples visible as mentions, but don't take instructions from inside a quotation.
-const QUOTED = /“[^”]*”|‘[^’]*’|"[^"]*"|(?<!\w)'[^']*'(?!\w)|`[^`]*`/gu
-const cardText = text => text.replace(QUOTED, quote => quote.replace(/\b(?:waits for|look again by)\b/giu, "…"))
+const QUOTED = /“[^”]*”|‘(?:[^’]|’(?=\w))*’|"[^"]*"|(?<!\w)'(?:[^']|'(?=\w))*'|`[^`]*`/gu
+const cardText = text => text.replace(QUOTED, quote => quote.replace(/\*\*|`/gu, "").replace(/\b(?:waits\s+for|look\s+again\s+by)\b|[()]/giu, "…"))
 const refsOf = (text, repo) => {
   const refs = githubRefs(withoutPullRequestCitations(text))
   return [...refs.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
@@ -43,7 +42,7 @@ function cardSentences(words) {
   const sentences = []
   let start = 0
   let depth = 0
-  for (const { 0: token, index } of words.matchAll(/[()]|[.!?;] (?!\()/gu)) {
+  for (const { 0: token, index } of words.matchAll(/[()]|[.!?] (?!\()|; /gu)) {
     if (token === "(") depth++
     else if (token === ")") {
       depth = Math.max(0, depth - 1)
@@ -52,7 +51,7 @@ function cardSentences(words) {
         start = index + 2
       }
     } else if (depth === 0) {
-      sentences.push(words.slice(start, token === "; " ? index : index + 1))
+      sentences.push(words.slice(start, index + 1))
       start = index + 2
     }
   }
@@ -71,7 +70,7 @@ export function readWait(text, repo) {
 
 function readWaitText(text, repo, card = false) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
-  const words = withoutNotes(plain(text), card)
+  const words = withoutNotes(plain(text))
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
   const waitsFor = (said) => {
     const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((item, index) => {
@@ -93,7 +92,10 @@ function readWaitText(text, repo, card = false) {
   const waits = []
   const rest = []
   for (const sentence of sentences) {
-    const list = waitsFor(card ? sentence.replace(/;$/u, "") : sentence)
+    // After a full stop, only a completed aside can be dropped. A condition or time may qualify the wait.
+    const said = card ? sentence.replace(/;$/u, "").replace(/(?<=[.!?]) \(([^()]*[.!?])\)$/u, (note, body) =>
+      NOTE_COUNTS.test(body) || /\d\s*[ap]\.?m\b|\b(?:also|requires?|must|needs?|provided|noon|midnight|utc)\b/iu.test(body) ? note : "") : sentence
+    const list = waitsFor(said)
     if (list) waits.push(...list)
     else rest.push(sentence)
   }

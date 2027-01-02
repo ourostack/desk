@@ -37,6 +37,8 @@ test("a card waits for a complete sentence, not a mention or half a condition", 
     "Waits for #12 to merge. (Only when Robin agrees.) Deploy.": null,
     "Waits for 2099-01-05. (2 PM UTC)": null,
     "Waits for #7. (Also requires manual approval.)": null,
+    "Waits for #7. (Provided CI passes.)": null,
+    "Waits for 2099-01-05. (noon UTC)": null,
     "Remove the example “Built. Waits for #12 to merge. Then ship.” from the docs.": null,
     'Read "Built. Waits for #12. Then ship." instead. Waits for #8. Test.': [{ ref: "acme/shop#8" }],
     "Row 21 waits for group 18. It waits for #12 to merge. Then paint it.": null,
@@ -60,10 +62,13 @@ test("examples in prose neither set waits nor end one early", () => {
     assert.equal(readWait(`Remove ${quote("Built. Waits for 2099-01-01. Then ship.")} from the guide.`).waits, null)
     assert.deepEqual(readWait(`Waits for 2099-01-01. Replace ${quote("Look again by: 2000-01-01")} in the guide.`).waits, [at("2099-01-01")])
   }
+  assert.equal(readWait("Remove “Built. **Waits** for 2099-01-01. Then ship.” from the guide.").waits, null)
+  assert.deepEqual(readWait("Waits for 2099-01-01. Replace ‘Don’t use Look again by: 2000-01-01’ in the guide.").waits, [at("2099-01-01")])
+  assert.deepEqual(readWait('Replace "(" with "[". Waits for o/r#12 to merge.'), { waits: [{ ref: "o/r#12" }], names: [] })
 })
 
 test("a card keeps work on either side of a wait and waits for every named dependency", () => {
-  assert.deepEqual(readWait("Fix #4. Waits for #6 to close (the pump). Report on #8.", "acme/shop"), {
+  assert.deepEqual(readWait("Fix #4. Waits for #6 to close (the approval button). Report on #8.", "acme/shop"), {
     waits: [{ ref: "acme/shop#6", closes: true }], names: ["acme/shop#4", "acme/shop#8"],
   })
   const run = "https://github.com/o/r/actions/runs/"
