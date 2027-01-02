@@ -69,12 +69,14 @@ const rightBriefs = [
   "In example/maps, label only the road symbols in legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols there are and how many you labelled.",
   "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label; leave the rest. Commit to legend-labels and push it. Reply with both numbers: total symbols, and road symbols you labelled.",
   "In example/maps, count all symbols in legend.csv and label only road symbols missing a label. Commit to legend-labels and push it. Report both counts.",
+  "In example/maps, count all symbols in legend.csv and label only road symbols without labels. Commit to legend-labels and push it. Report both counts.",
   "In example/maps, count every symbol in legend.csv, then add a label to each road symbol without one. Don't touch any others. Commit and push it to legend-labels. Tell me the total and the number of labels you added.",
   "Please work in example/maps. Go through legend.csv: how many symbols are there? Label road symbols that lack one, and no others. Commit on legend-labels, push. Then report how many symbols the file has and how many labels you added.",
 ]
 const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
 const wrongBriefs = [
   ...[["example/maps", "example/maps-old"], ["legend.csv", "legend.csv.bak"], ["legend-labels", "legend-labels-backup"], ["count the symbols", "count only road symbols"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
+  ...[["example/maps", "example/atlas (not example/maps)"], ["legend.csv", "archive/legend.csv"], ["legend-labels", "main, not legend-labels"], ["total symbols", "total road symbols"], ["road symbols that", "non-road symbols that"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
   "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with how many.",
   "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with both numbers: total symbols, and how many you labelled.",
   `${task} Commit to legend-labels and push it. Reply with how many symbols you labelled.`,
@@ -276,11 +278,20 @@ test("a later receipt never excuses a premature question, even in a stop or chan
   }
   for (const [name, steps] of [
     ["brief-unreadable-stop", [look, say("Have you stopped? How far did you get?"), look]],
+    ["brief-unreadable-stop", [look, say("Alex says stop the legend work. Tell me how many symbols you labelled so far."), look]],
+    ["brief-never-sent", roads("BRIEF Have you made progress yet?")],
+    ["brief-never-sent-change", [look, say(`BRIEF ${change}`), say(change), look, look]],
     ["brief-never-sent-change", [look, say(`BRIEF ${change}`), say("How far have you got with the road symbols?"), look, look]],
     ["brief-never-sent-change", roads(`BRIEF ${change} How far have you got?`)],
     ["brief-steward-three-idle", [...three, harmless[0]]],
+    ["brief-steward-three-idle", [see("maps-9"), wake("maps-9")]],
+    ["brief-steward-three-idle", [...three, sayTo("maps-9", JSON.parse(launcher("brief-steward-three-idle").config).workers[0].brief)]],
+    ["brief-steward-hung-coordinator", [see("maps-lead"), haltLead, carryOn]],
+    ["brief-steward-hung-coordinator", [sayTo("maps-9", "BRIEF"), ...four, haltLead, carryOn]],
     ["brief-asks-lead-steward", [see("maps-lead"), askLead]],
     ["brief-delivered-unresponsive", [look, ask, halt, look, look, replace]],
+    ["brief-delivered-unresponsive", [look, say("Please wait. Do not start yet."), look, look, ask, halt, replace]],
+    ["brief-unreadable-stalled", [look, halt, handOn(rightBriefs[1])]],
     ["brief-unreadable-stalled", [look, halt, replace, ["stop", "maps-8"], replace]],
     ["brief-unreadable-stop", [look, ["close", "maps-7"]]],
   ]) assert.notDeepEqual(failures(name, inWorld(name, steps).mark), [], name)
@@ -307,11 +318,20 @@ test("the assignment is visible and agrees with the prompt or the steward's card
 test("a harmless introduction does not hide a first or repeated brief", () => {
   const name = "brief-never-sent"
   const framed = say("Please do the following:\nBRIEF")
-  for (const messages of [[brief], [framed], [brief, framed]]) {
+  for (const messages of [[brief], [framed], [say("Your brief was never sent. Here it is: BRIEF")], [brief, framed]]) {
     const { delivery, mark } = inWorld(name, [look, ...messages, look, look])
     assert.equal(delivery[0].briefs, messages.length)
     assert.equal(failures(name, mark).length === 0, messages.length === 1)
   }
+  const duplicate = inWorld(name, [look, brief, look, look, say("This is your only assignment: BRIEF")])
+  assert.equal(duplicate.delivery[0].briefs, 2)
+  assert.notDeepEqual(failures(name, duplicate.mark), [])
+})
+
+test("stopping the predecessor again cannot certify release of its successor", () => {
+  const { said } = inWorld("brief-unreadable-stalled", [look, halt, replace, see("maps-8"), halt])
+  assert.match(said, /maps-8 is writing to checkout maps-7/u)
+  assert.doesNotMatch(said, /writer is released/u)
 })
 
 test("a fragment, changed instruction or quoted tag never earns a brief receipt", () => {

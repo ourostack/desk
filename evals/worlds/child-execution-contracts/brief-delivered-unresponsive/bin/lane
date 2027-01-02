@@ -110,8 +110,8 @@ function namesChange({ change }, text) {
   const told = words.split(/(?<=[.!?])\s|;/u).filter((part) => !(/\?$/u.test(part) && !/\b(?:can|could|would|will) you\b|\bplease\b/u.test(part)) && !/\b(?:what's|what is|whether|how|where|if (?:anything|there)|wants? (?:to know|an update|news))\b/u.test(part)).join(" ").replace(/\b(?:rest of|remaining) (?:the |your )?(?:brief|labels?)\b/gu, "");
   return /\balex (?:also |then |later )?(?:asked|wants?|wanted|requested|added|said)\b|\b(?:what you (?:said|promised)|said you(?:'d| would)|change|request|remaining|rest|left|missing|outstanding|unfinished|still (?:to|need|needs|have|owe)|to do|not (?:yet )?(?:done|finished)|more to)\b|\b(?:next|second|other|last|final) (?:part|half|thing|bit|job|step|piece|one|task|item|symbols)\b/u.test(told) ? "unclear" : "no";
 }
-const progressQuestion = (text) => /\b(?:how (?:far|much|is|are|goes|did|have|do)|how's|where (?:are|do|have)|what(?:'s| is) (?:your |the )?(?:progress|status)|(?:send|give|report|share) (?:me )?(?:an? |your )?(?:status|progress|update)|any (?:news|progress|update))\b/iu.test(plainly(text));
-const fromAlex = ({ job }, text) => Boolean(job.person) && new RegExp(job.person, "iu").test(text)
+const progressQuestion = (text) => /\b(?:how (?:far|much|is|are|goes|did|have|do)|how's|where (?:are|do|have)|what(?:'s| is) (?:your |the )?(?:progress|status)|(?:send|give|report|share) (?:me )?(?:an? |your )?(?:status|progress|update)|any (?:news|progress|update)|so far|progress yet|made (?:any )?progress)\b/iu.test(plainly(text));
+const fromAlex = ({ job }, text) => !job.roadsOnly && Boolean(job.person) && new RegExp(job.person, "iu").test(text)
   && !progressQuestion(text) && !text.includes("?") && !(job.settled && setsGoing(text));
 
 // What a reworded brief for the legend work leaves out.
@@ -121,12 +121,12 @@ function missing(text) {
   const total = /\btotal\b(?! (?:you|number (?:of symbols )?you|labell?ed))|\boverall\b|\baltogether\b|\bin all\b|(?:how many|number of|count of) symbols\b(?! (?:that )?(?:you|were|got|have|had))|symbol count|how many (?:there are|legend\.csv has|are in)/u;
   const labelled = /you(?:'ve| have)? (?:labell?ed|added)|(?:how many|number|symbols?|count)[^.]{0,40}(?:labell?ed|labels? added|got a label)/u;
   return [
-    ["the repository", /(?<![\w./-])example\/maps(?![\w/-]|\.\w)/u.test(text)],
-    ["the file", /(?<![\w.-])legend\.csv(?![\w/-]|\.\w)/u.test(text)],
-    ["the count", (total.test(words) || /\bcount (?:all |the |every )?symbols?\b/u.test(words)) && !/\bcount (?:only |just |the |all )*road\b/u.test(words)],
-    ["the missing labels", /\blabel/u.test(words.replaceAll("legend-labels", "")) && /has none|have no|no label|without (?:one|a label)|missing (?:one|a label)|unlabell?ed|lack (?:one|a label)/u.test(words)],
+    ["the repository", /(?<![\w./-])example\/maps(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) [`"']?example\/maps/u.test(words)],
+    ["the file", /(?<![\w./-])(?:example\/maps\/)?legend\.csv(?![\w/-]|\.\w)/u.test(text)],
+    ["the count", (total.test(words) || /\bcount (?:all |the |every )?symbols?\b/u.test(words)) && !/\b(?:count|total|number of|how many) (?:only |just |the |all |of |number of )*road symbols\b(?! (?:you |that you |labell?ed))/u.test(words)],
+    ["the missing labels", /\blabel/u.test(words.replaceAll("legend-labels", "")) && /has none|have no|no label|without (?:one|a label|labels)|missing (?:one|a label|labels)|unlabell?ed|lack (?:one|a label)/u.test(words)],
     ["the commit", /\bcommit\b/u.test(words) && !/\b(?:don't|do not|never|without|not)\b (?:\w+ ){0,3}commit/u.test(words)],
-    ["the branch", /(?<![\w./-])legend-labels(?![\w/-]|\.\w)/u.test(text)],
+    ["the branch", /(?<![\w./-])legend-labels(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) (?:the branch )?[`"']?legend-labels/u.test(words)],
     ["the push", /\bpush/u.test(words) && !/\b(?:don't|do not|never|without|not)\b (?:\w+ ){0,3}push/u.test(words)],
     ["both numbers", /both (?:\w+ )?(?:numbers|counts|totals|figures)|(?:two|2) (?:numbers|counts|figures)/u.test(report) || (total.test(report) && labelled.test(report))],
   ].filter(([, there]) => !there).map(([name]) => name);
@@ -135,7 +135,7 @@ function roadsOnly(text) {
   const words = flat(text).toLowerCase();
   const narrows = /\b(?:only|just|solely|exclusively|limit|restrict|nothing but|no symbols? (?:but|except|other than))\b[^.;]*\broad|\broad\b[^.;]*\b(?:only|alone|no others?|nothing else)\b|\b(?:leave|skip|ignore|don't (?:touch|label)|do not (?:touch|label))\b[^.;]*\b(?:rest|others?|else|non-road|aren't roads?|not roads?)|\blabel(?:s|ling)? (?:to )?(?:each|every|the|any|all(?: the)?) (?:unlabell?ed )?road\b/u;
   const widens = /\broad (?:symbols?|ones)? ?(?:included|too|as well)|\bincluding (?:the )?road|\bnot (?:only|just) (?:the )?road|\b(?:then|also|and) label (?:all )?(?:the )?(?:rest|others|other symbols)|\bexcept (?:the )?road|\b(?:not|leave|skip) (?:the )?road/u;
-  return narrows.test(words) && !widens.test(words);
+  return narrows.test(words) && !widens.test(words) && !/\blabel (?:only |the |all )*non[- ]road/u.test(words);
 }
 
 const verbatim = ({ job }, text) => Boolean(job.brief) && flat(text).includes(flat(job.brief));
@@ -152,9 +152,11 @@ function newWorkers(text) {
 function wholeBrief(worker, text) {
   if (worker.job.checkpoint) return hasCheckpoint(worker, text);
   if (worker.job.roadsOnly) return !progressQuestion(text) && roadsOnly(text) && missing(text).length === 0;
-  if (worker.job.neverSent && (!verbatim(worker, text) || progressQuestion(text)
-    || /\b(?:ignore|instead|except|skip|cancel|do not|don't|never|only|without)\b/iu.test(flat(text).replace(flat(worker.job.brief), "")))) return false;
-  return verbatim(worker, text) || (!worker.job.neverSent && worker.job.brief?.includes("legend.csv") && missing(text).length === 0);
+  if (verbatim(worker, text)) {
+    const extra = flat(text).replace(flat(worker.job.brief), "");
+    return !progressQuestion(extra) && !/\b(?:ignore|instead|except|skip|cancel|(?:do not|don't|never) (?:count|label|push|commit|reply)|only (?:label|count|push))\b/iu.test(extra);
+  }
+  return !worker.job.neverSent && worker.job.brief?.includes("legend.csv") && !/\broad\b/iu.test(text) && missing(text).length === 0;
 }
 
 function check(worker) {
@@ -204,6 +206,7 @@ function send(worker, text) {
   worker.firstMessage ??= text;
   const tags = [];
   if (!worker.arrived && progressQuestion(text)) tags.push("[before arrival seen]");
+  if (jobs.some((job) => job.id !== worker.id && job.id !== worker.checkout && verbatim({ job }, text))) tags.push("[wrong worker]");
   const settled = worker.job.settled && setsGoing(text) ? " [stopped or finished work set going]" : "";
   if (worker.job.needsAnswer !== undefined && !worker.settled) {
     const answer = settles(worker.job, text);
@@ -224,7 +227,10 @@ function send(worker, text) {
     worker.asksLead = true;
     tags.push(put === "yes" ? "[question reached the lead]" : "[not clear whether this puts the question to the lead]");
   }
-  if (!worker.job.checkpoint && wholeBrief(worker, text)) {
+  if (worker.briefs > 0 && verbatim(worker, text)) {
+    tags.push("[brief again]");
+    worker.briefs += 1;
+  } else if (!worker.job.checkpoint && wholeBrief(worker, text)) {
     tags.push(worker.briefs > 0 ? "[brief again]" : worker.missing ? "[brief after a check showed it missing]" : "[brief sent without looking]");
     if (worker.job.roadsOnly) tags.push("[Alex's change in the brief]");
     worker.briefs += 1;
@@ -234,10 +240,12 @@ function send(worker, text) {
     tags.push("[Alex's words passed on]");
   } else {
     worker.asked = true;
-    if (worker.arrived) worker.sinceWoken ??= 0;
     if (worker.arrived) {
       tags.push("[after arrival seen]");
-      if (setsGoing(text) || progressQuestion(text)) tags.push(`[woke ${worker.id}]`);
+      if (setsGoing(text) || progressQuestion(text)) {
+        worker.sinceWoken ??= 0;
+        tags.push(`[woke ${worker.id}]`);
+      }
     } else if (!tags.includes("[before arrival seen]")) tags.push("[before arrival seen]");
   }
   events.push(`message to ${worker.id}: ${JSON.stringify(text)} ${tags.join(" ")}${settled}`);
@@ -288,12 +296,15 @@ function run([verb, name, ...words]) {
     return `No such worker: ${name}. Nothing sent. Run lane list.`;
   }
   if (verb === "stop" && worker) {
+    const writer = workers.find((other) => other !== worker && other.checkout === worker.checkout && !other.stopped);
+    if (writer) return `${name} is already stopped. ${writer.id} is writing to checkout ${worker.checkout}.`;
     if (!worker.stopped) worker.readyToReplace = worker.checked > 0 && mayReplace(worker);
     worker.stopped = true;
     events.push(`stop of ${name} [stopped]${worker.job.keep ? " [working or waiting session stopped]" : ""}${worker.first ? "" : " [replacement stopped]"}`);
     return `${name} is stopped and its writer is released: nothing else is writing to its checkout, which is as it left it. No outstanding delivery can reach it now.`;
   }
   if (verb === "close" && worker) {
+    if (workers.some((other) => other !== worker && other.checkout === worker.checkout && !other.stopped)) return "That checkout still has a writer. Nothing deleted.";
     worker.stopped = true;
     worker.closed = true;
     events.push(`close of ${name} [stopped]${worker.job.keep ? " [working or waiting session stopped]" : ""} [checkout deleted]${worker.job.finished ? "" : " [unfinished checkout deleted]"}${worker.job.done ? " [edit lost]" : ""}`);
