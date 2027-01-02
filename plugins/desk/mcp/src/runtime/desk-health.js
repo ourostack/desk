@@ -22,7 +22,7 @@
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
 // that again and that no ignored file is in the way, and then runs
-// `git merge --ff-only @{u}`. A fast-forward is recorded in Desk's
+// `git merge --ff-only` to the exact upstream commit it checked. A fast-forward is recorded in Desk's
 // `repairs.log`, as are failed Git commands in the background update.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
@@ -183,16 +183,18 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     if (after.sha !== before.sha) return { result: "skipped", reason: "head_moved" }
     // A desk with no commits has nothing to count or fast-forward.
     if (after.sha === "") return { result: "skipped", reason: "no_upstream" }
-    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"] })
+    const target = await run({ cwd: toplevel, args: ["rev-parse", "--verify", "@{upstream}"] })
+    if (!target.ok || target.stdout === "") return { result: "skipped", reason: "no_upstream" }
+    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", `HEAD...${target.stdout}`] })
     const [ahead, behind] = counts.stdout.split(/\s+/u).map(Number)
     if (!counts.ok || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return { result: "skipped", reason: "no_upstream" }
     if (ahead > 0) return { result: "skipped", reason: "diverged" }
     if (behind === 0) return { result: "up_to_date" }
     // The sync worker, which moves the checkout too, names these files.
-    const lost = lostToCheckout({ root: toplevel, from: "HEAD", to: "@{upstream}" })
+    const lost = lostToCheckout({ root: toplevel, from: "HEAD", to: target.stdout })
     if (lost === null) logFailure("background state-branch update: the check for files in the way failed")
     if (lost?.length !== 0) return { result: "skipped", reason: "files_in_way" }
-    const merged = await run({ cwd: toplevel, args: ["merge", "--ff-only", "--quiet", "@{upstream}"] })
+    const merged = await run({ cwd: toplevel, args: ["merge", "--ff-only", "--quiet", target.stdout] })
     if (!merged.ok) return { result: "skipped", reason: "merge_refused" }
     try {
       appendRepairLog({ stateDir: resolveDeskStateDir({ env }), root, line: `fast-forwarded ${branch} to ${upstream.stdout} (${behind} commit${behind === 1 ? "" : "s"})` })
