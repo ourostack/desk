@@ -213,9 +213,8 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     get informed() { return guardKey(input) !== "" && guardKey(input) !== prior.guard },
 
     /** What a resend is about to change in a card somebody may have moved on. It stays in the record, so each later answer can name it until the caller has read one. */
-    // `afresh`: no earlier send got as far as changing the card, so what one noted here never happened.
-    replacing(values, { afresh = false } = {}) {
-      const all = { ...(afresh ? {} : replaced), ...values }
+    replacing(values) {
+      const all = { ...replaced, ...values }
       // A reason belongs to the pause it was given for.
       if (values.status !== undefined && values.pause_reason === undefined) delete all.pause_reason
       replaced = Object.keys(all).length > 0 ? all : null

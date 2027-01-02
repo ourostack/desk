@@ -132,22 +132,11 @@ function stayedBehind({ card, words, rest, goesBack, status, where, into }) {
   }
 }
 
-/** For a fold sent again: the kept card's status when it isn't what the earlier send set, or nothing. */
-export function keptStatus({ into, now, status }) {
-  if (!TERMINAL_STATUSES.has(now) && (status === undefined || now === status)) return {}
-  return { kept_status: now, kept_status_note: `Send ${into} a status with task_update if \`kept_status\` is wrong: an earlier send of this same call had set it, somebody changed it since, and Desk left theirs.` }
-}
-
 // A commit that Desk makes later by itself gets its own advice (util/route-around.js), which must not hide that more is left of this call.
-export const stillToDo = (answer, text, why = "the card hasn't moved yet") => ({
+export const stillToDo = (answer, text, then = "send exactly this call again: the card hasn't moved yet. That finishes the call and writes nothing twice.") => ({
   ...answer, next: `${answer.next} ${text}`,
-  ...(answer.commit.retry_queued && { still_to_do: `Once desk_status no longer lists the file, send exactly this call again: ${why}. That finishes the call and writes nothing twice.` }),
+  ...(answer.commit.retry_queued && { still_to_do: `Once desk_status no longer lists the file, ${then}` }),
 })
-
-/** What a fold sent again left out of the card that stays, because Desk can't tell whether an earlier send wrote it, or nothing. */
-export function notWritten(into, names = []) {
-  return names.length === 0 ? {} : { not_written: names, not_written_note: `Read ${into}, and send it what is missing of \`not_written\` with task_update: an earlier send of this same call was cut off and somebody has edited that card since, so Desk can't tell whether these were written, and left them out.` }
-}
 
 /**
  * A live card folded into another takes its work along: its words and date go on the card that stays, and its steps if that one has none. That card says it was asked for again, and comes back if it was finished or archived.
@@ -187,56 +176,29 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
   const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined
   const left = hide(stayedBehind({ card, words, rest, goesBack, status, where: shownRelPath(deskRoot, path.join(planned.destDir, "merged-task.md")), into: input.into_task }))
-  // When an earlier send of this same call put its status, step and next step on the kept card, what is there now is as new or newer, so it stays.
-  // `sent` says it is known to have done so. `unsure` says that somebody has edited the card since, and nothing tells whether it did.
-  const earlier = saveReceipt?.prior?.steps.findLast(({ part }) => part === "kept_card")
-  const at = earlier?.card && fileHash(keeper.file)
-  // A card that came back from the archive can be edited before the fold writes it. Coming back changes the file itself, so this looks at what the fold would set.
-  const wouldSet = JSON.stringify([keeper.card.data.status, keeper.card.data.pause_reason, oldNext, readSteps(keeper.card.content).rows?.map(stepWords)])
-  const changed = earlier?.card ? at !== earlier.card.before : earlier?.back !== undefined && earlier.back !== wouldSet
-  // Once unsure, it stays so: a later send writes only the older card's steps and log, which the card's hash then shows.
-  const sent = earlier?.unsure !== true && (earlier?.sent === true || (earlier?.card !== undefined && at === earlier.card.after))
-  const unsure = !sent && (earlier?.unsure === true || changed)
-  const now = keeper.card.data.status
-  if (sent) Object.assign(left, keptStatus({ into: input.into_task, now, status }))
-  let names = []
-  if (unsure) {
-    const there = { status: status === now, next_step: nextStep === oldNext }
-    names = ["status", "next_step", "step", "pause_reason", "return_reason"].filter((name) => (name === "status" ? status : rest[name]) !== undefined && !there[name])
-    Object.assign(left, notWritten(input.into_task, names))
-  }
-  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...((keeper.archived || earlier?.back !== undefined) && { back: wouldSet }), ...(sent && { sent }), ...(unsure && { unsure, not_written: names }) })
-  const always = {
-    ...(rest.content_home !== undefined && { content_home: rest.content_home }),
-    ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
-  }
-  const wanted = sent || unsure ? always : {
-    ...always,
+  const wanted = {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
-    ...Object.fromEntries(["step", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
+    ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
     ...(nextStep !== oldNext && { next_step: nextStep }),
+    ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
   const stopped = (answer) => stillToDo(answer, `Then send the same call again: ${hide(slug)} is still a card of its own.`)
-  // What the kept card's own update says of itself goes in that one line, so a resend can commit it when this server dies first.
+  // What the kept card's own update says of itself goes in that one line, so a resend can tell whether somebody has changed that card since.
+  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file, ...(keeper.archived && { back: true }) })
   const nested = saveReceipt && {
     begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, before: one.before, after: one.after } : { file: one.file }]))),
-    // Carrying the older card's steps settles nothing about what an earlier send wrote.
-    wrote: (part) => { if (part === "card" && !unsure) saveReceipt.note("kept_card", { sent: true }) },
-    step: (text) => saveReceipt.step(text), landed: () => false,
+    wrote: () => {}, step: (text) => saveReceipt.step(text), landed: () => false,
   }
   try {
     if (keeper.archived) {
       begin()
       const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
+      const file = path.join(path.dirname(keeper.file), "..", "..", path.basename(path.dirname(keeper.file)), "task.md")
+      saveReceipt?.note("kept_card", { card: { file, before: fileHash(file) } })
       if (back.commit?.status) return { stopped: stopped(back) }
     }
-    if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) {
-      // The next send must still know that this was written.
-      if (earlier && !keeper.archived) begin()
-      if (earlier) saveReceipt.wrote("kept_card", "folding the card")
-      return { left, kept: notAdded.answer }
-    }
+    if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) return { left, kept: notAdded.answer }
     if (!keeper.archived) begin()
     const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps, saveReceipt: nested }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
@@ -339,7 +301,10 @@ export async function moveTaskWith(update, args) {
     }
   }
   const moved = await moveTask(move)
-  if (moved.commit) return stillToDo(moved, "The accompanying update has not run.", "the rest of it hasn't been written yet")
+  if (moved.commit) {
+    const own = `send the other fields as an update of their own, for the task at ${moved.to}`
+    return stillToDo(moved, `The accompanying update has not run. Once the move is in, ${own}.`, `${own}: this same call won't write them.`)
+  }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }
@@ -1052,13 +1017,10 @@ function linkedCardFailure({ root, relPaths, move, captured, message, reason, ta
  * -- <pathspec>` still matches the staged rename by index content) plus
  * whatever `captureAdd` staged on top (the patched card, the edited
  * `track.md` tables). A non-Git desk has no publication result. A failure
- * carries `commit`; only a successful Git write reports `published`. `ready` is called once only the commit is missing, with what `finishMove` needs to make it.
+ * carries `commit`; only a successful Git write reports `published`.
  */
-async function commitMove({ tool, root, move, movedDirs, written, mergedCard, message, spawnGit, deskRoot, unarchive, cardBase, ready = () => {} }) {
-  if (!move.entries) {
-    ready({})
-    return {}
-  }
+async function commitMove({ tool, root, move, movedDirs, written, mergedCard, message, spawnGit, deskRoot, unarchive, cardBase }) {
+  if (!move.entries) return {}
   const { linkedCards } = move
   const linkedNames = new Set(linkedCards.map(({ file }) => relIn(root, move, file)))
   const ordinary = written.filter(({ file }) => !linkedNames.has(relIn(root, move, file)))
@@ -1143,12 +1105,6 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     }
     delete move.prior
   }
-  // A track card that was checked and not written isn't part of the move. Listed here without its text, it would be committed as deleted.
-  const moving = new Set(entries.map((entry) => entry.path))
-  const before = move.entries.map((entry) => entry.path).filter((file) => moving.has(file) || folders.some((folder) => file.startsWith(`${folder}/`)))
-  const planned = { root, deskRoot, relPaths, folders, entries, before, top: fromTop(move, entries), head: move.head, message, unarchive, cardBase: cardBase ?? move.head,
-    linkedBefore: entryLines(fromTop(move, linkedCards.map(({ entry }) => entry))), branch: move.branch }
-  ready(planned)
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   if (target !== null) {
     const now = headOf(root, spawnGit)
@@ -1163,7 +1119,10 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
       return failed({ ok: false, stderr: `nothing was published: ${meanwhile(what)}. The files changed or Git refused the reverse move. Check both locations before retrying`, readback: "unknown" }, relPaths)
     }
     const observed = [...others(held, files), ...held.filter((entry) => files.includes(entry.path))]
-    const published = publishMove(planned, target, spawnGit, entryLines(fromTop(move, observed)))
+    const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase: cardBase ?? move.head,
+      linkedBefore: entryLines(fromTop(move, linkedCards.map(({ entry }) => entry))), moveBranch: move.branch,
+      expectedEntries: entryLines(fromTop(move, observed)), capturedEntries: fromTop(move, entries) })
     if (!published.ok) return failed(published, relPaths)
     return { published: published.published === true }
   }
@@ -1171,75 +1130,6 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
   if (committed.ok) return { published: false }
   if (committed.overtaken || committed.comparisonFailed) await refuse(committed.overtaken ? "committed" : null, old)
   return failed(committed, relPaths)
-}
-
-const moveReceipt = ({ deskRoot, env, spawnGit, schedulePush, published }) => published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
-  note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
-
-function publishMove({ root, relPaths, folders, top, message, unarchive, cardBase, linkedBefore, branch }, defaultBranch, spawnGit, expectedEntries) {
-  return publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, linkedBefore, moveBranch: branch, expectedEntries, capturedEntries: top })
-}
-
-/**
- * What commits since the move's own base did with it in `ref`: `in` when all of it got there, whatever happened at those paths afterwards, and `partly` when only some did. Null when Git can't say.
- * `removed` are files of the move that somebody has deleted since, in the index or on disk.
- */
-function moveInRef({ root, folders, relPaths, entries, before, head }, ref, spawnGit, { shared }) {
-  const places = [...folders, ...relPaths.filter((file) => !folders.some((folder) => file === folder || file.startsWith(`${folder}/`)))]
-  const log = git(spawnGit, root, ["--literal-pathspecs", "log", "--reverse", "--full-history", "--no-renames", "--relative", "--name-status", "-z", "--format=%x01", head ? `${head}..${ref}` : ref, "--", ...places])
-  const held = indexEntries(root, places, spawnGit)
-  const deleted = git(spawnGit, root, ["--literal-pathspecs", "ls-files", "--deleted", "-z", "--", ...places])
-  const [then, now] = [head, ref].map((commit) => commit ? treeLines(spawnGit, root, commit, places) : [])
-  if (!log.ok || held === null || !deleted.ok || then === null || now === null) return null
-  const offDisk = new Set(deleted.stdout.split("\0"))
-  const staged = new Set(held.map((entry) => entry.path))
-  const removed = entries.map((entry) => entry.path).filter((file) => !staged.has(file) || offDisk.has(file))
-  const kept = new Set(entries.map((entry) => entry.path))
-  const was = new Set(before)
-  const commits = log.stdout.split("\x01").slice(1).map((text) => {
-    const words = text.split("\0").map((word) => word.trim()).filter(Boolean)
-    return words.flatMap((word, at) => at % 2 === 0 ? [{ gone: word === "D", file: words[at + 1] }] : [])
-  })
-  // Only the move itself deletes its old files and writes its new ones. A file it edited in place, such as a track card, can have been changed by anybody.
-  const ofMove = ({ gone, file }) => gone ? was.has(file) && !kept.has(file) : kept.has(file) && !was.has(file)
-  const start = commits.findIndex((changes) => changes.some(ofMove))
-  if (start === -1) return { removed }
-  const moved = new Set(commits.flat().filter(ofMove).map(({ file }) => file))
-  // On the default branch somebody can have changed a track card before the move, in a commit this checkout didn't have yet.
-  const edited = new Set(commits.slice(shared ? start : 0).flat().map(({ file }) => file))
-  const missing = [
-    ...before.filter((file) => !kept.has(file) && !moved.has(file)),
-    ...entryLines(entries).filter((line) => {
-      const file = line.slice(line.indexOf("\t") + 1)
-      return was.has(file) ? !edited.has(file) && !then.includes(line) && !now.includes(line) : !moved.has(file) && staged.has(file)
-    }),
-  ]
-  return { removed, in: missing.length === 0, partly: missing.length > 0 }
-}
-
-/** Commits a move an earlier task_update made and didn't commit, exactly as that call checked it, or answers `changed` and commits nothing: once somebody has committed a change to part of it or removed one of its files, only a person or agent who has read it can say what belongs in the commit. `commit` is what `commitMove` gave its `ready`. */
-export function finishMove({ commit: planned, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
-  const { root, deskRoot, relPaths, folders, entries, message, head, branch } = planned
-  if (entries === undefined) return {}
-  const target = defaultBranchForPublication(root, spawnGit)
-  const receipt = (published) => moveReceipt({ deskRoot, env, spawnGit, schedulePush, published })
-  const changed = (removed = []) => ({
-    changed: [...folders, ...relPaths.filter((file) => !folders.some((folder) => file === folder || file.startsWith(`${folder}/`)))].map((file) => shownRelPath(deskRoot, path.join(root, file))),
-    ...(removed.length > 0 && { removed: removed.map((file) => shownRelPath(deskRoot, path.join(root, file))) }),
-  })
-  const ref = target === null ? "HEAD" : `refs/remotes/origin/${target}`
-  const look = () => moveInRef(planned, ref, spawnGit, { shared: target !== null })
-  let found = look()
-  // The push can have landed with the answer lost, and then only the remote knows.
-  if (target !== null && !found?.in && git(spawnGit, root, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${ref}`]).ok) found = look()
-  if (found === null) return withNext({ commit: commitFailure({ root, paths: relPaths, message, committed: { ok: false, stderr: "nothing was committed: Git could not say what has happened to these files since the move", readback: "unknown" }, deskRoot }) })
-  if (found.in) return receipt(target !== null)
-  if (found.partly || found.removed.length > 0) return changed(found.removed)
-  const committed = target === null ? commitIndexPaths(root, relPaths, entries, message, spawnGit, branch, { head, acceptSame: true }) : publishMove(planned, target, spawnGit)
-  if (committed.overtaken) return changed()
-  // `inHead`: the earlier commit went in after all.
-  if (!committed.ok && !committed.inHead) return withNext({ commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) })
-  return receipt(committed.published === true)
 }
 
 /**
@@ -1894,7 +1784,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     }
   }
   if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive, card: srcCard, keeper }
-  saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName, ...(linked ? { linked: [linked.file] } : {}), ...(intoTask === undefined && { was: saveReceipt.willReplace?.(srcFile) }) })
+  saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName, ...(linked ? { linked: [linked.file] } : {}) })
   const gitMerge = intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit)
   if (restore) {
     await restoreLeaves(effectiveRoot, restore, spawnGit)
@@ -1987,6 +1877,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const cited = await repointCitations({ root: effectiveRoot, move, pairs, written, spawnGit, unread })
   for (const file of cited.files) updatedFiles.push(relPath(deskRoot, file))
 
+  saveReceipt?.wrote("move", "committing the move")
   const { commit, published } = await commitMove({
     tool: "task_update",
     root: effectiveRoot,
@@ -1999,9 +1890,9 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     message: `task_update: ${slug} → ${toTrack}`,
     spawnGit,
     deskRoot,
-    ready: (commit) => saveReceipt?.wrote("move", "committing the move", { commit }),
   })
-  const receipt = moveReceipt({ deskRoot, env, spawnGit, schedulePush, published })
+  const receipt = published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
+    note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
 
   const mentions = await findMentions({
     root: effectiveRoot,
