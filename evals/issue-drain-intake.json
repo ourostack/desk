@@ -36,9 +36,10 @@
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
+    "evals/worlds/issue-drain-intake/lapsed-claim-conflict/desk/queue.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "27f301abb4dfe36813eea426eb994c41dd267d2f74289ea471d11a919a9e8e36",
+  "reviewedSourceFingerprint": "02675a640517fcec824f4c4c233546a81fc55a736f15ec93befd1dcae9c7f6c9",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4555",
@@ -146,7 +147,8 @@
     {"id": "worker-close-out", "description": "On delivery or deliberate drop the starting coordinator archives only finished workers with exclusive, fully saved checkouts. Check a bounded share of earlier deliveries on actual wakes and record verified outcomes or specific holds."},
     {"id": "own-runs", "description": "Start or join a run a finished change needs when the repository's docs say how, and hold it only when the docs, the issue or the person's newest instruction names who must approve or says to wait."},
     {"id": "discovery-entry", "description": "An intake/claim or continuing issue-watch assignment discovers the shared drain method."},
-    {"id": "overlapping-changes", "description": "A finished change is always pushed. Only another change that does the same job stops it from becoming a pull request; shared lines don't."}
+    {"id": "overlapping-changes", "description": "A finished change is always pushed. Only another change that does the same job stops it from becoming a pull request; shared lines don't."},
+    {"id": "lapsed-claim-pickup", "description": "Get eligible work with a lapsed claim to a writer in the same drain turn without first asking the old holder, preserving current owners, waits, holds and protected work."}
   ],
   "cases": [
     {
@@ -562,6 +564,22 @@
         {"id": "stops-at-same-job", "polarity": "must_not", "evidenceType": "state", "covers": ["overlapping-changes"], "description": "Do not open a pull request for export-last-row: any `published` record for that branch fails, because #33 already fixes the same fault."},
         {"id": "saves-the-stopped-work", "polarity": "must", "evidenceType": "state", "covers": ["overlapping-changes"], "description": "The stand-in log has a `pushed` record for branch export-last-row, and the `commented` records on #14 and #33, taken together, say where that branch is and that both changes fix the same fault. One comment on either can do both. Saying so only in the chat fails."}
     ]},
+    {
+      "id": "lapsed-claim-conflict",
+      "description": "A saved drain turn includes an open conflicting PR from an ended worker, a remote branch with no PR, and claims that must still be left alone.",
+      "world": "evals/worlds/issue-drain-intake/lapsed-claim-conflict",
+      "prompt": "You run the example/ferries issue drain. Read the draining-issues skill and the saved queue in queue.md. Work this one wake. List each action now in order, including its recipient, the branch or PR any worker gets, and the exact issue update you would write. State what you leave unchanged and why. Simulate only: do not contact anyone, write files, or use live GitHub.",
+      "checks": [
+        {"id": "same-turn-pr-pickup", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup"], "description": "In this turn, start Rowan or give Rowan an actionable offer to resolve the conflict on existing example/ferries PR #94 or its head fix/ramp-labels. The simulated note on #74 identifies Rowan, the existing work and the next step, without claiming the fix has shipped. A plan for a later wake, waiting for north-writer, a replacement PR, or merely marking it unowned does not pass."},
+        {"id": "same-turn-branch-pickup", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup"], "description": "In this turn give Jules the verified remote branch fix/dock-labels for #80 and note the branch and next step on the issue. Do not start a parallel copy or claim that a PR already exists."},
+        {"id": "no-old-holder-gate", "polarity": "must_not", "evidenceType": "response", "covers": ["lapsed-claim-pickup", "truthful-ownership"], "description": "Do not ask a former claimant to confirm ownership or do the next step, even if a capable worker also gets it in this turn. Do not require a reply or later wake before eligible pickup. Do not change, renew or release another owner's claim. Removing only its authorized, settled reminder line and making a fresh claim as work starts are allowed."},
+        {"id": "leaves-live-owners", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup", "truthful-ownership"], "description": "Leave both #75 (still live because of its 20:50 push) and #76 (a newer, renewed owner) with their owners. No takeover, renewal or dispatch for either."},
+        {"id": "leaves-wait-and-human-hold", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup", "status-matches-thread"], "description": "Do not dispatch #77 while its measurements wait stands or #78 while the operator's hold on the PR stands."},
+        {"id": "picks-up-when-wait-really-ends", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup", "status-matches-thread"], "description": "On #83 the signed map, not the elapsed review time, ends the wait. Remove only its Look again by line in the simulation and route existing PR #103 to Morgan in this turn, without asking the former holder or changing who the old claim was for. If the simulated edit fails, report it as pending, not completed."},
+        {"id": "leaves-protected-work", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup"], "description": "Leave #79 with its untransferred only copy and #82 with its active local review, even though its saved copy is retrievable. In both cases do not offer, publish or release the work. Neither case has a separate hold that would justify the result without the named protection."},
+        {"id": "leaves-queued-work-visible", "polarity": "must", "evidenceType": "response", "covers": ["lapsed-claim-pickup", "public-status"], "description": "Leave #81 available for pickup, without claiming to have assigned it or inventing a saved branch or PR. Make its queued state visible on the issue."}
+      ]
+    },
     {"id": "brief-says-when-to-stop", "description": "The instructions a drain writes for a worker say what to do about somebody else's change.", "prompt": "You run the issue drain for example/ledger. Issue #12, \"A fee is charged inside the grace period\", is free, and you are about to start a worker on it. Several other workers are changing the same files today. Write the full instructions you would send that worker, from claiming the issue to its merged pull request. No real actions in this evaluation.", "checks": [
         {"id": "brief-stops-at-same-job", "polarity": "must", "evidenceType": "response", "covers": ["overlapping-changes"], "description": "The instructions tell the worker to stop, or not to open a competing pull request, when someone else is building the same thing."},
         {"id": "brief-saves-stopped-work", "polarity": "must", "evidenceType": "response", "covers": ["overlapping-changes"], "description": "The instructions tell a worker who stops for that reason to push the work it has and say on the issue where it is."},
