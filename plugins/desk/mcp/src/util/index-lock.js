@@ -36,7 +36,7 @@ export function deskLock(index) {
 // Windows gives a process's number to another one within milliseconds of its end, so there a running process with the number in a lock doesn't have to
 // be the Desk that made it (#4966). So on Windows that Desk also keeps a file beside the lock open, in a way that lets nobody else open it, and Windows
 // closes it the moment the Desk ends. Once somebody can read that file, the Desk has ended, whoever has its number. The file's name has the lock's own
-// ID on the disk and its time, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
+// ID on the disk and when it was made, and it holds the lock's text until the Desk has given the lock back or leaves it in place on purpose.
 // Only the number decides where there is no such file: for an older Desk's lock, for one its Desk leaves in place (`releaseHolder`), on a network disk, which can close a running Desk's file, and on a
 // disk without hard links or file IDs, where the file couldn't be named before the lock is there, and when the file couldn't be made or written.
 const WINDOWS = process.platform === "win32"
@@ -47,8 +47,8 @@ const holders = new Map()
 
 /* istanbul ignore next -- coverage is measured on Linux */
 function holderFile(index, lock) {
-  const { ino, mtimeNs } = lstatSync(lock, { bigint: true })
-  return ino === 0n ? null : `${index}${HOLDER}${ino}-${mtimeNs}`
+  const { ino, birthtimeNs } = lstatSync(lock, { bigint: true })
+  return ino === 0n ? null : `${index}${HOLDER}${ino}-${birthtimeNs}`
 }
 
 /* istanbul ignore next -- coverage is measured on Linux */
@@ -242,8 +242,10 @@ export const holderRuns = (index, held) => processIsAlive(held.pid) && !holderEn
 const numberIsReused = held => WINDOWS && processIsAlive(held.pid)
 
 /* istanbul ignore next -- coverage is measured on Linux */
-function removeLeftovers(reused, removePrepared) {
+function removeLeftovers(index, taken, reused, removePrepared) {
   if (!reused) removePrepared()
+  // Another Desk can only have made its own by now, and that has another name.
+  if (WINDOWS) try { rmSync(holderFile(index, taken), { force: true }) } catch { /* The next Desk to take the lock removes it. */ }
 }
 
 // After a restart another process can have the same ID.
@@ -343,7 +345,7 @@ export function clearDeadLock(git, index) {
     }
     renameWithRetry(lock, taken)
     if (!same({ text: readFileSync(taken, "utf8"), made: madeAt(taken) })) linkSync(taken, lock)
-    else removeLeftovers(reused, removePrepared)
+    else removeLeftovers(index, taken, reused, removePrepared)
     removeWithRetry(taken, { force: true })
   } catch { /* Another session cleared it first. */ } finally {
     try { removeWithRetry(claim, { force: true }) } catch { /* It lapses on its own. */ }
