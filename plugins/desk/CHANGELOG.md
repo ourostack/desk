@@ -1,5 +1,23 @@
 # desk plugin — changelog
 
+## 3.2.1683 — 2027-01-02
+
+With [`work`](docs/work.md) on two machines, fewer workers are opened only to be refused at once. Just before it opens one, `serve` looks again at what the other machines' agents have. An issue or pull request one of them has had since GitHub was last read waits until GitHub has been read again, because what that agent did there isn't known yet.
+
+**`relays poll` runs one pass at a time and keeps each relay's place inside the pass's time.** A pass takes a lease beside the relay state, so a pass left running after its runner restarted no longer runs beside the next one, and a dead or lapsed holder keeps nobody out. Reads stop 90 seconds after the runner started the pass, each relay is saved as soon as it ends, and the next pass carries on from there, so repeated timeouts make progress. `relays status` names a relay whose last poll took 10 seconds or more.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1682 — 2027-01-02
+
+A `merge-when-green` [relay](docs/relays.md) now also holds a pull request for a comment that starts `Waiting for …`, if the comment has a `Look again by:` time and isn't a claim. `No longer waiting for …` ends a hold only with the marker `gh ouro-pr` writes. Before, only `Waiting on …` counted, so the relay could merge a pull request that somebody had asked to hold. `gh ouro-pr wait` can switch to the new words once every reader takes both.
+
+A comment that ends a hold no longer ends a different one because it quotes that one's `ouro-hold-ended` marker in a sentence or a closed code block. In a comment written by hand, a marker counts only on a line of its own, and where it may be an example the hold stands. `No longer waiting only on …` no longer ends a hold either.
+
+Desk's MCP server now vendors Ouro UI core v1.18.42 and Ouro UI v1.3.1510, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1681 — 2027-01-02
 
 **An issue stays free while a slow tool starts its worker.** The [drain guide](docs/issue-drains.md#start-a-worker) told a drain that starts workers with a tool, not a command, to claim the issue first. On a busy machine such a tool took over half an hour to answer, and the issue looked taken with nobody on it. Now only the worker claims, as its first step.
