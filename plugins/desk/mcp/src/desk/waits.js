@@ -1,5 +1,6 @@
 // What a step or a next step waits for, in the words cards use. The last sentence says it: `Waits for owner/repo#12 to merge` (or `to close`,
 // or `to be released in v2-*`), `Waits for https://github.com/owner/repo/actions/runs/34` to end, `Waits for 2027-01-05`, several joined by `and`, or `Look again by: 2027-01-05T10:00Z`, alone or after the others.
+// A note in brackets may follow each: `Waits for #12 to merge (the API change) and #13 (its docs)`.
 // A wait Desk can't read is no wait: the work is ready, and whoever takes it does it or puts the wait in words Desk can read.
 
 import { linkTargets, withoutPullRequestCitations } from "./card-links.js"
@@ -16,6 +17,8 @@ const RUN = /^<?https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/actions\/runs\/\d+)(?:
 const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
 const plain = (text) => linkTargets(text.replace(/\s*\(was: .*\)$/su, ""))
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
+// A note that names an issue, link or date, or adds a condition, stays: dropping it could end the wait too early.
+const NOTE = /(?<![.!?;])\s+\((?!\s*(?:and|or|but|unless|until|if|then)\b)(?![^()]*(?:#\d|https?:|\d{4}-\d\d-\d\d))[^()]*\)/giu
 const refsOf = (text, repo) => {
   const refs = githubRefs(withoutPullRequestCitations(text))
   return [...refs.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
@@ -36,7 +39,7 @@ function lookAgain(text) {
  */
 export function readWait(text, repo) {
   const own = /^[\w.-]+\/[\w.-]+$/u.test(repo ?? "") ? repo : undefined
-  const words = plain(text ?? "")
+  const words = plain(text ?? "").replace(NOTE, "")
   const lastSentence = (said) => Math.max(0, ...[...said.matchAll(/[.!?;]\s+/gu)].map((end) => end.index + end[0].length))
   const waitsFor = (said) => {
     const waits = /^waits for (.+?)\.?$/iu.exec(githubRefs(said))?.[1].split(/,? and |, /u).map((part) => {
