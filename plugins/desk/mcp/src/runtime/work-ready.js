@@ -120,6 +120,7 @@ const REVIEW = "state submittedAt commit{oid}"
 const PULL = `fragment pull on PullRequest{id number title body state url createdAt headRefName headRefOid isDraft mergeable repository{nameWithOwner viewerPermission} labels(first:30){nodes{name}}
  latestOpinionatedReviews(first:20){pageInfo{hasNextPage} nodes{${REVIEW}}} viewerLatestReview{submittedAt}
  queued:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
+ unqueued:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:30){pageInfo{hasPreviousPage} nodes{body createdAt updatedAt viewerDidAuthor author{__typename}}} reviewThreads(first:50){pageInfo{hasNextPage} nodes{isResolved}}
  commits(last:1){nodes{commit{committedDate statusCheckRollup{id state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const checksOf = (number, after = "") => `... on StatusCheckRollup{
@@ -299,7 +300,8 @@ async function readInto(refs, names, env, attempt) {
     pull.reviewsRead = false
     await attempt(async () => { await readReviews(pull, env); pull.reviewsRead = true })
   }
-  const failed = open.filter((pull) => pull.autoMergeRequest && pull.requiredFailure === undefined && failedRollup(pull))
+  for (const pull of open) if (pull.requiredFailure === undefined) pull.requiredFailure = queueFailure(pull)
+  const failed = open.filter((pull) => (pull.autoMergeRequest || setToMerge(pull)) && pull.requiredFailure === undefined && failedRollup(pull))
   for (let at = 0; at < failed.length; at += 20) {
     const some = failed.slice(at, at + 20)
     // Together they cost as much as one. Those it can't tell, or that have more checks, are asked one by one.
@@ -343,6 +345,13 @@ async function readClaims(refs, prefix, env, { worker, card = false } = {}) {
 
 /** Whether only the maintainers of somebody else's repository can merge `pull`. */
 const isTheirs = (pull) => ["READ", "TRIAGE"].includes(pull.repository.viewerPermission)
+/** Whether `pull` is set to merge, or was when it left the merge queue: GitHub clears auto-merge then. A commit since the queue has to be set again. */
+const setToMerge = (pull) => !pull.isDraft && Boolean(pull.autoMergeRequest || pull.queued?.nodes[0]?.createdAt > pull.commits.nodes[0]?.commit.committedDate)
+/** When the merge queue dropped `pull` over a failed check, or undefined. The queue checks a commit of its own, so the pull request's own checks can all be green. */
+function queueFailure(pull) {
+  const left = pull.unqueued?.nodes[0]
+  return !pull.autoMergeRequest && setToMerge(pull) && left?.reason === "failed_checks" && left.createdAt > pull.queued.nodes[0].createdAt ? Date.parse(left.createdAt) : undefined
+}
 const automatic = (pull) => pull.autoMergeRequest || pull.mergeQueueEntry
 const going = (pull) => (automatic(pull) ? "merges by itself" : "waits for its maintainers")
 /** Whether a reviewer still asks for changes, with no commit or comment of ours since. */
@@ -358,6 +367,7 @@ function stoppedBy(pull) {
   if (pull.mergeQueueEntry) return null
   if (pull.mergeable === "CONFLICTING") return "has a conflict"
   if (pull.autoMergeRequest ? pull.requiredFailure : failedRollup(pull)) return "failed a check"
+  if (pull.requiredFailure) return "failed a check in the merge queue"
   if (pull.reviewThreads.nodes.some((thread) => !thread.isResolved)) return "has an open review comment"
   if (isTheirs(pull)) {
     if (pull.isDraft) return "is still a draft"
@@ -573,8 +583,7 @@ const saidByPeople = (node) => (node.comments?.nodes ?? []).filter(({ author }) 
 /** A pull request whose work is done and that only has to be fitted to main again. */
 const onlyConflicts = (pull) => {
   const committed = pull?.commits.nodes[0]?.commit.committedDate
-  // GitHub drops auto-merge when a pull request leaves the queue.
-  return pull?.mergeable === "CONFLICTING" && !pull.isDraft && (pull.autoMergeRequest !== null || pull.queued.nodes[0]?.createdAt > committed) &&
+  return pull?.mergeable === "CONFLICTING" && setToMerge(pull) &&
     pull.reviewThreads.nodes.every(({ isResolved }) => isResolved) && ![...HOLDS, "on-hold"].some((label) => labelsOf(pull).includes(label)) &&
     !saidByPeople(pull).some(({ body, updatedAt }) => updatedAt > committed && /\blook again by\b/iu.test(body))
 }
@@ -610,7 +619,7 @@ async function judgeIssue(issue, pulls, known) {
   // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
   const said = issue.comments.nodes.findLast((comment) => JSON.stringify(issueWaits({ ...issue, body: null, comments: { nodes: [comment] } })) === JSON.stringify(waits))?.updatedAt
   // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
-  const over = pulls.find((pull) => pull?.autoMergeRequest && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
+  const over = pulls.find((pull) => pull && setToMerge(pull) && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
   if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)

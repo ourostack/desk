@@ -1,0 +1,1 @@
+- Desk's `work`: an issue's wait also ends early when the merge queue has dropped its own pull request and that has a conflict or failed a required check, in the queue or on its own commit. Before, the issue could wait until its `Look again by:`, because GitHub turns auto-merge off when a pull request leaves the queue.
