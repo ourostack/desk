@@ -19,8 +19,9 @@ import { protectWindowsPaths } from "../factory/windows-acl.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
+import { LATER, onlyIn, usedBy } from "./work-folders.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksOf, beforeTurn, cardName, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -28,6 +29,8 @@ const LOOK_MS = 10 * MINUTE
 const ASLEEP_MS = 30_000
 // How often it's asked again whose the work is while that isn't known.
 const RETRY_MS = 5000
+// What an agent started may take a moment to end after it.
+const LINGER_MS = 10_000
 const ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/u
 
 const parseCard = loadFrontmatterParser()
@@ -203,7 +206,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env, undecidedSeconds: config.undecidedSeconds })
       if (judged && !judged.reason) {
         const problem = `there is nothing to do now: ${judged.waits}`
-        const left = release && release()
+        const left = release && release("nothing was started")
         if (left) throw nothing(`${problem}. Its claim couldn't be released: ${left.why}`, left.fix)
         throw nothing(problem)
       }
@@ -417,10 +420,21 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       await closed
       resolve(exit ?? 1)
     }))
+    // The seat stays this worker's meanwhile. What somebody started with a command of their own works in a place of theirs, where nobody can tell what is left.
+    const gives = release && !command?.length && why === null && !lost
+    let kept = gives && (left ? "something its agent started may still be at work" : await keptClaim({ id, config, worker, folder, env }))
+    // Looking through a large folder can outlast the seat.
+    if (gives && !kept && seat && !lost) {
+      const ours = seat.active()
+      if (ours === false) lost = true
+      else if (!ours) kept = "nobody can tell whether this worker still has its seat"
+    }
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     const ms = over - started
     if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
+    if (gives && !kept && !lost) kept = release(`The agent has ended, and everything it committed is pushed. Its folder ${cardName(id)} stays on ${config.host}, and the next worker there goes on from it.`)?.why
+    if (kept) err.write(`${worker} keeps its claim on ${id}: ${kept}\n`)
     if (!left) ended()
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
@@ -437,7 +451,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   }
 }
 
-/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Gives it back if the fresh look finds no work. */
+const standardClaim = (config) => config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
+
+/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Returns what gives it back, with why. */
 function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
@@ -452,15 +468,27 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   if (!done.ok && holder && config.takeOver) done = run(config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
-  return () => {
-    const standard = config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
-    const release = config.release ?? (standard && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "nothing was started"])
+  return (why) => {
+    const release = config.release ?? (standardClaim(config) && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "{why}"])
     if (!release) return { why: "no release command is configured", fix: `release ${worker}'s claim on ${id} and set release in the work config` }
     let result
-    try { result = run(release) } catch (error) { result = { ok: false, said: error.message } }
+    try { result = run(release, { why }) } catch (error) { result = { ok: false, said: error.message } }
     err.write(result.said && `${result.said}\n`)
     if (!result.ok) return { why: result.said.split("\n")[0] || "the release command failed", fix: `retry the release command for ${id} as ${worker}` }
   }
+}
+
+/** Why an issue or pull request keeps the claim of its worker, whose agent ended by itself, in words, or null. */
+async function keptClaim({ id, config, worker, folder, env }) {
+  try {
+    const kept = await claimKept(id, { prefix: config.claims ?? (standardClaim(config) ? "refs/ouro-claims/" : undefined), worker, env })
+    if (kept) return kept
+    let used
+    for (const end = Date.now() + LINGER_MS; (used = usedBy(folder, env)) && Date.now() < end;) await sleep(1000)
+    if (used) return used
+    const only = await onlyIn(folder, env, new Map())
+    return only === LATER ? "a remote of its folder can't be read" : only
+  } catch (error) { return error.message }
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
@@ -567,7 +595,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (tidying || Date.now() < nextTidy) return
     tidying = true
     nextTidy = Date.now() + 5 * seconds("github")
-    const child = fork(new URL("./work-folders.js", import.meta.url), { env, windowsHide: true })
+    const child = fork(new URL("./work-tidy.js", import.meta.url), { env, windowsHide: true })
     child.on("message", log).on("close", () => { tidying = false })
     /* istanbul ignore next -- only when the machine can't start another process */
     child.on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`))
@@ -682,7 +710,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-tidy.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
   const renew = () => {
     for (const name of own) unwatchFile(name)

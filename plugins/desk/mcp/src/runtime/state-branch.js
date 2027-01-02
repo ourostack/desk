@@ -35,12 +35,13 @@ export function isStateBranchName(value) {
 }
 
 /** Run one git command in `cwd` without blocking. Never rejects: a missing git or a failed command is `{ ok: false }`. */
-export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, timeoutMs = 15_000, includeExitCode = false }) {
+export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, timeoutMs = 15_000, includeExitCode = false, indexFile }) {
   // Branch and ref questions on a plain checkout are answered from `.git`; a process costs 100-250 ms on a loaded machine.
-  const quick = execFileImpl === execFile && env === process.env ? fastGitAnswer(cwd, args) : null
+  const quick = execFileImpl === execFile && env === process.env && !indexFile ? fastGitAnswer(cwd, args) : null
   if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "", ...(includeExitCode ? { exitCode: quick.status } : {}) })
   const childEnv = { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }
   for (const name of GIT_LOCATION_VARIABLES) delete childEnv[name]
+  if (indexFile) childEnv.GIT_INDEX_FILE = indexFile
   // A command that reaches a remote has a connection process of its own, which `execFile`'s timeout leaves running.
   if (reachesRemote(args) && execFileImpl === execFile) {
     return spawnGitAsync("git", ["-C", cwd, ...args], { env: childEnv, timeout: timeoutMs, windowsHide: true }).then(({ status, stdout, stderr, error }) => ({

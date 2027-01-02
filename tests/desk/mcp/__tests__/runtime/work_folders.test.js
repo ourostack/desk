@@ -61,7 +61,7 @@ test("the folder of finished work goes, and stays while something is only there 
   const stashed = make(at("stashed"))
   writeFileSync(path.join(stashed, "file"), "other")
   git(stashed, "stash", "-q")
-  const agent = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: make(at("used")), stdio: "ignore" })
+  const agent = spawn(process.execPath, ["-e", "process.stdin.resume()"], { cwd: make(at("used")), stdio: ["pipe", "ignore", "ignore"] })
   t.after(() => agent.kill("SIGKILL"))
   git(make(at("elsewhere")), "worktree", "add", "-q", "--detach", path.join(dir, "tree"))
   make(at("borrowed"), { clone: false })

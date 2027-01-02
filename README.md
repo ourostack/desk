@@ -23,8 +23,11 @@
 Claude Code:
 
 ```sh
-claude plugin marketplace add ourostack/desk && claude plugin install desk@ourostack
+claude plugin marketplace add https://github.com/ourostack/desk.git && claude plugin install desk@ourostack
+claude --agent desk:worker
 ```
+
+For a standing default, follow [Set the host defaults](SETUP.md#3-set-the-host-defaults). The full HTTPS address lets Claude check both dependencies without an SSH key.
 
 GitHub Copilot CLI or any stdio MCP client (including experimental Codex):
 
@@ -69,7 +72,7 @@ The `ourostack` marketplace in this repository ships five plugins:
 - **Superpowers** (`superpowers@ourostack`): the engineering method, vendored from upstream. Installing Desk pulls it in.
 - **Plain Language** (`plain-language@ourostack`): the prose policy for human-readable agent output. Installing Desk pulls it in.
 - **[Crew](plugins/crew/README.md)** (`crew@ourostack`): the multi-person shared-workspace layer on top of Desk.
-- **People Skills** (`people-skills@ourostack`): two skills for dealing with people, after Rob Fitzpatrick's *The Mom Test* and Dale Carnegie's *How to Win Friends and Influence People*. It works without Desk, and Desk doesn't install it: `claude plugin marketplace add ourostack/desk`, then `claude plugin install people-skills@ourostack`.
+- **People Skills** (`people-skills@ourostack`): two skills for dealing with people, after Rob Fitzpatrick's *The Mom Test* and Dale Carnegie's *How to Win Friends and Influence People*. It works without Desk, and Desk doesn't install it: `claude plugin marketplace add https://github.com/ourostack/desk.git`, then `claude plugin install people-skills@ourostack`.
 
 Hosts that resolve plugins directly from Git use these coordinates:
 

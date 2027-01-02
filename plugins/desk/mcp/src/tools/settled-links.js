@@ -159,7 +159,7 @@ export async function droppedWaitNotes(before, after, { oldRepo, repo, env, gh, 
   return lost.flatMap(({ id, text, pending }) => {
     if (answers.get(id) === false) return []
     const unsure = pending.length && !answers.has(id) ? " Desk couldn't check whether that wait ended on GitHub." : ""
-    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(text))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to make the wait the last sentence of step.evidence. Desk reads "Waits for owner/repo#12 to merge", "to close" or "to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34", "Waits for YYYY-MM-DD" (join waits with "and") or "Look again by: YYYY-MM-DDThh:mmZ". For a handoff, use "task:track/slug".`]
+    return [`Step "${id}" lost its wait: ${JSON.stringify(redactCredentialLikeText(text))}.${unsure} Without a wait, Desk will open another worker when the card is ready. If still waiting, use task_update to put the wait in step.evidence. Desk reads a sentence like "Waits for owner/repo#12 to merge", "Waits for owner/repo#12 to close", "Waits for owner/repo#12 to be released in v2-*", "Waits for https://github.com/owner/repo/actions/runs/34" or "Waits for YYYY-MM-DD" (join waits with "and"). Put "Look again by: YYYY-MM-DDThh:mmZ" at the end. For a handoff, use "task:track/slug".`]
   })
 }
 

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 
 const plugin = new URL("../../../../../plugins/desk/", import.meta.url)
 const read = (file) => readFileSync(new URL(file, plugin), "utf8")
@@ -14,6 +14,8 @@ for (const agent of ["worker", "observer"]) {
   })
 }
 
-test("plugin defaults do not pretend to impose host-wide tool permissions", () => {
-  assert.equal(Object.hasOwn(JSON.parse(read("settings.json")), "permissions"), false)
+test("plugin settings leave agent selection and host-wide permissions to Claude's profile", () => {
+  const settings = existsSync(new URL("settings.json", plugin)) ? JSON.parse(read("settings.json")) : {}
+  assert.equal(Object.hasOwn(settings, "permissions"), false)
+  assert.equal(Object.hasOwn(settings, "agent"), false)
 })

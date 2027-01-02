@@ -16,8 +16,10 @@ const { load } = require("js-yaml")
 test("only successful, full main runs are measured, newest first", () => {
   const run = (databaseId, extra = {}) => ({ databaseId, displayTitle: "Merge", headBranch: "main", conclusion: "success", ...extra })
   const runs = [run(5, { conclusion: "failure" }), run(4, { displayTitle: "Partial: only ^a$" }), run(3, { headBranch: "other" }), run(2), run(1)]
-  assert.deepEqual(pickRuns(runs, 4), [2, 1])
-  assert.deepEqual(pickRuns([run(9), run(8), run(7)], 2), [9, 8])
+  const all = new Set([1, 2, 3, 4, 5, 7, 8, 9])
+  assert.deepEqual(pickRuns(runs, 4, all), [2, 1])
+  assert.deepEqual(pickRuns([run(9), run(8), run(7)], 2, all), [9, 8])
+  assert.deepEqual(pickRuns([run(9), run(8), run(7)], 2, new Set([8, 7])), [8, 7], "files that shared a machine aren't measured")
 })
 
 test("a weight must move by 2 seconds and 25% to count, and added or dropped files always count", () => {
@@ -40,6 +42,7 @@ test("both tables advance past over-budget medians, report every offender even o
   for (const { table } of tables) writeFileSync(table, JSON.stringify({ files: { slow: 199, normal: 4 } }))
   const run = (windows, coverage, argv = []) => {
     const gh = (...args) => {
+      if (args[0] === "api") return JSON.stringify({ artifacts: [{ created_at: "2027-01-02T00:00:00Z", workflow_run: { id: 1, head_branch: "main" } }] })
       if (args[1] === "list") return JSON.stringify([{ databaseId: 1, headBranch: "main", conclusion: "success" }])
       const folder = args[args.indexOf("--dir") + 1]
       mkdirSync(folder)
@@ -128,7 +131,8 @@ test("a coverage file's weight is the sum of its parts in each run, and has no l
   const runs = [[100, 130, 90], [300], [110, 200]].map((parts, run) => {
     const folder = path.join(root, "runs", String(run))
     parts.forEach((seconds, shard) => {
-      const dir = path.join(folder, `desk-coverage-shard-${shard + 1}-attempt-1`)
+      // CI keeps a shard's folder inside its machine's; older runs have it at the top.
+      const dir = path.join(folder, ...(run ? [`desk-coverage-machine-${shard}-attempt-1`] : []), `desk-coverage-shard-${shard + 1}-attempt-1`)
       mkdirSync(dir, { recursive: true })
       writeFileSync(path.join(dir, "timings.json"), JSON.stringify({ file_seconds: { "long.test.js": seconds, ...(shard === 0 ? { "whole.cjs": 250 } : {}) } }))
     })
@@ -156,6 +160,7 @@ test("a run whose medians match the tables changes nothing, and one moved file o
     ]
     // A stand-in gh: lists two main runs and "downloads" the report each suite writes, with the given time for a.test.js.
     const fakeGh = (ms, coverageSeconds) => (...args) => {
+      if (args[0] === "api") return JSON.stringify({ artifacts: [1, 2].map((id) => ({ created_at: "2027-01-02T00:00:00Z", workflow_run: { id, head_branch: "main" } })) })
       if (args[0] === "run" && args[1] === "list") return JSON.stringify([{ databaseId: 2, displayTitle: "Merge", headBranch: "main", conclusion: "success" }, { databaseId: 1, displayTitle: "Merge", headBranch: "main", conclusion: "success" }])
       assert.deepEqual(args.slice(0, 2), ["run", "download"])
       const target = path.join(args[args.indexOf("--dir") + 1], "shard-1")

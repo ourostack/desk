@@ -26,9 +26,9 @@ const appOf = ({ redirectUri }) => {
 // Only Claude has really been connected here. An app stops being untried once someone has signed in and saved from it, and can connect once
 // `redirects` lets it in.
 const otherApps = ({ PUBLIC_URL }) =>
-  `<h2>Using another app?</h2><p>We've only tried Claude so far. These two may work, with Desk's address: <code>${escapeHtml(PUBLIC_URL)}/mcp</code></p>` +
+  `<h2>Using another app?</h2><p>Only Claude has been verified so far. These two may work, with Desk's address: <code>${escapeHtml(PUBLIC_URL)}/mcp</code></p>` +
   `<ul><li><strong>ChatGPT, on the web.</strong> OpenAI's help says you can add Desk only on a Business, Enterprise or Edu plan. On Business you must be an admin or owner. On Enterprise or Edu, an admin can give you permission. Open <a href="https://chatgpt.com/plugins">Plugins</a>, press <strong>+</strong>, then <strong>Add custom MCP server</strong>. Enter a name and Desk's address, choose <strong>OAuth</strong>, accept the warning and press <strong>Create as a plugin</strong>. Install it and sign in. In a chat, type <strong>@</strong> and pick it.</li>` +
-  `<li><strong>VS Code, with Copilot.</strong> Open the Command Palette, run <strong>MCP: Add Server</strong> and choose <strong>HTTP</strong>. Enter Desk's address, name it <strong>desk</strong> and choose <strong>Global</strong>, then <strong>Copilot Global</strong>. Sign in when asked, then ask Copilot to remember&nbsp;something.</li></ul>` +
+  `<li><strong>VS Code, with Copilot.</strong> Our trial stopped at Copilot's sign-in screen. We haven't verified saving a note and finding it in a new chat. Open the Command Palette, run <strong>MCP: Add Server</strong> and choose <strong>HTTP</strong>. Enter Desk's address, name it <strong>desk</strong> and choose <strong>Global</strong>, then <strong>Copilot Global</strong>. Sign in when asked, then ask Copilot to remember something.</li></ul>` +
   `<p>Gemini, Perplexity, Mistral, Grok and other web or phone apps can't connect yet. You can use Desk with a free Claude account instead.</p>`;
 
 export const front = (env) =>

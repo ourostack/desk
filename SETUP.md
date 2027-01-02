@@ -30,26 +30,28 @@ claude --version && node --version && git --version && gh --version
 ### 2. Install the plugins
 
 ```bash
-claude plugin marketplace add ourostack/desk
+claude plugin marketplace add https://github.com/ourostack/desk.git
 claude plugin install desk@ourostack
 claude plugin list
 ```
 
-Installing Desk pulls in Superpowers and Plain Language. Expect `desk@ourostack`, `superpowers@ourostack` and `plain-language@ourostack` enabled. Desk makes `desk:worker` the default agent for new sessions.
+Installing Desk pulls in Superpowers and Plain Language. Expect `desk@ourostack`, `superpowers@ourostack` and `plain-language@ourostack` enabled. Use the full HTTPS address above: with the `ourostack/desk` shorthand Claude can check dependency versions over SSH even after it cloned over HTTPS. If all three are enabled, a warning about that lookup means Claude installed the marketplace copies. You don't need an SSH key.
 
 Turn on automatic updates for this marketplace: in `$CLAUDE_DIR/settings.json`, add `"autoUpdate": true` to `extraKnownMarketplaces.ourostack` (the install just created that entry). Leave every other key as it is.
 
 ### 3. Set the host defaults
 
-Merge these keys into `$CLAUDE_DIR/settings.json`, preserving everything already there (other tools may own hooks and settings in that file):
+Merge these keys into `$CLAUDE_DIR/settings.json`, preserving everything already there (other tools may own hooks and settings in that file). Skip `agent` if the profile already selects an agent or uses an overlay that selects one.
 
 ```json
 {
+  "agent": "desk:worker",
   "autoMemoryEnabled": false,
   "attribution": { "commit": "", "pr": "", "sessionUrl": false }
 }
 ```
 
+- `agent` starts new Claude sessions as Desk's worker. An explicit `--agent` still wins. If upgrading from a version that set the agent in the plugin, set it here instead. To use the worker just once, run `claude --agent desk:worker`.
 - `autoMemoryEnabled: false` keeps durable context out of Claude's machine-local memory, so it lives in the desk and syncs across machines and harnesses.
 - `attribution` removes the AI attribution Claude Code adds to commits and pull requests, including the claude.ai session link cloud and Remote Control sessions otherwise add.
 
@@ -92,7 +94,7 @@ to `$CLAUDE_DIR/plugins/data/desk-ourostack/desk.activation.json`, creating the 
 
 Plugins and their MCP servers load when a session starts, so ask the operator to start a new Claude Code session. In it:
 
-- the session runs as `desk:worker`, and the Desk foundation appears at startup;
+- the session runs as `desk:worker` (or the agent the operator selected), and the Desk foundation appears at startup;
 - `desk_status` reports the bound desk root and its source;
 - `desk:session-start` runs normally and offers work to resume or start;
 - the `desk` server also lists `browser_context` and `browser_command`, and opening a `fresh` browser, then running `["goto","https://example.com"]`, shows the page title "Example Domain". Close it afterwards.

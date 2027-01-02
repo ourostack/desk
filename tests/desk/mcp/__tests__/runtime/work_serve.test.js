@@ -5,6 +5,7 @@ import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
+import { lives } from "./_work_lifetime.mjs"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -13,7 +14,6 @@ const count = (text, what) => text.split(what).length - 1
 /** An agent that writes its process id to `<dir>/pids` and stays. */
 const staying = (dir) => ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + "\\n"); setInterval(() => {}, 1000)`]
 const pids = (dir) => read(path.join(dir, "pids")).split("\n").filter(Boolean).map(Number)
-const lives = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 test("neither the terminal, work run nor the agent gets card words or the brief in its arguments", { skip }, async (t) => {
   const { dir, bin, host, publish } = world()
@@ -91,7 +91,25 @@ test("a failed launch-file cleanup is reported and the next card still runs", { 
   await until(() => { appendFileSync(first, "\n"); return !existsSync(folder) }, { say: () => serve.text })
 })
 
-test("serve opens one worker per ready card while there's room, and again when one dies or a card is published", { skip }, async (t) => {
+test("a detached worker outlives serve but ends with its test, along with its guard and agent", { skip }, async (t) => {
+  let processes
+  await t.test("stop serve while the agent is still running", async () => {
+    const { dir, host, publish, git, refs } = world()
+    publish({ a: open("a") })
+    const file = path.join(dir, "running")
+    const agent = ["node", "-e", `require("fs").writeFileSync(process.argv[1], JSON.stringify([process.ppid, process.pid])); setTimeout(() => {}, 60_000)`, file]
+    const serve = host("oak", { agent }).start("serve")
+    await until(() => read(file), { say: () => serve.text })
+    const { pid } = JSON.parse(git("log", "-1", "--format=%B", refs()))
+    processes = [pid, ...JSON.parse(read(file))]
+    serve.child.kill("SIGTERM")
+    await serve.ended
+    assert.ok(processes.every(lives))
+  })
+  await until(() => !processes.some(lives), { say: () => `still running: ${processes.filter(lives)}` })
+})
+
+test("serve opens one worker per ready card while there's room, and again when one dies or a card is published", { skip }, async () => {
   const { dir, host, publish } = world()
   publish({ a: open("a"), b: open("b") })
   const full = path.join(dir, "full")
@@ -99,7 +117,6 @@ test("serve opens one worker per ready card while there's room, and again when o
   writeFileSync(watched, "")
   const oak = host("oak", { agent: staying(dir), watch: [watched], room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`] })
   const serve = oak.start("serve")
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   const say = () => serve.text
   await until(() => pids(dir).length === 2, { say })
   assert.equal(count(serve.text, "opened home/garden/a:"), 1)
@@ -122,7 +139,6 @@ test("serve opens one worker per ready card while there's room, and again when o
   serve.child.kill("SIGTERM")
   await serve.ended
   const next = oak.start("serve")
-  t.after(() => next.child.kill("SIGTERM"))
   await sleep(2500)
   assert.equal(pids(dir).length, 4)
   assert.match(oak.work("serve").stderr, /already runs/u)
@@ -202,19 +218,18 @@ test("serve says so when a finished worker's seat couldn't be taken away", { ski
   assert.notEqual(refs(), "")
 })
 
-test("two machines told at the same moment do a card once, each in its own terminal command", { skip }, async (t) => {
+test("two machines told at the same moment do a card once, each in its own terminal command", { skip }, async () => {
   const { dir, host, publish } = world()
   const names = ["a", "b", "c"]
   publish(Object.fromEntries(names.map((name) => [name, open(name)])))
   const shell = ["node", "-e", `require("child_process").spawn("sh", ["-c", process.argv[2] + "; exit"], { detached: true, stdio: "ignore" }).unref()`, "{title}", "{command}"]
   const serves = ["oak", "elm"].map((name) => host(name, { agent: staying(dir), open: shell }).start("serve"))
-  t.after(() => { for (const { child } of serves) child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await until(() => pids(dir).length === 3, { say: () => serves.map(({ text }) => text).join("\n") })
   await sleep(3000)
   assert.equal(pids(dir).length, 3)
 })
 
-test("claimed issues are passed by without a wait each, and GitHub is asked once for all of them", { skip }, async (t) => {
+test("claimed issues are passed by without a wait each, and GitHub is asked once for all of them", { skip }, async () => {
   const { dir, host, publish, github, asked } = world()
   publish({ a: card("a", { status: "drafting", next: "Water it." }) })
   const refs = [1, 2, 3, 4, 5].map((number) => issue(`o/r#${number}`, { createdAt: `2026-12-0${number}T00:00:00Z` }))
@@ -222,7 +237,6 @@ test("claimed issues are passed by without a wait each, and GitHub is asked once
   const full = path.join(dir, "full")
   writeFileSync(full, "")
   const serve = host("oak", { issues: "org:o", agent: staying(dir), settleSeconds: 30, githubSeconds: 60, retrySeconds: 60, retryMaxSeconds: 60, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`], watch: [full], claim: ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 0 : 1)", "{issue}"] }).start("serve")
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await sleep(1500)
   assert.doesNotMatch(serve.text, /opened/u)
   rmSync(full)
@@ -244,18 +258,17 @@ test("an issue that was refused isn't opened again before GitHub has been read a
   assert.equal(count(serve.text, "opened o/r#1"), 1)
 })
 
-test("nothing opens until the agent opened before it has started, so there's no second one a full machine didn't ask for", { skip }, async (t) => {
+test("nothing opens until the agent opened before it has started, so there's no second one a full machine didn't ask for", { skip }, async () => {
   const { dir, host, publish } = world()
   publish(Object.fromEntries(["a", "b", "c"].map((name) => [name, open(name)])))
   const log = path.join(dir, "log")
   const opener = ["node", "-e", `const fs = require("fs"); const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\\n").length - 1 : 0); fs.appendFileSync(${JSON.stringify(log)}, lines(${JSON.stringify(path.join(dir, "pids"))}) + "\\n"); require("child_process").spawn("sh", ["-c", "sleep 1; " + process.argv[1]], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
   const serve = host("oak", { agent: staying(dir), open: opener, settleSeconds: 0.5 }).start("serve")
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await until(() => pids(dir).length === 3, { say: () => serve.text })
   assert.equal(read(log), "0\n1\n2\n")
 })
 
-test("serve gives every second agent for what was asked to work that stopped, and one that never started uses up no turn", { skip }, async (t) => {
+test("serve gives every second agent for what was asked to work that stopped, and one that never started uses up no turn", { skip }, async () => {
   const { dir, host, publish, github } = world()
   const stopped = [1, 2, 3].map((number) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", headRefName: `topic-${number}`, commits: { nodes: [{ commit: { committedDate: `2026-12-0${number}T00:00:00Z`, statusCheckRollup: null } }] } }))
   const ask = (slug, day, step) => [slug, card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps: [step] })]
@@ -269,13 +282,12 @@ test("serve gives every second agent for what was asked to work that stopped, an
   const dies = path.join(dir, "dies.cjs")
   writeFileSync(dies, `const fs = require("fs"); if (process.argv.includes("run") && !fs.existsSync(${JSON.stringify(once)})) { fs.writeFileSync(${JSON.stringify(once)}, ""); process.exit(9) }`)
   const serve = host("oak", { agent: staying(dir), settleSeconds: 0 }).start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${dies}` })
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   const opened = () => [...serve.text.matchAll(/opened home\/garden\/(\w+):/gu)].map(([, slug]) => slug)
   await until(() => opened().length >= 3, { say: () => serve.text })
   assert.deepEqual(opened().slice(0, 3), ["left1", "left2", "new"])
 })
 
-test("an issue with the turn's label gets one start in so many, counted over a restart, and a refused one uses up no turn and holds nobody up twice", { skip }, async (t) => {
+test("an issue with the turn's label gets one start in so many, counted over a restart, and a refused one uses up no turn and holds nobody up twice", { skip }, async () => {
   const { dir, host, github, publish } = world()
   publish({ kept: card("kept", { status: "done" }) })
   const at = (day) => `2026-12-${day}T00:00:00Z`
@@ -283,20 +295,27 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   const ideas = [1, 2, 3].map((number) => issue(`o/r#${number}`, { labels: ["idea"], createdAt: at(`0${number}`) }))
   const issues = [...asks, ...ideas]
   github({ issues, refs: Object.fromEntries(issues.map((one) => [`o/r#${one.number}`, one])) })
-  // Nobody gets the oldest idea.
-  const claim = ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 1 : 0)", "{issue}"]
+  // "opened" is logged before spawn. Stop serve while the sixth worker is claiming, before its agent starts.
+  const claiming = path.join(dir, "claiming")
+  const claim = ["node", "-e", `
+    if (process.argv[1] === "o/r#1") process.exit(1)
+    if (process.argv[1] === "o/r#25") {
+      const fs = require("fs")
+      fs.writeFileSync(process.argv[2], "")
+      setInterval(() => { if (!fs.existsSync(process.argv[2])) process.exit(0) }, 50)
+      setTimeout(() => process.exit(1), 60_000)
+    }
+  `, "{issue}", claiming]
   const oak = host("oak", { issues: "org:o", turn: { label: "idea", every: 3 }, agent: staying(dir), claim, settleSeconds: 0, githubSeconds: 60, retrySeconds: 600, retryMaxSeconds: 600, staleSeconds: 60 })
   const serves = []
   const start = () => { serves.push(oak.start("serve")); return serves.at(-1) }
   const opened = () => serves.flatMap(({ text }) => [...text.matchAll(/opened o\/r#(\d+):/gu)].map(([, number]) => number))
   const say = () => serves.map(({ text }) => text).join("\n--\n")
-  // Asked to end, because one that is killed doesn't report what it covered.
-  t.after(async () => { const last = serves.at(-1); last.child.kill("SIGTERM"); await last.ended; for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   const first = start()
-  await until(() => opened().length >= 6, { ms: 120_000, say })
-  // It ends as soon as it opened one, which is when an update ends it. That one starts all the same, and counts.
+  await until(() => existsSync(claiming), { ms: 120_000, say })
   first.child.kill("SIGKILL")
   await first.ended
+  rmSync(claiming)
   const before = opened().length
   await until(() => pids(dir).length >= before - 1, { ms: 60_000, say })
   start()
@@ -306,14 +325,13 @@ test("an issue with the turn's label gets one start in so many, counted over a r
   assert.match(first.text, /refused o\/r#1: it couldn't be claimed/u)
 })
 
-test("a worker that dies before it says anything is noticed at once and tried again", { skip }, async (t) => {
+test("a worker that dies before it says anything is noticed at once and tried again", { skip }, async () => {
   const { dir, host, publish } = world()
   publish({ a: open("a") })
   const once = path.join(dir, "once")
   const dies = path.join(dir, "dies.cjs")
   writeFileSync(dies, `const fs = require("fs"); if (process.argv.includes("run") && !fs.existsSync(${JSON.stringify(once)})) { fs.writeFileSync(${JSON.stringify(once)}, ""); process.exit(9) }`)
   const serve = host("oak", { agent: staying(dir) }).start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${dies}` })
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await until(() => pids(dir).length === 1, { say: () => serve.text })
   assert.match(serve.text, /ended before it started/u)
 })
@@ -400,12 +418,11 @@ test("work ready shows at once that an agent has just ended, and the wait after 
   }
 })
 
-test("a desk that can't be reached is tried again after a wait, also with work queued", { skip }, async (t) => {
+test("a desk that can't be reached is tried again after a wait, also with work queued", { skip }, async () => {
   const { dir, desk, host, publish, github } = world()
   publish({ a: open("a"), b: open("b"), c: open("c") })
   github()
   const serve = host("oak", { issues: "org:o", agent: staying(dir), settleSeconds: 2, retrySeconds: 3 }).start("serve")
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await until(() => pids(dir).length === 1, { say: () => serve.text })
   renameSync(desk, `${desk}.away`)
   await until(() => /couldn't look/u.test(serve.text), { say: () => serve.text })
@@ -420,7 +437,6 @@ test("work whose agent was killed goes first in its group on every machine, and 
   publish({ a: open("a"), b: open("b"), c: open("c") })
   const [oak, elm] = ["oak", "elm"].map((name) => host(name, { staleSeconds: 60, retrySeconds: 30, retryMaxSeconds: 30, agent: staying(dir) }))
   const first = (one) => one.ready().ready[0].id
-  t.after(() => { for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   const run = async (id, end) => {
     const had = pids(dir).length
     const worker = oak.start("run", id)
@@ -540,15 +556,14 @@ test("a worker that can't be opened or never comes is tried again later, and the
   }
 })
 
-test("a card finished while it stood in line isn't opened, and a worker started by hand is no business of the one being opened", { skip }, async (t) => {
+test("a card finished while it stood in line isn't opened, and a worker started by hand is no business of the one being opened", { skip }, async () => {
   const { dir, host, publish, github } = world()
   publish({ a: open("a"), b: open("b"), hand: card("hand", { status: "validating", next: "Water it. Waits for 2099-01-05" }) })
   github()
   const started = path.join(dir, "started")
-  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", "while [ ! -e '${started}' ]; do sleep 0.1; done; " + process.argv[1]], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
+  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", 'while [ ! -e "$1" ]; do [ -d "$DESK_TEST_WORK_PROCESSES" ] || exit 1; sleep 0.1; done; ' + process.argv[1], "sh", process.argv[2]], { detached: true, stdio: "ignore" }).unref()`, "{command}", started]
   const oak = host("oak", { issues: "org:o", settleSeconds: 3, open: opener, agent: staying(dir) })
   const serve = oak.start("serve")
-  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await until(() => /opened home\/garden\/a/u.test(serve.text), { say: () => serve.text })
   oak.start("run", "home/garden/hand", "--", ...staying(dir))
   await until(() => pids(dir).length === 1)

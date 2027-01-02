@@ -31,10 +31,10 @@ export async function readFiles(targets, request, onPage) {
           if (request.kind === "file") {
             send({ target, file: await fetchedView(target, request.file) })
           } else {
-            const { snapshot, local, dateWarning } = await fetchedView(target)
-            const result = await search({ snapshot })
-            const changes = await search({ local })
-            send({ target: { ...target, dateWarning }, result, changes })
+            const view = await fetchedView(target)
+            const result = await search({ snapshot: view.snapshot })
+            const changes = await search({ local: view.local })
+            send({ target: { ...target, dateWarning: view.dateWarning }, result, changes })
           }
           continue
         } catch {
@@ -51,26 +51,35 @@ export async function readFiles(targets, request, onPage) {
 
 const SOURCE = `
   const { workerData: { url, targets, request }, parentPort } = require("node:worker_threads")
-  import(url).then(mod => mod.readFiles(targets, request, page => parentPort.postMessage(page)))
+  import(url).then(mod => {
+    const send = (page, index) => parentPort.postMessage({ page, index })
+    if (request.kind === "task") {
+      return Promise.all(targets.map((target, index) => mod.readFiles([target], request, page => send(page, index))))
+    }
+    let index = 0
+    return mod.readFiles(targets, request, page => send(page, index++))
+  })
 `
 
 /** One page per target. With `withinMs`, a desk not read by then gets a page with `late` and a reason instead of results. */
 export function searchFiles(targets, request, signal, { withinMs } = {}) {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
+    // Folder lookups can finish out of order. Keep slots by registry position, not by possibly repeated name.
     const pages = []
+    let received = 0
     const worker = new Worker(SOURCE, { eval: true, workerData: { url: import.meta.url, targets, request } })
     const abort = () => worker.terminate()
     signal?.addEventListener("abort", abort, { once: true })
     const timer = withinMs === undefined ? undefined : setTimeout(() => {
-      const late = targets.slice(pages.length).map(({ name }) => ({
+      resolve(targets.map(({ name }, index) => pages[index] ?? {
         desk: name, late: true, reason: `Reading this desk took longer than ${withinMs / 1000} s. To wait for it, search it alone: desks: [${JSON.stringify(name)}].`,
       }))
-      resolve([...pages, ...late])
       worker.terminate()
     }, withinMs)
-    worker.on("message", (page) => {
-      if (pages.push(page) === targets.length) resolve(pages)
+    worker.on("message", ({ page, index }) => {
+      pages[index] = page
+      if (++received === targets.length) resolve(pages)
     })
     worker.once("error", reject)
     worker.once("exit", () => {

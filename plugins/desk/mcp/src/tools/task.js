@@ -1788,7 +1788,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
   const finalSteps = readSteps(newBody)
-  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived)
+  const terminal = TERMINAL_STATUSES.has(merged.status)
+  const runs = terminal ? {} : await stepRuns(newBody, { env, gh })
+  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived, repoNames[0], runs.step_runs)
   const stillReady = (id) => advice.ready.has(id)
   if (stepResult !== null) stepResult.ready = stepResult.ready.filter(stillReady)
   refreshed.ready = refreshed.ready.filter(stillReady)
@@ -1829,7 +1831,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that
   // is already done (a run finished the step, logged it, and reported "Done" over a card still pointing at it): show
   // the step the card still carries and say it was not touched. A terminal status leaves no next step to keep current.
-  const terminal = TERMINAL_STATUSES.has(merged.status)
   const currentStep = nextStepOf(newBody)
   if (nextStep !== undefined) result.next_step = currentStep
   // Keys that look like a next step or a blocker but are not an alias: written as given, never read by Desk.
@@ -1852,7 +1853,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
   // in four acceptance rounds running).
   if (!terminal) {
-    Object.assign(result, await stepRuns(newBody, { env, gh }))
+    Object.assign(result, runs)
     const status = typeof merged.status === "string" && merged.status !== "" ? merged.status : "no recorded status"
     result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep, result.step_runs)}`
     result.report_note = `Do not tell the operator this task is done; it is at ${status}.`

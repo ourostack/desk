@@ -8,6 +8,7 @@ import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/to
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
 import { cardName } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { readWait } from "../../../../../plugins/desk/mcp/src/desk/waits.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const REPOS = [{ name: "widgets" }, { name: "gadgets" }]
@@ -31,6 +32,36 @@ test("the first step creates the table right after the Outcome section, and late
   assert.equal(second.step_note, undefined)
   const text = await fs.readFile(file, "utf8")
   assert.match(text, new RegExp(`Ship it\\.\\n\\n## Steps\\n\\n${HEAD.replaceAll("|", "\\|")}\\n\\| api \\| — \\| widgets \\| pending \\| — \\|\\n\\| ui \\| api \\| gadgets \\| pending \\| — \\|\\n\\n## Progress log`, "u"))
+})
+
+test("the save answer does not call a step ready while its evidence says to wait", async () => {
+  const { root } = await newCard()
+  const wait = await update(root, { id: "ship", evidence: "Built. Waits for o/widgets#12 to merge. Test it." })
+  assert.equal(wait.step_note, undefined)
+  assert.equal(wait.next_step_gaps, undefined)
+  const prose = await update(root, { id: "test", evidence: "Row 21 waits for group 18." })
+  assert.equal(prose.step_note, "now ready: test")
+  assert.deepEqual(prose.next_step_gaps, { ready: ["test"] })
+  const due = await update(root, { id: "due", evidence: "Waits for o/widgets#12. Look again by: 2000-01-01" })
+  assert.equal(due.step_note, "now ready: due")
+  assert.equal((await update(root, { id: "ship", evidence: "Waits for 2099-01-01. Test it." })).step_note, undefined)
+  assert.equal((await update(root, { id: "ship", evidence: "No more waiting." })).step_note, "now ready: ship")
+  assert.equal((await update(root, { id: "ship", evidence: "Still ready." })).step_note, undefined)
+})
+
+test("a separate reason never silently turns a new wait into history", async () => {
+  const { root } = await newCard()
+  const evidence = "Built. Waits for o/widgets#12 to merge. Deploy."
+  for (const step of [{ id: "ship", state: "blocked", evidence, reason: "Need CI" }, { id: "ship", evidence: "Waits for o/widgets#13" }]) {
+    const saved = await update(root, step)
+    assert.match(saved.steps_notes.join(), /ship.*Waits for.*`reason`/u)
+    assert.equal(readWait(saved.step.evidence).waits, null)
+  }
+  const corrected = await update(root, { id: "ship", reason: "Need CI. Waits for o/widgets#13." })
+  assert.deepEqual(readWait(corrected.step.evidence).waits, [{ ref: "o/widgets#13" }])
+  const replaced = await update(root, { id: "ship", reason: "Need a decision" })
+  assert.equal(readWait(replaced.step.evidence).waits, null)
+  assert.equal(replaced.steps_notes, undefined)
 })
 
 test("a card with no Outcome section gets the table at the top, an empty body gets only the table, and an Outcome last in the body is followed by it", async () => {
@@ -82,11 +113,20 @@ test("an evidence update saves the new words and tells the writer which live wai
   assert.doesNotMatch(note, /Started the job/u)
   assert.match(note, /build.*worker/iu)
   assert.match(note, /task_update.*evidence/u)
-  assert.match(note, /last sentence/u)
+  assert.match(note, /Put "Look again by: [^"]+" at the end/u)
   assert.match(note, /Waits for .*to merge.*to close.*to be released in/u)
   assert.match(note, /actions\/runs\/\d+/u)
   assert.match(note, /Look again by: YYYY-MM-DDThh:mmZ/iu)
   assert.equal((await update(root, { id: "build", evidence: "Still building" })).steps_notes, undefined)
+})
+
+test("the lost-wait reply restores first and middle waits without quoting other evidence", async () => {
+  const prior = "Waits for 2099-01-05 and Waits for 2099-01-06. Started the job. Waits for 2099-01-07; review o/widgets#7. Look again by: 2099-01-08"
+  const { root } = await newCard(undefined, { steps: [{ id: "build", state: "in progress", evidence: prior }] })
+  const answer = await update(root, { id: "build", evidence: "The build job has it" })
+  const restored = JSON.parse(/lost its wait: ("[^"]+")/u.exec(answer.steps_notes[0])[1])
+  assert.equal(restored, "Waits for 2099-01-05 and Waits for 2099-01-06. Waits for 2099-01-07. Look again by: 2099-01-08")
+  assert.deepEqual(readWait(restored).waits, readWait(prior).waits)
 })
 
 test("a readable replacement, an expired wait or a step leaving progress needs no warning", async () => {
