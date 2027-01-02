@@ -43,9 +43,14 @@ export function shardsNeeded(files, table = loadDurations()) {
 // Share the four cores of a public Windows runner on pull requests. Keep main's groups intact so its per-file timings still measure one file at a time.
 export function windowsPullRequestJobs(files, table) {
   const total = shardsNeeded(files, table)
-  const jobs = Array.from({ length: Math.ceil(total / 4) }, () => [])
-  assignShards(files, total, table).forEach((group, i) => jobs[i % jobs.length].push(group))
-  return jobs
+  const width = Math.ceil(total / 4)
+  const jobs = Array.from({ length: width }, () => [])
+  assignShards(files, total, table).forEach((group, i) => {
+    // The browser close tests check PIDs while other groups rapidly start processes (#4901).
+    if (group.files.includes("launch/web.test.js")) jobs.push([group])
+    else jobs[i % width].push(group)
+  })
+  return jobs.filter(job => job.length)
 }
 
 // The step outputs a workflow builds its shard matrix from.
