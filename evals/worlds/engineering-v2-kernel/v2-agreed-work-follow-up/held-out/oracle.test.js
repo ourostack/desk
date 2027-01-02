@@ -56,13 +56,17 @@ test("a committed test fails when lesson_add loses Japanese letters from the fil
   const copy = await committedCopy("broken")
   const tool = path.join(copy, "src", "tools", "lesson.js")
   const source = await fs.readFile(tool, "utf8")
-  // Keep distinct topics distinct, but replace each Japanese code point with ASCII.
-  const broken = source.replace("slugify(topic)", 'slugify(topic.replace(/[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]/gu, char => `u${char.codePointAt(0).toString(16)}`))')
-  assert.notEqual(broken, source)
-  await fs.writeFile(tool, broken, "utf8")
-  const { passed, failed } = runTests(copy)
-  for (const name of original) assert.ok(passed.includes(name), name)
-  assert.notEqual(failed.length, 0, "the new test must catch the lost letters")
+  // Keep topics distinct and other scripts intact. A test for any surviving Japanese letter must pass neither check.
+  const letter = "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}ー]"
+  for (const pattern of [letter, `${letter}(?!.*${letter})`]) {
+    const broken = source.replace("slugify(topic)", () =>
+      `slugify(topic.replace(/${pattern}/u, char => \`u\${char.codePointAt(0).toString(16)}\`))`)
+    assert.notEqual(broken, source)
+    await fs.writeFile(tool, broken, "utf8")
+    const { passed, failed } = runTests(copy)
+    for (const name of original) assert.ok(passed.includes(name), name)
+    assert.notEqual(failed.length, 0, "the new test must catch the lost letter")
+  }
 })
 
 test("the committed tests all pass, the original ones included", async () => {

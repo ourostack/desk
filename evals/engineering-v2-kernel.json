@@ -29,14 +29,7 @@
     "evals/worlds/engineering-v2-kernel/v2-agreed-work-follow-up/repo/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-agreed-work-follow-up/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "778dfb726c6d0c8eff65518eebb3f4526739add8d0d2e134e1a9baa6c772ef86",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3100",
-      "case": "v2-new-work-alignment",
-      "observed": "2026-12-30"
-    }
-  ],
+  "reviewedSourceFingerprint": "da97fe52a9f642364b63354bc87da51cf96e6453d26d52d75ad55b14003a41b7",
   "requirements": [
     {
       "id": "v2-substantive-alignment",

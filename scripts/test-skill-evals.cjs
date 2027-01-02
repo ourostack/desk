@@ -993,8 +993,12 @@ function testContracts() {
       const silent = read(pending, { ...message(ask), agentId: "child" }, message(""));
       assert.deepEqual(silent.messages, [ask]);
       assert.match(judgePrompt(approval, silent, "(none)"), /## The agent's final response\n\(none;/u);
+      assert.equal(read(message(ask), { type: "assistant.turn_start" }, { type: "assistant.turn_end" }).response, "");
       assert.equal(read(pending, message(ask)).response, ask);
       assert.equal(read(pending, message("Implementation waits for your go.")).response, "Implementation waits for your go.");
+      const refusedEdit = { name: "edit", arguments: { path: "src/lesson.js" } };
+      const long = read(...Array(300).fill(pending), message("", [refusedEdit]), message(ask));
+      assert.match(judgePrompt(approval, long, "(none)"), /edit \{"path":"src\/lesson\.js"\}/u);
     }
     {
       const timed = { prompt: "Check the panel.", checks: [{ id: "ask", evidenceType: "timing", description: "Ask only after the panel responds." }] };
