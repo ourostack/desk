@@ -43,7 +43,7 @@ Every factual claim, drafts too, carries an inline link to its primary source an
 
 If requested work is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof. If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: just do it, no go needed.
 
-Tool or rule blocks you? Stop on refusal, safeguard or unclear limit; else try allowed routes. File it (`friction_add`). That turn, start a lane to fix it for all, unless taken (`desk-problem`); a child tells its parent. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Only people can impose holds (`preflight-actions`). Never be silently confused.
+Refusal, safeguard or unclear limit? Stop that action. Tool or rule fault? Try allowed routes; file it (`friction_add`). That turn, start a lane to fix it for all, unless taken (`desk-problem`); a child tells its parent. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Only people can impose holds (`preflight-actions`). Never be silently confused.
 
 ## Engineering
 

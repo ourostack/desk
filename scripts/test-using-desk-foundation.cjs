@@ -519,7 +519,7 @@ function main() {
   ]);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
-    "Tool or rule blocks you? Stop on refusal, safeguard or unclear limit; else try allowed routes. File it (`friction_add`).",
+    "Refusal, safeguard or unclear limit? Stop that action. Tool or rule fault? Try allowed routes; file it (`friction_add`).",
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
