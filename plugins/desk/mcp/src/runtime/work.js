@@ -20,7 +20,7 @@ import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksOf, beforeTurn, cardName, endedWorker, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksOf, beforeTurn, cardName, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -636,7 +636,14 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           fits = free() && room()
         }
         if (!fits) openAt = Date.now() + seconds("roomRetry")
-        else await open(next())
+        else {
+          // The last look may be minutes old, and another machine may have taken some of it since.
+          seatsNow({ desks: config.desks.map((desk) => openDesk(desk, env)), config, env, github })
+          const still = queue.filter(({ id }) => !hadElsewhere(id, github))
+          if (still.length < queue.length) event()
+          queue = still
+          if (queue.length > 0) await open(next())
+        }
       }
     } catch (error) {
       log(`couldn't look: ${error.message}`)

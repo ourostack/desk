@@ -483,6 +483,34 @@ test("work that was cut off goes first only while nothing new is asked for", { s
   assert.equal(first(), "home/garden/a")
 })
 
+test("work another machine took since the last look isn't tried, and an issue among it waits for GitHub", { skip }, async (t) => {
+  const { dir, host, publish, github, asked, sit } = world()
+  publish({ a: open("a") })
+  const red = issue("o/r#1", { labels: ["fixes-main"] })
+  github({ issues: [red], refs: { "o/r#1": red } })
+  const full = path.join(dir, "full")
+  writeFileSync(full, "")
+  const fits = path.join(dir, "fits")
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { issues: "org:o", githubSeconds: 15, settleSeconds: 0.1, staleSeconds: 60, watch: [watched], room: ["node", "-e", `const fs = require("fs"); if (fs.existsSync(${JSON.stringify(full)})) process.exit(1); fs.writeFileSync(${JSON.stringify(fits)}, "")`] }).start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  await until(() => count(asked(), "is:issue") === 1, { say })
+  await sleep(1500)
+  const leave = ["o/r#1", "home/garden/a"].map((id) => sit(id, "elm"))
+  rmSync(full)
+  // There's room now, but all it knew of is taken.
+  await until(() => existsSync(fits), { say })
+  publish({ b: open("b") })
+  appendFileSync(watched, "x\n")
+  await until(() => serve.text.includes("ended home/garden/b: exit 0"), { say })
+  for (const gone of leave) gone()
+  await until(() => serve.text.includes("ended o/r#1"), { ms: 60_000, say })
+  assert.equal(count(asked(), "is:issue"), 2)
+  assert.doesNotMatch(serve.text, /refused/u)
+})
+
 test("an issue's agent is judged once GitHub has been read again, also after GitHub was down", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   publish({ a: card("a", { status: "done" }) })
