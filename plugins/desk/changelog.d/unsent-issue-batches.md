@@ -1,0 +1,1 @@
+Old Desk releases no longer have to wait forever for a receipt for an issue batch that was printed but never sent. Once every event has arrived in a later batch or its issue has closed, normal cleanup can remove the copy a day later. Unconfirmed sends still keep their copies.

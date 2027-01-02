@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as pause } from "node:timers/promises"
-import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
+import { compactIssueReceipts, issueReceipt, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimSource, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
@@ -1223,7 +1223,7 @@ async function readLeftovers(api, drain, state, listed, recorded, deferred, now,
       } catch (error) {
         if (error.code === "drains_gh_token_refused") throw error
         // An issue that was deleted or moved away has nothing left to read.
-        if ([404, 410].includes(error.status)) issues.push({ number, state: "closed", updated_at: state.seen[number]?.updatedAt ?? isoSeconds(now) })
+        if ([404, 410].includes(error.status)) issues.push({ number, state: "closed", missing: true, updated_at: state.seen[number]?.updatedAt ?? isoSeconds(now) })
         else deferred.push({ number, message: error.message, code: error.code })
       }
     })
@@ -1810,6 +1810,11 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (!pickups) {
       state.leftovers = leftoversOf(state, deferred)
       if (!state.leftovers.length) delete state.leftovers
+      // The printed revision outlives `seen`. Check it at retention, not against an intervening inventory.
+      const unread = new Set(deferred.map(item => item.number))
+      progress.closed = listed.issues.filter(issue => !issue.pull_request && !issue.missing && issue.state === "closed" &&
+        (issue.repository_url === undefined || (isText(issue.repository_url) && issue.repository_url.toLowerCase().endsWith(`/${drain.repo.toLowerCase()}`))) &&
+        validTime(issue.updated_at) && !unread.has(issue.number) && !state.pending.some(event => event.number === issue.number))
     }
     progress.unread = [...deferred, ...activity].map(item => item.number)
   } catch (error) {
@@ -3075,7 +3080,12 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         }
         // A late answer can only change this private copy, never a checkpoint or a later repository.
         const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, progress, verifyLogin: drain.useGhToken || (drain.pickupJournal && pickupReceipts) })
-        if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" }, api, unread: progress.unread, draftListing: progress.draftListing }
+        if (!drain.pickupJournal) {
+          const observation = await poll() ?? { cycle: "failed" }
+          if (progress.closed?.length) rememberReceipt(state, repo, sessionOf(drain, state), paths, "closed", progress.closed, now)
+          compactIssueReceipts(drainsHome({ env }), state, now - GONE_MS, now)
+          return { state, observation, api, unread: progress.unread, draftListing: progress.draftListing }
+        }
         // An active writer or an unreadable journal can stop here, before pollDrain reports its meter.
         if (drain.useGhToken) finishPoll(state, api, now)
         else state.calls = { total: 0, notModified: 0 }
@@ -3471,6 +3481,12 @@ function rememberWaiting(state, since, draft) {
   if (draft) work[`draft-${draft.number}`] ??= since
 }
 
+function rememberReceipt(state, repo, session, paths, id, events, now) {
+  if (!session || !paths.config) return
+  const prior = Array.isArray(state.callbackReceipts) ? state.callbackReceipts : []
+  state.callbackReceipts = [...prior, issueReceipt(repo, session, paths, id, events, now)]
+}
+
 function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (state?.pickupPin) return { ok: true, changed: false, reason: "Shared pickup checks the issue itself. Run drains poll after posting the claim or answer." }
   if (error !== undefined && !isText(error)) throw problem("desk_drains_ack_error", "drains ack", "--error has no delivery result", "check the runner's delivery report", "retry the callback with --error and the reason, or omit --error only for confirmed delivery")
@@ -3617,6 +3633,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
     const delivered = new Set(events)
     state.pending = state.pending.filter(event => !delivered.has(event))
+    rememberReceipt(state, repo, expected, paths, wake, events, now)
     // Only a batch made entirely of still-pending events can return after a partial delivery.
     if (state.successor?.batches) {
       const pending = new Set(state.pending.map(event => event.number))
