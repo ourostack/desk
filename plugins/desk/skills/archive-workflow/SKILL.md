@@ -126,4 +126,4 @@ search reaches every surface — the active desk and the back-of-the-room shelve
 
 the archive is the historical record. to add something it lacks, such as evidence, a pointer or a correction, call `task_update` on the archived task: the card is changed where it is and stays archived.
 
-if a cancelled task needs to be restarted, create a new task instead of un-archiving it. the only reopening is for delivered work that needs a sign-off or a refusal handled, which goes through `task_update` with `unarchive: true` (see "Archiving a delivered task"). resurrecting a directory in place loses the "this was abandoned then restarted" signal that a fresh task preserves.
+when the same outcome is asked for again, delivered or cancelled, its own card comes back. `task_create` shows that card and gives the `task_update` call that folds the new ask into it.
