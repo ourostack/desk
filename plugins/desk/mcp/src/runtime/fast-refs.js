@@ -4,11 +4,11 @@
 // answers null and the caller asks Git instead.
 
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
-import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, utimesSync } from "node:fs"
+import { createHash, randomBytes } from "node:crypto"
+import { appendFileSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { inflateSync } from "node:zlib"
+import { deflateSync, inflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, cardCounterpartPath, cardDoneEvidenceState, hookScript, isCardPath } from "../desk/card-commit-guard.js"
 import { branchLockHolder, clearDeadBranchLock, withBranchLock } from "../util/branch-lock.js"
 
@@ -170,11 +170,15 @@ function sectionValue(config, header, name) {
  * from `.git` files instead of a process. A `spawnSync`-shaped answer, or null when Git must be asked (any other command, a
  * detached HEAD, a ref or setting the files do not plainly hold, a folder below the top of its work tree).
  */
-// A config file's text with every file it includes (whatever the include's condition) appended; null past a few levels.
+// An include whose path isn't alone on its line as Git would read it: quoted, commented, continued, or on the section's own line.
+const ODD_INCLUDE = /^\s*\[\s*include[^\]\n]*\][^\S\n]*[^\s#;]|^\s*path\s*=.*["#;\\]|^\s*path\s*=\s*(?:%\(|~[^/])/imu
+
+// A config file's text with every file it includes (whatever the include's condition) appended; null past a few levels, or
+// when an include is written in a way only Git reads.
 function withIncludes(file, active, depth = 0) {
   const text = readText(file)
   if (!/^\s*\[\s*include/imu.test(text)) return text
-  if (depth > 3) return null
+  if (depth > 3 || ODD_INCLUDE.test(text)) return null
   const home = active.HOME || os.homedir()
   const parts = [text]
   for (const [, target] of text.matchAll(/^\s*path\s*=\s*(.+?)\s*$/gimu)) {
@@ -448,6 +452,73 @@ function readLooseObject(commonDir, sha) {
   const [type, sizeText] = raw.subarray(0, nul).toString("ascii").split(" ")
   const data = raw.subarray(nul + 1)
   return String(data.length) === sizeText ? { type, data } : null
+}
+
+// Keeps one object the way Git does: written whole and on disk under a temporary name `git gc` knows to clear, then renamed.
+function writeLooseObject(commonDir, type, data) {
+  const whole = Buffer.concat([Buffer.from(`${type} ${data.length}\0`), data])
+  const sha = createHash("sha1").update(whole).digest("hex")
+  const folder = path.join(commonDir, "objects", sha.slice(0, 2))
+  const kept = path.join(folder, sha.slice(2))
+  // Already kept: it needs only a new date, so that no clean-up takes it. Windows refuses a rename over a read-only file.
+  if (readLooseObject(commonDir, sha) !== null) {
+    const now = new Date()
+    utimesSync(kept, now, now)
+    return sha
+  }
+  mkdirSync(folder, { recursive: true })
+  const draft = path.join(folder, `tmp_obj_${randomBytes(6).toString("hex")}`)
+  try {
+    const file = openSync(draft, "wx", 0o444)
+    try {
+      writeFileSync(file, deflateSync(whole))
+      fsyncSync(file)
+    } finally {
+      closeSync(file)
+    }
+    renameSync(draft, kept)
+  } catch (error) {
+    rmSync(draft, { force: true })
+    throw error
+  }
+  return sha
+}
+
+// A name or address Git would write as it stands. It trims some punctuation at the ends and drops a few characters anywhere.
+const PLAIN_IDENT = /^[A-Za-z0-9](?:[A-Za-z0-9 _.@+-]*[A-Za-z0-9])?$/u
+// A time zone by name. Git and Node read the other forms `TZ` can take differently.
+const PLAIN_ZONE = /^(?:UTC|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)$/u
+// Settings that change how Git keeps an object or who it says made a commit.
+const OWN_COMMIT_RULES = "objectformat|sharedrepository|commitencoding|\\bauthor\\b|\\bcommitter\\b"
+
+/**
+ * Makes the parentless commit `git hash-object -w`, `mktree` and `commit-tree` would make of one file, without starting Git.
+ * The `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables win over `name` and `email`, as they do in Git. Returns the commit's id,
+ * or null when Git must do it: another kind of repository, a setting or identity Git would treat in its own way, or a write
+ * that failed, which Git can then explain.
+ */
+export function commitOneFile(root, { file, text, message, name, email }, env = process.env) {
+  try {
+    if (!lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })) return null
+    if (env.TZ !== undefined && !PLAIN_ZONE.test(env.TZ)) return null
+    const dirs = plainCheckout(root, env)
+    // Git looks further up when a `.git` folder holds no repository.
+    if (dirs !== null && ![path.join(dirs.gitDir, "HEAD"), path.join(dirs.commonDir, "objects")].every((part) => statSync(part, { throwIfNoEntry: false }))) return null
+    if (dirs === null || hasEnvVar(env, "GIT_OBJECT_DIRECTORY", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE") || !configSilentOn(dirs, OWN_COMMIT_RULES, env)) return null
+    const who = (role) => [env[`GIT_${role}_NAME`] ?? name, env[`GIT_${role}_EMAIL`] ?? email]
+    const author = who("AUTHOR")
+    const committer = who("COMMITTER")
+    if (![...author, ...committer].every((part) => PLAIN_IDENT.test(part))) return null
+    const now = new Date()
+    const east = -now.getTimezoneOffset()
+    const zone = `${east < 0 ? "-" : "+"}${String(Math.floor(Math.abs(east) / 60)).padStart(2, "0")}${String(Math.abs(east) % 60).padStart(2, "0")}`
+    const signed = ([person, address]) => `${person} <${address}> ${Math.floor(now.getTime() / 1000)} ${zone}`
+    const blob = writeLooseObject(dirs.commonDir, "blob", Buffer.from(text))
+    const tree = writeLooseObject(dirs.commonDir, "tree", Buffer.concat([Buffer.from(`100644 ${file}\0`), Buffer.from(blob, "hex")]))
+    return writeLooseObject(dirs.commonDir, "commit", Buffer.from(`tree ${tree}\nauthor ${signed(author)}\ncommitter ${signed(committer)}\n\n${message}\n`))
+  } catch {
+    return null
+  }
 }
 
 // `paths` null lists this one folder, its folders included.

@@ -1,1 +1,0 @@
-[`work`](docs/work.md#small-ideas-get-a-turn) can give issues with a label you choose one start in so many, such as one in twenty, the oldest first. So a small idea of an agent's own gets made without being passed off as something a person asked for. Set `turn` in the config; without it nothing changes.

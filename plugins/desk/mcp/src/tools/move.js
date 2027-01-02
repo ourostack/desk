@@ -35,7 +35,7 @@ import {
 } from "../util/fm.js"
 import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
-import { copyIndex, lockIndex } from "../util/index-lock.js"
+import { copyIndex, lockIndex, unlockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { isGitRepository, gitRepositoryState, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, changedBetween, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines, withLocksNamed } from "../util/git-stage.js"
@@ -901,7 +901,7 @@ function changeIndex(root, move, paths, spawnGit, changes) {
     return true
   } finally {
     try { removeWithRetry(prepared, { force: true }) }
-    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+    finally { unlockIndex(index) }
   }
 }
 

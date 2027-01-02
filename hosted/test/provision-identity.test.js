@@ -226,6 +226,25 @@ test("the file is kept when the write fails or with --keep-file", async (t) => {
   assert.equal(third.cloud.vault.secrets["apple-siwa-key-b-test"].value, APPLE_KEY);
 });
 
+const brokenReply = "ERROR: HTTP/1.1 403\nConnection broken: IncompleteRead(0 bytes read, 250 more expected)";
+
+test("an incomplete vault reply during Apple import keeps the file without writing twice", async (t) => {
+  const context = setup(t);
+  const file = appleFile(context.dir);
+  const runner = async (cmd, args, options) => {
+    const result = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error(options.input), { stderr: brokenReply });
+    return result;
+  };
+  await assert.rejects(context.go({ appleKeyFile: file, appleKeySlot: "a" }, { runner }), (error) => {
+    assert.match(error.message, /may have saved.*file was kept/);
+    assertNoneOf(error.message, [APPLE_KEY]);
+    return true;
+  });
+  assert.ok(existsSync(file));
+  assert.equal(context.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set")).length, 1);
+});
+
 // --- Gateway secret and copies ----------------------------------------------------------------------------------
 
 test("the gateway secret is created with --append and written without a trailing newline, and appears in no argv or output", async (t) => {
@@ -836,6 +855,203 @@ test("m1: a gateway secret that Key Vault refuses is removed from the app again"
   assert.deepEqual(app.passwordCredentials, []);
 });
 
+for (const [failure, untagged] of [
+  ["Connection aborted", false],
+  ["ERROR: Forbidden\nRemoteDisconnected: Remote end closed connection without response", false],
+  ["ERROR: HTTP 403 (Forbidden)\nConnection broken: IncompleteRead(0 bytes read, 250 more expected)", false],
+  ["Connection aborted", true],
+]) {
+  test(`a lost vault reply keeps the saved credential on rerun (${untagged ? "untagged" : failure.split("\n")[0]})`, async (t) => {
+    const cloud = withAppleKeyInVault(emptyCloud());
+    const context = setup(t, { cloud });
+    let writes = 0;
+    const runner = async (cmd, args, options) => {
+      if (untagged && isCall(args, "ad app credential list") && args.some((arg) => arg.includes("desk-gateway-test-"))) return { stdout: "" };
+      if (isCall(args, "ad app create") && args.includes("ouro-desk-hosted")) {
+        const result = await context.fake.runner(cmd, args, options);
+        cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted").passwordCredentials.push({ keyId: "older", secretText: "older-secret" });
+        return result;
+      }
+      if (args.includes("entra-client-secret-test") && args[2] === "set") {
+        if (++writes === 1) await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("az keyvault secret set failed"), { stderr: writes === 1 ? failure : "ERROR: BadRequest" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), (error) => {
+      assert.match(error.message, /credential is kept/);
+      assert.match(error.message, untagged ? /untagged.*cannot identify.*az ad app credential list/ : /key-id.*--query tags/);
+      return true;
+    });
+    const app = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+    await context.go({}, { runner });
+    assert.equal(writes, 1);
+    assert.equal(app.passwordCredentials.length, 2);
+    assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === cloud.vault.secrets["entra-client-secret-test"].value));
+  });
+}
+
+test("a refusal with a numeric length limit does not leave a useless credential", async (t) => {
+  const cloud = withAppleKeyInVault(emptyCloud());
+  const context = setup(t, { cloud });
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: HTTP/1.1 400 Bad Request\nThe limit is 512 characters." });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /Key Vault refused/);
+  const app = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.deepEqual(app.passwordCredentials, []);
+});
+
+test("a vault error mentioning a refusal and a lost connection keeps the credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      await context.fake.runner(cmd, args, options);
+      throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Forbidden\nConnection reset" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
+test("a vault write that lands before a socket hang up keeps its credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      await context.fake.runner(cmd, args, options);
+      throw Object.assign(new Error("socket hang up"), { stderr: "ERROR: BadRequest" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
+test("a service error that mentions Forbidden cannot repeat a vault write or leak its input", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let sets = 0;
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      sets += 1;
+      if (sets === 1) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error(`HTTP 503 ${options.input}`), { stderr: `ERROR: (ServiceUnavailable) Forbidden ${options.input}` });
+      }
+      throw Object.assign(new Error("Forbidden"), { stderr: "ERROR: Forbidden" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), (error) => {
+    assert.match(error.message, /credential is kept.*az keyvault secret show.*--query tags/);
+    assertNoneOf(`${error.message}\n${error.stderr}\n${everythingShown(context)}`, [context.cloud.lastGatewaySecret]);
+    return true;
+  });
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.equal(sets, 1);
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+  await context.go();
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
+test("a genuine vault role propagation refusal still waits before writing", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let attempts = 0;
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      const stderr = ["ERROR: HTTP 403 (Forbidden)", "ERROR: HTTP/1.1 403 Forbidden", "ERROR: (Forbidden) Role assignment is not in effect. Status: 403 (Forbidden)"][attempts++];
+      if (stderr) throw Object.assign(new Error("Authorization failed"), { stderr });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await context.go({}, { runner });
+  assert.equal(attempts, 4);
+  assert.equal(context.cloud.vault.secrets["entra-client-secret-test"].value, context.cloud.lastGatewaySecret);
+});
+
+test("a refused vault write never deletes another run's credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let inserted = false;
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      if (!inserted) {
+        const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+        app.passwordCredentials.push({ keyId: "other-run", secretText: "other-run-secret" });
+        context.cloud.vault.secrets["entra-client-secret-test"] = { value: "other-run-secret", tags: { "key-id": "other-run" } };
+        inserted = true;
+      }
+      throw Object.assign(new Error("Forbidden"), { stderr: "ERROR: Forbidden" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /Forbidden/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.deepEqual(app.passwordCredentials.map(({ keyId }) => keyId), ["other-run"]);
+  assert.equal(context.cloud.vault.secrets["entra-client-secret-test"].value, app.passwordCredentials[0].secretText);
+});
+
+for (const [command, check] of [["ad app create", "az ad app list --display-name"], ["ad sp create", "az ad sp show --id"], ["ad app credential reset", "az ad app credential list --id"]]) {
+  test(`an uncertain ${command} warns before another run`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("Connection aborted"), { stderr: "Connection aborted" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), (error) => {
+      assert.match(error.message, /may have been created.*Check before running this again/s);
+      assert.ok(error.message.includes(check));
+      return true;
+    });
+  });
+
+  test(`an uncertain ${command} is not called a refusal when the error also mentions Bad Request`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Bad Request\nConnection reset" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
+  });
+
+  test(`a socket hang up during ${command} warns even if stderr mentions a refusal`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("socket hang up"), { stderr: "ERROR: Bad Request" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
+  });
+
+  test(`a clear ${command} refusal keeps its reason without an uncertainty warning`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        throw Object.assign(new Error(`az ${command} failed: ERROR: Bad Request`), { stderr: "ERROR: Bad Request" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), (error) => {
+      assert.match(error.message, /Bad Request/);
+      assert.doesNotMatch(error.message, /may have been created/);
+      return true;
+    });
+  });
+}
+
 test("m3: one action at a time, and seeding still runs when the Apple step stops", async (t) => {
   assert.throws(() => parseFlags(["--env", "test", "--seed-ari", "--invite-ari"]), /one action at a time/);
   const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()), record: { apple: { outcome: "B", serviceId: "bot.ouro.identity.test", keyIds: {} } } });
@@ -1025,12 +1241,12 @@ test("Minor 3: when the reset adds more than one credential, the Entra secret is
   const cloud = withAppleKeyInVault(emptyCloud());
   const context = setup(t, { cloud });
   const runner = context.fake.runner;
-  // Someone appends a second credential while the run's reset happens: the run can't tell which one it holds.
+  // An indistinguishable second credential prevents the run from guessing the tag.
   const racing = async (cmd, args, options) => {
     const result = await runner(cmd, args, options);
     const gateway = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
     if (args.slice(0, 4).join(" ") === "ad app credential reset" && gateway && args.includes(gateway.appId)) {
-      gateway.passwordCredentials.push({ keyId: "0d0d0d0d-0000-4000-8000-0000000000aa" });
+      gateway.passwordCredentials.push({ keyId: "0d0d0d0d-0000-4000-8000-0000000000aa", displayName: args[args.indexOf("--display-name") + 1] });
     }
     return result;
   };
@@ -1223,10 +1439,10 @@ test("combined round N2: each run names its credential uniquely and touches only
       failing.cloud.graph.apps.find(({ appId }) => appId === GW_APP_ID).passwordCredentials.push({ keyId: "k-other", displayName: "desk-gateway-test-other" });
       return result;
     }
-    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: (InternalServerError)" });
+    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: (BadRequest)" });
     return failRunner(cmd, args, options);
   };
-  await assert.rejects(failing.goWith(refused), /InternalServerError|secret set failed/);
+  await assert.rejects(failing.goWith(refused), /Key Vault refused/);
   assert.deepEqual(failing.credentialIds().sort(), ["k-old", "k-other"]);
   assert.equal(deletes(failing.fake).length, 1);
   assert.notEqual(deletes(failing.fake)[0], "k-other");
@@ -1249,18 +1465,39 @@ test("combined round N2: a run stops before writing when Key Vault's tags change
   assert.equal(rotation.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set")).length, 0);
 });
 
-test("combined round N1: a write that reports failure but landed is detected by the key-id tag and the rotation carries on", async (t) => {
+test("an incomplete vault reply during rotation is reconciled from the tag without writing twice", async (t) => {
   const rotation = entraRotation(t);
   const runner = rotation.fake.runner;
   const landedThenFailed = async (cmd, args, options) => {
     const result = await runner(cmd, args, options);
-    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: The operation timed out" });
+    if (isCall(args, "keyvault secret set")) throw Object.assign(new Error("az keyvault secret set failed"), { stderr: `${brokenReply}\n${options.input}` });
     return result;
   };
   await rotation.goWith(landedThenFailed);
   const secret = rotation.cloud.vault.secrets["entra-client-secret-test"];
+  assert.equal(rotation.fake.calls.filter(({ args }) => isCall(args, "keyvault secret set")).length, 1);
+  assertNoneOf(everythingShown(rotation), [secret.value]);
   assert.deepEqual(rotation.credentialIds(), [secret.tags["key-id"]]);
   assert.deepEqual(deletes(rotation.fake), ["k-old"]);
+});
+
+test("a stale tag after an uncertain rotation cannot discard a saved credential", async (t) => {
+  const rotation = entraRotation(t);
+  let written = false;
+  const runner = async (cmd, args, options) => {
+    if (written && isCall(args, "keyvault secret show")) return { stdout: JSON.stringify({ "key-id": "k-old" }) };
+    const answer = await rotation.fake.runner(cmd, args, options);
+    if (isCall(args, "keyvault secret set")) {
+      written = true;
+      throw Object.assign(new Error("az keyvault secret set failed"), { stderr: "ERROR: (InternalServerError)" });
+    }
+    return answer;
+  };
+  await assert.rejects(rotation.goWith(runner), /Both credentials are kept/);
+  assert.deepEqual(deletes(rotation.fake), []);
+  await rotation.go();
+  assert.equal(resets(rotation.fake).length, 1);
+  assert.deepEqual(rotation.credentialIds(), [rotation.cloud.vault.secrets["entra-client-secret-test"].tags["key-id"]]);
 });
 
 test("combined round N1: when Key Vault can't be read after a failed write, both credentials are kept and the operator is told what to rerun", async (t) => {
@@ -1498,11 +1735,88 @@ for (const [what, fail] of [
 }
 
 const restPost = (args, path) => args[0] === "rest" && args[2] === "post" && args[4].endsWith(path);
+test("a partial permission read never resends a scope, and a later missing scope is added alone", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  const batches = [];
+  let behind = false;
+  const runner = async (cmd, args, options) => {
+    const result = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app permission add") && args.some((arg) => arg.endsWith("=Scope"))) {
+      batches.push(args.slice(args.indexOf("--api-permissions") + 1));
+      behind = batches.length === 1;
+    }
+    if (behind && isCall(args, "ad app list") && args.includes("ouro-desk-hosted")) {
+      behind = false;
+      const apps = JSON.parse(result.stdout);
+      apps[0].access[0].resourceAccess.pop();
+      return { stdout: JSON.stringify(apps) };
+    }
+    return result;
+  };
+  await context.go({}, { runner });
+  assert.equal(behind, false);
+  assert.equal(batches.length, 1);
+  const gateway = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  const missing = gateway.requiredResourceAccess[0].resourceAccess.pop();
+  await context.go({}, { runner });
+  assert.deepEqual(batches.slice(1), [[`${missing.id}=Scope`]]);
+});
+
+test("a 503 mentioning a missing resource does not repeat a permission add that arrived", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let attempts = 0;
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (isCall(args, "ad app permission add")) {
+      attempts += 1;
+      throw Object.assign(new Error("HTTP 503"), { stderr: "ERROR: Service Unavailable (Request_ResourceNotFound)" });
+    }
+    return answer;
+  };
+  await assert.rejects(context.go({}, { runner }), /may or may not have been made.*Check/);
+  assert.equal(attempts, 1);
+});
+
+for (const what of ["email", "app", "both app settings"]) {
+  test(`a stale read of ${what} settles without resending an update`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    await context.go();
+    const gateway = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+    if (what === "email") context.cloud.graph.email.state = "disabled";
+    else gateway.api.requestedAccessTokenVersion = null;
+    if (what === "both app settings") gateway.web.redirectUris = [];
+    let updates = 0;
+    let reads = 0;
+    const runner = async (cmd, args, options) => {
+      const answer = await context.fake.runner(cmd, args, options);
+      if (isCall(args, "ad app update")) updates += 1;
+      if (what !== "email" && updates && isCall(args, "ad app list") && args.includes("ouro-desk-hosted") && ++reads === 1) {
+        return { stdout: JSON.stringify(JSON.parse(answer.stdout).map((app) => ({ ...app, tokenVersion: null }))) };
+      }
+      return answer;
+    };
+    const fetch = async (url, options) => {
+      const answer = await context.fake.fetch(url, options);
+      if (what !== "email" || !url.endsWith("/email")) return answer;
+      if (options.method === "PATCH") updates += 1;
+      else if (updates && ++reads === 1) return Response.json({ state: "disabled" });
+      return answer;
+    };
+    await context.go({}, { runner, fetch });
+    assert.equal(updates, what === "both app settings" ? 2 : 1);
+    assert.ok(reads >= 2);
+    assert.ok(gateway.web.redirectUris.length);
+    assert.equal(gateway.api.requestedAccessTokenVersion, 2);
+    assert.equal(context.cloud.graph.email.state, "enabled");
+  });
+}
+
 for (const [what, makes, reads, behind] of [
+  ["the gateway's permissions", (args) => isCall(args, "ad app permission add"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, access: [] })))],
   ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
   ["an app's roles", (args) => restPost(args, "appRoleAssignments"), (args) => args[0] === "rest" && args[2] === "get" && args[4].endsWith("appRoleAssignments"), () => JSON.stringify({ value: [] })],
   ["the workflow's credential", (args) => isCall(args, "ad app federated-credential create"), (args) => isCall(args, "ad app federated-credential list"), () => ""],
-  ["the gateway's secret", (args) => isCall(args, "ad app credential reset") && args.includes("desk-gateway-test"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, passwords: 0 })))],
+  ["the gateway's secret", (args) => isCall(args, "ad app credential reset") && args.some((arg) => arg.startsWith("desk-gateway-test-")), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, passwords: 0 })))],
 ]) {
   test(`a list that is behind doesn't make the run send ${what} again`, async (t) => {
     const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
@@ -1570,7 +1884,7 @@ test("adding a role to an app waits until Graph knows the app, as before", async
   let refusals = 2;
   const runner = async (cmd, args, options) => {
     if (cmd === "az" && isCall(args, "ad app permission add") && args.some((arg) => /=Role$/.test(arg)) && refusals-- > 0) {
-      const stderr = "ERROR: Resource 'app' does not exist or one of its queried reference-property objects are not present.";
+      const stderr = refusals ? "ERROR: Resource 'app' does not exist or one of its queried reference-property objects are not present." : "ERROR: HTTP 404 (Request_ResourceNotFound)";
       throw Object.assign(new Error(`az ad app permission failed: ${stderr}`), { stderr });
     }
     return context.fake.runner(cmd, args, options);
@@ -1607,6 +1921,57 @@ for (const [what, list] of [["the gateway app", "includeApplications"], ["Apple"
 
 const adminApp = (cloud) => cloud.graph.apps.find(({ displayName }) => displayName === "ouro-identity-admin");
 const credentialDeletes = (fake) => fake.calls.filter(({ cmd, args }) => cmd === "az" && args.slice(0, 4).join(" ") === "ad app credential delete");
+
+test("a lost keychain write reply does not discard the working admin credential", async (t) => {
+  const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+  cloud.keychain = {};
+  const context = setup(t, { cloud });
+  const runner = async (cmd, args, options) => {
+    const answer = await context.fake.runner(cmd, args, options);
+    if (cmd === "security" && args[0] === "-i") throw new Error(`lost reply: ${options.input}`);
+    return answer;
+  };
+  await assert.rejects(context.go({}, { runner }), (error) => {
+    assert.match(error.message, /keychain now holds.*credential .* is kept/);
+    assertNoneOf(error.message, [cloud.keychain[`ouro-identity-admin-${TEST_TENANT}`].password]);
+    return true;
+  });
+  await context.go({}, { runner });
+  assert.equal(admin.passwordCredentials.length, 2);
+  assert.equal(credentialDeletes(context.fake).length, 0);
+});
+
+test("an inaccessible keychain after a write does not count as an absent item", async (t) => {
+  const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+  cloud.keychain = {};
+  const context = setup(t, { cloud });
+  let wrote = false;
+  const runner = async (cmd, args, options) => {
+    if (wrote && cmd === "security" && args[0] === "find-generic-password") {
+      throw Object.assign(new Error("security failed"), { stderr: "security: SecKeychainSearchCopyNext: User interaction is not allowed." });
+    }
+    if (cmd === "security" && args[0] === "-i") wrote = true;
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /could not be verified.*credential .* is kept/);
+  assert.equal(credentialDeletes(context.fake).length, 0);
+  assert.ok(admin.passwordCredentials.some(({ secretText }) => secretText === cloud.keychain[`ouro-identity-admin-${TEST_TENANT}`].password));
+});
+
+test("overlapping admin resets in one second clean up only the rejected run's credential", async (t) => {
+  const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+  cloud.keychain = {};
+  const first = setup(t, { cloud });
+  await first.go();
+  const working = cloud.keychain[`ouro-identity-admin-${TEST_TENANT}`].password;
+  const second = setup(t, { cloud });
+  cloud.keychain = {};
+  cloud.keychainWrite = "fail";
+  cloud.credentialListLag = 2;
+  await assert.rejects(second.go({}, { now: () => NOW + 500 }), /security -i failed/);
+  assert.equal(credentialDeletes(second.fake).length, 1);
+  assert.ok(admin.passwordCredentials.some(({ secretText }) => secretText === working));
+});
 
 test("round 2 I1: when the keychain refuses the admin secret, exactly the credential this run created is deleted, once Graph lists it", async (t) => {
   const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
@@ -1800,7 +2165,7 @@ for (const [answer, stderr, stops] of [["a 503", 'ERROR: Service Unavailable({"m
   });
 }
 
-for (const [status, added] of [[503, 0], [401, 1]]) {
+for (const [status, added] of [[503, 0], [408, 0], [429, 0], [403, 0], [400, 1], [401, 1]]) {
   test(`invalid_client with HTTP ${status} ${added ? "replaces" : "doesn't replace"} the admin app's secret`, async (t) => {
     const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
     const context = setup(t, { cloud });

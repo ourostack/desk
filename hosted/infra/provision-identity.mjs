@@ -58,7 +58,7 @@ import { fingerprint } from "../src/auth/seal.js";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
 import { issueInvite, seed } from "../src/accounts/invites.js";
 import { buildAppYaml, checkWritten, isKeyVaultFillFailure, keyVaultFillFailure, writeAppYaml } from "./app-yaml.mjs";
-import { ADMIN_APP_NAME, ADMIN_ROLES, adminKeychainService, createAdminGraph, MAY_HAVE_WORKED, mayHaveWorked, readAdminSecret, storeAdminSecret } from "./admin-graph.mjs";
+import { ADMIN_APP_NAME, ADMIN_ROLES, adminKeychainService, azFailure, createAdminGraph, MAY_HAVE_WORKED, mayHaveWorked, readAdminSecret, storeAdminSecret } from "./admin-graph.mjs";
 import {
   APPS_RESOURCE_GROUP,
   ARI,
@@ -231,8 +231,18 @@ async function readApp(ctx, displayName) {
     if (apps.length > 1) throw new Error(`There are ${apps.length} app registrations named ${displayName}; keep one, delete the others, and run this again.`);
     return apps[0] ?? null;
   };
-  const app = await untilVisible(ctx, list, Boolean(ctx.created.apps[displayName]), `App registration ${displayName}`);
+  let app = await untilVisible(ctx, list, Boolean(ctx.created.apps[displayName]), `App registration ${displayName}`);
   if (!app) return null;
+  const requested = ctx.created.permissions.get(app.appId);
+  if (requested) {
+    const visible = (item) => requested.every(({ id, type }) => hasAccess(item, GRAPH_APP, id, type));
+    if (!visible(app)) {
+      app = await untilVisible(ctx, async () => {
+        const current = await list();
+        return visible(current) ? current : null;
+      }, true, `A permission request for ${displayName}`);
+    }
+  }
   const readSp = async () => lines(await out(ctx, "az", ["ad", "sp", "list", "--filter", `appId eq '${app.appId}'`, "--query", "[].id", "-o", "tsv"]))[0] ?? null;
   const servicePrincipalId = await untilVisible(ctx, readSp, ctx.created.servicePrincipals.has(app.appId), `The service principal of ${displayName}`);
   return { ...app, servicePrincipalId };
@@ -273,17 +283,22 @@ async function ensureOperatorRole(ctx, role, scope) {
 }
 
 // Runs `action`, retrying while a new role assignment hasn't reached the data plane yet.
-async function propagated(ctx, action, what) {
+async function propagated(ctx, action, what, retry = (error) => FORBIDDEN.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`)) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await action();
     } catch (error) {
-      if (!FORBIDDEN.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`) || attempt >= PROPAGATION_TRIES) throw error;
+      if (!retry(error) || attempt >= PROPAGATION_TRIES) throw error;
       if (attempt === 0) ctx.log(`${what} is refused while a new role assignment takes effect; retrying for up to ${(PROPAGATION_TRIES * POLL_MS) / 60_000} minutes.`);
       await ctx.sleep(POLL_MS);
     }
   }
 }
+
+// A write can create a new version. Only an actual access refusal is safe to retry.
+const vaultForbidden = (error) => azFailure(error) === "refused" &&
+  (error.status === 403 || /^(?:ERROR: )?(?:\(?(?:Forbidden|AuthorizationFailed)\b|HTTP(?:\/[\d.]+)? 403\b)/im.test(error.stderr ?? ""));
+const writeVault = (ctx, action) => propagated(ctx, action, "Writing to Key Vault", vaultForbidden);
 
 async function readIdentity(ctx, name) {
   const identity = await maybe(() => azJson(ctx, ["identity", "show", "-n", name, "-g", IDENTITY_RESOURCE_GROUP, "--query", "{id: id, clientId: clientId, principalId: principalId, tenantId: tenantId}", "-o", "json", ...SUB]));
@@ -336,8 +351,8 @@ async function adminAccess(ctx, state) {
     // Only a clear refusal shows that the secret is bad.
     if (mayHaveWorked(error)) throw error;
     // This run made the secret and waited for it: minting another would only leave this one behind (round 2, m1).
-    if (error.code === "invalid_client" && ctx.created.adminSecret) throw new Error(`The ${ADMIN_APP_NAME} app's new secret is still refused; run this again in a few minutes. It stays in the keychain as ${adminKeychainService(state.tenant.id)}.`);
-    if (error.code === "invalid_client") {
+    if (error.code === "invalid_client" && [400, 401].includes(error.status)) {
+      if (ctx.created.adminSecret) throw new Error(`The ${ADMIN_APP_NAME} app's new secret is still refused; run this again in a few minutes. It stays in the keychain as ${adminKeychainService(state.tenant.id)}.`);
       ctx.log(`The ${ADMIN_APP_NAME} app's secret in the keychain (${adminKeychainService(state.tenant.id)}) is refused: expired or replaced.`);
       return "refused";
     }
@@ -448,6 +463,7 @@ async function azJsonGh(ctx, args) {
 
 const call = (cmd, args, extra = {}) => ({ cmd, args, ...extra });
 const az = (...args) => call("az", args.flat());
+const callKey = ({ cmd, args, input }) => JSON.stringify([cmd, args, input]);
 
 function hasRole(assignments, principalId, role) {
   return assignments.some((assignment) => assignment.principalId === principalId && assignment.roleDefinitionName === role);
@@ -471,6 +487,13 @@ function hasAccess(app, resourceAppId, id, type) {
   return (app?.access ?? []).some((resource) => resource.resourceAppId === resourceAppId && (resource.resourceAccess ?? []).some((access) => access.id === id && access.type === type));
 }
 
+function requestPermissions(appId, ids, type) {
+  return {
+    ...az("ad", "app", "permission", "add", "--id", appId, "--api", GRAPH_APP, "--api-permissions", ...ids.map((id) => `${id}=${type}`)),
+    permissions: { appId, entries: ids.map((id) => ({ id, type })) },
+  };
+}
+
 const sameSet = (a = [], b = []) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
 
 // Grants an app's service principal the Graph application roles it lacks, through appRoleAssignments with az's
@@ -482,11 +505,11 @@ function roleSteps({ label, app, appId, roleNames, graphSp, extra = {} }) {
   if (!ungranted.length) return [];
   const unrequested = ungranted.filter((name) => !hasAccess(app, GRAPH_APP, roleId(name), "Role"));
   const spId = app?.servicePrincipalId ?? placeholder(`${label} service principal id`);
-  const add = unrequested.length ? [az("ad", "app", "permission", "add", "--id", appId, "--api", GRAPH_APP, "--api-permissions", ...unrequested.map((name) => `${roleId(name)}=Role`))] : [];
+  const add = unrequested.length ? [requestPermissions(appId, unrequested.map(roleId), "Role")] : [];
   // A grant that exists already (a stale read planned it) is done, not an error.
   const grants = ungranted.map((name) => ({ ...graphCall("post", `servicePrincipals/${spId}/appRoleAssignments`, { principalId: spId, resourceId: graphSp.id, appRoleId: roleId(name) }), role: { principalId: spId, appRoleId: roleId(name) }, doneIf: /already exists/i }));
   // A service principal made seconds ago may be unknown to the replica that takes the grant.
-  const retry = { pattern: /does not exist|Request_ResourceNotFound|NotFound|HTTP 404|\(404\)/i, tries: GRAPH_LAG_TRIES, ms: GRAPH_LAG_MS, what: `Graph doesn't know the ${label}'s new service principal yet` };
+  const retry = { pattern: /does not exist|Request_ResourceNotFound|NotFound|HTTP(?:\/[\d.]+)? 404|\(404\)/i, tries: GRAPH_LAG_TRIES, ms: GRAPH_LAG_MS, what: `Graph doesn't know the ${label}'s new service principal yet` };
   return [{ name: `${label} ${ungranted.join(", ")}`, retry, ...extra, calls: [...add, ...grants] }];
 }
 
@@ -571,8 +594,9 @@ export function plan({ env, state, record = {}, now = Date.now() }) {
     }
     if (gateway?.tokenVersion !== 2) steps.push({ name: "gateway app v2 tokens", calls: [az("ad", "app", "update", "--id", gatewayAppId, "--set", "api.requestedAccessTokenVersion=2")] });
     if (!gateway?.servicePrincipalId) steps.push({ name: "gateway service principal", reread: true, creates: { servicePrincipal: gatewayAppId }, calls: [az("ad", "sp", "create", "--id", gatewayAppId, "--output", "none")] });
-    if (!hasAccess(gateway, GRAPH_APP, OPENID, "Scope") || !hasAccess(gateway, GRAPH_APP, PROFILE, "Scope")) {
-      steps.push({ name: "gateway app requests openid and profile", calls: [az("ad", "app", "permission", "add", "--id", gatewayAppId, "--api", GRAPH_APP, "--api-permissions", `${OPENID}=Scope`, `${PROFILE}=Scope`)] });
+    const missingScopes = [OPENID, PROFILE].filter((id) => !hasAccess(gateway, GRAPH_APP, id, "Scope"));
+    if (missingScopes.length) {
+      steps.push({ name: "gateway app requests openid and profile", calls: [requestPermissions(gatewayAppId, missingScopes, "Scope")] });
     }
     // Tenant-wide consent to openid and profile, as an oauth2PermissionGrant (az's DelegatedPermissionGrant.ReadWrite.All).
     // az's `ad app permission admin-consent` posts to the portal's internal API instead of Graph, so it isn't used.
@@ -722,22 +746,28 @@ async function execCall(ctx, stepCall, input = stepCall.input) {
   try {
     return await out(ctx, stepCall.cmd, stepCall.args, input === undefined ? undefined : { input });
   } catch (error) {
-    if (stepCall.cmd === "az" && stepCall.args[0] === "rest" && mayHaveWorked(error)) error.message += `\n${new URL(stepCall.args[stepCall.args.indexOf("--url") + 1]).host} didn't clearly answer. ${MAY_HAVE_WORKED}`;
+    if (stepCall.cmd !== "az" || !mayHaveWorked(error)) throw error;
+    const { args } = stepCall;
+    const option = (name) => args[args.indexOf(name) + 1];
+    if (args[0] === "rest") error.message += `\n${new URL(option("--url")).host} didn't clearly answer. ${MAY_HAVE_WORKED}`;
+    else if (args.slice(0, 3).join(" ") === "ad app create") {
+      throw new Error(`The app registration may have been created. Check before running this again: az ad app list --display-name ${option("--display-name")}`);
+    } else if (args.slice(0, 3).join(" ") === "ad sp create") {
+      throw new Error(`The service principal may have been created. Check before running this again: az ad sp show --id ${option("--id")}`);
+    } else if (args.slice(0, 4).join(" ") === "ad app credential reset") {
+      throw new Error(`The credential ${option("--display-name")} may have been created. Check before running this again: az ad app credential list --id ${option("--id")}`);
+    } else if (args[0] === "ad") error.message += `\n${MAY_HAVE_WORKED}`;
     throw error;
   }
 }
 
-// Whether a call makes something, so that sending it twice could make two.
-const makes = ({ args }) => args.includes("create") || args.some((arg) => /^post$/i.test(arg));
-
-// Runs `stepCall` again while its error matches `retry.pattern`, up to `retry.tries` times. One that makes something is
-// run again only when it surely made nothing.
+// A propagation delay can be retried only if this attempt did not take effect.
 async function withRetry(ctx, retry, stepCall) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await execCall(ctx, stepCall);
     } catch (error) {
-      if (makes(stepCall) && mayHaveWorked(error)) throw error;
+      if (mayHaveWorked(error)) throw error;
       if (!retry || !retry.pattern.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`) || attempt >= retry.tries) throw error;
       if (attempt === 0) ctx.log(`    ${retry.what}; retrying for up to ${Math.round((retry.tries * retry.ms) / 60_000)} minutes.`);
       await ctx.sleep(retry.ms);
@@ -745,50 +775,71 @@ async function withRetry(ctx, retry, stepCall) {
   }
 }
 
+// A timestamp alone can identify two runs. Only clean up a credential with this run's full name.
+function namedReset(ctx, reset) {
+  const args = [...reset.args];
+  const appId = args[args.indexOf("--id") + 1];
+  const index = args.indexOf("--display-name") + 1;
+  const displayName = `${args[index]}-${randomBytes(12).toString("hex")}`;
+  args[index] = displayName;
+  const ownKeyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", `[?displayName=='${displayName}'].keyId`, "-o", "tsv"]));
+  return { appId, displayName, ownKeyIds, resetCall: { ...reset, args } };
+}
+
 async function execStep(ctx, step) {
   if (step.gatewaySecret) {
     // The new password goes from az's stdout into Key Vault's stdin and nowhere else. If Key Vault refuses it,
     // the credential just added is deleted again, so reruns don't pile up credentials nobody holds (review m1).
-    const appId = step.calls[0].args[step.calls[0].args.indexOf("--id") + 1];
-    const keyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", "[].keyId", "-o", "tsv"]));
-    const before = new Set(await keyIds());
-    const password = secretFromAz(await execCall(ctx, step.calls[0]), "The gateway's new client secret");
+    const { appId, displayName, ownKeyIds, resetCall } = namedReset(ctx, step.calls[0]);
+    const password = secretFromAz(await execCall(ctx, resetCall), "The gateway's new client secret");
     ctx.created.gatewaySecret = true;
     // The Key Vault secret is tagged with the new credential's keyId, so the daily check judges the credential the
     // gateway uses, not the newest one on the app (Task 7 review I3). Graph may take a moment to list it.
-    let added = (await keyIds()).filter((id) => !before.has(id));
+    let added = await ownKeyIds();
     for (let attempt = 0; added.length !== 1 && attempt < GRAPH_LAG_TRIES; attempt += 1) {
       await ctx.sleep(GRAPH_LAG_MS);
-      added = (await keyIds()).filter((id) => !before.has(id));
+      added = await ownKeyIds();
     }
     const setCall = { ...step.calls[1], args: [...step.calls[1].args] };
     if (added.length === 1) setCall.args.splice(setCall.args.indexOf("--query"), 0, "--tags", `${KEY_ID_TAG}=${added[0]}`);
     else ctx.log(`    could not tell which credential reset added (${added.length} new); ${entraSecretName(ctx.env)} is written untagged, and the daily check will alert until it is tagged.`);
     try {
-      await propagated(ctx, () => execCall(ctx, setCall, password), "Writing to Key Vault");
+      await writeVault(ctx, () => execCall(ctx, setCall, password));
     } catch (error) {
-      for (const keyId of (await keyIds()).filter((id) => !before.has(id))) {
-        await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", keyId]);
-        ctx.log(`    removed the unsaved credential ${keyId} from ${GATEWAY_APP_NAME}`);
+      if (mayHaveWorked(error)) {
+        const name = entraSecretName(ctx.env);
+        const check = added.length === 1
+          ? `Check for key-id ${added[0]} before running this again: az keyvault secret show --vault-name ${VAULT} --name ${name} --query tags`
+          : `The write was untagged, so the tags cannot identify which credential ${name} uses. Do not delete any. Check for ${displayName} with az ad app credential list --id ${appId} and verify the stored secret before running again.`;
+        throw new Error(`Key Vault may have saved the secret, so the new credential is kept. ${check}`);
       }
-      throw error;
+      const own = await ownKeyIds();
+      if (own.length === 1) {
+        await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", own[0]]);
+        ctx.log(`    removed the unsaved credential ${own[0]} from ${GATEWAY_APP_NAME}`);
+      } else ctx.log(`    could not identify this run's credential (${own.length} named ${displayName}); none were removed. Check az ad app credential list --id ${appId}.`);
+      const reason = azFailure(error) === "refused" ? `Key Vault refused the write${vaultForbidden(error) ? " (Forbidden)" : ""}` : "The Key Vault write was not sent";
+      throw new Error(`${reason} for ${entraSecretName(ctx.env)}. Check sign-in and access to ${VAULT} before running this again.`);
     }
     ctx.log(`    wrote ${entraSecretName(ctx.env)} to Key Vault (fingerprint ${fingerprint(password)}${added.length === 1 ? `, credential ${added[0]}` : ""})`);
     return;
   }
   if (step.adminSecret) {
-    // The new secret goes from az's stdout into the keychain through `security -i`'s stdin and nowhere else. It is
-    // stored and read back first, so a slow credential listing never costs a working secret. Only if the write or the
-    // readback fails does the run wait for Graph to list the credential it created, by its unique name, and delete
-    // that one by keyId.
-    const reset = step.calls[0].args;
-    const appId = reset[reset.indexOf("--id") + 1];
-    const displayName = reset[reset.indexOf("--display-name") + 1];
-    const ownKeyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", `[?displayName=='${displayName}'].keyId`, "-o", "tsv"]));
-    const password = secretFromAz(await execCall(ctx, step.calls[0]), `The ${ADMIN_APP_NAME} app's new client secret`);
+    if (ctx.created.adminSecret) throw new Error(`The new ${ADMIN_APP_NAME} credential is not visible. Check the keychain before running this again.`);
+    // A failed write or readback alone doesn't show that the keychain lacks the new secret.
+    const { appId, displayName, ownKeyIds, resetCall } = namedReset(ctx, step.calls[0]);
+    const password = secretFromAz(await execCall(ctx, resetCall), `The ${ADMIN_APP_NAME} app's new client secret`);
     try {
       await storeAdminSecret({ runner: ctx.runner, tenantId: ctx.tenantId, appId, secret: password });
-    } catch (error) {
+    } catch {
+      const kept = `The admin credential ${displayName} is kept. Check ${adminKeychainService(ctx.tenantId)} before running this again.`;
+      let stored;
+      try {
+        stored = await readAdminSecret({ runner: ctx.runner, tenantId: ctx.tenantId, appId });
+      } catch {
+        throw new Error(`The keychain write could not be verified. ${kept}`);
+      }
+      if (stored === password) throw new Error(`The keychain now holds the new secret despite an earlier error. ${kept}`);
       let added = await ownKeyIds();
       for (let attempt = 0; added.length !== 1 && attempt < GRAPH_LAG_TRIES; attempt += 1) {
         await ctx.sleep(GRAPH_LAG_MS);
@@ -800,10 +851,10 @@ async function execStep(ctx, step) {
       } else {
         ctx.log(`    a credential named ${displayName} may be left on ${ADMIN_APP_NAME} (${added.length} found); delete it with az ad app credential delete --id ${appId} --key-id <its keyId>`);
       }
-      throw error;
+      throw new Error(`security -i failed or the keychain item doesn't read back as the new secret. Check keychain access before running this again.`);
     }
     ctx.created.adminSecret = true;
-    ctx.log(`    stored the ${ADMIN_APP_NAME} app's new client secret (${displayName}) in the keychain as ${adminKeychainService(ctx.tenantId)} (fingerprint ${fingerprint(password)}, ends ${reset[reset.indexOf("--end-date") + 1]})`);
+    ctx.log(`    stored the ${ADMIN_APP_NAME} app's new client secret (${displayName}) in the keychain as ${adminKeychainService(ctx.tenantId)} (fingerprint ${fingerprint(password)}, ends ${resetCall.args[resetCall.args.indexOf("--end-date") + 1]})`);
     return;
   }
   if (step.appleProvider) {
@@ -825,15 +876,19 @@ async function execStep(ctx, step) {
   }
   let last = "";
   for (const stepCall of step.calls) {
-    // A list that is behind can plan the same thing again after this run made it.
-    const key = JSON.stringify([stepCall.cmd, stepCall.args, stepCall.input]);
+    // Include the payload: different changes to the same object must still be sent.
+    const key = callKey(stepCall);
     if (ctx.created.calls.has(key)) {
       ctx.log(`    already done: ${stepCall.args.slice(0, 4).join(" ")}`);
       continue;
     }
     try {
       last = await withRetry(ctx, step.retry, stepCall);
-      if (makes(stepCall)) ctx.created.calls.add(key);
+      ctx.created.calls.add(key);
+      if (stepCall.permissions) {
+        const { appId, entries } = stepCall.permissions;
+        ctx.created.permissions.set(appId, [...(ctx.created.permissions.get(appId) ?? []), ...entries]);
+      }
       if (stepCall.role) ctx.created.roles.push(stepCall.role);
     } catch (error) {
       if (mayHaveWorked(error) || !stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;
@@ -884,7 +939,7 @@ async function reconcile(ctx) {
   ctx.vaultId = await vaultId(ctx);
   ctx.vaultReadable = await ensureOperatorRole(ctx, "Key Vault Secrets Officer", ctx.vaultId);
   if (!ctx.vaultReadable) ctx.log("The operator can't read Key Vault until that role exists, so this dry run plans every vault secret as missing.");
-  let previous = null;
+  let staleReads = 0;
   for (let pass = 0; pass < 30; pass += 1) {
     const state = await readState(ctx);
     if (!ctx.dryRun) {
@@ -910,9 +965,12 @@ async function reconcile(ctx) {
       ctx.log("Dry run: nothing was changed.");
       return;
     }
-    const names = steps.map(({ name }) => name).join("|");
-    if (names === previous) throw new Error(`These steps didn't take effect: ${steps.map(({ name }) => name).join(", ")}.`);
-    previous = names;
+    if (steps.every((step) => step.calls.length && step.calls.every((item) => ctx.created.calls.has(callKey(item))))) {
+      if (++staleReads > GRAPH_LAG_TRIES) throw new Error(`These changes are not visible yet: ${steps.map(({ name }) => name).join(", ")}. Check their state before running this again.`);
+      await ctx.sleep(GRAPH_LAG_MS);
+      continue;
+    }
+    staleReads = 0;
     for (const step of steps) {
       ctx.log(`==> ${step.name}`);
       await execStep(ctx, step);
@@ -956,7 +1014,12 @@ async function importAppleKey(ctx, { file, slot, keepFile, keyId: givenKeyId }) 
   }
   await ensureOperatorRole(ctx, "Key Vault Secrets Officer", await vaultId(ctx));
   // A new version carries only the tags given here, so a `revoked` tag on the slot's old key is cleared.
-  await propagated(ctx, () => out(ctx, "az", setArgs, { input: key }), "Writing to Key Vault");
+  try {
+    await writeVault(ctx, () => out(ctx, "az", setArgs, { input: key }));
+  } catch (error) {
+    const reason = mayHaveWorked(error) ? "Key Vault may have saved the key" : "The key was not saved";
+    throw new Error(`${reason}; the file was kept. Check ${name}'s tags and access before importing again.`);
+  }
   const stored = trimOneNewline(await out(ctx, "az", ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", name, "--query", "value", "-o", "tsv", ...SUB]));
   if (fingerprint(stored) !== fingerprint(key)) throw new Error(`${name} as read back does not match ${file}; the file was kept.`);
   const tags = (await azJson(ctx, ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", name, "--query", "tags", "-o", "json", ...SUB])) ?? {};
@@ -1218,8 +1281,6 @@ async function emergencyRotate(ctx) {
 // Rotates the gateway's Entra client secret without a sign-in outage and without ever writing an empty value (Task 8
 // review findings 1 and 2). The old credential is deleted only when the gateway's own startup line shows the new
 // secret's fingerprint; until then it stays, and a rerun picks the rotation up where it stopped.
-const firstLine = (error) => `${error?.stderr || error?.message || error}`.trim().split("\n")[0];
-
 async function rotateEntraSecret(ctx) {
   const { env, record } = ctx;
   const app = ctx.settings.app;
@@ -1285,22 +1346,19 @@ async function rotateEntraSecret(ctx) {
       throw error;
     }
     try {
-      await propagated(ctx, () => out(ctx, "az", ["keyvault", "secret", "set", "--vault-name", VAULT, "--name", name, "--file", "/dev/stdin", "--encoding", "utf-8", "--tags", `${KEY_ID_TAG}=${added[0]}`, `${PREVIOUS_KEY_ID_TAG}=${old}`, "--query", "id", "-o", "tsv", ...SUB], { input: password }), "Writing to Key Vault");
+      await writeVault(ctx, () => out(ctx, "az", ["keyvault", "secret", "set", "--vault-name", VAULT, "--name", name, "--file", "/dev/stdin", "--encoding", "utf-8", "--tags", `${KEY_ID_TAG}=${added[0]}`, `${PREVIOUS_KEY_ID_TAG}=${old}`, "--query", "id", "-o", "tsv", ...SUB], { input: password }));
     } catch (error) {
-      // A failed write may still have landed (a timeout after the vault stored it, say), and the gateway may then pick
-      // the new secret up at any moment, so the new credential is deleted only when Key Vault is seen not to hold it
-      // (re-review N1).
-      let held;
-      try {
-        held = (await readTags())[KEY_ID_TAG];
-      } catch {
-        throw new Stop(`Writing ${name} failed (${firstLine(error)}) and Key Vault can't be read back, so this run can't tell whether ${name} holds the new credential ${added[0]}. Both credentials are kept, so sign-in keeps working. Run --rotate entra-secret --env ${env} again once Key Vault answers: if ${name}'s key-id tag names ${added[0]} the rerun finishes the rotation; if it still names ${old}, delete the unused credential with az ad app credential delete --id ${appId} --key-id ${added[0]} and run the rotation again.`);
-      }
-      if (held !== added[0]) {
+      if (!mayHaveWorked(error)) {
         await removeOwn();
-        throw error;
+        const reason = azFailure(error) === "refused" ? "Key Vault refused the write" : "The write was not sent";
+        throw new Error(`${reason} for ${name}. Check sign-in and access to ${VAULT} before rotating again.`);
       }
-      ctx.log(`Writing ${name} reported a failure (${firstLine(error)}), but its key-id tag names the new credential ${added[0]}, so the write landed; carrying on.`);
+      // A matching tag confirms the write. A stale or unreadable tag cannot disprove it.
+      const held = await readTags().then((current) => current[KEY_ID_TAG], () => null);
+      if (held !== added[0]) {
+        throw new Stop(`This run can't tell whether ${name} holds the new credential ${added[0]}. Both credentials are kept. Check the key-id tag after Key Vault catches up. If it names ${added[0]}, run --rotate entra-secret --env ${env} to finish. Only after confirming the write never landed, remove the unused credential with az ad app credential delete --id ${appId} --key-id ${added[0]}.`);
+      }
+      ctx.log(`Writing ${name} reported a failure, but its key-id tag names the new credential ${added[0]}, so the write landed; carrying on.`);
     }
     const stored = secretFromAz(await out(ctx, "az", ["keyvault", "secret", "show", "--vault-name", VAULT, "--name", name, "--query", "value", "-o", "tsv", ...SUB]), name);
     newFingerprint = fingerprint(password);
@@ -1406,7 +1464,7 @@ export async function run({
   fetch = globalThis.fetch,
 }) {
   const settings = environment(env);
-  const ctx = { env, settings, record: loadRecord(env, recordDir), created: { apps: {}, calls: new Set(), roles: [], servicePrincipals: new Set(), grant: false, gatewaySecret: false, apple: false, flow: false, flowApps: new Set(), flowIdps: new Set(), adminSecret: false, adminRoles: false }, runner, fetch, log, home, now, recordDir, openStore, sleep, probeCommand, openerCommand, dryRun: Boolean(flags.dryRun), browserContext: flags.browserContext };
+  const ctx = { env, settings, record: loadRecord(env, recordDir), created: { apps: {}, calls: new Set(), permissions: new Map(), roles: [], servicePrincipals: new Set(), grant: false, gatewaySecret: false, apple: false, flow: false, flowApps: new Set(), flowIdps: new Set(), adminSecret: false, adminRoles: false }, runner, fetch, log, home, now, recordDir, openStore, sleep, probeCommand, openerCommand, dryRun: Boolean(flags.dryRun), browserContext: flags.browserContext };
   if (ctx.dryRun) log(`Dry run for ${env}: reads only; every write is printed instead, secret input as ***.`);
   if (flags.appleKeyFile) return importAppleKey(ctx, { file: flags.appleKeyFile, slot: flags.appleKeySlot, keepFile: flags.keepFile, keyId: flags.appleKeyId });
   if (flags.inviteAri) return inviteAri(ctx);

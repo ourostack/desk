@@ -9,7 +9,7 @@ node <desk>/plugins/desk/mcp/src/runtime/run.mjs work run <id> --config <file> [
 ```
 
 - **`ready`** prints what an agent could start on now, in order, and what everything else waits for. It starts nothing. When GitHub couldn't be read, it says so beside the count and exits with 1, because there may be more.
-- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts.
+- **`serve`** opens the agents. Keep it running with launchd, systemd or whatever keeps services up on that machine: it ends when Desk or its config changes, so that the new version starts. Agents keep working meanwhile (under systemd only with `KillMode=process`), and one that ends while `serve` is away tells the next one how it went, if that one is there within a minute. One whose worker got a stop signal doesn't wait for it.
 - **`run`** is one agent on one card, issue or pull request. With `--` and your own command it keeps other machines off that work while the command runs.
 
 An `<id>` is `<desk>/<track>/<slug>`, or `<owner>/<repo>#<number>`.
@@ -55,6 +55,8 @@ These times can be set too, in seconds: `debounceSeconds` (5, from an event to t
 ## What it asks GitHub
 
 GitHub's hourly allowance is shared by everything that uses the same account, so `serve` and `ready` read only what they have to. Each time they list all open issues of the search, but read in full only those that changed since this machine last did, or that it last read a day ago. The rest come from `issues.json` in Desk's state folder, under `work`. It can be deleted at any time: the next look then reads every issue in full once.
+
+A read can take minutes. `serve` goes on opening agents from the list it has meanwhile, and takes the new one once all of it is there. Only when it starts, without a list, does it wait for the first read. When GitHub's lists can't be read, or something else is missing for the first time, it keeps the list it had, says so, and reads again after `githubSeconds`.
 
 Each time a pull request's base branch moves, GitHub checks again whether it has a conflict, and for some seconds it can't tell. `ready`, `serve` and `run` ask again about those pull requests only, every five seconds for up to `undecidedSeconds`. When GitHub still can't tell, `ready` says so, and a pull request that would otherwise merge by itself, or be merged by its maintainers, waits. After half an hour of looks at most ten minutes apart it counts as stopped, so that somebody looks. Since when is kept in `undecided.json`, in the same folder.
 

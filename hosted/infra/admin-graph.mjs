@@ -44,7 +44,7 @@ export async function readAdminSecret({ runner, tenantId, appId }) {
     const secret = trimOneNewline(stdout ?? "");
     return secret || null;
   } catch (error) {
-    if (/could not be found|SecKeychainSearchCopyNext|exit 44/i.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`)) return null;
+    if (/specified item could not be found|exit 44\b/i.test(error?.stderr?.trim() || error?.message || "")) return null;
     throw error;
   }
 }
@@ -83,19 +83,36 @@ function unconnected(error) {
     (error.code === "ECONNRESET" && /before secure TLS connection was established/.test(error.message ?? ""));
 }
 
-// Microsoft turned the request down, so it did nothing. After a redirect or a failure on Microsoft's side, it may have worked.
-const refused = ({ status }) => status >= 400 && status < 500;
+// A timeout or throttling isn't a decision about the supplied credentials.
+const refused = ({ status }) => status >= 400 && status < 500 && status !== 408 && status !== 429;
 const LOST = "connection-lost";
-// How `az rest` starts its message when Graph turned a request down, or az had no sign-in to send it with. The body
-// follows in parentheses, if there was one. Whatever else it says, the request may have worked.
-const AZ_REFUSED = /^ERROR: (?:AADSTS\d|Please run 'az login'|(?:Bad Request|Unauthorized|Payment Required|Forbidden|Not Found|Method Not Allowed|Not Acceptable|Conflict|Gone|Length Required|Precondition Failed|Payload Too Large|Request Entity Too Large|Unsupported Media Type|Unprocessable Entity|Locked|Too Many Requests) *(?:\(|$))/im;
+const AZ_REFUSED = /^ERROR: (?:Bad Request|Unauthorized|Payment Required|Forbidden|Not Found|Method Not Allowed|Not Acceptable|Conflict|Gone|Length Required|Precondition Failed|Payload Too Large|Request Entity Too Large|Unsupported Media Type|Unprocessable Entity|Locked|Too Many Requests) *(?:\(|$)/i;
+const AZ_SIGN_IN = /^ERROR: (?:AADSTS\d+|Please run 'az login'|User '[^'\n]*' does not exist in MSAL token cache)/i;
+const AZ_SERVICE_REFUSAL = /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter|Conflict|AuthorizationFailed)(?:\)|$)/i;
+const TRANSPORT_FAILURE = /(?:connection|socket) (?:reset|aborted|closed|lost|broken)|ECONNRESET|EPIPE|RemoteDisconnected|IncompleteRead|ProtocolError|closed (?:the )?connection|without (?:a )?response|socket hang up|timed? out|timeout|broken pipe|while (?:sending|reading)/i;
+const SERVICE_FAILURE = /service\s*unavailable|internal\s*server\s*error|bad gateway|gateway time-out|(?:\bHTTP(?:\/[\d.]+)?\s*|\bStatus(?: code)?:\s*|^ERROR: )(?:5\d\d|408|429)\b/im;
+
+// Only a CLI diagnostic, not a phrase inside Graph's response body, can show that a call was never sent.
+export function azFailure(error) {
+  const stderr = String(error?.stderr ?? "").trim();
+  const diagnostic = stderr.match(/^ERROR: .*/im)?.[0] ?? "";
+  const text = `${stderr}\n${error?.message ?? ""}\n${error?.code ?? ""}`;
+  if (TRANSPORT_FAILURE.test(text) || SERVICE_FAILURE.test(text)) return "unclear";
+  if (error?.status) return refused(error) ? "refused" : "unclear";
+  if (/^ERROR: HTTP(?:\/[\d.]+)?\s*4\d\d\b/i.test(diagnostic)) return "refused";
+  if (AZ_REFUSED.test(diagnostic) || AZ_SERVICE_REFUSAL.test(diagnostic) || /^ERROR: Resource '[^']+' does not exist/i.test(diagnostic)) return "refused";
+  if (/\b(?:HTTP|Status:)\s*4\d\d\b/i.test(stderr)) return "unclear";
+  if (AZ_SIGN_IN.test(diagnostic)) return "sign-in";
+  if (/^ERROR: .*graph\.microsoft\.com/i.test(diagnostic) && /failed to resolve|name resolution|nodename nor servname provided|getaddrinfo failed/i.test(diagnostic)) return "dns";
+  return "unclear";
+}
 
 // Whether a call may have worked although it failed, so it can't be sent again. `error` is a GraphError or az's failure;
 // anything else shows nothing about what Graph did.
 export function mayHaveWorked(error) {
   if (error?.unsent) return false;
   if (error instanceof GraphError) return error.status ? !refused(error) : error.code === LOST;
-  return !AZ_REFUSED.test(String(error?.stderr ?? ""));
+  return azFailure(error) === "unclear";
 }
 
 export const MAY_HAVE_WORKED = "The change may or may not have been made. Check before running this again.";
@@ -113,11 +130,11 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: request, slee
   let expiresAt = 0;
 
   // A request that never got connected did nothing, so even a POST is sent again. After any other failure it may have
-  // arrived, so it isn't. A POST also stops at a redirect, because the first address has had it.
+  // arrived, so it isn't. Only reads can follow a redirect.
   async function fetch(url, options) {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await request(url, options.method === "POST" ? { ...options, redirect: "manual" } : options);
+        return await request(url, options.method === "GET" ? options : { ...options, redirect: "manual" });
       } catch (error) {
         if (!unconnected(error?.cause)) throw lost(url, options.method);
         // Without the code: the other scripts would take ENOTFOUND for something Graph doesn't have.

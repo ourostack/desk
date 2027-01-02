@@ -387,6 +387,8 @@ else {
   for (const bad of [withEarlier([]), withEarlier(["x", " "]), withEarlier("x"), withEarlier(["x"], { verbatimPrompt: undefined })]) {
     assert.throws(() => validateSuite(bad, inputRoot, "evals/private-trial.json", repoRoot), /earlierPrompts needs one or more prompts, on a case with verbatimPrompt/u);
   }
+  assert.throws(() => validateSuite(withEarlier(undefined, { finalReplyOnly: false }), inputRoot, "evals/private-trial.json", repoRoot), /finalReplyOnly must be true or omitted/u);
+  assert.throws(() => validateSuite(withEarlier(["x"], { finalReplyOnly: true }), inputRoot, "evals/private-trial.json", repoRoot), /finalReplyOnly can't be combined with earlierPrompts/u, "an earlier turn's silence must never be judged as the final reply");
   console.log("3809 one session handles earlier prompts first: ok");
 }
 
