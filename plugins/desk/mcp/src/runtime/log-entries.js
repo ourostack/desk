@@ -15,6 +15,7 @@ import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
 import { rewriteForMove } from "../util/archive-links.js"
 import { archiveWrites } from "../util/capture-record.js"
+import { fastLookup } from "./fast-refs.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { updateFileSync } from "../util/update-file.js"
 
@@ -29,7 +30,7 @@ const FORGET_MS = 24 * 60 * 60_000
 /** Git at `root`, with bytes kept as they are (`latin1`), so a log is never re-encoded. Its answer's stdout, or null when it did not succeed. */
 export function logGit(root, spawnGit) {
   return (args, input) => {
-    const result = spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "latin1", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT, input })
+    const result = fastLookup(root, args, spawnGit) ?? spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "latin1", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT, input })
     return !result.error && result.status === 0 ? result.stdout : null
   }
 }
@@ -564,6 +565,7 @@ export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
     if (answer.error || answer.status === null) cutOff = true
     return answer
   }
+  asked.real = spawnGit?.real ?? spawnGit
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)

@@ -743,6 +743,17 @@ function moveBranch(root, dirs, branch, args, env, active) {
   })
 }
 
+/**
+ * The checked-out branch, the remote's default branch or one of Desk's own refs, for a caller that reads Git's bytes as latin1. Null when Git has to be asked.
+ * Where a folder's repository is and which commit its upstream names stay Git's to say: too many settings decide them, and a wrong answer could drop somebody's text.
+ */
+export function fastLookup(root, args, spawnGit, env) {
+  if (spawnGit !== spawnSync && spawnGit?.real !== spawnSync) return null
+  if (args[0] !== "symbolic-ref" && !(args[0] === "rev-parse" && OWN_REF.test(args.at(-1)))) return null
+  const found = fastGitAnswer(root, args, undefined, env)
+  return found && { ...found, stdout: Buffer.from(found.stdout, "utf8").toString("latin1") }
+}
+
 export function fastGitAnswer(root, args, input, env) {
   try {
     const active = effectiveEnv(env)
