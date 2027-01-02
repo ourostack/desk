@@ -1,0 +1,1 @@
+Ordinary sessions and issue drains now see where to prepare GitHub text before they publish: use finished text on standard input or a successfully written body file in a fresh private folder, then compare what GitHub saved. This guidance does not block commands or change publication holds.

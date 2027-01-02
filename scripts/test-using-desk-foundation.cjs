@@ -158,6 +158,7 @@ function checkStartupHooks(skill) {
     for (const [host, context] of Object.entries(contexts)) {
       const foundation = foundations[host];
       assert.equal(countOccurrences(context, foundation), 1, `${host} startup must inject the using-desk foundation exactly once`);
+      assert.match(context, /Ordinary sessions: follow `pr-surface-hygiene` \(PSH-015\) before drafting GitHub text\./u, `${host} must surface safe publishing outside Desk's source repo`);
       const rfcLines = context.split("\n").filter((line) => line.startsWith("Desk RFC:"));
       assert.deepEqual(rfcLines, [`Desk RFC: ${installedRfcPath}`], `${host} startup must carry one Desk RFC line naming the installed RFC`);
       assert.ok(path.isAbsolute(installedRfcPath) && fs.existsSync(installedRfcPath), `${host} Desk RFC path must exist in the installed plugin`);
