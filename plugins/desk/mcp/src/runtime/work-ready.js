@@ -480,8 +480,8 @@ async function released({ ref, tag }, found, ask) {
   return ["ahead", "identical"].includes(status)
 }
 
-/** Whether any GitHub wait on the replaced row is still ahead, or null if GitHub couldn't say. */
-export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
+/** For each GitHub wait in `pending`, which a replaced row had: whether it's still ahead, or null if GitHub couldn't say. */
+export async function gitHubWaitsAhead({ pending, reviews }, ask, workerCard) {
   const refs = new Map()
   const targets = new Set(pending.map(({ ref }) => ref))
   const reviewed = (ref) => reviews.some((name) => name.toLowerCase() === ref.toLowerCase())
@@ -490,18 +490,16 @@ export async function gitHubWaitAhead({ pending, reviews }, ask, workerCard) {
   await readInto(refs, names, undefined, (read) => read().catch(() => []), { ask, checkOnly: targets })
   const branch = workerCard && cardName(workerCard)
   const alone = reviews.every((ref) => refs.has(ref)) && soleReview(reviews, refs)
-  for (const wait of pending) {
+  return Promise.all(pending.map(async (wait) => {
     const found = refs.get(wait.ref)
     if (found === undefined) return null
-    if (found?.state === "MERGED" && wait.tag && !(await released(wait, found, ask))) return true
-    if (found?.state !== "OPEN") continue
+    if (found?.state === "MERGED" && wait.tag) return released(wait, found, ask).then((out) => !out, () => null)
+    if (found?.state !== "OPEN") return false
     const own = (branch && found.headRefName === branch) || (alone && reviewed(wait.ref))
     if (!own || found.__typename !== "PullRequest") return true
     const stopped = stoppedBy(found)
-    if (stopped === undefined) return null
-    if (!stopped) return true
-  }
-  return false
+    return stopped === undefined ? null : !stopped
+  }))
 }
 
 /** What of `waits` isn't over yet, in words. */

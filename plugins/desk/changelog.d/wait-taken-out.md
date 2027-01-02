@@ -1,0 +1,1 @@
+When you save a step from an older copy of a card, `task_update` now names the waits your save took out, such as `owner/repo#12`, and says when they were added. Another session may have added them since you read the card. The save still goes through, and waits that have ended aren't mentioned.

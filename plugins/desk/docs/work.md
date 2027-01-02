@@ -73,6 +73,8 @@ A note in brackets may follow each wait: `Waits for owner/repo#12 to merge (the 
 
 When you replace a step's evidence, keep the wait at the end if it still applies. If a step saved as `in progress` loses a wait that hasn't ended, `task_update` saves your change and shows the old wait in `steps_notes`. Without a wait, `work` will open another worker when the card is ready.
 
+It also names any wait that your save took out while others stayed, and says when it was added if that was in the past week. Another session may have added it since you read the card. Add it back if you didn't mean to take it out. Waits that have ended are left out, and so is a date you replaced with another date or a better wait.
+
 A link to a pull request comment, discussion thread or review is a citation. It doesn't change the step's state or give an agent that pull request to work on. To track delivery, link to the pull request itself, its files or its commits. An explicit `Waits for` still counts.
 
 A draft waits for the steps it depends on, unless one of them waits for that draft or a `Look again by:` has passed. Another pull request on the same step can still need work.

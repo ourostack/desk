@@ -1797,7 +1797,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (finalSteps.rows && (stepsChanged || frontmatter?.repos !== undefined)) {
     const notes = await droppedWaitNotes(readSteps(existing.content).rows ?? [], finalSteps.rows, {
       oldRepo: shownRepos(existing.data.repos)[0]?.name, repo: shownRepos(merged.repos)[0]?.name, env, gh,
-      card: `${track}/${slug}`, cardStatus: cardStatusIn(deskRoot, person),
+      card: `${track}/${slug}`, file: filePath, cardStatus: cardStatusIn(deskRoot, person),
     })
     if (notes.length) result.steps_notes = [...(result.steps_notes ?? []), ...notes]
   }
