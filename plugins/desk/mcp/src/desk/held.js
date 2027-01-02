@@ -1,4 +1,5 @@
-// Which issues and pull requests a card has. `work` opens no agent of their own for those issues.
+// Which issues and pull requests a card has, read the same way by `work`, which opens no agent of their own for those issues, and by the card
+// tools, which say so when a card takes one.
 
 import { createHash } from "node:crypto"
 import { soleReview } from "./review-pulls.js"
@@ -27,7 +28,7 @@ export const heldByStep = ({ names, waits, state }, { refs, now, branch, linkedP
 }
 
 /** A card's unfinished steps, each with the `waits` and `names` of its evidence. Without any, its next step is its one step. */
-const unfinished = ({ rows, next, repos }) => {
+export const unfinished = ({ rows, next, repos }) => {
   const left = (rows ?? []).filter((row) => !SETTLED.includes(row.state))
   return (left.length > 0 ? left : [{ evidence: next, repo: null }]).map((row) => ({ id: row.id, after: row.depends_on ?? [], state: row.state, ...readWait(row.evidence, row.repo ?? repos[0]?.name) }))
 }

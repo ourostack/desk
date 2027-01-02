@@ -61,6 +61,7 @@ import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move
 import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
+import { issueNote } from "./issue-note.js"
 import { stepRuns } from "./settled-links.js"
 import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
@@ -934,10 +935,10 @@ async function freeName({ deskRoot, person, track, slug, shown }) {
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "already_there", path } for a call sent twice, else { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * Returns: { status: "already_there", path } for a call sent twice, else { status: "created", path: "<track>/<slug>/task.md", issue_note?, name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
 export async function task_create(args) {
-  const { deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal } = args
+  const { deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, gh, cardsFirst, session, signal } = args
   const values = input ?? {}
   const { track, title } = values
   let { slug } = values
@@ -1086,6 +1087,7 @@ export async function task_create(args) {
   else if (values.pause_reason !== undefined && values.pause_reason !== null && data.status !== "paused") result.pause_note = PAUSE_NOT_USED
   const scratch = scratchPathWarning([body, values.title], "This card")
   if (scratch !== undefined) result.scratch_paths = scratch
+  Object.assign(result, await issueNote({ before: null, after: { data, content: body }, env, gh }))
   result.work_context = { status: data.status, planning_complete: data.planning_complete === true }
   if (data.status === "drafting" && values.focus === true && data.planning_complete !== true) {
     if (proposal) {
@@ -1309,7 +1311,7 @@ function patchedCardText(raw, existing, fields) {
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, next_step_gaps?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
+ * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, next_step_gaps?, issue_note?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
  * `next_step_note` when the call added a note or changed the status without passing `next_step`: the card's current next
  * step, or null, and a reminder; `next_step_gaps` for omitted ready steps and those waiting only for delivery of merged dependencies;
  * `report_as` and `report_note` whenever the status is not terminal: the sentence to
@@ -1818,7 +1820,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
   // in four acceptance rounds running).
   if (!terminal) {
-    Object.assign(result, runs)
+    Object.assign(result, runs, await issueNote({ before: existing, after: { data: merged, content: newBody }, env, gh }))
     const status = typeof merged.status === "string" && merged.status !== "" ? merged.status : "no recorded status"
     result.report_as = `Task ${slug} is at ${status} (not done): ${reportStep(currentStep, result.step_runs)}`
     result.report_note = `Do not tell the operator this task is done; it is at ${status}.`
