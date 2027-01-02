@@ -2445,6 +2445,73 @@ test("a busy, closed or uncertain destination keeps the original gated wake and 
   }
 })
 
+test("an offer nobody confirms stops replaying after a bound, and the destination's history settles it before a fresh check", async () => {
+  // The Mini's hand-lander: a failed gate's prompt whose every send went unanswered kept the gate from running for hours.
+  const LANDER = { name: "lander", session: SESSION, prompt: "Land green PRs.", everyMinutes: 10, whenEveryMinutes: 1 }
+  const run = async (history, report) => {
+    const w = await world([{ ...LANDER, when: ["node", "lander.mjs"] }])
+    const reads = []
+    let gates = 0
+    const poll = (at) => pollSchedules({
+      paths: w.paths, now: at, clock: () => at, ackCommand: [],
+      gate: async () => (gates += 1, report()),
+      receipt: async (asked) => (reads.push(asked), history(asked, at)),
+    })
+    await poll(NOW)
+    const due = NOW + 10 * MIN
+    const [wake] = (await poll(due)).wakes
+    assert.match(wake.message, /gate failed/u)
+    for (let minute = 1; minute < 20; minute += 1) {
+      w.ack(wake.name, wake.id, due + minute * MIN - 1, "the app did not answer in time")
+      assert.deepEqual((await poll(due + minute * MIN)).wakes, [wake])
+    }
+    assert.equal(gates, 1)
+    assert.deepEqual(reads, [])
+    w.ack(wake.name, wake.id, due + 20 * MIN - 1, "the app did not answer in time")
+    return { w, wake, due, poll, reads, gates: () => gates }
+  }
+  const failed = () => ({ exit: 2, stdout: "", stderr: "Could not verify the lander's history." })
+
+  // Not in the history: the old offer is never sent again, the gate runs afresh, and only after sends had time to end is it released.
+  let report = failed
+  const missing = await run(() => ({ state: "not_observed" }), () => report())
+  report = () => ({ exit: 1, stdout: "", stderr: "" })
+  const bound = await missing.poll(missing.due + 20 * MIN)
+  assert.deepEqual(bound.wakes, [])
+  assert.equal(missing.gates(), 2)
+  assert.deepEqual(missing.reads[0], { session: SESSION, message: missing.wake.message, since: new Date(missing.due).toISOString() })
+  assert.match(bound.status[0], /last gate: skipped.*delivery unconfirmed/u)
+  const released = await missing.poll(missing.due + 40 * MIN)
+  assert.deepEqual(released.wakes, [])
+  assert.equal(missing.gates(), 3)
+  assert.doesNotMatch(released.status[0], /unconfirmed/u)
+  assert.equal(readScheduleStates(missing.w.paths.state).lander.owedKey, undefined)
+  report = () => ({ exit: 0, stdout: "lander.yml is failing again", stderr: "" })
+  const [fresh] = (await missing.poll(missing.due + 41 * MIN)).wakes
+  assert.notEqual(fresh.id, missing.wake.id)
+  assert.match(fresh.message, /failing again/u)
+  assert.equal(missing.w.ack(missing.wake.name, missing.wake.id, missing.due + 42 * MIN).changed, false)
+
+  // It arrived: the landing is recorded from the history and nothing is sent or checked until the next run.
+  const arrived = await run(() => ({ state: "received", at: new Date(NOW + 13 * MIN).toISOString() }), failed)
+  const landed = await arrived.poll(arrived.due + 20 * MIN)
+  assert.deepEqual(landed.wakes, [])
+  assert.equal(arrived.gates(), 1)
+  assert.equal(readScheduleStates(arrived.w.paths.state).lander.lastSentAt, new Date(NOW + 13 * MIN).toISOString())
+  assert.doesNotMatch(landed.status[0], /unconfirmed/u)
+
+  // The history can't tell: the gate still runs, the old offer stays unconfirmed and is never replayed.
+  report = failed
+  const unknown = await run(() => ({ state: "unavailable" }), () => report())
+  report = () => ({ exit: 1, stdout: "", stderr: "" })
+  for (const minute of [20, 40, 90]) {
+    const out = await unknown.poll(unknown.due + minute * MIN)
+    assert.deepEqual(out.wakes, [])
+    assert.match(out.status[0], /last gate: skipped.*delivery unconfirmed/u)
+  }
+  assert.equal(unknown.gates(), 4)
+})
+
 test("an alert acknowledged during another schedule's gate is not sent again", async () => {
   const w = await world([{ ...WATCHDOG, alertSession: "operator" }, { ...WATCHDOG, name: "other", session: "live", when: gateOf(1) }])
   await w.poll(NOW)
