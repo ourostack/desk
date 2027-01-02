@@ -434,7 +434,7 @@ jobs:
             done
           }
           check_runs() {
-            local passed suite latest workflow page found ref verdict commit
+            local passed suite latest workflow page found ref verdict commit unstarted
             while read -r commit; do
               passed=true
               for suite in desk-mcp-tests.yml desk-windows-suite.yml; do
@@ -453,6 +453,7 @@ jobs:
                       elif (.latest.event == "workflow_dispatch" or .latest.run_attempt > 1) and .latest.status != "completed" then
                         "\(.latest.created_at) pending \(.latest.id):\(.latest.run_attempt):\(.latest.head_sha)"
                       else .latest.created_at + " " + (if .latest.status != "completed" or .latest.conclusion == "cancelled" or .latest.conclusion == "skipped" then "pending"
+                        elif .latest.conclusion == "startup_failure" then "startup_failure \(.latest.id)"
                         else .latest.conclusion end) end')"
                     [ "$found" = next ] || break
                   done
@@ -464,6 +465,12 @@ jobs:
                     esac
                     if [[ " ${WATCH:-} " != *" $ref "* ]]; then WATCH="${WATCH:-} $ref"; fi
                     found="${found% *}"
+                  elif [[ "$found" == *" startup_failure "* ]]; then
+                    # As neverStarted in release-gate.mjs: a run GitHub never started is no verdict, unless an earlier attempt ran a job.
+                    unstarted="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${found##* }/jobs?filter=all&per_page=100" --jq '
+                      (.jobs | length) == .total_count and all(.jobs[]; .status == "completed" and .conclusion == "skipped")')"
+                    found="${found% *}"
+                    if [ "$unstarted" = true ]; then found="${found% *} pending"; fi
                   fi
                   case "$found" in
                     none) ;;

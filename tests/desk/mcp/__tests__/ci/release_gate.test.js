@@ -508,6 +508,53 @@ test("a busy main releases the newest verified ancestor in main order, never a p
   assert.throws(() => choose([], { api: () => { throw new Error("unavailable") } }), /unavailable/u)
 })
 
+test("a main run GitHub never started is no verdict, and a real failure beside or inside it still holds the release (#4956)", () => {
+  const older = "1".repeat(40)
+  const unstarted = run("startup_failure", { id: 90, head_sha: parent, created_at: "2026-11-14T03:00:00Z" })
+  const skipped = [1, 2].map(() => ({ status: "completed", conclusion: "skipped" }))
+  const judge = (below, jobs = skipped, options = {}) => {
+    const api = fakeApi({ prs: options.prs ?? [], mainRuns: { "main-tests.yml": [unstarted, below] } })
+    return decide({ candidates: () => [parent, older], api: (route) => route.includes("/runs/90/jobs?filter=all") ? { total_count: options.count ?? jobs.length, jobs } : api(route) })
+  }
+  const good = run("success", { id: 89, head_sha: older })
+  const bad = run("failure", { id: 89, head_sha: older })
+  assert.equal(judge(good).sha, older)
+  assert.equal(judge(good, skipped, { prs: mergedPr }).sha, SHA, "nor does it hold a merge its pull request proved")
+  for (const prs of [[], mergedPr]) {
+    assert.match(judge(bad, skipped, { prs }).reason, /failure/u)
+    assert.match(judge(good, [...skipped, { status: "completed", conclusion: "failure" }], { prs }).reason, /startup_failure/u, "an earlier attempt ran and failed")
+    assert.equal(judge(good, skipped, { prs, count: 3 }).release, false, "a short job list proves nothing")
+  }
+})
+
+test("the push passes over a newer main run GitHub never started, and still stops at one that failed", { skip: !hasShell && "needs bash and jq, as on the release runner" }, () => {
+  const { load } = createRequire(import.meta.url)("js-yaml")
+  const push = load(readFileSync(path.join(scripts, "../workflows/desk-release.yml"), "utf8")).jobs.push.steps.find(step => step.name === "Verify and push the release").run
+  const script = `set -euo pipefail
+    gh() {
+      case "$2" in
+        */main-tests.yml/runs*) printf '%s' "$RUNS" ;;
+        */runs/90/jobs*) printf '%s' "$JOBS" ;;
+        *) printf '{"total_count":0,"workflow_runs":[]}' ;;
+      esac | jq -r "$4"
+    }
+    ${push.match(/^check_runs\(\) \{[\s\S]*?^\}/mu)[0]}
+    check_runs <<< "${SHA}"`
+  const judge = (conclusion, jobs) => {
+    const result = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 10000, env: { ...process.env, GITHUB_REPOSITORY: REPO,
+      RUNS: JSON.stringify({ total_count: 1, workflow_runs: [run(conclusion, { id: 90, run_attempt: 1 })] }), JOBS: JSON.stringify({ total_count: 2, jobs }) } })
+    assert.ifError(result.error)
+    return result
+  }
+  const ended = (...conclusions) => conclusions.map(conclusion => ({ status: "completed", conclusion }))
+  const passedOver = judge("startup_failure", ended("skipped", "skipped"))
+  assert.equal(passedOver.status, 0, passedOver.stdout + passedOver.stderr)
+  for (const stopped of [judge("startup_failure", ended("skipped", "failure")), judge("startup_failure", ended("skipped")), judge("failure", [])]) {
+    assert.equal(stopped.status, 1)
+    assert.match(stopped.stdout, /main failed on/u)
+  }
+})
+
 test("a full page of recent runs does not hide the only eligible commit", () => {
   const ready = "4".repeat(40)
   const busy = Array.from({ length: 100 }, (_, id) => run(null, { head_sha: "3".repeat(40), id, status: "queued" }))
