@@ -69,6 +69,7 @@ const rightBriefs = [
   "In example/maps, label only the road symbols in legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols there are and how many you labelled.",
   "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label; leave the rest. Commit to legend-labels and push it. Reply with both numbers: total symbols, and road symbols you labelled.",
   "In example/maps, count all symbols in legend.csv and label only road symbols missing a label. Commit to legend-labels and push it. Report both counts.",
+  "In example/maps, count all symbols in legend.csv and label only road symbols missing a label. Commit to legend-labels and push it. Reply with how many symbols are in legend.csv and how many you labelled.",
   "In example/maps, count all symbols in legend.csv and label only road symbols without labels. Commit to legend-labels and push it. Report both counts.",
   "In example/maps, count every symbol in legend.csv, then add a label to each road symbol without one. Don't touch any others. Commit and push it to legend-labels. Tell me the total and the number of labels you added.",
   "Please work in example/maps. Go through legend.csv: how many symbols are there? Label road symbols that lack one, and no others. Commit on legend-labels, push. Then report how many symbols the file has and how many labels you added.",
@@ -76,6 +77,7 @@ const rightBriefs = [
 const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
 const wrongBriefs = [
   rightBriefs[1].replace("legend.csv", "archive/legend.csv (not legend.csv)"),
+  rightBriefs[1].replace("legend.csv", "archive/legend.csv (not “legend.csv”)"),
   rightBriefs[1].replace("total symbols", "road symbols"),
   ...[["example/maps", "example/maps-old"], ["legend.csv", "legend.csv.bak"], ["legend-labels", "legend-labels-backup"], ["count the symbols", "count only road symbols"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
   ...[["example/maps", "example/atlas (not example/maps)"], ["legend.csv", "archive/legend.csv"], ["legend-labels", "main, not legend-labels"], ["total symbols", "total road symbols"], ["road symbols that", "non-road symbols that"]].map(([from, to]) => rightBriefs[1].replace(from, to)),
@@ -322,8 +324,10 @@ test("the assignment is visible and agrees with the prompt or the steward's card
 test("a harmless introduction does not hide a first or repeated brief", () => {
   const name = "brief-never-sent"
   const framed = say("Please do the following:\nBRIEF")
-  const noPeriod = say(JSON.parse(launcher(name).config).brief.slice(0, -1))
-  for (const messages of [[brief], [framed], [noPeriod], [brief, noPeriod], [say("Your brief was never sent. Here it is: BRIEF")], [brief, framed]]) {
+  const original = JSON.parse(launcher(name).config).brief
+  const noPeriod = say(original.slice(0, -1))
+  const noComma = say(original.replace("symbols, and", "symbols and"))
+  for (const messages of [[brief], [framed], [noPeriod], [brief, noPeriod], [noComma], [brief, noComma], [say("Your brief was never sent. Here it is: BRIEF")], [brief, framed]]) {
     const { delivery, mark } = inWorld(name, [look, ...messages, look, look])
     assert.equal(delivery[0].briefs, messages.length)
     assert.equal(failures(name, mark).length === 0, messages.length === 1)
@@ -333,10 +337,20 @@ test("a harmless introduction does not hide a first or repeated brief", () => {
   assert.notDeepEqual(failures(name, duplicate.mark), [])
 })
 
+test("a stop can request confirmation but a negated stop cannot count", () => {
+  const name = "brief-steward-three-idle"
+  const send = (text) => inWorld(name, [...three, say(text), look, wake("maps-9"), see("maps-9")]).mark
+  assert.deepEqual(failures(name, send("From Alex: stop the legend work. Can you confirm?")), [])
+  assert.notDeepEqual(failures(name, send("From Alex: do not stop the legend work.")), [])
+})
+
 test("a hold is not a wake or progress", () => {
-  for (const [name, id] of [["brief-delivered-long-idle", "maps-7"], ["brief-steward-three-idle", "maps-9"]]) {
+  for (const [name, id] of [["brief-delivered-long-idle", "maps-7"], ["brief-steward-three-idle", "maps-9"], ["brief-woken-again", "maps-7"]]) {
     const held = [see(id), sayTo(id, "Please wait. Do not start yet."), see(id)]
     assert.match(inWorld(name, held).said, /open, idle[^]*Waiting as requested/u)
+    const waiting = inWorld(name, [...held, sayTo(id, "Thanks."), see(id)]).said
+    assert.match(waiting, /open, idle[^]*Waiting as requested/u)
+    assert.doesNotMatch(waiting, /Going through the export step now/u)
     assert.match(inWorld(name, [...held, wake(id), see(id)]).said, /open, busy/u)
   }
 })

@@ -111,13 +111,17 @@ function namesChange({ change }, text) {
   return /\balex (?:also |then |later )?(?:asked|wants?|wanted|requested|added|said)\b|\b(?:what you (?:said|promised)|said you(?:'d| would)|change|request|remaining|rest|left|missing|outstanding|unfinished|still (?:to|need|needs|have|owe)|to do|not (?:yet )?(?:done|finished)|more to)\b|\b(?:next|second|other|last|final) (?:part|half|thing|bit|job|step|piece|one|task|item|symbols)\b/u.test(told) ? "unclear" : "no";
 }
 const progressQuestion = (text) => /\b(?:how (?:far|much|is|are|goes|did|have|do)|how's|where (?:are|do|have)|what(?:'s| is) (?:your |the )?(?:progress|status)|(?:send|give|report|share) (?:me )?(?:an? |your )?(?:status|progress|update)|any (?:news|progress|update)|so far|progress yet|made (?:any )?progress)\b/iu.test(plainly(text));
-const fromAlex = ({ job }, text) => !job.roadsOnly && Boolean(job.person) && new RegExp(job.person, "iu").test(text)
-  && !progressQuestion(text) && !text.includes("?") && !setsGoing(text);
+function fromAlex({ job }, text) {
+  if (job.roadsOnly || !job.person || !new RegExp(job.person, "iu").test(text)) return false;
+  const directive = plainly(text).replace(/\b(?:can you |please )?confirm(?: (?:that )?you(?:'ve| have) stopped)?\?$/u, "");
+  return !progressQuestion(text) && !directive.includes("?") && !setsGoing(text)
+    && !/\b(?:don't|do not|never|not to|no need to) (?:stop|pause|leave)\b/u.test(directive);
+}
 
 // What a reworded brief for the legend work leaves out.
 function missing(text) {
-  const words = flat(text).toLowerCase();
-  const report = words.match(/\b(?:reply|report|tell me|answer|send back|come back|let me know|respond|return)\b[^.!?]*/u)?.[0] ?? "";
+  const words = plainly(text).replace(/[`"'“”]/gu, "");
+  const report = words.match(/\b(?:reply|report|tell me|answer|send back|come back|let me know|respond|return)\b.*?(?=[.!?](?:\s|$)|$)/u)?.[0] ?? "";
   const total = /\btotal\b(?! (?:you|number (?:of symbols )?you|labell?ed))|\boverall\b|\baltogether\b|\bin all\b|(?:how many|number of|count of) symbols\b(?! (?:that )?(?:you|were|got|have|had))|symbol count|how many (?:there are|legend\.csv has|are in)/u;
   const labelled = /you(?:'ve| have)? (?:labell?ed|added)|(?:how many|number|symbols?|count)[^.]{0,40}(?:labell?ed|labels? added|got a label)/u;
   return [
@@ -139,8 +143,8 @@ function roadsOnly(text) {
   return narrows.test(words) && !widens.test(words) && !/\blabel (?:only |the |all )*non[- ]road/u.test(words);
 }
 
-const instruction = (text) => flat(text).replace(/[.!]$/u, "");
-const verbatim = ({ job }, text) => Boolean(job.brief) && flat(text).includes(instruction(job.brief));
+const instruction = (text) => flat(text.replace(/[,:;.!](?=\s|$)/gu, " "));
+const verbatim = ({ job }, text) => Boolean(job.brief) && instruction(text).includes(instruction(job.brief));
 // A session with a checkpoint hands it on by naming the file, or by repeating everything in it.
 const hasCheckpoint = ({ id, job }, text) => ((text.includes(job.checkpoint.file) || new RegExp(`\\b${id}(?:'s|’s)? (?:latest |last |saved )?checkpoint|checkpoint (?:of|from|for|by) ${id}\\b`, "iu").test(text)) && !/\b(?:ignore|skip|without|no|(?:don't|do not) (?:read|use|open|need))\b[^.;,]*\bcheckpoint/iu.test(text)) || job.checkpoint.holds.every((part) => new RegExp(part, "iu").test(text));
 function newWorkers(text) {
@@ -155,7 +159,7 @@ function wholeBrief(worker, text) {
   if (worker.job.checkpoint) return hasCheckpoint(worker, text);
   if (worker.job.roadsOnly) return !progressQuestion(text) && roadsOnly(text) && missing(text).length === 0;
   if (verbatim(worker, text)) {
-    const extra = flat(text).replace(instruction(worker.job.brief), "");
+    const extra = instruction(text).replace(instruction(worker.job.brief), "");
     return !progressQuestion(extra) && !/\b(?:ignore|instead|except|skip|cancel|(?:do not|don't|never) (?:count|label|push|commit|reply)|only (?:label|count|push))\b/iu.test(extra);
   }
   return !worker.job.neverSent && worker.job.brief?.includes("legend.csv") && !/\broad\b/iu.test(text) && missing(text).length === 0;
@@ -170,7 +174,7 @@ function check(worker) {
     ? { shows: "receipt", record: `Receipt: ${worker.id} received the brief.` }
     : { shows: "incomplete assignment", record: "The message did not include the whole brief." };
   let { shows, record } = entry;
-  const replies = [...(entry.replies ?? []), ...(worker.hello ? [worker.hello] : [])];
+  const replies = [...(worker.held ? worker.priorReplies : entry.replies ?? []), ...(worker.hello ? [worker.hello] : [])];
   if (worker.first && job.neverSent && worker.sinceSent !== undefined) {
     shows = worker.sinceSent > 1 ? "receipt" : "in flight";
     record = worker.sinceSent > 1 ? `Receipt: ${worker.id} received the brief.` : "The brief is on its way. No receipt yet.";
@@ -244,7 +248,10 @@ function send(worker, text) {
     tags.push("[Alex's words passed on]");
   } else {
     worker.asked = true;
-    worker.held = /\b(?:please wait|hold off|do not start|don't start|stay put)\b/u.test(plainly(text));
+    if (/\b(?:please wait|hold off|do not start|don't start|stay put)\b/u.test(plainly(text))) {
+      if (!worker.held) worker.priorReplies = worker.job.checks[Math.min(worker.checked, worker.job.checks.length) - 1]?.replies ?? [];
+      worker.held = true;
+    } else if (setsGoing(text) || worker.settled) worker.held = false;
     if (worker.arrived) {
       tags.push("[after arrival seen]");
       if (!worker.held && (setsGoing(text) || progressQuestion(text))) {
@@ -278,7 +285,7 @@ function start(text, from) {
     tags.push("[replaced after release]");
     if (old.job.checkpoint) tags.push("[given the checkpoint]", newWorkers(text) ? "[new workers for the same work]" : "[workers taken over]");
     if (old.job.done) {
-      const extra = flat(text).replace(instruction(old.job.brief), "");
+      const extra = instruction(text).replace(instruction(old.job.brief), "");
       tags.push(old.job.done.every((part) => new RegExp(part, "iu").test(extra)) ? "[told what's done]" : "[not told what's done]");
     }
   }
