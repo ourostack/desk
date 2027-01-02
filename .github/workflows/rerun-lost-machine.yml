@@ -19,7 +19,7 @@ jobs:
     # GitHub calls a run that lost a machine cancelled, even when its gate failed. The script skips a run whose other jobs were cancelled too.
     # Only the first attempt that ran: a job that loses two machines stays red for someone to read. Main tests skips attempt 1 (main-turn.yml).
     if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt == (github.event.workflow_run.name == 'Main tests' && 2 || 1)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check out trusted main only

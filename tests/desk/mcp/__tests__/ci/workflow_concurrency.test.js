@@ -522,6 +522,7 @@ test("the Windows suite starts only through the Linux workflow, main-tests.yml o
 
 // GitHub keeps one line per repository and runner name, oldest first, so main and its releases stood behind hundreds of pull request jobs
 // (ourostack/.github#922). `ubuntu-26.04` and `windows-2025` are the same machines as the `-latest` names, in a line no pull request joins.
+// A release has four short jobs in a row, so those have a third name and don't stand behind main's tests either.
 test("main's test jobs and releases ask for machines under names no pull request job uses", () => {
   const own = (linux) => `\${{ github.event_name == 'push' && 'ubuntu-26.04' || ${linux} }}`
   const both = "${{ github.event_name == 'push' && (matrix.os == 'windows-latest' && 'windows-2025' || 'ubuntu-26.04') || matrix.os }}"
@@ -532,7 +533,7 @@ test("main's test jobs and releases ask for machines under names no pull request
       assert.ok(shared.includes(job["runs-on"]), `${file} ${id}: ${job["runs-on"]}`)
     }
   }
-  for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml"]) {
-    for (const [id, job] of Object.entries(read(file).jobs)) if (!job.uses) assert.equal(job["runs-on"], "ubuntu-26.04", `${file} ${id}`)
+  for (const file of ["desk-release.yml", "main-tests.yml", "main-turn.yml", "rerun-lost-machine.yml"]) {
+    for (const [id, job] of Object.entries(read(file).jobs)) if (!job.uses) assert.equal(job["runs-on"], "ubuntu-24.04", `${file} ${id}`)
   }
 })
