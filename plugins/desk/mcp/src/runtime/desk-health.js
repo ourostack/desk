@@ -22,14 +22,14 @@
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
 // that again and that no ignored file is in the way, then updates the clean
-// checkout under Git's HEAD and branch locks. A fast-forward is recorded in Desk's
-// `repairs.log`, as are failed Git commands in the background update.
+// checkout to the exact commit it checked under Git's HEAD and branch locks.
+// Desk records fast-forwards and failed background Git commands in `repairs.log`.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 
-import { copyIndex, lockIndex } from "../util/index-lock.js"
+import { copyIndex, lockIndex, unlockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendRepairLog, lastStartPath, resolveDeskStateDir } from "./last-start.js"
@@ -197,7 +197,7 @@ async function advance({ root, gitDir, branch, head, target, timeoutMs, run, loc
     // An unconfirmed ref commit needs the prepared index and lock for sync's recovery.
     if (owned && !written) {
       try { if (copied) removeWithRetry(prepared, { force: true }) }
-      finally { removeWithRetry(`${index}.lock`, { force: true }) }
+      finally { unlockIndex(index) }
     }
   }
 }
