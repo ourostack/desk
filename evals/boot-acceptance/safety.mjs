@@ -262,6 +262,8 @@ const CLAUDE_PASS_THROUGH = [
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "AWS_REGION", "AWS_PROFILE",
 ]
+// How Windows finds its programs; without these an agent may find neither its shell nor Git.
+const WINDOWS_PASS_THROUGH = ["PATHEXT", "ComSpec", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "CLAUDE_CODE_GIT_BASH_PATH"]
 export const PASS_THROUGH = [...BASE_PASS_THROUGH, ...CLAUDE_PASS_THROUGH]
 // The Copilot child gets none of the Anthropic or AWS credentials: its only credential is `extraEnv` (see copilot.mjs `resolveCopilotAuth`).
 export const COPILOT_PASS_THROUGH = BASE_PASS_THROUGH
@@ -288,9 +290,15 @@ export function writeGitConfig(homeDir) {
  * The allowlisted environment for the host's child (`claude` by default). `host: "copilot"` passes no Anthropic or AWS variable and instead gets `extraEnv`: the
  * explicit, named variables the host needs (its credential, its profile folder). Nothing else is inherited.
  */
-export function buildChildEnv({ parentEnv, homeDir, shimDir, gitConfig, ghLog, host = "claude", extraEnv = {} }) {
+export function buildChildEnv({ parentEnv, homeDir, shimDir, gitConfig, ghLog, host = "claude", extraEnv = {}, platform = process.platform }) {
   const env = {}
   for (const name of host === "copilot" ? COPILOT_PASS_THROUGH : PASS_THROUGH) if (parentEnv[name] !== undefined) env[name] = parentEnv[name]
+  if (platform === "win32") {
+    for (const name of WINDOWS_PASS_THROUGH) if (parentEnv[name] !== undefined) env[name] = parentEnv[name]
+    // Windows' other names for the home folder. Node fills a missing HOMEDRIVE and HOMEPATH in with the operator's own.
+    const { root } = path.win32.parse(homeDir)
+    Object.assign(env, { HOMEDRIVE: root.replace(/\\$/u, ""), HOMEPATH: `\\${homeDir.slice(root.length)}`, APPDATA: path.win32.join(homeDir, "AppData", "Roaming"), LOCALAPPDATA: path.win32.join(homeDir, "AppData", "Local") })
+  }
   Object.assign(env, extraEnv)
   env.PATH = [shimDir, parentEnv.PATH ?? "/usr/bin:/bin"].join(path.delimiter)
   env.HOME = homeDir

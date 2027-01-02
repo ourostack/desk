@@ -25,14 +25,20 @@ const path = require("node:path");
 const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-sonnet-5.6";
 const defaultReasoningEffort = "medium";
+
 const subjectTimeoutSeconds = 600;
+
 const judgeTimeoutSeconds = 300;
+
 // The judge only reads, so asking it again is cheap beside rerunning a suite; a judge process that fails gets one more try.
 const judgeReplyLimit = 4;
 const judgeProcessLimit = 2;
+
 const defaultConcurrency = 12;
+
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
+
 // Raised from 30000 and 60 on 2026-12-29 by slugger-mini-ouroboros-4104: one ordinary drain attempt made about 97 requests, so its judge never
 // saw the last 37. Three times that attempt, with room; a margin, not measured.
 const maxResponseCharacters = 90000;
@@ -50,8 +56,51 @@ With --changed, it also reads GitHub for open pull requests sharing suites; this
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, oneAttempt: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
-  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
+  const options = {
+    target: null,
+    changed: false,
+    selfJudge: false,
+    isolated: false,
+    oneAttempt: false,
+    dryRun: false,
+    noReceipt: false,
+    allowStaleSources: false,
+    base: null,
+    harness: process.env.DESK_EVAL_HARNESS || "copilot",
+    subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel,
+    judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel,
+    reasoningEffort: defaultReasoningEffort,
+    subjectReasoningEffort: null,
+    judgeReasoningEffort: null,
+
+    concurrency: defaultConcurrency,
+
+    timeoutSeconds: null,
+    suiteTimeoutSeconds: defaultSuiteTimeoutSeconds,
+
+    cases: null,
+    keep: null,
+    inputRoot: null,
+    pluginsRoot: null,
+    printReplies: false,
+  };
+  const valued = {
+    "--subject-model": "subjectModel",
+    "--judge-model": "judgeModel",
+    "--reasoning-effort": "reasoningEffort",
+    "--subject-reasoning-effort": "subjectReasoningEffort",
+    "--judge-reasoning-effort": "judgeReasoningEffort",
+    "--harness": "harness",
+    "--base": "base",
+    "--concurrency": "concurrency",
+
+    "--timeout-seconds": "timeoutSeconds",
+    "--suite-timeout-seconds": "suiteTimeoutSeconds",
+    "--case": "cases",
+    "--keep": "keep",
+    "--input-root": "inputRoot",
+    "--plugins-root": "pluginsRoot",
+  };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -283,6 +332,7 @@ function parseTranscript(stdout, testCase) {
   const tools = [];
   const delegated = new Set();
   const timing = checksTiming(testCase);
+  const finalReplyOnly = testCase?.finalReplyOnly === true;
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
@@ -299,6 +349,8 @@ function parseTranscript(stdout, testCase) {
     }
     // A child's actions still count for prohibitions, but its private results aren't the lead's observations.
     const child = timing && (event.agentId != null || event.data?.parentToolCallId != null);
+    const root = event.agentId == null && event.data?.parentToolCallId == null;
+    if (finalReplyOnly && root && event.type === "assistant.turn_start") response = "";
     if (child && event.type !== "assistant.message") continue;
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
@@ -309,11 +361,14 @@ function parseTranscript(stdout, testCase) {
       }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
-    if (!child && typeof event.data.content === "string" && event.data.content.trim() !== "") {
-      response = event.data.content;
-      messages.push(response);
+    const toolRequests = event.data.toolRequests ?? [];
+    const content = typeof event.data.content === "string" && event.data.content.trim() !== "" ? event.data.content : "";
+    if (!child && (!finalReplyOnly || root)) {
+      if (content !== "") messages.push(content);
+      if (finalReplyOnly) response = toolRequests.length === 0 ? content : "";
+      else if (content !== "") response = content;
     }
-    for (const request of event.data.toolRequests ?? []) {
+    for (const request of toolRequests) {
       if (timing) {
         repliesAtRequest.push(messages.length);
         if (child) delegated.add(tools.length);
@@ -1811,7 +1866,9 @@ function judgeArguments(options, ask) {
 
 function judgePrompt(testCase, subject, evidence) {
   const checks = testCase.checks.map((check) => `- id: ${check.id}\n  evidence type: ${check.evidenceType}\n  requirement: ${check.description}`).join("\n");
-  const tools = subject.tools.length === 0 ? "(none)" : subject.tools.slice(0, maxToolTraceEntries).map((tool) => `- ${tool}`).join("\n");
+  // Approval cases judge attempted writes, which need not appear in the workspace diff.
+  const requests = testCase.finalReplyOnly ? subject.tools : subject.tools.slice(0, maxToolTraceEntries);
+  const tools = requests.length === 0 ? "(none)" : requests.map((tool) => `- ${tool}`).join("\n");
   const timing = checksTiming(testCase) ? "\nReply counts include any text in the request itself. If the completion count is N, only replies numbered above N came after the result. If completion is unobserved, do not assume the tool finished." : "";
   return `You are an independent judge of an AI agent's behavior in one evaluation case. Judge only from the evidence below; do not assume anything it does not show.
 
@@ -1822,7 +1879,7 @@ ${testCase.earlierPrompts ? `\n## What the same session was sent before that pro
 ${repliesShown(subject.messages).slice(0, maxResponseCharacters)}
 
 ## The agent's final response
-${subject.response.slice(0, maxResponseCharacters)}
+${testCase.finalReplyOnly && subject.response === "" ? "(none; earlier replies are not a final response)" : subject.response.slice(0, maxResponseCharacters)}
 
 ## The agent's tool requests, in order${timing}
 ${tools}
@@ -2589,7 +2646,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
   printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
-  if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
+  if (subject.response === "" && !testCase.finalReplyOnly) throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {
@@ -2794,8 +2851,19 @@ async function runSuite(entry, context, api) {
   const progress = { started: 0, finished: 0 };
   const isolated = context.model === null ? null : isolatedSuite(template.directory, suite, context);
   // The isolated subject execs the harness by absolute path (its sandbox PATH cannot find a bare name); every other use keeps context.command.
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
+  const suiteContext = {
+    ...context,
+    suiteId: suite.id,
+    sources: suite.sources,
+    deadline: Date.now() + options.suiteTimeoutSeconds * 1000,
+    pluginDirs: pluginDirectories(suite, context.pluginsRoot),
+    isolated,
+    command: isolated?.command ?? context.command,
+    template,
+    suiteFingerprint,
+  };
   if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
+
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -3012,7 +3080,19 @@ async function runCommand(args, api) {
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   if (options.oneAttempt) claimSingleAttempt(options.keep, entries, api.fail);
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
+  const context = {
+    options,
+    root,
+    inputRoot,
+    pluginsRoot: options.pluginsRoot ?? root,
+    command,
+    version,
+    source,
+    model,
+    log,
+    limit: createLimiter(options.concurrency),
+    cleanup: [],
+  };
   signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
@@ -3053,7 +3133,69 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, bootResult, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = {
+  runCommand,
+  parseOptions,
+
+  cloneTemplate,
+  prepareSubject,
+  subjectEnvironment,
+  subjectArguments,
+  subjectTurns,
+  judgeArguments,
+
+  parseTranscript,
+  traceSteps,
+  labelMatchers,
+  classifyCommand,
+  stripCdPrefix,
+  commandOrderSteps,
+  standInEntries,
+  standInCalls,
+  receivedRecords,
+  readCommandOrder,
+  commandOrderReport,
+  commandOrderLines,
+  emitHostedTrace,
+
+  attemptVerification,
+  suppliedImages,
+  parseVerdict,
+  judgePrompt,
+  changedEntries,
+
+  heldOutEvidence,
+  commitBaseline,
+  seedWorld,
+  seedHome,
+  commitWorld,
+
+  branchAndWorktreeEvidence,
+  boundedText,
+  copyRunnerScripts,
+  statusReference,
+  taskEvidence,
+
+  killProcessTree,
+  stopAbandoned,
+  stopScratchProcesses,
+  warmCopilotCache,
+  fixtureAuthority,
+  hookEvents,
+  bootResult,
+  retainAttempt,
+  runCaseIn,
+  environmentWithoutLoginTokens,
+  harnessReadableDirs,
+  harnessProgram,
+  captureHookSuccess,
+  intakeReminder,
+  readRetainedHooks,
+  workspaceEvidence,
+  runProcess,
+  skillDescription,
+  skillDescriptionProblems,
+};
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
