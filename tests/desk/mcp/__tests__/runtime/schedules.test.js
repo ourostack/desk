@@ -3114,6 +3114,39 @@ async function sharedWorld(schedules, gate) {
 
 const iso = (at) => new Date(at).toISOString()
 
+test("a landing found in the destination's own history is recorded in the shared claim, and an unknown destination still gets a fresh check", async () => {
+  const home = await mkTempRoot("desk-copilot-home-")
+  const previous = process.env.COPILOT_HOME
+  process.env.COPILOT_HOME = home
+  try {
+    const LANDER = { name: "lander", session: SESSION, prompt: "Land.", everyMinutes: 60, whenEveryMinutes: 5, when: ["node", "check.mjs"] }
+    let report = "first report"
+    const { a, b } = await sharedWorld([LANDER, { ...LANDER, name: "elsewhere", session: "not-a-session" }], async () => ({ exit: 0, stdout: report, stderr: "" }))
+    await a.poll(NOW)
+    await b.poll(NOW)
+    const due = NOW + 5 * MIN
+    const offered = (await a.poll(due)).wakes
+    assert.deepEqual(offered.map(wake => wake.name), ["lander", "elsewhere"])
+    for (const wake of offered) a.ack(wake.name, wake.id, due, "the app did not answer in time")
+    const folder = path.join(home, "session-state", SESSION)
+    mkdirSync(folder, { recursive: true })
+    const line = (type, data, at) => JSON.stringify({ type, data, id: randomUUID(), timestamp: iso(at), parentId: null })
+    writeFileSync(path.join(folder, "events.jsonl"), [line("user.message", { content: offered[0].message }, due + MIN), line("assistant.turn_end", {}, due + 2 * MIN)].join("\n") + "\n")
+    report = "second report"
+    const later = await a.poll(due + 5 * MIN)
+    assert.equal(readScheduleStates(a.paths.state).lander.lastSentAt, iso(due + MIN))
+    assert.equal(JSON.parse(readFileSync(path.join(a.paths.claims, "schedule-claims.json"), "utf8")).lander.sent, iso(due + MIN))
+    assert.deepEqual(later.wakes.map(wake => wake.name), ["elsewhere"])
+    assert.notEqual(later.wakes[0].id, offered[1].id)
+    assert.match(later.wakes[0].message, /second report/u)
+    await b.poll(due + 6 * MIN)
+    assert.equal(readScheduleStates(b.paths.state).lander.lastSentAt, iso(due + MIN))
+  } finally {
+    if (previous === undefined) delete process.env.COPILOT_HOME
+    else process.env.COPILOT_HOME = previous
+  }
+})
+
 test("two runners sharing a claims folder offer a due run once, and the other counts its next run from that delivery", async () => {
   const { a, b } = await sharedWorld([WATCHDOG])
   await a.poll(NOW)

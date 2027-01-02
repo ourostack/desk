@@ -1029,7 +1029,7 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /** What the destination session's own history says about one offered message. Reads only; never sends or acknowledges. */
 function historyReceipt({ session, message, since }) {
-  if (!SESSION_ID.test(session ?? "") || !isText(message) || !exactTime(since)) return { state: "unavailable" }
+  if (!SESSION_ID.test(session)) return { state: "unavailable" }
   return messageReceipt(path.join(sessionStateDir(process.env), session, "events.jsonl"), { since, message })
 }
 

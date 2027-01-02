@@ -115,7 +115,8 @@ test("a message receipt needs an exact arrival, or a read past the send into a f
   const sent = "Check the lander.\n\nNote: the gate failed."
   const before = [event("user.message", { content: sent }, 5), event("assistant.turn_end", {}, 6)]
   const at = (minutes) => new Date(T0 + minutes * 60_000).toISOString()
-  const landed = await history([...before, event("user.message", { content: "other" }, 11), event("user.message", { content: sent }, 12), event("assistant.turn_start", {}, 13)])
+  const landed = await history([...before, event("user.message", { content: "other" }, 11), event("user.message", { content: sent }, 12), event("assistant.turn_start", {}, 13),
+    event("subagent.completed", { toolCallId: "s1" }, 14, "agent-1")], { tail: '{"type":"user.message","data":{"content":"still being written' })
   assert.deepEqual(await messageReceipt(landed, { since, message: sent }), { state: "received", at: at(12) })
   // Only the main agent's own message after the send counts.
   const quiet = await history([...before, event("user.message", { content: sent }, 12, "agent-1"), event("assistant.turn_end", {}, 14)])

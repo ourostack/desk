@@ -102,14 +102,7 @@ export async function messageReceipt(file, { since, message, maxBytes = RECEIPT_
       const owned = !type.startsWith("subagent.") && isSubagentOwned(line)
       if (idle === null && !owned) idle = ENDED.has(type) || type === "session.shutdown" || type === "abort"
       if (Date.parse(at) < from) return { state: idle ? "not_observed" : "unavailable" }
-      if (type !== "user.message" || owned) continue
-      let event
-      try {
-        event = JSON.parse(line)
-      } catch {
-        continue
-      }
-      if (event.agentId === undefined && String(event.data?.content ?? "").trim() === message.trim()) return { state: "received", at }
+      if (type === "user.message" && !owned && String(JSON.parse(line).data.content).trim() === message.trim()) return { state: "received", at }
     }
   } catch {
     // An unreadable history proves nothing either way.
