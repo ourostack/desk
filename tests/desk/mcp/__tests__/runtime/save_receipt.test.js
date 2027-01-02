@@ -334,7 +334,7 @@ test("a move whose commit went in, or that was never on Git, needs nothing more"
   }
 })
 
-test("a move is finished around what others committed since, and never over it", async () => {
+test("a move that went in stays as others left it, and one that didn't is left alone once they committed part of it", async () => {
   const input = { ...SLOW, to_slug: "renamed" }
   const card = ["work", "renamed", "task.md"]
   const add = (root, ...file) => writeFileSync(path.join(root, ...file), `${readFileSync(path.join(root, ...file), "utf8")}\nSomebody's line.\n`)
@@ -359,8 +359,7 @@ test("a move is finished around what others committed since, and never over it",
   add(beside.root, ...card)
   commitOnly(beside.root, ...card)
   const finished = await beside.send(input)
-  assert.equal(finished.status, "updated", JSON.stringify(finished))
-  assert.equal(git(beside.root, "status", "--short", "--", "work/slow", "work/renamed", "work/track.md"), "")
+  assert.deepEqual([finished.status, finished.check_paths], ["unfinished", ["work/slow", "work/renamed", "work/track.md"]], JSON.stringify(finished))
   assert.match(git(beside.root, "show", "HEAD:work/renamed/task.md"), /Somebody's line/u)
 
   // The move didn't go in, and somebody committed the track card it edits.
@@ -371,9 +370,9 @@ test("a move is finished around what others committed since, and never over it",
   add(across.root, "work", "track.md")
   commitOnly(across.root, "work", "track.md")
   const held = await across.send(input)
-  assert.equal(held.status, "commit_failed", JSON.stringify(held))
-  assert.match(held.commit.reason, /another commit changed these paths first/u)
-  assert.equal(typeof held.next, "string")
+  assert.equal(held.status, "unfinished", JSON.stringify(held))
+  assert.match(held.summary, /Desk committed nothing now/u)
+  assert.match(git(across.root, "show", "HEAD:work/track.md"), /Somebody's line/u)
 })
 
 test("a move that was put back runs again", async () => {
@@ -1758,17 +1757,23 @@ test("a fold that left something out still names it once its move is done, until
 test("a resent move commits nothing but the move, whatever was committed since", async () => {
   const kinds = {
     rename: [{ to_slug: "renamed" }, ["work", "renamed"]],
+    "unarchive beside a local file": [{ unarchive: true }, ["work", "slow"]],
     "track move": [{ to_track: "other" }, ["other", "slow"]],
     unarchive: [{ unarchive: true }, ["work", "slow"]],
   }
   for (const [kind, [move, at]] of Object.entries(kinds)) {
-    for (const row of kind === "unarchive" ? [true] : [true, false]) {
+    for (const row of kind.startsWith("unarchive") ? [true] : [true, false]) {
       for (const [fields, newer] of [[{}, { note: "Somebody's note." }], [{ next_step: "Mine", note: WORDS.note }, PAUSE]]) {
         const label = `${kind}, row ${row}, ${JSON.stringify(fields)}, ${JSON.stringify(newer)}`
         const { root, send, read } = await desk()
-        if (kind === "unarchive") {
+        if (kind.startsWith("unarchive")) {
           await plainly(root, { ...SLOW, status: "cancelled" })
           await server.TOOL_IMPLS.task_archive({ deskRoot: root, input: SLOW, schedulePush: () => "deferred" })
+          if (kind !== "unarchive") {
+            writeFileSync(path.join(root, ".gitignore"), "*.tmp\n")
+            mkdirSync(path.join(root, "work", "slow"), { recursive: true })
+            writeFileSync(path.join(root, "work", "slow", "local.tmp"), "local\n")
+          }
         } else if (!row) {
           const table = path.join(root, "work", "track.md")
           writeFileSync(table, readFileSync(table, "utf8").replace(/^\|.*slow.*\n/gmu, ""))
@@ -1833,4 +1838,122 @@ test("a call with a field Desk can't read is refused by the update, and nothing 
   await assert.rejects(send({ ...SLOW, to_slug: "renamed", frontmatter: "not JSON" }), /frontmatter/u)
   assert.match(read("work", "slow", "task.md"), /^status: /mu)
   assert.ok(existsSync(path.join(root, "work", "slow")))
+  // This one is read only after the move.
+  await assert.rejects(send({ ...SLOW, to_slug: "renamed", replace_section: "not JSON" }), /replace_section/u)
+  assert.ok(existsSync(path.join(root, "work", "renamed", "task.md")))
+})
+
+const deskSave = (root, input) => server.TOOL_IMPLS.desk_save({ deskRoot: root, input, schedulePush: () => "deferred" })
+
+test("a move that somebody has saved since isn't committed again, and a file they removed stays removed", async () => {
+  for (const fields of [{}, { next_step: "Mine", note: WORDS.note }]) {
+    const { root, send, block, clear, read } = await desk()
+    writeFileSync(path.join(root, "work", "slow", "notes.md"), "notes\n")
+    commitAll(root)
+    const input = { ...SLOW, to_slug: "renamed", ...fields }
+    block()
+    assert.equal((await send(input)).commit.status, "failed")
+    clear()
+    rmSync(path.join(root, "work", "renamed", "notes.md"))
+    await deskSave(root, { message: "tidy the folder", paths: ["work"] })
+    const again = await send(input)
+    assert.equal(again.status, "updated", JSON.stringify(again))
+    assert.equal(git(root, "ls-tree", "-r", "--name-only", "HEAD", "--", "work/renamed/notes.md", "work/slow"), "")
+    assert.equal(git(root, "status", "--short"), "")
+    assert.equal(count(read("work", "renamed", "task.md"), WORDS.note), fields.note ? 1 : 0)
+  }
+})
+
+test("when somebody has committed part of a move since, a resend commits nothing, and its advice finishes the call", async () => {
+  for (const [name, edit] of [["the card", { track: "work", slug: "renamed", note: "Somebody's note." }], ["the track card", { track: "work", slug: "beside", status: "validating" }]]) {
+    const { root, send, block, clear, read } = await desk({ slugs: ["slow", "beside"] })
+    const input = { ...SLOW, to_slug: "renamed", next_step: "Mine", note: WORDS.note }
+    block()
+    assert.equal((await send(input)).commit.status, "failed", name)
+    clear()
+    await plainly(root, edit)
+    const head = git(root, "rev-parse", "HEAD")
+    for (let i = 0; i < 2; i += 1) {
+      const told = await send(input)
+      assert.deepEqual([told.status, git(root, "rev-parse", "HEAD")], ["unfinished", head], `${name}: ${JSON.stringify(told)}`)
+      assert.match(told.summary, /save `check_paths` with desk_save `paths`/u)
+      if (i === 1) await deskSave(root, { message: "save the move", paths: told.check_paths })
+    }
+    const again = await send(input)
+    assert.equal(again.status, "updated", `${name}: ${JSON.stringify(again)}`)
+    assert.equal(git(root, "status", "--short"), "", name)
+    assert.equal(git(root, "ls-tree", "-r", "--name-only", "HEAD", "--", "work/slow"), "", name)
+    assert.equal(count(read("work", "renamed", "task.md"), WORDS.note), 1, name)
+    if (edit.note) assert.match(read("work", "renamed", "task.md"), /Somebody's note\./u)
+  }
+})
+
+test("a resend never commits somebody's half-written track card, and says what is left", async () => {
+  for (const how of ["commit failed", "answer unread", "died before the row"]) {
+    const made = await desk()
+    const { root, send, block, clear, crash } = made
+    const input = { ...SLOW, status: "validating" }
+    const table = path.join(root, "work", "track.md")
+    if (how === "commit failed") {
+      block()
+      assert.equal((await send(input)).commit.status, "failed")
+      clear()
+    } else if (how === "answer unread") {
+      await send(input, { heard: false })
+      crash()
+    } else await dieAt(made, input, "card", { after: true })
+    writeFileSync(table, `${readFileSync(table, "utf8")}\nHALF A DRAFT\n`)
+    const again = await send(input)
+    assert.equal(again.status, "updated", `${how}: ${JSON.stringify(again)}`)
+    if (how === "died before the row") assert.match(again.track_row_note, /set State to validating/u, JSON.stringify(again))
+    else assert.deepEqual(again.uncommitted_paths, ["work/track.md"], `${how}: ${JSON.stringify(again)}`)
+    assert.doesNotMatch(git(root, "show", "HEAD:work/track.md"), /HALF A DRAFT/u, how)
+    assert.match(git(root, "show", "HEAD:work/slow/task.md"), /^status: validating$/mu, how)
+    assert.match(readFileSync(table, "utf8"), /HALF A DRAFT/u)
+  }
+})
+
+test("a save that was published is never called unpublished once somebody has changed the card on the default branch", async () => {
+  for (const how of ["published", "published, checkout behind", "push failed"]) {
+    const published = how !== "push failed"
+    const fixture = await makeGitDesk("desk-save-overtaken-")
+    const root = fixture.desk
+    git(root, "config", "user.name", "Desk Test")
+    git(root, "config", "user.email", "desk-test@example.invalid")
+    git(root, "switch", "-c", "elsewhere")
+    const { send, crash } = helpers(root, fixture.root)
+    const input = { track: "ops", slug: "harbor-lights", note: WORDS.note }
+    const noPush = (cmd, args, opts) => args.includes("push") ? { status: 1, stdout: "", stderr: "fatal: could not resolve host" } : spawnSync(cmd, args, opts)
+    // Somebody's other checkout.
+    const peer = path.join(fixture.root, "peer")
+    const peerSaves = () => {
+      git(peer, "commit", "-am", "peer")
+      git(peer, "push", "origin", "HEAD:main")
+      git(root, "fetch", "origin", "main")
+    }
+    git(root, "fetch", "origin", "main")
+    git(root, "worktree", "add", "--detach", peer, "origin/main")
+    if (how === "published, checkout behind") {
+      // A commit of its own keeps this checkout from catching up with the default branch.
+      git(root, "commit", "--allow-empty", "-m", "own work")
+      writeFileSync(path.join(peer, "other.md"), "other\n")
+      git(peer, "add", "other.md")
+      peerSaves()
+    }
+    const first = await send(input, published ? { heard: false } : { spawnGit: noPush })
+    assert.equal(first.status, published ? "updated" : "commit_failed", JSON.stringify(first))
+    if (published) crash()
+    git(root, "fetch", "origin", "main")
+    git(peer, "checkout", "--detach", "origin/main")
+    const card = path.join(peer, "ops", "harbor-lights", "task.md")
+    writeFileSync(card, `${readFileSync(card, "utf8")}\nSomebody's line.\n`)
+    peerSaves()
+    const again = await send(input)
+    const main = git(root, "show", "origin/main:ops/harbor-lights/task.md")
+    assert.match(main, /Somebody's line\./u)
+    assert.equal(count(main, WORDS.note), published ? 1 : 0)
+    assert.equal(again.status, published ? "updated" : "commit_failed", JSON.stringify(again))
+    if (published) assert.notEqual(again.desk_pushed, false, `${how}: ${JSON.stringify(again)}`)
+    if (published) assert.match(again.changed_since_note, /this save is published there/u)
+  }
 })

@@ -216,6 +216,8 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     // `afresh`: no earlier send got as far as changing the card, so what one noted here never happened.
     replacing(values, { afresh = false } = {}) {
       const all = { ...(afresh ? {} : replaced), ...values }
+      // A reason belongs to the pause it was given for.
+      if (values.status !== undefined && values.pause_reason === undefined) delete all.pause_reason
       replaced = Object.keys(all).length > 0 ? all : null
     },
     get replaced() { return replaced },

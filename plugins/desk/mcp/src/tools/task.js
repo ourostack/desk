@@ -1759,7 +1759,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
-  if (trackRow?.file) saveReceipt?.wrote("card", "committing the card", { row: true })
+  if (trackRow?.file) saveReceipt?.wrote("card", "committing the card", { row: fileHash(trackRow.file) })
   if (lane && logged) companions.push("log.md", ...logCompanions)
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: conflictedCardCommit(filePath, track, slug) } : {}
@@ -2455,25 +2455,54 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   }
 }
 
+/** Whether the default branch has held the card exactly as it is on disk: "now", "before" when somebody has changed it there since, or null. */
+function publishedAs(file, spawnGit) {
+  const dir = path.dirname(file)
+  const name = path.basename(file)
+  const target = defaultBranchForPublication(dir, spawnGit)
+  if (target === null) return null
+  const ref = `refs/remotes/origin/${target}`
+  const ask = (...args) => {
+    const answer = spawnGit("git", ["-C", dir, ...args], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+    return answer.status === 0 ? answer.stdout.trim() : ""
+  }
+  const blob = ask("hash-object", "--", name)
+  if (blob === "" || ask("--literal-pathspecs", "log", "-1", "--format=%H", `--find-object=${blob}`, ref, "--", name) === "") return null
+  return ask("rev-parse", `${ref}:./${name}`) === blob ? "now" : "before"
+}
+
 /** Commits a card an earlier task_update wrote and didn't commit, with what follows from it. `commit` is what that call put in its record. */
 export async function finishCardSave({ deskRoot, person = null, file, row, commit: { message, card = null, track, slug, status, returned = false }, finalize = requestTaskFinalize, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const dir = path.dirname(file)
   const trackFile = trackCardOf(file)
-  const rowWritten = row === true || (status !== undefined && (await updateTrackRow({ trackFile, slug, status, spawnGit }))?.file !== undefined)
-  const companions = rowWritten ? [path.relative(dir, trackFile).split(path.sep).join("/")] : []
-  let answer = {}
-  if (isGitRepository(dir, spawnGit)) {
+  const trackCard = path.relative(dir, trackFile).split(path.sep).join("/")
+  const onGit = isGitRepository(dir, spawnGit)
+  const clean = (...files) => {
+    const left = spawnGit("git", ["-C", dir, "--literal-pathspecs", "status", "--porcelain", "--", ...files], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+    return left.status === 0 && left.stdout === ""
+  }
+  // The track card goes along only when nobody else can have text in it: it is as the earlier call left it, or it was clean before its row is written now.
+  const wasClean = row === undefined && status !== undefined && onGit && clean(trackCard)
+  const trackRow = row === undefined && status !== undefined ? await updateTrackRow({ trackFile, slug, status, spawnGit }) : null
+  const rowWritten = row !== undefined || trackRow?.file !== undefined
+  const ours = row === undefined ? wasClean : row === fileHash(trackFile)
+  const companions = rowWritten && ours ? [trackCard] : []
+  const rowNote = trackRow?.note ? { track_row_note: trackRow.note } : {}
+  let answer = rowNote
+  if (onGit) {
     if (hasUnmergedPath(dir, [path.basename(file)], spawnGit)) {
       return withNext({ commit: conflictedCardCommit(file, path.basename(path.dirname(trackFile)), path.basename(dir)) })
     }
     // Git's clean answer means the earlier commit went in after all. Desk's background retry can also make it between this check and the commit, which then finds nothing to do.
-    const landed = () => {
-      const left = spawnGit("git", ["-C", dir, "--literal-pathspecs", "status", "--porcelain", "--", path.basename(file), ...companions], { windowsHide: true, encoding: "utf8", timeout: 10000 })
-      return left.status === 0 && left.stdout === ""
+    const landed = () => clean(path.basename(file), ...companions)
+    const { commit, published } = landed() ? {} : commitCard(file, message, spawnGit, companions, card, deskRoot)
+    const there = published === true ? "now" : publishedAs(file, spawnGit)
+    if (commit && there === null && !landed()) return withNext({ commit })
+    answer = { ...cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: there !== null }), ...rowNote }
+    if (there === "before") answer.changed_since_note = "Fetch and read the card on the default branch before you change it again: this save is published there, and somebody has changed the card since. Their change stays."
+    if (rowWritten && !ours && !clean(trackCard)) {
+      answer = { ...answer, uncommitted_paths: [relPath(deskRoot, trackFile)], uncommitted_note: "Look at `uncommitted_paths` with `git diff`, and save it with desk_save `paths` if all of it is meant to go in: it has the task's row and somebody else's uncommitted text, so Desk left it." }
     }
-    const { commit, published } = landed() ? { published: false } : commitCard(file, message, spawnGit, companions, card, deskRoot)
-    if (commit && !landed()) return withNext({ commit })
-    answer = cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: published === true })
   }
   if (TERMINAL_STATUSES.has(status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status })
   else if (returned) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })

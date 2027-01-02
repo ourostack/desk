@@ -84,7 +84,7 @@ async function run(receipt, args, update) {
   try {
     const result = await update(args)
     const file = cardFile(receipt.steps)
-    receipt.ended({ complete: !(result.commit?.status ?? result.update?.commit?.status), result, card: { file, hash: fileHash(file) } })
+    receipt.ended({ complete: result.status !== "unfinished" && !(result.commit?.status ?? result.update?.commit?.status), result, card: { file, hash: fileHash(file) } })
     return result
   } catch (error) {
     receipt.ended({ problem: error.message })
@@ -222,6 +222,7 @@ async function finishCommits(args, steps) {
     if (step.part === "log") answer = { ...answer, log: commitLogEntry({ ...args, spawnGit, file: step.file }) }
     else {
       const done = await (step.part === "move" ? finishMove : finishCardSave)({ ...args, ...step })
+      if (done.changed) return done
       if (done.commit) return { ...done, status: failedAs(done.commit), path: shownRelPath(deskRoot, cardFile([step])) }
       answer = { ...answer, ...done }
     }
@@ -295,6 +296,10 @@ async function answerWith(args, update) {
   receipt.begin()
   return namingUncommitted(args, kept, () => run(receipt, args, async () => {
     const finished = await finishCommits(args, done)
+    if (finished.changed) {
+      const { saved, files } = await unfinished(args, { ...prior, steps })
+      return { status: "unfinished", saved, files, check_paths: finished.changed, summary: "task_update: Read `files`, save `check_paths` with desk_save `paths` once they are as they should be, then send exactly this call again: the folder has moved, but Git doesn't have the whole move, and somebody has committed a change to part of it since. Desk committed nothing now. The call then writes what is still missing of it, and nothing twice." }
+    }
     if (finished.commit) return has(lastWrite(input)) ? finished : stillToDo(finished, "The rest of this call has not run.", "it isn't finished yet")
     const note = "Desk had already written part of this same call, so it finished the rest and wrote nothing twice."
     if (has(lastWrite(input))) return { ...finished, status: "updated", path: shownRelPath(deskRoot, cardFile(done)), ...(has("move") ? { to: shownRelPath(deskRoot, path.dirname(cardFile(done))) } : {}), ...notWritten(input.into_task, kept?.not_written), already_saved_note: note }
