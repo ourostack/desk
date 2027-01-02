@@ -1,1 +1,0 @@
-A card now waits for a `Waits for` sentence at the start or in the middle of a step, not just at the end. You can repeat `Waits for` after `and` or a comma. Desk keeps the work you mention on either side separate from what you wait for, and `task_update` no longer calls a step ready while it has an outstanding wait.

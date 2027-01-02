@@ -1,0 +1,1 @@
+[`work serve`](docs/work.md) goes on opening workers while it reads GitHub. A read takes minutes when there are many issues, and a machine with room used to stand still for all of it. It still opens one at a time and only when there is room, and it asks GitHub no more often. If a read fails, `serve` keeps the list it had instead of going on with half of a new one.

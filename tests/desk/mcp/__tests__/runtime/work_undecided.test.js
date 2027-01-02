@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { cardName, lookAt, readConfig } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
+import { cardName, lookAt, notRead, readConfig } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
@@ -89,8 +89,8 @@ test("GitHub is asked until it decides, and no longer", { skip }, async () => {
   assert.equal(asked().split("asked again: ").length - 1, 2)
 })
 
-test("a wait for a release reads the releases of a pull request that merged while GitHub was being read", { skip }, () => {
-  const { host, publish, github } = world()
+test("a wait for a release reads the releases of a pull request that merged while GitHub was being read", { skip }, async () => {
+  const { host, publish, github, asked } = world()
   // Without a desk, pull requests aren't searched for.
   publish({ done: card("done", { status: "done" }) })
   const merged = { state: "MERGED", mergeCommit: { oid: "b".repeat(40) } }
@@ -105,10 +105,17 @@ test("a wait for a release reads the releases of a pull request that merged whil
     releases: [{ tagName: "v2-7", isDraft: false }],
     compare: "ahead",
   })
-  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  const oak = host("oak", { issues: "org:o" })
+  const snapshot = { config: readConfig(oak.config), env: oak.env, memory: {}, github: notRead() }
+  const { ready, waiting } = await lookAt(snapshot)
   assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#2", "o/r#5"])
   assert.equal(why(waiting, "o/r#3"), "it waits for the release of o/r#11 in v3-*")
   assert.equal(why(waiting, "o/r#4"), "it waits for the release of o/r#13 (GitHub couldn't be read)")
+  const before = asked()
+  const cached = await lookAt({ ...snapshot, read: false })
+  assert.deepEqual(cached.ready, ready)
+  assert.deepEqual(cached.waiting, waiting)
+  assert.equal(asked(), before, "using the old list during a refresh never waits for another release or comparison request")
 })
 
 test("a card, an issue or a pull request that can't be judged is left out with the reason, and the rest is ready", { skip }, () => {
