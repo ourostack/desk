@@ -1,0 +1,1 @@
+An agent that `work` opens now stays with its pull request until it has merged, and fixes a failed check or a conflict itself. It used to be told never to wait, so each thing that came up afterwards needed a new agent that first read everything again.

@@ -116,6 +116,8 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 ## When an agent is ended
 
+An agent is told to stay with its own pull request until it has merged, and to fix what stops it on the way. Until then it keeps its work, and the memory it uses counts in `room`.
+
 `run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output (`silentSeconds`). If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
 
 A machine without desks asks `holder` instead who has the claim: as soon as it wakes up from a sleep of more than 30 seconds, and otherwise every `staleSeconds`. When another worker has it, or nobody, the agent is ended at once. One whose claim lapsed goes on while nobody else took it, and so does one whose issue or pull request was closed while the machine was awake, because its own work may have closed it. After a sleep nobody can tell whose work that was, so then it's ended. While GitHub can't be read, an agent that can be paused isn't ended, and after a sleep `run` asks again every 5 seconds.
