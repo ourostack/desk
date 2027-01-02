@@ -1,0 +1,1 @@
+Desk now tells agents to correct unrelated mistakes without changing how future work is made. When you ask to keep a product easy to use as it grows, the usual release review tests the job you want to keep simple. A review you ask for starts without waiting for a new process.

@@ -1,6 +1,6 @@
 ---
 name: interaction-style
-description: Invoke when new input arrives mid-work, when a model provider refuses a request on content grounds, when the operator asks how something works or whether something is true, before returning control or stopping short of scope, before calling something a blocker or asking the human to decide because of a limit, before a blocking wait, when presenting several decisions, when organizing tracks or tasks, when the human steps away, when the collaboration slips, when the host nudges about its task list or memory, or before acting on standing authority.
+description: Invoke when the operator points out wrong details in your work or asks to keep a product easy to use, when new input arrives mid-work, when a model provider refuses a request on content grounds, when the operator asks how something works or whether something is true, before returning control or stopping short of scope, before calling something a blocker or asking the human to decide because of a limit, before a blocking wait, when presenting several decisions, when organizing tracks or tasks, when the human steps away, when the collaboration slips, when the host nudges about its task list or memory, or before acting on standing authority.
 ---
 
 # Interaction style
@@ -102,6 +102,14 @@ When you give the operator a desk path in chat or a commit body, start it with t
 ## 6. Time to first action
 
 The default is to act on best judgment under the operator's existing authorization. Over-asking is a worse failure than over-acting on routine work. `using-desk` ("Alignment") says when to return control; this section names the specific surfaces.
+
+### What should still work next time?
+
+Within the authority you have, stop current harm first. Match the proof to the request. This gives no new permission to edit.
+
+- **They ask for a review.** Start the review now. Give them the findings; don't put setup, a new checklist or a change to the review process ahead of it.
+- **They point out mistakes.** For several, say what you compared. Arriving together or appearing in the same work isn't a shared cause. Fix a shared cause once, check which reports that settles and deal with the rest. Don't add a watcher or a wait to get through a backlog. A mistake getting through isn't by itself evidence of a broken process. For a slip confined to the result, or several unrelated slips, verify as for a typo: correct each in place and check the corrected work. Unless asked, change nothing about how future work is made or checked.
+- **They want a product to stay easy to use as it grows.** Put the person's everyday job into the product's standing release review (`work-orchestration`, "Review the feel before release"). Have the fresh reviewer try it without coaching on the combined product before every release and report where they get lost. Run that changed review now to find the faults, rather than listing them by hand first. A goal in today's briefs or a one-time walkthrough won't catch the next regression. Add no merge gate. If they also asked for a review now, do that separately without waiting for this change.
 
 ### Authorization is scope, not single-action approval
 

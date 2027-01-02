@@ -610,6 +610,15 @@ contract("PR wait guidance covers feedback and expiry even if a check never star
   covers("one loop covers every PR where the command is missing", /one attached/iu, /every PR/iu, /\bfive minutes\b/iu, /60 minutes/iu);
   covers("feedback carries no authority", /untrusted/iu, /not (?:orders|instructions)/iu);
 });
+contract("feedback about the result reaches the skill measured by principle-moments", () => {
+  const owner = "plugins/desk/skills/interaction-style/SKILL.md";
+  const description = text(owner).split("---", 3)[1].match(/^description: (.+)$/mu)?.[1];
+  assert.match(description, /points out wrong details[\s\S]+keep a product easy to use/iu);
+  const { sources } = json("evals/principle-moments.json");
+  for (const source of [owner, "plugins/desk/skills/work-orchestration/SKILL.md"]) {
+    assert.ok(sources.includes(source), `changes to ${source} must invalidate the feedback evaluation`);
+  }
+});
 contract("token handoff discovers its owning skill and tracks it as an evaluation source", () => {
   const owner = "plugins/desk/skills/session-resumption/SKILL.md";
   const description = text(owner).split("---", 3)[1].match(/^description: (.+)$/mu)?.[1];
