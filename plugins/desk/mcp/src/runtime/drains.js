@@ -894,7 +894,7 @@ const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.nam
 
 // The hourly waiting-label check in ourostack/.github asks for a look at an issue whose wait nobody would come back to. That issue is held, so
 // its wake said only not to start it (ourostack/ouroboros#4461). The ask is kept apart from `why`, so other news can't hide it.
-const asksForLook = comment => comment.user?.login === MERGE_KEEPER && /^<!-- waiting-label: /mu.test(comment.body ?? "")
+const asksForLook = comment => comment.user?.login === MERGE_KEEPER && /^<!-- waiting-label: /mu.test(comment.body)
 const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
 
 // Older markers had no per-comment clock. Bound the old cutoff to the prior count,
@@ -2446,7 +2446,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           if (before && state.seeded && !unread && (before.unjudged || judged.replies.some(reply => reply.isNew))) item.baseline = false
         }
         const asked = replies.findLast(asksForLook)
-        const lastClaim = asked && replies.filter(reply => reply.created_at > asked.created_at && /<!-- ouro-claim(?:-release)?: /u.test(reply.body ?? ""))
+        const lastClaim = asked && replies.filter(reply => reply.created_at > asked.created_at && /<!-- ouro-claim(?:-release)?: /u.test(reply.body))
           .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1)
         lookOver = !issue.labels?.some(label => /^waiting$/iu.test(label?.name ?? label ?? "")) || Boolean(lastClaim?.body.includes("<!-- ouro-claim: "))
         const progressNotes = drainProgress(self, replies)
