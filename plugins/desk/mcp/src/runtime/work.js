@@ -674,9 +674,6 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const begun = Date.now()
     // A read that ends meanwhile puts its own in place of this one.
     const known = github
-    recovering ??= retryClaims(config, env, log)
-      .catch(error => log(`couldn't check interrupted claims: ${error.message}`))
-      .finally(() => { recovering = null })
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
     nextLook = reading || old() || !asks() ? Date.now() + LOOK_MS : readAt + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
@@ -763,6 +760,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
       const due = () => Date.now() >= nextLook
       if (due() || owed) {
+        // Returning an abandoned claim needs neither launch capacity nor a readable desk.
+        recovering ??= retryClaims(config, env, log)
+          .catch(error => log(`couldn't check interrupted claims: ${error.message}`))
+          .finally(() => { recovering = null })
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")

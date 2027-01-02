@@ -84,11 +84,16 @@ test("serve retries an unreadable or unreleased start even with no room, but lea
     assert.equal(calls().includes("release"), failure !== "offline")
     rmSync(flag)
     if (failure === "replaced") writeFileSync(at("owner"), "elm")
+    if (failure === "busy") {
+      const desks = [{ name: "home", repo: at("missing.git"), branch: "main" }]
+      writeFileSync(machine.config, JSON.stringify({ ...JSON.parse(read(machine.config)), desks, issues: "org:robin" }))
+    }
     const before = calls()
     const serve = machine.start("serve")
     t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
     await until(() => serve.text.includes(worker), { say: () => serve.text })
     assert.ok(serve.text.includes(id), serve.text)
+    if (failure === "busy") assert.match(serve.text, /couldn't look/u)
     const actions = failure === "replaced" ? ["status"] : ["status", "release"]
     assert.deepEqual(calls().slice(before.length).trim().split("\n"), actions.map(action => `${action} ${id} ${worker}`))
     assert.equal(read(at("owner")), failure === "replaced" ? "elm" : "")
