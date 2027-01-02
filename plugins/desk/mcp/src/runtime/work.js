@@ -783,7 +783,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     renewing = true
     for (const name of own) unwatchFile(name)
     log("ended itself: Desk or its config changed")
-    setTimeout(() => exit(0), 3000)
+    setTimeout(() => {
+      // A fetch may outlast the restart, so its final inventory check may never run.
+      try { refreshDesks() } catch (error) { log(`couldn't refresh the served desks: ${error.message}`) }
+      exit(0)
+    }, 3000)
   }
   for (const name of own) watchFile(name, { interval: 2000 }, renew)
   step()

@@ -80,8 +80,8 @@ test("a look during restart reports new desks without opening workers under the 
   assert.equal(statSync(file).mtimeMs, 1000)
 })
 
-test("a pending first GitHub read cannot restore a removed desk or open its worker", { skip }, async (t) => {
-  const { desk, host, publish, asked } = world({ slow: 800 })
+for (const slow of [800, 6500]) test(`a first GitHub read taking ${slow} ms cannot restore a removed desk or open its worker`, { skip }, async (t) => {
+  const { desk, host, publish, asked } = world({ slow })
   publish({ a: open("a") })
   const oak = host("oak", { issues: "org:o" })
   const serve = oak.start("serve")
@@ -93,6 +93,19 @@ test("a pending first GitHub read cannot restore a removed desk or open its work
   await serve.ended
   assert.deepEqual(JSON.parse(read(path.join(workHome(oak.env), "serve.json"))).desks, [])
   assert.doesNotMatch(serve.text, /opened/u)
+})
+
+test("an unreadable replacement config is reported at exit without inventing an empty list", async (t) => {
+  const { host, publish, desk } = world()
+  publish({ a: card("a", { status: "done" }) })
+  const oak = host("oak")
+  const serve = oak.start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const file = path.join(workHome(oak.env), "serve.json")
+  await until(() => existsSync(file), { say: () => serve.text })
+  writeFileSync(oak.config, "{")
+  await until(() => serve.text.includes("couldn't refresh the served desks"), { say: () => serve.text })
+  assert.deepEqual(JSON.parse(read(file)).desks, [{ repo: desk, branch: "main" }])
 })
 
 test("a desk removed during a room retry gets no worker under the old settings", { skip }, async (t) => {
