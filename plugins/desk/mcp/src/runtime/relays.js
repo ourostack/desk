@@ -2276,14 +2276,15 @@ async function pollLeased({ paths, drainFiles, connect, now, signedIn, mergeJour
   const unreached = new Map()
   for (const relay of configured) {
     try {
-      journals.set(relay.name, await openRelayJournal(relay, env, Boolean(stored[relay.name]?.journalPin), signal))
+      journals.set(relay.name, await openRelayJournal(relay, env, Boolean(stored[relay.name]?.journalPin)))
     } catch (error) {
-      if (!signal.aborted && error.code !== "work_journal_unreachable") throw error
+      if (error.code !== "work_journal_unreachable") throw error
       unreached.set(relay.name, error)
     }
   }
   for (const [name, pin] of pins) {
-    if (stored[name]?.journalPin) continue
+    // A journal never opened left no mark of what this clone saw, so pinning it would refuse the clone on every later pass.
+    if (stored[name]?.journalPin || unreached.has(name)) continue
     states[name].journalPin = pin
     save(name)
   }

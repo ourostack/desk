@@ -223,11 +223,17 @@ test("relays poll: a journal Git cannot reach stops only its own relay, and the 
   mkdirSync(bin)
   writeFileSync(path.join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do case "$a" in fetch|ls-remote|push) echo "fatal: unable to access 'https://example.invalid/journal.git/': Could not resolve host: example.invalid" >&2; exit 128;; esac; done\nexec "${execFileSync("sh", ["-c", "command -v git"], { env, encoding: "utf8" }).trim()}" "$@"\n`, { mode: 0o755 })
   writeFileSync(w.paths.config, JSON.stringify({ relays: [journalled, { ...IMMEDIATE, account: "relay-bot" }] }))
-  let out = ""
-  const io = { stdout: { write: (text) => { out += text } }, stderr: { write: () => {} } }
-  const code = await runDrainsCli({ argv: ["relays", "poll", "--config", w.paths.config, "--state", w.paths.state], script: SCRIPT, io, now: () => NOW,
-    connect: w.world.connect, signedIn: () => [], env: { ...env, PATH: `${bin}${path.delimiter}${env.PATH}` } })
-  assert.equal(code, 0)
-  assert.deepEqual(JSON.parse(out).errors.map(({ relay, code }) => [relay, code]), [[MERGE.name, "work_journal_unreachable"]])
+  const poll = async (at, pathWith) => {
+    let out = ""
+    const io = { stdout: { write: (text) => { out += text } }, stderr: { write: () => {} } }
+    const code = await runDrainsCli({ argv: ["relays", "poll", "--config", w.paths.config, "--state", w.paths.state], script: SCRIPT, io, now: () => at,
+      connect: w.world.connect, signedIn: () => [], env: { ...env, PATH: pathWith } })
+    return { code, errors: out ? JSON.parse(out).errors.map(({ relay, code }) => [relay, code]) : null }
+  }
+  assert.deepEqual(await poll(NOW, `${bin}${path.delimiter}${env.PATH}`), { code: 0, errors: [[MERGE.name, "work_journal_unreachable"]] })
   assert.equal(readRelayStates(w.paths.state)[IMMEDIATE.name].lastOkAt, new Date(NOW).toISOString(), "the relay with no journal polled")
+  const later = await poll(NOW + MIN, env.PATH)
+  assert.equal(later.code, 0, "a journal first reached on a later pass opens as a new one")
+  assert.ok(!later.errors.some(([, code]) => code === "work_journal_unreachable"))
+  assert.ok(readRelayStates(w.paths.state)[MERGE.name].journalPin, "and is pinned once it has opened")
 })

@@ -91,11 +91,11 @@ export async function openPinnedJournal({ clone, origin, initialCommit, trustedC
   }
 }
 
-export async function openRelayJournal(relay, env, requireContinuation, signal) {
+export async function openRelayJournal(relay, env, requireContinuation) {
   const binding = relay.mergeJournal ?? relay.dispatchJournal
   const { evidence } = binding
   const card = relayCard(relay)
-  const { journal, current, seed } = await openPinnedJournal(binding, card, env, requireContinuation, invalid, undefined, signal)
+  const { journal, current, seed } = await openPinnedJournal(binding, card, env, requireContinuation, invalid)
   try {
     if (evidence) {
       if (!current || !validDispatch(current, card) || !validDispatch(seed, card) || seed.pending ||
