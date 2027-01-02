@@ -29,7 +29,7 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpa
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 
-import { copyIndex, lockIndex } from "../util/index-lock.js"
+import { copyIndex, lockIndex, unlockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendRepairLog, lastStartPath, resolveDeskStateDir } from "./last-start.js"
@@ -197,7 +197,7 @@ async function advance({ root, gitDir, branch, head, target, timeoutMs, run, loc
     // An unconfirmed ref commit needs the prepared index and lock for sync's recovery.
     if (owned && !written) {
       try { if (copied) removeWithRetry(prepared, { force: true }) }
-      finally { removeWithRetry(`${index}.lock`, { force: true }) }
+      finally { unlockIndex(index) }
     }
   }
 }

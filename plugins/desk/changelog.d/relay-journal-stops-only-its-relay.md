@@ -1,1 +1,0 @@
-**A relay journal that Git can't reach in time stops only its own relay.** The other relays in the same `relays poll` still poll and save, so one slow journal on a busy machine no longer holds every relay back.
