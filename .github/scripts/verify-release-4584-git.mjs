@@ -5,6 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 const copy=path.resolve(process.argv[2]);
+const timeoutMs=Number(process.argv[3]||2000),observeMs=Number(process.argv[4]||2500);
+const commands=process.argv[5]?[process.argv[5]]:['clone','fetch','pull','push','ls-remote'];
 const home=fs.mkdtempSync(path.join(path.dirname(copy),'git-proof-'));
 const repo=path.join(home,'repo');fs.mkdirSync(repo);
 const env={...process.env,HOME:home,USERPROFILE:home,GIT_TERMINAL_PROMPT:'0',GIT_SSH_COMMAND:'ssh -oBatchMode=yes -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null'};
@@ -18,16 +20,16 @@ const helper=path.join(copy,'plugins','desk','mcp','src','runtime','spawn-git-sy
 const hasHelper=fs.existsSync(helper);
 const results=[];
 try{
-  for(const protocol of ['http','ssh'])for(const command of ['clone','fetch','pull','push','ls-remote']){
+  for(const protocol of ['http','ssh'])for(const command of commands){
     const url=`${protocol}://127.0.0.1:${server.address().port}/repo.git`;
     const args=command==='clone'?['clone',url,path.join(home,`${protocol}-clone`)]:command==='ls-remote'?['ls-remote',url]:[command,url,'main'];
-    const code=`import {spawnSync} from 'node:child_process';${hasHelper?`import {spawnGitSync as run} from ${JSON.stringify(pathToFileURL(helper).href)};`:'const run=spawnSync;'} const started=Date.now();const r=run('git',${JSON.stringify(args)},{cwd:${JSON.stringify(repo)},env:process.env,encoding:'utf8',timeout:2000});console.log(JSON.stringify({ms:Date.now()-started,status:r.status,error:r.error?.code}));`;
+    const code=`import {spawnSync} from 'node:child_process';${hasHelper?`import {spawnGitSync as run} from ${JSON.stringify(pathToFileURL(helper).href)};`:'const run=spawnSync;'} const started=Date.now();const r=run('git',${JSON.stringify(args)},{cwd:${JSON.stringify(repo)},env:process.env,encoding:'utf8',timeout:${timeoutMs}});console.log(JSON.stringify({ms:Date.now()-started,status:r.status,error:r.error?.code}));`;
     const before=accepted;
     const child=spawn(process.execPath,['--input-type=module','-e',code],{env,stdio:['ignore','pipe','pipe']});
     let text='',error='';child.stdout.on('data',c=>text+=c);child.stderr.on('data',c=>error+=c);
     const exit=await new Promise(resolve=>child.on('close',resolve));
-    await sleep(2500);
-    const row={protocol,command,accepted:accepted-before,connectionsOpen:sockets.size,exit,answer:text.trim()?JSON.parse(text):null,stderr:error.slice(0,500)};
+    await sleep(observeMs);
+    const row={protocol,command,timeoutMs,observeMs,accepted:accepted-before,connectionsOpen:sockets.size,exit,answer:text.trim()?JSON.parse(text):null,stderr:error.slice(0,500)};
     results.push(row);console.log(JSON.stringify(row));
     for(const s of sockets)s.destroy();await sleep(100);
   }
