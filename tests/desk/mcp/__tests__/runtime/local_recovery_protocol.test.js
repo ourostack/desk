@@ -494,6 +494,18 @@ test("a commit the tool could not read back stays unknown, never read as not obs
   assert.equal(result.exitCode, 2)
 })
 
+test("#4811: a queued commit stays partial even with no remote", async () => {
+  for (const operation of ["desk_save", "task_update"]) {
+    const fixture = mockTransport(() => ({ status: "commit_queued", commit: { status: "queued" } }))
+    const { report, exitCode } = await recovery({ argv: ["--root", root, "--operation", operation], timeoutMs: 30_000, launch: fixture.launch })
+    assert.equal(report.status, "partial")
+    assert.equal(report.effects.commit, "queued")
+    assert.equal(report.code, "commit_queued")
+    assert.match(report.readback, /desk_status/u)
+    assert.equal(exitCode, 2)
+  }
+})
+
 test("commit_unknown stays partial with no remote or deferred publication", async () => {
   for (const publication of [[], ["--publication", "deferred"]]) {
     const fixture = mockTransport(() => ({ status: "commit_unknown", commit: { status: "unknown", reason: "timeout" } }))

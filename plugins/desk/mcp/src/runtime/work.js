@@ -477,6 +477,9 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()
+  // `turns` is what `lookAt` says of the asks. `stuckWent` says the last one that started had stopped before, so it's the others' turn.
+  let turns = new Map()
+  let stuckWent = false
   let nextLook = 0
   // Whether a look went without GitHub because nobody could be opened then.
   let owed = false
@@ -546,6 +549,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const found = await lookAt({ config, env, memory, judge, github, read })
     writeStates(memoryFile, memory)
     prints = found.prints
+    turns = found.turns
     queue = found.ready
     nextLook = Math.min(nextLook, Math.max(found.at, Date.now() + 1000))
     const now = found.problems.join("; ")
@@ -570,6 +574,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const [command, ...args] = config.room
     return spawnSync(command, args, { env, stdio: "ignore", timeout: MINUTE, windowsHide: true }).status === 0
   }
+  // Chosen only now, because whoever was refused or already runs has left the queue since it was made.
+  const next = () => {
+    const others = turns.has(queue[0].id) ? queue.findIndex(({ id }) => turns.get(id) === !stuckWent) : 0
+    return queue.splice(Math.max(others, 0), 1)[0]
+  }
   const open = async ({ id, reason }) => {
     const card = cardName(id)
     const token = randomBytes(12).toString("hex")
@@ -580,7 +589,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
-    const mine = { id, file: launch, at: Date.now() }
+    const mine = { id, file: launch, at: Date.now(), stuck: turns.get(id) }
     opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
@@ -623,7 +632,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
           const still = queue.filter(({ id }) => !hadElsewhere(id, github))
           if (still.length < queue.length) event()
           queue = still
-          if (queue.length > 0) await open(queue.shift())
+          if (queue.length > 0) await open(next())
         }
       }
     } catch (error) {
@@ -649,6 +658,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
         connected.add(id)
         if (!started) continue
+        if (opening?.id === id) stuckWent = opening.stuck ?? stuckWent
         closeLaunch(id)
         openAt = Math.max(openAt, Date.now() + seconds("settle"))
         plan()

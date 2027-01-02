@@ -1,0 +1,1 @@
+**A card's wait may say why it waits.** A step that ends with `Waits for <run> (does it still fail?) and <run> (the fix)` now waits for both runs. Before, one note in brackets made the whole wait unreadable, so `work` gave the card a new agent while the runs were still going.

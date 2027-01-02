@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync,
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { cardName, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
-import { card, issue, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
+import { card, issue, pull, read, readBrief, redPull, reportBrief, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -253,6 +253,26 @@ test("nothing opens until the agent opened before it has started, so there's no 
   t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
   await until(() => pids(dir).length === 3, { say: () => serve.text })
   assert.equal(read(log), "0\n1\n2\n")
+})
+
+test("serve gives every second agent for what was asked to work that stopped, and one that never started uses up no turn", { skip }, async (t) => {
+  const { dir, host, publish, github } = world()
+  const stopped = [1, 2, 3].map((number) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", headRefName: `topic-${number}`, commits: { nodes: [{ commit: { committedDate: `2026-12-0${number}T00:00:00Z`, statusCheckRollup: null } }] } }))
+  const ask = (slug, day, step) => [slug, card(slug, { asked: `- [ ] A door, 2026-12-${day}`, steps: [step] })]
+  publish(Object.fromEntries([
+    ask("left1", "01", ["hang", "in review", "https://github.com/o/r/pull/1"]), ask("left2", "01", ["hang", "in review", "https://github.com/o/r/pull/2"]),
+    ask("left3", "01", ["hang", "in review", "https://github.com/o/r/pull/3"]),
+    ask("new", "20", ["build", "pending", "—"]),
+  ]))
+  github({ refs: { "o/r#1": stopped[0], "o/r#2": stopped[1], "o/r#3": stopped[2] } })
+  const once = path.join(dir, "once")
+  const dies = path.join(dir, "dies.cjs")
+  writeFileSync(dies, `const fs = require("fs"); if (process.argv.includes("run") && !fs.existsSync(${JSON.stringify(once)})) { fs.writeFileSync(${JSON.stringify(once)}, ""); process.exit(9) }`)
+  const serve = host("oak", { agent: staying(dir), settleSeconds: 0 }).start("serve", { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${dies}` })
+  t.after(() => { serve.child.kill("SIGTERM"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  const opened = () => [...serve.text.matchAll(/opened home\/garden\/(\w+):/gu)].map(([, slug]) => slug)
+  await until(() => opened().length >= 3, { say: () => serve.text })
+  assert.deepEqual(opened().slice(0, 3), ["left1", "left2", "new"])
 })
 
 test("a worker that dies before it says anything is noticed at once and tried again", { skip }, async (t) => {
