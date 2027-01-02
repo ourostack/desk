@@ -613,7 +613,7 @@ async function judgeIssue(issue, pulls, known) {
   // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
   const over = pulls.find((pull) => pull?.autoMergeRequest && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
-  if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) ?? Infinity }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
   const pull = over ?? stopped
@@ -626,7 +626,8 @@ async function judgePull(pull, known) {
   const stopped = stoppedBy(pull)
   if (!stopped) return { waits: stopped === undefined ? UNREAD : `it ${going(pull)}` }
   if (!issueWaits(pull)) return { reason: `our pull request ${stopped}` }
-  const judged = await judgeIssue(pull, [pull], known)
+  // `blocked` holds only issues, so it mustn't keep a pull request whose wait is over.
+  const judged = await judgeIssue({ ...pull, labels: { nodes: [{ name: "waiting" }] } }, [pull], known)
   return judged.waits ? judged : { ...judged, reason: judged.reason.replace(`${refOf(pull)} for it`, "our pull request") }
 }
 
