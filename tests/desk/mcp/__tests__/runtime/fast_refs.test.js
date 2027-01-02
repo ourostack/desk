@@ -5,14 +5,14 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { fastGitAnswer, fastLookup, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
+import { commitOneFile, fastGitAnswer, fastLookup, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { otherTextState } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { commitPaths, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
@@ -1405,4 +1405,85 @@ test("a log's other text is unknown, never an error, when there is no Git to ask
   const { root } = checkout()
   put(path.join(root, "work", "job", "log.md"), "a line\n")
   assert.equal(otherTextState(root, "work/job/log.md", undefined), null)
+})
+
+const HEARTBEAT = { file: "heartbeat.json", text: '{"host":"é"}\n', message: "heartbeat mini", name: "keeper", email: "keeper@localhost" }
+const QUIET_GIT = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(os.tmpdir(), "no-such-gitconfig"), HOME: os.tmpdir(), XDG_CONFIG_HOME: path.join(os.tmpdir(), "no-such-config") }
+
+function repository() {
+  const root = mkTempRoot("one-file-")
+  const env = { ...process.env, ...QUIET_GIT }
+  for (const key of Object.keys(env)) if (/^GIT_(?:AUTHOR|COMMITTER)_/iu.test(key)) delete env[key]
+  const git = (args, options = {}) => {
+    const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true, ...options, env: { ...env, ...options.env } })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout
+  }
+  git(["init", "-q"])
+  return { root, env, git }
+}
+
+test("a one-file commit made without Git has the ids Git gives it, and Git finds nothing wrong with it", () => {
+  const { root, env, git } = repository()
+  for (const identity of [{}, { GIT_AUTHOR_NAME: "keeper 0123456789ab", GIT_AUTHOR_EMAIL: "1+a@example.com", GIT_COMMITTER_EMAIL: "1+a@example.com" }]) {
+    const commit = commitOneFile(root, HEARTBEAT, { ...env, ...identity })
+    assert.match(commit, /^[0-9a-f]{40}$/u)
+    const [seconds, zone] = git(["log", "-1", "--format=%ad", "--date=raw", commit]).trim().split(" ")
+    const date = `${seconds} ${zone}`
+    const blob = git(["hash-object", "-w", "--stdin"], { input: HEARTBEAT.text }).trim()
+    const tree = git(["mktree"], { input: `100644 blob ${blob}\theartbeat.json\n` }).trim()
+    const byGit = git(["-c", "user.name=keeper", "-c", "user.email=keeper@localhost", "commit-tree", tree, "-m", HEARTBEAT.message], { env: { ...identity, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).trim()
+    assert.equal(commit, byGit)
+    assert.equal(git(["cat-file", "-p", `${commit}:heartbeat.json`]), HEARTBEAT.text)
+    git(["update-ref", "refs/heads/kept", commit])
+  }
+  git(["fsck", "--strict"])
+})
+
+test("a one-file commit takes the time zone Git would, on either side of Greenwich", () => {
+  const { root, env, git } = repository()
+  const before = process.env.TZ
+  try {
+    for (const [zone, offset] of [["UTC", "+0000"], ["Asia/Kolkata", "+0530"], ["America/Phoenix", "-0700"]]) {
+      process.env.TZ = zone
+      assert.equal(git(["log", "-1", "--format=%ad", "--date=raw", commitOneFile(root, HEARTBEAT, env)]).trim().split(" ")[1], offset)
+    }
+  } finally {
+    if (before === undefined) delete process.env.TZ
+    else process.env.TZ = before
+  }
+})
+
+test("a one-file commit is left to Git wherever Git could do it differently, and a failed write leaves nothing behind", () => {
+  const { root, env, git } = repository()
+  const made = (at, extra = {}) => commitOneFile(at, HEARTBEAT, { ...env, ...extra })
+  mkdirSync(path.join(root, "below"))
+  assert.equal(made(path.join(root, "below")), null, "not the top of a checkout")
+  for (const extra of [
+    { GIT_DIR: path.join(root, ".git") }, { GIT_OBJECT_DIRECTORY: root }, { GIT_AUTHOR_DATE: "1 +0000" }, { GIT_COMMITTER_DATE: "1 +0000" },
+    { GIT_AUTHOR_NAME: "" }, { GIT_COMMITTER_NAME: "Ann <b>" }, { GIT_AUTHOR_EMAIL: "a@b." }, { GIT_COMMITTER_EMAIL: "a\nb@c" },
+  ]) assert.equal(made(root, extra), null, JSON.stringify(extra))
+  for (const [key, value] of [["author.name", "Ann"], ["committer.email", "a@b"], ["i18n.commitEncoding", "latin1"], ["core.sharedRepository", "group"]]) {
+    git(["config", key, value])
+    assert.equal(made(root), null, key)
+    git(["config", "--unset", key])
+  }
+  const config = path.join(root, ".git", "config")
+  const plain = readFileSync(config, "utf8")
+  put(path.join(root, ".git", "inc"), "[author]\n\tname = Zed\n")
+  for (const include of ["[include]\n\tpath = inc", '[include]\n\tpath = "inc"', "[include] path = inc", "[include]\n\tpath = inc ; mine", "[include]\n\tpath = inc # mine", "[include]\n\tpath = in\\\nc"]) {
+    writeFileSync(config, `${plain}${include}\n`)
+    assert.equal(made(root), null, include)
+  }
+  writeFileSync(config, plain)
+  for (const TZ of ["IST-5:30", "<+03>-3", ":UTC", ""]) assert.equal(made(root, { TZ }), null, TZ)
+  const empty = path.join(root, "empty")
+  mkdirSync(path.join(empty, ".git"), { recursive: true })
+  assert.equal(made(empty), null, "a .git folder with no repository in it")
+  assert.ok(made(root), "nothing above was left in the way")
+  const blob = git(["hash-object", "--stdin"], { input: "another\n" }).trim()
+  const folder = path.join(root, ".git", "objects", blob.slice(0, 2))
+  mkdirSync(path.join(folder, blob.slice(2), "in-the-way"), { recursive: true })
+  assert.equal(commitOneFile(root, { ...HEARTBEAT, text: "another\n" }, env), null)
+  assert.deepEqual(readdirSync(folder), [blob.slice(2)])
 })
