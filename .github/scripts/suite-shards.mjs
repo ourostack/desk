@@ -65,16 +65,26 @@ export function shardsNeeded(files, table = loadDurations()) {
 // These tests check exited PIDs against the real process table. Other groups rapidly start processes on the same machine (#4901, #4908).
 const isolated = new Set(["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"])
 
-// Share the four cores of a public Windows runner on pull requests. Keep main's groups intact so its per-file timings still measure one file at a time.
-export function windowsPullRequestJobs(files, table) {
-  const total = shardsNeeded(files, table)
-  const width = Math.ceil(total / 4)
+// Share the four cores of a public runner on pull requests, up to four groups each. Keep main's groups intact so its per-file timings still measure one file at a time.
+function shareMachines(groups, alone = () => false) {
+  const width = Math.ceil(groups.length / 4)
   const jobs = Array.from({ length: width }, () => [])
-  assignShards(files, total, table).forEach((group, i) => {
-    if (group.files.some(file => isolated.has(file))) jobs.push([group])
+  groups.forEach((group, i) => {
+    if (alone(group)) jobs.push([group])
     else jobs[i % width].push(group)
   })
   return jobs.filter(job => job.length)
+}
+
+export const windowsPullRequestJobs = (files, table) =>
+  shareMachines(assignShards(files, shardsNeeded(files, table), table), group => group.files.some(file => isolated.has(file)))
+
+// The coverage shards each machine runs side by side, as the step outputs the coverage matrix is built from: every shard once, as "1 13 25". Off a pull request each has its own machine.
+// No shard needs one to itself: Linux counts up to millions before it gives a process number out again.
+export function coverageMachines(files, table, { pullRequest = false } = {}) {
+  const shards = Array.from({ length: shardsNeeded(files, table) }, (_, i) => i + 1)
+  const machines = pullRequest ? shareMachines(shards) : shards.map(shard => [shard])
+  return `shards=${shards.length}\nmachine-list=${JSON.stringify(machines.map(machine => machine.join(" ")))}`
 }
 
 // The step outputs a workflow builds its shard matrix from.

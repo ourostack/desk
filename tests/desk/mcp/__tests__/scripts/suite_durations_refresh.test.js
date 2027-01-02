@@ -128,7 +128,8 @@ test("a coverage file's weight is the sum of its parts in each run, and has no l
   const runs = [[100, 130, 90], [300], [110, 200]].map((parts, run) => {
     const folder = path.join(root, "runs", String(run))
     parts.forEach((seconds, shard) => {
-      const dir = path.join(folder, `desk-coverage-shard-${shard + 1}-attempt-1`)
+      // CI keeps a shard's folder inside its machine's; older runs have it at the top.
+      const dir = path.join(folder, ...(run ? [`desk-coverage-machine-${shard}-attempt-1`] : []), `desk-coverage-shard-${shard + 1}-attempt-1`)
       mkdirSync(dir, { recursive: true })
       writeFileSync(path.join(dir, "timings.json"), JSON.stringify({ file_seconds: { "long.test.js": seconds, ...(shard === 0 ? { "whole.cjs": 250 } : {}) } }))
     })

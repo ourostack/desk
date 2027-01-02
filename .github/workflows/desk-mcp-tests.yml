@@ -126,7 +126,8 @@ jobs:
     outputs:
       code: ${{ steps.scope.outputs.code }}
       evals: ${{ steps.scope.outputs.evals }}
-      shard-list: ${{ steps.shards.outputs.shard-list }}
+      shards: ${{ steps.shards.outputs.shards }}
+      machine-list: ${{ steps.shards.outputs.machine-list }}
       windows-shards: ${{ steps.windows-shards.outputs.shards }}
       windows-shard-list: ${{ steps.windows-shards.outputs.shard-list }}
     steps:
@@ -528,11 +529,11 @@ jobs:
   # another shard for CPU. Every shard records raw coverage; the desk-mcp-tests job below merges it and applies the
   # coverage gate once, over the combined result.
   desk-mcp-coverage-shards:
-    name: desk MCP tests (shard ${{ matrix.shard }})
+    name: desk MCP tests (shard ${{ matrix.shards }})
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ${{ github.event_name == 'push' && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 20 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
+    # Its stuck-shard watchdog fires at 7 minutes, so 20 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 12 of them.
     timeout-minutes: 20
     permissions:
       actions: read
@@ -540,9 +541,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. A step
-        # takes about the sum of its files' weights, so the 7-minute watchdog has twice that. The split size is strategy.job-total.
-        shard: ${{ fromJSON(needs.quick-checks.outputs.shard-list) }}
+        # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from tools/desk-build/config/coverage-shards.json. On a
+        # pull request up to four share a machine, one for each of its cores ("1 13 25 37"), as the Windows groups do. Elsewhere each has its own.
+        shards: ${{ fromJSON(needs.quick-checks.outputs.machine-list) }}
     steps:
       # Checkout once took 567 seconds of this job's time, so a stalled one stops after a minute.
       - name: Check out repository
@@ -575,67 +576,94 @@ jobs:
         env:
           # When main-tests.yml does not know its base, compare with 30 merges back, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
           DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~30' || '' }}
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SHARDS: ${{ matrix.shards }}
+          TOTAL: ${{ needs.quick-checks.outputs.shards }}
           DESK_STATUS_DIAGNOSTICS: "1"
-          DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
-          DESK_CONTROLLER_FAILURES_OUTPUT: ${{ github.workspace }}/controller-failures.jsonl
-        # A shard that has not finished after 7 minutes (the step takes about 2 to 3) is stuck, not slow. The
-        # shard runs in its own process group so the watchdog can stop exactly it and everything it started: it prints
-        # what is still running (the deepest node process names the test file that is not finishing), then signals
-        # that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
+        # A shard that has not finished after 7 minutes is stuck, not slow. Each shard runs in its own process group so the watchdog can
+        # stop exactly it and everything it started: it prints what is still running (the deepest node process names the test file that
+        # is not finishing), then signals that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
+        # Each has its own output folder, diagnostics and log, and the logs are printed one after another.
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
             echo "::error::Coverage needs the pull request merge checkout with both parents."
             exit 1
           fi
-          mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
-          setsid npm run test:coverage -- --shard "$SHARD" --output "$RUNNER_TEMP/desk-coverage-shard" &
-          shard=$!
+          folder() { echo "$RUNNER_TEMP/desk-coverage-shards/desk-coverage-shard-$1-attempt-$GITHUB_RUN_ATTEMPT"; }
+          group=()
+          for n in $SHARDS; do
+            mkdir -p "$(folder "$n")"
+            DESK_STATUS_DIAGNOSTICS_OUTPUT="$GITHUB_WORKSPACE/status-request-diagnostics-$n.jsonl" \
+              DESK_CONTROLLER_FAILURES_OUTPUT="$GITHUB_WORKSPACE/controller-failures-$n.jsonl" \
+              setsid npm run test:coverage -- --shard "$n/$TOTAL" --output "$(folder "$n")" > "$RUNNER_TEMP/shard-$n.log" 2>&1 &
+            group[$n]=$!
+          done
           (
             sleep 420 & sleeper=$!
             trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
             wait "$sleeper"
-            echo "::error title=Coverage shard ${SHARD} is stuck::still running after 7 minutes; the process tree follows."
-            # Kept in the shard's artifact too, because a stuck job's log has been lost before (#932).
-            mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
-            ps -ww -eo pid,pgid,ppid,etimes,stat,time,args --forest | tee "$RUNNER_TEMP/desk-coverage-shard/stuck-process-tree.txt"
-            echo "Coverage file timings and currently running file:"
-            if [ -f "$RUNNER_TEMP/desk-coverage-shard/timings.json" ]; then
-              cat "$RUNNER_TEMP/desk-coverage-shard/timings.json"
-            else
-              echo "No timing snapshot was produced before the watchdog."
-            fi
-            touch "$RUNNER_TEMP/shard-stuck"
-            kill -TERM -- "-$shard" 2>/dev/null || true
+            for n in $SHARDS; do
+              kill -0 "${group[$n]}" 2>/dev/null || continue
+              touch "$RUNNER_TEMP/shard-$n-stuck"
+              out="$(folder "$n")"
+              echo "::error title=Coverage shard $n/$TOTAL is stuck::still running after 7 minutes; the process tree follows."
+              # Kept in the shard's artifact too, because a stuck job's log has been lost before (#932).
+              ps -ww -eo pid,pgid,ppid,etimes,stat,time,args --forest | tee "$out/stuck-process-tree.txt"
+              echo "Coverage file timings and currently running file:"
+              if [ -f "$out/timings.json" ]; then
+                cat "$out/timings.json"
+              else
+                echo "No timing snapshot was produced before the watchdog."
+              fi
+              kill -TERM -- "-${group[$n]}" 2>/dev/null || true
+            done
             sleep 10
-            kill -KILL -- "-$shard" 2>/dev/null || true
+            for n in $SHARDS; do
+              if [ -e "$RUNNER_TEMP/shard-$n-stuck" ]; then kill -KILL -- "-${group[$n]}" 2>/dev/null || true; fi
+            done
           ) &
           watchdog=$!
-          status=0
-          wait "$shard" || status=$?
+          failed=0
+          for n in $SHARDS; do
+            status=0
+            wait "${group[$n]}" || status=$?
+            echo "::group::Shard $n/$TOTAL exited $status"
+            cat "$RUNNER_TEMP/shard-$n.log"
+            echo "::endgroup::"
+            # A shard the watchdog stopped fails even if it exited 0 on the signal.
+            if [ "$status" != 0 ] || [ -e "$RUNNER_TEMP/shard-$n-stuck" ]; then
+              echo "::error::Coverage shard $n/$TOTAL failed. Its log is in the group above."
+              failed=1
+            fi
+          done
           kill "$watchdog" 2>/dev/null || true
           wait "$watchdog" 2>/dev/null || true
-          # A shard the watchdog stopped fails even if it exited 0 on the signal.
-          if [ -e "$RUNNER_TEMP/shard-stuck" ]; then exit 1; fi
-          exit "$status"
+          exit "$failed"
 
       # Guarded fixtures write only inside their checkout. Copy after the runner has exited, even on failure;
       # putting the staging file in the shard directory would violate its empty-output-at-start contract.
       - name: Retain status request diagnostics
         if: ${{ !cancelled() }}
+        env:
+          SHARDS: ${{ matrix.shards }}
         run: |
-          if [ -f "$GITHUB_WORKSPACE/status-request-diagnostics.jsonl" ]; then
-            cp "$GITHUB_WORKSPACE/status-request-diagnostics.jsonl" "$RUNNER_TEMP/desk-coverage-shard/status-request-diagnostics.jsonl"
-          else
-            echo "No status request receipt: this shard may not contain the fixture, or it exited before publication."
-          fi
+          for n in $SHARDS; do
+            if [ -f "$GITHUB_WORKSPACE/status-request-diagnostics-$n.jsonl" ]; then
+              cp "$GITHUB_WORKSPACE/status-request-diagnostics-$n.jsonl" "$RUNNER_TEMP/desk-coverage-shards/desk-coverage-shard-$n-attempt-$GITHUB_RUN_ATTEMPT/status-request-diagnostics.jsonl"
+            else
+              echo "No status request receipt for shard $n: it may not contain the fixture, or it exited before publication."
+            fi
+          done
 
       - name: Retain controller failure timings
         if: ${{ !cancelled() }}
+        env:
+          SHARDS: ${{ matrix.shards }}
         run: |
-          if [ -f "$GITHUB_WORKSPACE/controller-failures.jsonl" ]; then
-            cp "$GITHUB_WORKSPACE/controller-failures.jsonl" "$RUNNER_TEMP/desk-coverage-shard/controller-failures.jsonl"
-          fi
+          for n in $SHARDS; do
+            if [ -f "$GITHUB_WORKSPACE/controller-failures-$n.jsonl" ]; then
+              cp "$GITHUB_WORKSPACE/controller-failures-$n.jsonl" "$RUNNER_TEMP/desk-coverage-shards/desk-coverage-shard-$n-attempt-$GITHUB_RUN_ATTEMPT/controller-failures.jsonl"
+            fi
+          done
 
       # A failed shard still writes its manifest with its status, so it is uploaded too and the merge names it.
       - name: Retain the shard's raw coverage
@@ -645,8 +673,8 @@ jobs:
         timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/desk-coverage-shard
+          name: desk-coverage-machine-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desk-coverage-shards
           if-no-files-found: error
           retention-days: 7
       - name: Retain the shard's raw coverage (retry)
@@ -654,8 +682,8 @@ jobs:
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
-          name: desk-coverage-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-retry
-          path: ${{ runner.temp }}/desk-coverage-shard
+          name: desk-coverage-machine-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}-retry
+          path: ${{ runner.temp }}/desk-coverage-shards
           if-no-files-found: error
           retention-days: 7
 
@@ -981,8 +1009,9 @@ jobs:
         timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
-          pattern: desk-coverage-shard-*
+          pattern: desk-coverage-machine-*
           path: ${{ runner.temp }}/desk-coverage-shards
+          merge-multiple: true
 
       - name: Clean partial coverage shards before retry
         if: ${{ steps.collect-coverage-shards.outcome == 'failure' }}
@@ -993,8 +1022,9 @@ jobs:
         timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
-          pattern: desk-coverage-shard-*
+          pattern: desk-coverage-machine-*
           path: ${{ runner.temp }}/desk-coverage-shards
+          merge-multiple: true
 
       # Reports the combined shards, then admits only a complete, passing split with the same changed files and
       # exactly the test files of one whole-suite run, subject to the 100% coverage gate.

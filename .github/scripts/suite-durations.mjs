@@ -62,6 +62,13 @@ export function driftedFiles(results, table, { factor = 2, minSeconds = 20 } = {
     .sort((a, b) => Math.abs(b.actual - b.weight) - Math.abs(a.actual - a.weight))
 }
 
+// The folder of the run a timings.json belongs to. CI keeps a shard's folder inside its machine's.
+function runFolder(input) {
+  const shard = path.dirname(input)
+  const parent = path.dirname(shard)
+  return /^desk-coverage-machine-/u.test(path.basename(parent)) ? path.dirname(parent) : parent
+}
+
 // Median seconds per file over every results.json (a Windows shard) or timings.json (a coverage shard) under the folders, for files that still exist under the root their names are relative to.
 export function refreshTable(folders, root = defaultTests, previous = { files: {} }, { inventory, measured } = {}) {
   const samples = new Map()
@@ -78,7 +85,7 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
       continue
     }
     // The shards of one run each time their own part of a long file; together they are one sample.
-    const run = path.dirname(path.dirname(input))
+    const run = runFolder(input)
     const totals = runs.get(run) ?? new Map()
     runs.set(run, totals)
     for (const [file, seconds] of Object.entries(file_seconds)) totals.set(file, (totals.get(file) ?? 0) + seconds)

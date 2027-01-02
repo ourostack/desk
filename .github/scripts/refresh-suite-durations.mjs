@@ -14,7 +14,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 // `root` is the folder a table's file names are relative to.
 export const TABLES = [
   { suite: "Windows", workflow: "main-tests.yml", artifacts: "windows-standard-shard-*", table: defaultTablePath, root: path.join(repoRoot, "tests/desk/mcp/__tests__") },
-  { suite: "Linux coverage", workflow: "main-tests.yml", artifacts: "desk-coverage-shard-*", table: path.join(repoRoot, "tools/desk-build/config/coverage-shards.json"), root: repoRoot, inventory: await coverageInventory() },
+  { suite: "Linux coverage", workflow: "main-tests.yml", artifacts: "desk-coverage-*", table: path.join(repoRoot, "tools/desk-build/config/coverage-shards.json"), root: repoRoot, inventory: await coverageInventory() },
 ]
 // A file counts as moved when its weight changed by at least this many seconds and this fraction: measurement noise of a second or two is not worth a pull request and a full CI run.
 export const MIN_SECONDS = 2
