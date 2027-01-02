@@ -19,8 +19,9 @@ import { protectWindowsPaths } from "../factory/windows-acl.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
+import { LATER, onlyIn, usedBy } from "./work-folders.js"
 import { forgetPushes, holderOf, overtakePushes, pendingPushes, watchPushes } from "./work-push.js"
-import { asksOf, beforeTurn, cardName, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, sameWork, saidBy, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
+import { asksGitHub, asksOf, beforeTurn, cardName, claimKept, endedWorker, hadElsewhere, judgeAgain, lookAt, noteFile, noteStarts, notRead, openDesk, openRefs, readConfig, saidBy, sameWork, seatsNow, stopOf, waitMs, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -28,6 +29,8 @@ const LOOK_MS = 10 * MINUTE
 const ASLEEP_MS = 30_000
 // How often it's asked again whose the work is while that isn't known.
 const RETRY_MS = 5000
+// What an agent started may take a moment to end after it.
+const LINGER_MS = 10_000
 const ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/u
 
 const parseCard = loadFrontmatterParser()
@@ -45,24 +48,47 @@ function socketPath(env) {
   return [path.join(home, "serve.sock"), path.join(os.tmpdir(), short), `/tmp/${short}`].find((file) => Buffer.byteLength(file) < 100)
 }
 
-/** Tells `serve` that this worker is there for as long as this process lives, again after `serve` restarts. `started` says its agent runs, `end` how it went. */
-function tellServe(env, id) {
+/**
+ * Tells `serve` that this worker is there for as long as this process lives, again after `serve` restarts. `started` says its agent runs, `end` how it went.
+ * `run` names this worker. If `serve` opened it, or once one was there, `end` tries for up to a minute until one has heard it, also the next one.
+ * After `hurry` it tries only once, because somebody wants this worker gone.
+ */
+function tellServe(env, id, run, opened) {
   let socket
+  let served = opened
   let over = false
-  const line = (more) => `${JSON.stringify({ id, ...more })}\n`
+  let hurried = false
+  let heard = noop
+  const line = (more) => `${JSON.stringify({ id, run, ...more })}\n`
   const open = () => new Promise((told) => {
-    socket = net.connect(socketPath(env)).on("error", noop).on("close", () => { if (!over) setTimeout(open, 1000).unref() })
+    socket = net.connect(socketPath(env)).on("error", noop).on("connect", () => { served = true }).on("data", () => heard(true)).on("close", () => {
+      heard(false)
+      setTimeout(() => { if (!over) open() }, 1000).unref()
+    })
     socket.write(line(), told)
   })
   return {
     told: open(),
     started: () => socket.write(line({ started: true })),
-    end: (end) => new Promise((resolve) => {
+    hurry: () => { hurried = true },
+    end: async (end) => {
       over = true
-      if (socket.destroyed) return resolve()
-      // Once it's written `serve` gets it, also when it's too busy to answer.
-      socket.on("close", resolve).end(line({ end }), resolve)
-    }),
+      const until = Date.now() + MINUTE
+      const tell = () => new Promise((resolve) => {
+        heard = resolve
+        if (socket.destroyed) return resolve(false)
+        socket.write(line({ end }))
+        // Hanging up is all that a `serve` from before this answer waits for. Any sooner, and it would be told again and again.
+        setTimeout(() => {
+          socket.end()
+          resolve(true)
+        }, until - Date.now()).unref()
+      })
+      while (!await tell() && served && !hurried && Date.now() < until) {
+        await sleep(250)
+        open()
+      }
+    },
   }
 }
 
@@ -150,7 +176,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   const stale = config.staleSeconds * 1000
   // A name with the card in it says that a seat tells whether its worker is there. Without desks there are no seats.
   const worker = `${config.host}-${config.desks.length > 0 ? cardName(id) : cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
-  const serve = tellServe(env, id)
+  const serve = tellServe(env, id, launch?.[2] ?? randomBytes(12).toString("hex"), launch !== null)
   const guarded = guard()
   // What follows blocks, and a slow claim must not look like a worker that never came.
   await serve.told
@@ -203,7 +229,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       const judged = await judgeAgain({ desk, path: file && path.posix.dirname(file), issue: issue && id, search: config.issues, prefix: config.claims, worker, selectedPull, branch: cardName(id), env, undecidedSeconds: config.undecidedSeconds })
       if (judged && !judged.reason) {
         const problem = `there is nothing to do now: ${judged.waits}`
-        const left = release && release()
+        const left = release && release("nothing was started")
         if (left) throw nothing(`${problem}. Its claim couldn't be released: ${left.why}`, left.fix)
         throw nothing(problem)
       }
@@ -378,7 +404,10 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     }
     const beats = setInterval(beat, Math.min(1000, config.heartbeatSeconds * 300))
     const names = ["SIGINT", "SIGTERM", "SIGHUP"]
-    const told = (name) => stop(`it was told to stop (${name})`, true)
+    const told = (name) => {
+      serve.hurry()
+      stop(`it was told to stop (${name})`, true)
+    }
     for (const name of names) signals.on(name, told)
     // Desk publishes what an agent saved a while after it ended, from this machine's own copy of the desk. Until then others read the old card.
     const saved = () => {
@@ -417,10 +446,21 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
       await closed
       resolve(exit ?? 1)
     }))
+    // The seat stays this worker's meanwhile. What somebody started with a command of their own works in a place of theirs, where nobody can tell what is left.
+    const gives = release && !command?.length && why === null && !lost
+    let kept = gives && (left ? "something its agent started may still be at work" : await keptClaim({ id, config, worker, folder, env }))
+    // Looking through a large folder can outlast the seat.
+    if (gives && !kept && seat && !lost) {
+      const ours = seat.active()
+      if (ours === false) lost = true
+      else if (!ours) kept = "nobody can tell whether this worker still has its seat"
+    }
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     const ms = over - started
     if (pushes && !lost) try { forgetPushes(pushes) } catch { /* the next worker then puts a commit on those branches */ }
+    if (gives && !kept && !lost) kept = release(`The agent has ended, and everything it committed is pushed. Its folder ${cardName(id)} stays on ${config.host}, and the next worker there goes on from it.`)?.why
+    if (kept) err.write(`${worker} keeps its claim on ${id}: ${kept}\n`)
     if (!left) ended()
     end = { why, cut, code, ms, early, failed: unsaved || (early && !cut) }
     return { code: why === null ? code : 1, why }
@@ -437,7 +477,9 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
   }
 }
 
-/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Gives it back if the fresh look finds no work. */
+const standardClaim = (config) => config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
+
+/** Takes the claim, taking over from a worker that is gone, as the seat showed or, without desks, this machine's own note of who ended. Returns what gives it back, with why. */
 function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
@@ -452,15 +494,27 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   if (!done.ok && holder && config.takeOver) done = run(config.takeOver, { holder, why: seat ? "Its agent has ended: nobody is on its seat." : "Its agent has ended on this machine." })
   err.write(done.said && `${done.said}\n`)
   if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
-  return () => {
-    const standard = config.claim.slice(0, 3).join(" ") === "gh ouro-pr claim"
-    const release = config.release ?? (standard && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "nothing was started"])
+  return (why) => {
+    const release = config.release ?? (standardClaim(config) && ["gh", "ouro-pr", "release", "{issue}", "--as", "{worker}", "{why}"])
     if (!release) return { why: "no release command is configured", fix: `release ${worker}'s claim on ${id} and set release in the work config` }
     let result
-    try { result = run(release) } catch (error) { result = { ok: false, said: error.message } }
+    try { result = run(release, { why }) } catch (error) { result = { ok: false, said: error.message } }
     err.write(result.said && `${result.said}\n`)
     if (!result.ok) return { why: result.said.split("\n")[0] || "the release command failed", fix: `retry the release command for ${id} as ${worker}` }
   }
+}
+
+/** Why an issue or pull request keeps the claim of its worker, whose agent ended by itself, in words, or null. */
+async function keptClaim({ id, config, worker, folder, env }) {
+  try {
+    const kept = await claimKept(id, { prefix: config.claims ?? (standardClaim(config) ? "refs/ouro-claims/" : undefined), worker, env })
+    if (kept) return kept
+    let used
+    for (const end = Date.now() + LINGER_MS; (used = usedBy(folder, env)) && Date.now() < end;) await sleep(1000)
+    if (used) return used
+    const only = await onlyIn(folder, env, new Map())
+    return only === LATER ? "a remote of its folder can't be read" : only
+  } catch (error) { return error.message }
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
@@ -471,12 +525,17 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const memory = readStates(memoryFile)
   const seconds = (name) => config[`${name}Seconds`] * 1000
   const wait = (fails) => waitMs(config, fails)
-  const connected = new Set()
+  // Each worker's connection by its work.
+  const connected = new Map()
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
-  const github = notRead()
-  const asks = () => config.issues || github.refs.size > 0 || github.cardClaims.size > 0
-  const old = () => asks() && Date.now() - github.at > seconds("github")
+  let github = notRead()
+  // While GitHub is being read, and when that last began. `rough` says something was missing then.
+  let reading = false
+  let readAt = 0
+  let rough = false
+  const asks = () => asksGitHub(config, github)
+  const old = () => asks() && !reading && Date.now() - readAt > seconds("github")
   let queue = []
   let prints = new Map()
   // `turns` is what `lookAt` says of the asks. `stuckWent` says the last one that started had stopped before, so it's the others' turn.
@@ -484,7 +543,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   let stuckWent = false
   let ideas = []
   let nextLook = 0
-  // Whether a look went without GitHub because nobody could be opened then.
+  // Whether GitHub is due but wasn't read, because nobody could be opened then.
   let owed = false
   let openAt = 0
   let quick = 0
@@ -496,7 +555,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
 
   const plan = () => {
     clearTimeout(timer)
-    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + seconds("start")
+    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : opening.came ? Infinity : opening.at + seconds("start")
     if (!stepping) timer = setTimeout(step, Math.max(0, Math.min(nextLook, open) - Date.now()))
   }
   const event = () => {
@@ -508,19 +567,22 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     try { rmSync(opening.file, { force: true }) } catch (error) { log(`couldn't remove ${opening.file}: ${error.message}`) }
     opening = null
   }
-  const ended = (id, end) => {
-    connected.delete(id)
-    closeLaunch(id)
+  // `run` is the worker it came from, if any. One from before a restart may be heard only once the next one on its work is being opened.
+  const ended = (id, end, run = opening?.run) => {
+    // What is remembered of the work may be about that next one already.
+    const other = connected.has(id) && memory[id]?.run !== run
+    if (run === opening?.run) closeLaunch(id)
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
-    if (!end?.taken) {
+    if (!end?.taken && !other) {
       const now = Date.now()
       const { fails = 0, same = 0 } = memory[id] ?? {}
       // `fails` is for the wait, `same` counts only those where an agent ran. Work where none ran keeps its place in line.
       // What GitHub said before may be why none ran, so that has to be read again first.
-      const read = github.at + seconds("github") + 1
-      if (end?.idle) memory[id] = { ...memory[id], idle: prints.get(id), until: Math.max(now + seconds("retry"), read) }
-      else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), !end.failed && ISSUE.test(id) ? read : 0) }
+      const read = readAt + seconds("github") + 1
+      const stale = !end?.failed && ISSUE.test(id)
+      if (end?.idle) memory[id] = { ...memory[id], idle: prints.get(id), until: Math.max(now + seconds("retry"), read), unread: now }
+      else if (end?.refused) memory[id] = { ...memory[id], idle: undefined, fails: fails + 1, until: Math.max(now + wait(fails + 1), stale ? read : 0), unread: stale ? now : undefined }
       else if (end?.failed) memory[id] = { ended: now, fails: fails + 1, same: same + 1, until: now + wait(fails + 1) }
       // Without a print the next look counts no failure: one that was cut off says nothing about the work.
       else memory[id] = { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
@@ -535,21 +597,50 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     event()
   }
 
-  const look = async (read) => {
+  /**
+   * Reads GitHub beside everything else, because it takes minutes: the list there is stays in use until all of the new one is there.
+   * Only the first time there's nothing to go on with, so then it's waited for.
+   */
+  const readGitHub = async () => {
+    const first = github.at === 0
+    const fresh = { ...github }
+    readAt = Date.now()
+    reading = true
+    const done = lookAt({ config, env, memory: {}, github: fresh }).then(() => {
+      const listed = fresh.listed || !config.issues
+      const missing = fresh.problems.length > 0
+      // What is missing twice in a row may never come, and the rest has to go on.
+      if (first || (listed && (!missing || rough))) github = fresh
+      else github.problems = fresh.problems
+      rough = missing
+      nextLook = 0
+    }).finally(() => { reading = false })
+    if (first) {
+      try { return await done } catch (error) { readAt = 0; throw error }
+    }
+    done.catch((error) => {
+      log(`couldn't read GitHub: ${error.message}`)
+      nextLook = Math.min(nextLook, Date.now() + seconds("retry"))
+    }).then(plan)
+  }
+
+  const look = async () => {
     const begun = Date.now()
+    // A read that ends meanwhile puts its own in place of this one.
+    const known = github
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
-    nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
+    nextLook = reading || old() || !asks() ? Date.now() + LOOK_MS : readAt + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0, same = 0 }] of Object.entries(memory)) {
         // Whether a worker changed anything can't be told from what was read before it ended.
-        if (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
+        if (look && (ended > begun || (ISSUE.test(id) && (known.at < ended || (!sure && !now.has(id)))))) continue
         const more = print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, same: same + 1, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
-    const found = await lookAt({ config, env, memory, judge, github, read })
+    const found = await lookAt({ config, env, memory, judge, github: known, read: false })
     writeStates(memoryFile, memory)
     prints = found.prints
     turns = found.turns
@@ -567,11 +658,11 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     if (tidying || Date.now() < nextTidy) return
     tidying = true
     nextTidy = Date.now() + 5 * seconds("github")
-    const child = fork(new URL("./work-folders.js", import.meta.url), { env, windowsHide: true })
+    const child = fork(new URL("./work-tidy.js", import.meta.url), { env, windowsHide: true })
     child.on("message", log).on("close", () => { tidying = false })
     /* istanbul ignore next -- only when the machine can't start another process */
     child.on("error", (error) => log(`couldn't look at finished work's folders: ${error.message}`))
-    child.send({ config, open: [...connected, ...prints.keys()] })
+    child.send({ config, open: [...connected.keys(), ...prints.keys()] })
   }
   const room = () => {
     if (!config.room) return true
@@ -599,7 +690,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       return ended(id, { failed: true, refused: `couldn't save its private instructions: the file operation reported ${error.message}. Check that ${path.join(home, card)} is writable and outside a Git checkout before the next try` })
     }
     const command = [process.execPath, script, "work", "run", `${card}.${token}`, "--config", file]
-    const mine = { id, file: launch, at: Date.now(), stuck: turns.get(id) }
+    const mine = { id, run: token, file: launch, at: Date.now(), stuck: turns.get(id) }
     opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
@@ -611,31 +702,27 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
     const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
     spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", noop).on("exit", () => {
       // What it said before it ended may still be on its way.
-      setTimeout(() => { if (opening === mine && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
+      setTimeout(() => { if (opening === mine && !mine.came) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
     }).unref()
     closeSync(output)
   }
   async function step() {
     stepping = true
     try {
-      if (opening && !connected.has(opening.id) && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
+      if (opening && !opening.came && Date.now() - opening.at >= seconds("start")) ended(opening.id, { failed: true, refused: "its worker never started" })
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       // GitHub is only read when somebody could be opened. Without anybody to open, that's what it is read for, and room isn't asked.
-      const due = Date.now() >= nextLook
-      if (due || owed) {
+      const due = () => Date.now() >= nextLook
+      if (due() || owed) {
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())
         if (could && !read) openAt = Date.now() + seconds("roomRetry")
-        owed = old() && !read
-        if (due || read) await look(read)
+        if (read) await readGitHub()
+        if (due() || read) await look()
+        owed = old()
       }
-      if (free() && Date.now() >= openAt) {
-        let fits = room()
-        if (fits && old()) {
-          await look(true)
-          fits = free() && room()
-        }
-        if (!fits) openAt = Date.now() + seconds("roomRetry")
+      if (!owed && free() && Date.now() >= openAt) {
+        if (!room()) openAt = Date.now() + seconds("roomRetry")
         else {
           // The last look may be minutes old, and another machine may have taken some of it since.
           seatsNow({ desks: config.desks.map((desk) => openDesk(desk, env)), config, env, github })
@@ -657,23 +744,42 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   const at = socketPath(env)
   const server = net.createServer((socket) => {
     let text = ""
-    let id
-    let end
-    let started
+    let id, run
+    const over = (end) => {
+      if (connected.get(id) === socket) connected.delete(id)
+      ended(id, end, run ?? "")
+      id = undefined
+    }
     socket.on("error", noop).on("data", (data) => {
       text += data
       for (let line; text.includes("\n"); text = text.slice(line.length + 1)) {
         line = text.slice(0, text.indexOf("\n"))
-        ;({ id, end, started } = JSON.parse(line))
-        if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
-        connected.add(id)
+        let end, started
+        ;({ id, run, end, started } = JSON.parse(line))
+        if (opening && opening.run === run) opening.came = true
+        if (!connected.has(id)) {
+          connected.set(id, socket)
+          // One that was there before a restart keeps what its work read like then, so that it still shows whether it got anywhere.
+          if (memory[id]?.run !== run) {
+            memory[id] = { ...memory[id], run, print: prints.get(id), look: undefined }
+            writeStates(memoryFile, memory)
+          }
+        }
+        if (end) {
+          over(end)
+          // Only now, so that a worker this one didn't get to tells the next one.
+          socket.end("heard\n")
+        }
         if (!started) continue
-        if (opening?.id === id) stuckWent = opening.stuck ?? stuckWent
-        closeLaunch(id)
+        connected.set(id, socket)
+        if (opening && opening.run === run) {
+          stuckWent = opening.stuck ?? stuckWent
+          closeLaunch(id)
+        }
         openAt = Math.max(openAt, Date.now() + seconds("settle"))
         plan()
       }
-    }).on("close", () => { if (id) ended(id, end) })
+    }).on("close", () => { if (id) over() })
   })
   const answers = await new Promise((resolve) => { const probe = net.connect(at).on("connect", () => { probe.destroy(); resolve(true) }).on("error", () => resolve(false)) })
   if (answers) throw new AxError({ code: "work-already-serving", exit: 1, thing: "work serve", problem: "it already runs on this machine", fix: "stop that one first, or leave it running" })
@@ -682,7 +788,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
   await new Promise((resolve, reject) => server.on("error", reject).listen(at, resolve))
 
   for (const name of config.watch) watchFile(name, { interval: 500 }, event)
-  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
+  const own = [file, "", "../work.js", "../work-ready.js", "../work-folders.js", "../work-tidy.js", "../work-push.js", "../seats.js", "../work-brief.md", "../../../../plugin.json"].map((name) => path.resolve(script, name)).filter(existsSync)
   // An update writes many files, so the new version starts when it has had a moment to finish.
   const renew = () => {
     for (const name of own) unwatchFile(name)

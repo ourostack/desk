@@ -1885,12 +1885,17 @@ function rootOutcome(error, deps) {
     }
   }
   if (error?.code === "ACTIVATION_CONFIG_INVALID") return activationOutcome(error)
+  const diagnostic = { mode: "degraded", observed: observed(error), root: boundRoot(error) }
+  if (error?.source === "env:DESK" && error.problem === "does not exist") {
+    const { paths_tried, binding_path } = deps.setupDiagnostic(error)
+    Object.assign(diagnostic, { paths_tried, binding_path })
+  }
   return {
     state: "degraded",
     code: "root_unavailable",
     summary: error?.code === "project_unopenable" ? describe(error) : `The bound desk root is unavailable, and Desk does not fall back to another desk: ${describe(error)}`,
     fix: rootUnavailableFix(error),
-    diagnostic: { mode: "degraded", observed: observed(error), root: boundRoot(error) },
+    diagnostic,
   }
 }
 
@@ -1907,12 +1912,14 @@ function boundRoot(error) {
 function rootUnavailableFix(error) {
   const missing = typeof error?.path === "string" ? error.path : "the desk root"
   const recheck = "then call desk_status: Desk rechecks the root in place, with no restart."
+  if (error?.code === "desk_worktree_unavailable" || error?.code === "root_unavailable") return describe(error)
   if (error?.code === "project_unopenable") return `Allow access to the ${error.blocked}, ${recheck} To name a desk instead, start Desk with --root <path> and reconnect the Desk MCP server.`
   if (error?.source === "activation-config") {
     return `The saved desk binding ${error.activation_config} names ${missing}, which could not be validated. Restore access to that existing desk or correct the saved association through its authorized configuration; ${recheck}`
   }
   if (error?.source === "env:DESK") {
-    return `The DESK environment variable names ${missing}. Restore access to that existing desk or correct the explicit destination in the environment that launches Desk and reconnect the Desk MCP server; ${recheck}`
+    const create = error.problem === "does not exist" ? " To start a new desk there, follow desk:first-run-bootstrap, Entrance A. Check for an existing desk and ask before creating one." : ""
+    return `The DESK environment variable names ${missing}.${create} Restore access to an existing desk or correct the explicit destination in the environment that launches Desk and reconnect the Desk MCP server; ${recheck}`
   }
   return `Restore access to the intended desk at ${missing} or correct the explicit destination the host passes; ${recheck}`
 }

@@ -1,4 +1,4 @@
-// Removes the folders of finished work, unless something is only there. `serve` starts this file as a process of its own, so it waits for none of it.
+// Removes the folders of finished work, unless something is only there.
 import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
 import * as path from "node:path"
@@ -11,7 +11,7 @@ import { cardName, gh, noteFile, openDesk, readRefs, runGit, workHome } from "./
 // Windows may name a folder in two ways, and a clone taken for somebody else's would go unchecked.
 const real = realpathSync.native
 const FINISHED = ["done", "cancelled", "closed", "merged"]
-const LATER = "its remote can't be read now"
+export const LATER = "its remote can't be read now"
 const GITHUB = /(?:^|[/@])github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/iu
 const within = (root, file) => !/^\.\.(?:[\\/]|$)/u.test(path.relative(root, file)) && !path.isAbsolute(path.relative(root, file))
 
@@ -23,7 +23,7 @@ function repositories(dir) {
 }
 
 /** What is only in `folder`, in words, or null; throws for what Git can't read. `remotes` keeps what each address answered, so many folders ask it once. */
-async function onlyIn(folder, env, remotes) {
+export async function onlyIn(folder, env, remotes) {
   // A clone without all its objects would fetch each commit it's asked about and doesn't have.
   const clean = { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" }
   for (const name of LOCATION_VARIABLES) delete clean[name]
@@ -98,7 +98,7 @@ async function stateOf(id, config, env) {
 }
 
 /** Who still works in `folder`, in words, or null. */
-function usedBy(folder, env) {
+export function usedBy(folder, env) {
   /* istanbul ignore next -- Windows only, where a folder in use can't be renamed, and coverage is measured on Linux */
   if (process.platform === "win32") return null
   const { stdout, error } = spawnSync("lsof", ["-w", "-d", "cwd", "-Fn"], { env: { ...env, PATH: `${env.PATH}:/usr/sbin` }, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 28, windowsHide: true })
@@ -109,7 +109,7 @@ function usedBy(folder, env) {
 }
 
 /** One pass over this machine's folders, except those of `open` work. What can't be read now stays for the next one. */
-async function tidyFolders({ config, env, open, log }) {
+export async function tidyFolders({ config, env, open, log }) {
   const home = workHome(env)
   const clear = (dir) => {
     // Some tools store folders nobody may write to, such as Go's modules. Files stay as they are: a clone may share them with another one.
@@ -145,9 +145,3 @@ async function tidyFolders({ config, env, open, log }) {
     writeStates(noteFile(env, id), { ...readStates(noteFile(env, id)), kept: stays })
   }
 }
-
-process.once("message", async ({ config, open }) => {
-  for (const ended of ["disconnect", "error"]) process.once(ended, () => process.exit())
-  await tidyFolders({ config, env: process.env, open: new Set(open), log: (line) => process.send(line) })
-  process.disconnect()
-})

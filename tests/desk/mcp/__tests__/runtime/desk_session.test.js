@@ -1248,7 +1248,7 @@ test("disposal during branch inspection cannot start a search engine", async (t)
   assert.equal(connects, 0)
 })
 
-test("missing configured destinations never recommend bootstrap, clone, rebind or override", async (t) => {
+test("unreadable configured destinations never recommend bootstrap, clone, rebind or override", async (t) => {
   let error
   const { session } = await makeSession(t, { resolveInputs: async () => ({ rootError: error }) })
   for (const source of ["activation-config", "env:DESK"]) {
@@ -1258,6 +1258,16 @@ test("missing configured destinations never recommend bootstrap, clone, rebind o
     assert.equal(result.code, "root_unavailable")
     assert.doesNotMatch(result.fix, /bootstrap|clone|rebind|override/u)
     assert.match(result.fix, /Restore access/u)
+  }
+  for (const [code, message] of [
+    ["desk_worktree_unavailable", "Reopen the registered desk with its roster available: Desk cannot verify this linked checkout."],
+    ["root_unavailable", "Reopen the original desk and call desk_status. Desk cannot verify this session's original destination."],
+  ]) {
+    error = { code, source: "env:DESK", path: "/known", message }
+    for (const detail of [true, false]) {
+      const result = payload(await session.callTool({ name: "desk_status", arguments: { detail } }))
+      assert.equal(result.fix, message)
+    }
   }
 })
 

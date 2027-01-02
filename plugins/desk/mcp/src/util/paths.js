@@ -42,7 +42,7 @@
 
 import * as path from "node:path"
 import * as os from "node:os"
-import { accessSync, closeSync, constants as fsConstants, existsSync, openSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
+import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { agencySessionPluginParents } from "./agency-session.cjs"
 import { isCrewWorkspace, readCrewRoster } from "../desk/crew-roster.js"
@@ -312,9 +312,19 @@ function pluginDeclares(pluginRoot, name) {
 function explicitRootProblem(resolved) {
   let stat
   try {
-    stat = statSync(resolved)
-  } catch (error) {
-    return error.code === "ENOENT" || error.code === "ENOTDIR" ? "does not exist" : "cannot be read"
+    stat = statSync(resolved, { throwIfNoEntry: false })
+    if (!stat) {
+      // A file or dangling link in the way can look like a missing destination.
+      let parent = path.parse(resolved).root
+      for (const part of resolved.slice(parent.length).split(path.sep)) {
+        parent = path.join(parent, part)
+        if (!lstatSync(parent, { throwIfNoEntry: false })) break
+        if (!statSync(parent).isDirectory()) return "runs through a file"
+      }
+      return "does not exist"
+    }
+  } catch {
+    return "cannot be read"
   }
   if (!stat.isDirectory()) return "is not a folder"
   try {
