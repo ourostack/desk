@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { setTimeout as pause } from "node:timers/promises"
-import { issueReceipt, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
+import { compactIssueReceipts, issueReceipt, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { ACTIVITY_PAGE, afterPush, aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimLasts, claimsUnlisted, claimText, drainProgress, DRAIN_STATUS_MARKER, lastWorkPush, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readIssuePickup, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames, standingClaim, takesIssue, trustedIssueNotes, withinIssueTime, ownClaimName } from "./issue-claims.js"
@@ -1805,7 +1805,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       if (!state.leftovers.length) delete state.leftovers
       // Absence from a listing is not a receipt. Require a newer, explicit closed revision.
       if (!left && started) progress.closed = listed.issues.filter(issue => !issue.pull_request && issue.state === "closed" &&
-        state.seen[issue.number]?.goneAt === now && beforeTime(started.seen[issue.number]?.updatedAt, issue.updated_at)).map(issue => issue.number)
+        state.seen[issue.number]?.goneAt !== undefined && beforeTime(started.seen[issue.number]?.updatedAt, issue.updated_at))
     }
     progress.unread = [...deferred, ...activity].map(item => item.number)
   } catch (error) {
@@ -3069,6 +3069,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         if (!drain.pickupJournal) {
           const observation = await poll() ?? { cycle: "failed" }
           if (progress.closed?.length) rememberReceipt(state, repo, sessionOf(drain, state), paths, "closed", progress.closed, now)
+          compactIssueReceipts(drainsHome({ env }), state, now - GONE_MS, now)
           return { state, observation, api, unread: progress.unread, draftListing: progress.draftListing }
         }
         // An active writer or an unreadable journal can stop here, before pollDrain reports its meter.
@@ -3469,7 +3470,7 @@ function rememberWaiting(state, since, draft) {
 function rememberReceipt(state, repo, session, paths, id, events, now) {
   if (!session || !paths.config) return
   const prior = Array.isArray(state.callbackReceipts) ? state.callbackReceipts : []
-  state.callbackReceipts = [...prior.filter(receipt => now - receipt?.at <= GONE_MS), issueReceipt(repo, session, paths, id, events, now)]
+  state.callbackReceipts = [...prior, issueReceipt(repo, session, paths, id, events, now)]
 }
 
 function ackNamed(state, paths, repo, expected, wake, error, now) {

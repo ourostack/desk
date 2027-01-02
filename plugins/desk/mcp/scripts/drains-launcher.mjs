@@ -253,8 +253,33 @@ const receiptProof = (repo, file, id, at, keys) => digest(JSON.stringify([repo, 
 // Keep positive evidence in the same save that consumes the events. A close covers the issue;
 // a delivery covers only the exact event, not another revision with the same number.
 export function issueReceipt(repo, session, paths, id, events, at) {
-  const keys = events.map(event => issueKey(repo, session, paths, event))
+  const keys = events.map(event => id === "closed"
+    ? [issueKey(repo, session, paths, event.number), Date.parse(event.updated_at)]
+    : [issueKey(repo, session, paths, event)])
   return { id, at, keys, proof: receiptProof(repo, paths.state, id, at, keys) }
+}
+
+// Compact only receipts no remaining print can use. One event may wait much longer than its siblings.
+export function compactIssueReceipts(dir, state, before, now) {
+  if (!Array.isArray(state.callbackReceipts) || !state.callbackReceipts.some(receipt => receipt?.at < before) ||
+      state.callbackCheckedAt >= before) return
+  const needed = new Set()
+  try {
+    for (const name of readdirSync(path.join(dir, "releases"))) {
+      if (!COMMIT.test(name)) continue
+      const history = path.join(snapshot(dir, name).root, CALLBACKS)
+      if (!lstatSync(history, { throwIfNoEntry: false })?.isDirectory()) continue
+      for (const file of readdirSync(history)) {
+        const { batch } = markedOffer(path.join(history, file))
+        if (batch) for (const { delivery, closure } of batch.events) {
+          needed.add(delivery)
+          needed.add(closure)
+        }
+      }
+    }
+    state.callbackReceipts = state.callbackReceipts.filter(({ at, keys }) => at >= before || keys.some(([key]) => needed.has(key)))
+    state.callbackCheckedAt = now
+  } catch { /* An incomplete inventory cannot discard a receipt. */ }
 }
 
 // Shepherd reserves a local issue batch before dispatch and holds its lock through the callback.
@@ -270,16 +295,19 @@ function unreserved(home, id) {
 }
 
 function issueMarker(home, name, offer, { repo, session, events, id, replaces }, done, now) {
-  if (!Array.isArray(events) || !events.length || !UUID.test(session) || !/^[\w.-]+\/[\w.-]+$/u.test(repo) ||
+  if (!home || !Array.isArray(events) || !events.length || typeof session !== "string" || !session.trim() || !/^[\w.-]+\/[\w.-]+$/u.test(repo) ||
       replaces !== `New or changed issues in ${repo}:` ||
-      !events.every(event => Number.isSafeInteger(event?.number) && event.number > 0 && !event.waitForRead && exactTime(event.seenAt)) ||
+      !events.every(event => Number.isSafeInteger(event?.number) && event.number > 0 && !event.waitForRead &&
+        exactTime(event.seenAt) && Number.isFinite(Date.parse(event.updatedAt))) ||
       id !== legacyKey([repo, events]) || done.length !== 12 || !path.isAbsolute(done[9]) || !path.isAbsolute(done[11]) ||
       JSON.stringify(done.slice(2)) !== JSON.stringify(["ack", "--repo", repo, "--wake", id, `--session=${session}`, "--config", done[9], "--state", done[11]])) return offer
   const journal = unreserved(home, id)
   if (!journal) return offer
   const paths = { config: done[9], state: done[11] }
   const key = event => issueKey(repo, session, paths, event)
-  const batch = { id, journal, printed: now.getTime(), events: events.map(event => [pendingKey(repo, event), key(event), key(event.number)]) }
+  const batch = { id, journal, printed: now.getTime(), events: events.map(event => ({
+    waiting: pendingKey(repo, event), delivery: key(event), closure: key(event.number), revision: Date.parse(event.updatedAt),
+  })) }
   return `${offer}\n\n${JSON.stringify({ batch, proof: digest(JSON.stringify([name, offer, batch])) })}`
 }
 
@@ -297,18 +325,25 @@ function issueSettlements(dir, home, argv, now) {
       for (const event of state.pending) pending.add(pendingKey(repo, event))
       for (const { id, at, keys, proof } of state.callbackReceipts ?? []) {
         if (!Number.isSafeInteger(at) || now - at < SETTLED_MS || proof !== receiptProof(repo, file, id, at, keys)) continue
-        for (const key of keys) index.set(key, { id, at })
+        for (const [key, revision] of keys) index.set(key, { id, at, revision })
       }
     }
     return index
   }
-  return batch => {
-    if (!/^[0-9a-f]{16}$/u.test(batch.id) || !batch.journal || unreserved(home, batch.id) !== batch.journal) return false
+  return (file, offer, batch) => {
+    if (!home || !/^[0-9a-f]{16}$/u.test(batch.id) || !batch.journal) return false
+    if (unreserved(home, batch.id) !== batch.journal) {
+      // Never regain eligibility if a reservation or journal subsequently disappears.
+      truncateSync(file, offer.length)
+      return false
+    }
     receipts ??= read()
-    return batch.events.length > 0 && batch.events.every(([waiting, ...keys]) => !pending.has(waiting) && keys.some(key => {
-      const receipt = receipts.get(key)
-      return receipt && receipt.id !== batch.id && receipt.at > batch.printed
-    }))
+    return batch.events.length > 0 && batch.events.every(({ waiting, delivery, closure, revision }) => {
+      if (pending.has(waiting)) return false
+      const delivered = receipts.get(delivery), closed = receipts.get(closure)
+      return (delivered?.at > batch.printed && delivered.id !== batch.id) ||
+        (closed?.at > batch.printed && closed.revision > revision)
+    })
   }
 }
 
@@ -344,20 +379,29 @@ function markedOffer(file) {
 /** Allow a day for a runner to finish, whether the wake settled whole or event by event. */
 function settledElsewhere(file, now, settledIssue) {
   try {
-    const { kind, settledAt, batch } = markedOffer(file)
+    const { kind, offer, settledAt, batch } = markedOffer(file)
     if (kind !== "wake") return false
-    if (batch) return settledIssue(batch)
+    if (batch) {
+      if (!settledIssue(file, offer, batch)) return false
+      // Another print in this copy may belong to a different state file, checked on its own poll.
+      rmSync(file)
+      return true
+    }
     return exactTime(settledAt) && now - Date.parse(settledAt) >= SETTLED_MS
   } catch { return false }
 }
 
 /** This command's markers in one copy, or null when they can't be read or stand for more than one offer. */
-function commandMarkers(copy, done) {
+function commandMarkers(copy, done, failed = false) {
   const history = path.join(copy.root, CALLBACKS)
   try {
     const files = readdirSync(history).filter(name => name.startsWith(`${commandKey(done)}.`)).map(name => path.join(history, name))
     const marks = files.map(markedOffer)
-    return files.length && marks.every(mark => mark && mark.kind === marks[0].kind && mark.offer === marks[0].offer) ? { files, marks, ...marks[0] } : null
+    if (failed) {
+      for (const [index, mark] of marks.entries()) if (mark?.batch) truncateSync(files[index], mark.offer.length)
+      return null
+    }
+    return files.length && marks.every(mark => mark && mark.kind === marks[0].kind && mark.offer === marks[0].offer) ? { files, ...marks[0] } : null
   } catch { return null }
 }
 
@@ -383,12 +427,7 @@ export async function withCallbackReceipt(done, run, now = () => new Date()) {
   const errorAt = done.findIndex(arg => arg === "--error" || arg.startsWith("--error="))
   if (errorAt !== -1) {
     // A failure is not an abandoned print. Leave the original whole-batch hold in place.
-    if (copy && kind === "ack") {
-      const failed = commandMarkers(copy, done.slice(0, errorAt))
-      failed?.marks.forEach((mark, index) => {
-        if (mark.batch) truncateSync(failed.files[index], mark.offer.length)
-      })
-    }
+    if (copy && kind === "ack") commandMarkers(copy, done.slice(0, errorAt), true)
     return run()
   }
   const own = copy && commandMarkers(copy, done)
@@ -570,11 +609,11 @@ function callbackEvidence(dir, home) {
 }
 
 /** A publisher that entered earlier is visible in runners; a later one sees the pruning marker and uses last-fetch. */
-function pruneCopies(dir, current, runner, home, complain, now, issueArgs) {
+function pruneCopies(dir, current, runner, home, complain, now, settledIssue) {
   const marker = path.join(dir, "runners", `${runner}.pruning`)
   writeFileSync(marker, "")
   try {
-    pruneIdle(dir, current, runner, home, complain, now, issueSettlements(dir, home, issueArgs, now))
+    pruneIdle(dir, current, runner, home, complain, now, settledIssue)
   } finally {
     rmSync(marker, { force: true })
   }
@@ -616,11 +655,11 @@ function pruneIdle(dir, current, runner, home, complain, now, settledIssue) {
     }
     for (const { name, root, pending } of candidates) {
       if (evidence.held.has(name)) waiting.push(name.slice(0, 8))
-      else if (pending.some(key => {
+      else if (pending.filter(key => {
         const hold = HOLD.exec(key)
         return !hold || (!evidence.settled.has(hold[1]) && !(hold[2] === "wake" && evidence.abandoned.has(hold[1])) &&
           !settledElsewhere(path.join(root, CALLBACKS, key), now, settledIssue))
-      })) unconfirmed.push(name.slice(0, 8))
+      }).length) unconfirmed.push(name.slice(0, 8))
       else rmSync(root, { recursive: true, force: true })
     }
   }
@@ -636,7 +675,7 @@ function pruneIdle(dir, current, runner, home, complain, now, settledIssue) {
 }
 
 /** The current copy when it was looked up in the last minute, else the release branch's head, else the current copy with the reason. */
-function latestCopy({ dir, url, git, now, runner, home, complain, issueArgs }) {
+function latestCopy({ dir, url, git, now, runner, home, complain, settledIssue }) {
   for (const name of readdirSync(path.join(dir, "runners"))) {
     const peer = RUNNER.exec(name)
     if (peer?.[2] && alive(Number(peer[1]))) return currentCopy(dir)
@@ -652,7 +691,7 @@ function latestCopy({ dir, url, git, now, runner, home, complain, issueArgs }) {
     throw error
   }
   if (copy.stamped) {
-    try { pruneCopies(dir, copy.release, runner, home, complain, now(), issueArgs) } catch {
+    try { pruneCopies(dir, copy.release, runner, home, complain, now(), settledIssue) } catch {
       complain("prune-held", "could not finish checking or removing older releases; check permissions on the drains folder")
     }
   }
@@ -715,8 +754,10 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   }
   let copy = null
   let fetchError = null
+  const issueHome = env.SHEPHERD_HOME && env.SHEPHERD_HOME !== home ? null : home
   try {
-    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git: lookup, now, runner, home, complain, issueArgs: group === "poll" ? argv : [] })
+    const settledIssue = issueSettlements(dir, issueHome, group === "poll" ? argv : [], now())
+    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git: lookup, now, runner, home, complain, settledIssue })
     fetchError = copy?.fetchError
   } catch (error) {
     fetchError = error
@@ -781,7 +822,7 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
         return withheld()
       }
     }
-    try { if (release) protectOutput(dir, parsed, home, now()) } catch {
+    try { if (release) protectOutput(dir, parsed, issueHome, now()) } catch {
       complain("callback-unrecorded", "could not protect this release for wake callbacks; check the drains release folder and retry the poll")
       return withheld()
     }
