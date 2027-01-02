@@ -63,25 +63,128 @@ for (const [name, host] of Object.entries(HOSTS)) {
   })
 }
 
-test("stopping an idle Desk server leaves the browser process alone, and a killed one is replaced on the next call", { skip: posixOnly, timeout: 90000 }, async () => {
-  const session = await openDesk(HOSTS["Copilot CLI"], { DESK_MCP_IDLE_MS: "1500" })
-  try {
-    await session.call("desk_status")
-    await session.request("tools/call", CLOSE_UNKNOWN)
-    const [browser] = browserPids(session.child.pid)
-    const children = () => spawnSync("pgrep", ["-P", String(session.child.pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean)
-    for (let waited = 0; children().length > 1 && waited < 40000; waited += 250) await sleep(250)
-    assert.deepEqual(children(), [browser], "only Desk's server left")
+function stoppedBrowser(response) {
+  assert.equal(response.result?.isError, true, JSON.stringify(response))
+  assert.equal(response.result.structuredContent, undefined, JSON.stringify(response))
+  // Windows reports a killed subprocess as exit code 1 rather than a signal.
+  const ended = process.platform === "win32" ? "signal SIGKILL|exit code 1|exit code 23" : "signal SIGKILL|exit code 23"
+  assert.match(response.result.content?.[0]?.text ?? "", new RegExp(`^Desk's browser process stopped \\((?:${ended})\\).*Open one again with browser_context`, "u"))
+}
 
-    process.kill(Number(browser), "SIGKILL")
-    for (let waited = 0; browserPids(session.child.pid).length > 0 && waited < 10000; waited += 50) await sleep(50)
-    const again = await session.request("tools/call", CLOSE_UNKNOWN)
-    assert.equal(again.result.structuredContent.code, "browser_failure")
-    assert.notEqual(browserPids(session.child.pid)[0], browser)
+async function closeAfterExit(request) {
+  let response = await request()
+  if (response.result?.structuredContent === undefined) {
+    stoppedBrowser(response)
+    // Only this close of a nonexistent context is safe to repeat, not an arbitrary browser action.
+    response = await request()
+  }
+  assert.equal(response.result?.structuredContent?.code, "browser_failure", JSON.stringify(response))
+  return response
+}
+
+async function waitForExit(pid) {
+  for (let waited = 0; waited < 10000; waited += 50) {
+    try {
+      process.kill(pid, 0)
+    } catch (error) {
+      if (error.code === "ESRCH") return
+      throw error
+    }
+    await sleep(50)
+  }
+  assert.fail(`fixture process ${pid} did not exit`)
+}
+
+test("stopping an idle Desk server leaves the browser process alone, and a killed one is replaced without replaying an action", { timeout: 90000 }, async (t) => {
+  const fixture = await makeIsolatedHome("desk-browser-exit-")
+  const root = path.join(fixture.root, "plugin", "mcp")
+  mkdirSync(root, { recursive: true })
+  const receipt = path.join(fixture.home, "actions.jsonl")
+  const catalog = JSON.parse(readFileSync(path.join(mcpRoot, "desk-catalog.json"), "utf8"))
+  const files = {
+    "package.json": JSON.stringify({ version: "1.0.0", toolProtocol: 1, engines: { node: ">=18" } }),
+    "desk-catalog.json": JSON.stringify(catalog),
+    "web-catalog.json": readFileSync(path.join(mcpRoot, "web-catalog.json"), "utf8"),
+    // Neither fixture can open a browser. Both report their own identity over the real MCP streams.
+    "index.js": `
+      const readline = require("node:readline");
+      const fs = require("node:fs");
+      const tools = ${JSON.stringify(catalog.tools)};
+      const browser = false;
+      ${fixtureResponder()}
+    `,
+    "web.cjs": `
+      const readline = require("node:readline");
+      const fs = require("node:fs");
+      const browser = true;
+      ${fixtureResponder()}
+    `,
+  }
+  for (const [name, contents] of Object.entries(files)) writeFileSync(path.join(root, name), contents)
+  writeFileSync(path.join(root, "..", "plugin.json"), JSON.stringify({ name: "desk", version: "1.0.0" }))
+  t.diagnostic(`owned disposable profile: ${fixture.root}; files: ${Object.keys(files).map((name) => path.join(root, name)).join(", ")}, ${path.join(root, "..", "plugin.json")}, ${receipt}`)
+  const session = await openSession({
+    command: process.execPath,
+    args: ["-e", `require(${JSON.stringify(bootstrapPath)}).run({mcpRoot:${JSON.stringify(root)}})`],
+    cwd: fixture.root,
+    env: isolatedEnv(fixture, { DESK_MCP_IDLE_MS: "100", DESK_TEST_BROWSER_RECEIPT: receipt }),
+  })
+  try {
+    const status = () => session.request("tools/call", { name: "desk_status", arguments: {} })
+    const close = () => session.request("tools/call", CLOSE_UNKNOWN)
+    const firstServer = (await status()).result.structuredContent
+    const firstBrowser = (await close()).result.structuredContent
+    assert.equal(firstServer.parentPid, session.child.pid)
+    assert.equal(firstBrowser.parentPid, session.child.pid)
+    assert.ok(Number.isSafeInteger(firstBrowser.pid) && firstBrowser.pid > 0)
+    await waitForExit(firstServer.pid)
+    const nextServer = (await status()).result.structuredContent
+    assert.notEqual(nextServer.pid, firstServer.pid, "the idle server really restarted")
+    assert.equal((await close()).result.structuredContent.pid, firstBrowser.pid, "its browser survived")
+
+    process.kill(firstBrowser.pid, "SIGKILL")
+    await waitForExit(firstBrowser.pid)
+    const replacement = (await closeAfterExit(close)).result.structuredContent
+    assert.notEqual(replacement.pid, firstBrowser.pid)
+    assert.equal(replacement.parentPid, session.child.pid)
+
+    const lost = await session.request("tools/call", { name: "browser_command", arguments: { action: "die" } })
+    stoppedBrowser(lost)
+    const lastAnswer = await close()
+    assert.equal(lastAnswer.result?.isError, true, JSON.stringify(lastAnswer))
+    const last = lastAnswer.result.structuredContent
+    assert.equal(last?.code, "browser_failure", JSON.stringify(lastAnswer))
+    assert.equal(last.parentPid, session.child.pid)
+    assert.ok(Number.isSafeInteger(last.pid) && last.pid > 0)
+    assert.notEqual(last.pid, replacement.pid)
+    const actions = readFileSync(receipt, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    assert.deepEqual(actions, [{ id: lost.id, pid: replacement.pid }], "an executed action with no answer was never replayed")
+    t.diagnostic(JSON.stringify({ firstServer, nextServer, firstBrowser, replacement, lost, last, actions }))
   } finally {
     await session.close()
   }
 })
+
+function fixtureResponder() {
+  return `
+    const input = readline.createInterface({ input: process.stdin });
+    input.on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.id === undefined) return;
+      if (browser && message.params.arguments.action === "die") {
+        fs.appendFileSync(process.env.DESK_TEST_BROWSER_RECEIPT, JSON.stringify({ id: message.id, pid: process.pid }) + "\\n");
+        process.exit(23);
+      }
+      const identity = { pid: process.pid, parentPid: process.ppid };
+      const result = message.method === "initialize"
+        ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "desk-mcp", version: "1.0.0" } }
+        : message.method === "tools/list" ? { tools }
+        : { content: [{ type: "text", text: JSON.stringify(identity) }], structuredContent: { ...identity, ...(browser ? { code: "browser_failure" } : {}) }, isError: browser };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
+    });
+    input.on("close", () => process.exit(0));
+  `
+}
 
 test("with the idle stop off, the browser tools are there too and closing the session ends their process", { skip: posixOnly, timeout: 90000 }, async () => {
   const session = await openDesk(HOSTS["Copilot CLI"], { DESK_MCP_IDLE_MS: "0" })
@@ -135,6 +238,57 @@ function front({ children = [fakeBrowser()], stdout = new PassThrough(), ...opti
 }
 
 const browserCall = (id) => line({ id, method: "tools/call", params: { name: "browser_command", arguments: {} } })
+
+for (const closeFirst of [true, false]) {
+  test(`a call before exit is observed is not replayed, with ${closeFirst ? "close" : "the last-lines limit"} settling it`, async () => {
+    const [first, second] = [fakeBrowser(), fakeBrowser({ pid: 78 })]
+    const f = front({ children: [first, second] })
+    f.stdin.write(browserCall("possibly-executed"))
+    await tick()
+    first.stdin.emit("error", new Error("EPIPE"))
+    assert.equal(f.launched, 1, "a failed write is not permission to replay")
+    first.emit("exit", null, "SIGKILL")
+    const requests = []
+    const recovered = closeAfterExit(async () => {
+      if (requests.length === 0) {
+        if (closeFirst) first.emit("close")
+        else f.timers[0]()
+        await tick()
+        requests.push("lost")
+        return f.answers()[0]
+      }
+      f.stdin.write(line({ id: "recovery", method: "tools/call", params: CLOSE_UNKNOWN }))
+      await tick()
+      requests.push("recovery")
+      second.stdout.write(line({ id: "recovery", result: { structuredContent: { code: "browser_failure" } } }))
+      await tick()
+      return f.answers()[1]
+    })
+    await recovered
+    first.emit("close")
+    assert.equal(first.received, browserCall("possibly-executed"))
+    assert.equal(second.received, line({ id: "recovery", method: "tools/call", params: CLOSE_UNKNOWN }))
+    assert.equal(f.answers().length, 2, "late close never answers twice")
+    f.stdin.end()
+    await tick(); await tick()
+    assert.equal(f.deskEnded, true, "both pending calls settled")
+  })
+}
+
+test("a close after an observed exit needs no extra call, and an unrelated error is not retried", async () => {
+  let calls = 0
+  await closeAfterExit(async () => {
+    calls += 1
+    return { result: { structuredContent: { code: "browser_failure" } } }
+  })
+  assert.equal(calls, 1)
+  calls = 0
+  await assert.rejects(closeAfterExit(async () => {
+    calls += 1
+    return { result: { isError: true, content: [{ type: "text", text: "an unrelated failure" }] } }
+  }), assert.AssertionError)
+  assert.equal(calls, 1)
+})
 
 test("only browser calls leave the host's stream; every other line reaches Desk byte for byte", async () => {
   const child = fakeBrowser()
