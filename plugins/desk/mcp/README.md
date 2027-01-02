@@ -119,7 +119,9 @@ In a partial clone, comparing local changes with the fetched branch can still re
 
 Save replies, session-start summaries and session-end checks count pending commits using only the objects already on this machine. If session start cannot count them locally, the background worker checks them when publication is enabled and the remote has not refused the connection or access.
 
-During replay, Git lists the paths each commit changed and checks the private worktree without waiting on the shared checkout’s file monitor. If Git can’t give Desk a complete path list for a save, the whole batch stays pending.
+During replay, Git lists the paths each commit changed and checks the private worktree without waiting on the shared checkout’s file monitor.
+
+If Git can’t give Desk a complete path list for a save, the whole batch stays pending.
 
 If a cherry-pick times out, Desk replays the same commits once more in a clean private worktree. A second timeout stops that push and leaves the commits pending. If Git replacement refs could change which versions get published, Desk stops at the first timeout.
 

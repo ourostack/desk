@@ -10,9 +10,9 @@ function replay(file, pair, first, second) {
   test(`${file}: ${pair} merge in either order`, async () => {
     const cwd = await mkTempRoot("desk-independent-edits-")
     const both = readFileSync(new URL(`../../../../../${file}`, import.meta.url), "utf8")
-    const undo = (text, pattern) => {
+    const undo = (text, [pattern, before = ""]) => {
       assert.equal([...text.matchAll(pattern)].length, 1, `Find one edit for ${pattern}`)
-      return text.replace(pattern, "")
+      return text.replace(pattern, before)
     }
     const left = undo(both, second)
     const right = undo(both, first)
@@ -30,25 +30,75 @@ function replay(file, pair, first, second) {
 
 const drains = "plugins/desk/mcp/src/runtime/drains.js"
 replay(drains, "quiet handoffs and deferred reads (#4682, #4718)",
-  /before\?\.quietHandoff \|\|\s+(?=refs\[key\])/gu, /left\.has\(issue\.number\) \|\|\s+(?=item\.baseline)/gu)
+  [/before\?\.quietHandoff \|\|\s+(?=refs\[key\])/gu],
+
+  [/left\.has\(issue\.number\) \|\|\s+(?=item\.baseline)/gu])
+
 replay(drains, "publication holds and draft settlement (#4605, #4607)",
-  /markLocalOnly,\s+/gu, /,\s+settleDraft(?=[,\s])/gu)
-replay(drains, "worker naming and when to keep a claim (#4871, #4727)",
-  /Make a new name for each start, and use that name for everything you write on that claim\./gu,
-  /, unless it waits for something you follow up yourself: then keep the claim/gu)
-replay("plugins/desk/docs/issue-drains.md", "empty repository cursor and comment order (#2547, #2581)",
-  /; an empty repository seeds the cursor with the sync time/gu, / ordered by `UPDATED_AT DESC`, so edits to old comments on issues with more than 100 comments are still covered/gu)
+  [/markLocalOnly,\s+/gu],
+
+  [/,\s+settleDraft(?=[,\s])/gu])
+
+replay(drains, "release name and when to keep a claim (#4871, #4727)",
+  [/--as <that claim's name>,/gu, "--as ${claimAs},"],
+
+  [/unless it waits for something you follow up yourself:/gu, "unless it waits for something you follow up yourself or a model provider refused the work on content grounds:"])
+
+const guide = "plugins/desk/docs/issue-drains.md"
+replay(guide, "empty repository cursor and comment order (#2547, #2581)",
+  [/; an empty repository seeds the cursor with the sync time/gu],
+
+  [/comments ordered by `UPDATED_AT DESC`, so edits to old comments on issues with more than 100 comments are still covered/gu, "newest 100 comments"])
+
+replay(guide, "wait reminders and a worker's brief (#3805, #3819)",
+  [/Give the worker's own reason\. On the next line put .*?at most once a day\./gu],
+
+  [/^   - \*\*If a running worker says your brief .*\n/gmu])
 
 const runner = "scripts/skill-evals-run.cjs"
 replay(runner, "scratch workspace and evidence exports (#3676, #3674)",
-  /cloneTemplate,\s+/gu, /boundedText,\s+copyRunnerScripts,\s+/gu)
+  [/cloneTemplate,\s+/gu],
+
+  [/boundedText,\s+copyRunnerScripts,\s+/gu])
+
+replay(runner, "world setup and peer evidence exports (#3383, #3389)",
+  [/\s+seedWorld,\s+seedHome,\s+commitWorld,/gu],
+
+  [/branchAndWorktreeEvidence,\s+/gu])
+
 replay(runner, "plugin selection and cleanup (#3489, #3490)",
-  /pluginsRoot: options\.pluginsRoot \?\? root,\s+/gu, /,\s+cleanup: \[\]/gu)
+  [/pluginsRoot: options\.pluginsRoot \?\? root,\s+/gu],
+
+  [/,\s+cleanup: \[\]/gu])
+
+replay(runner, "reply printing and attempt limit (#3611, #4047)",
+  [/,\s+printReplies: false/gu],
+
+  [/oneAttempt: false,\s+/gu])
 
 const readme = "plugins/desk/mcp/README.md"
 replay(readme, "replay retries and the file monitor (#3470, #3500)",
-  /If a cherry-pick times out, .*?at the first timeout\./gu, / without waiting on the shared checkout’s file monitor/gu)
+  [/If a cherry-pick times out, .*?at the first timeout\./gu],
+
+  [/ without waiting on the shared checkout’s file monitor/gu])
+
+replay(readme, "file monitor and incomplete path list (#3500, #3543)",
+  [/ without waiting on the shared checkout’s file monitor/gu],
+
+  [/If Git can’t give Desk a complete path list .*?stays pending\./gu])
+
 replay(readme, "failure reporting and unfinished status detail (#4691, #4519)",
-  /^- \*\*Desk files its own failing calls\.\*\*.*\n/gmu, /One asked for with `detail: true`.*?gets the detail\./gu)
-replay("docs/ci.md", "Windows verdict and shard count (#4591, #4622)",
-  /On a pull request the required `Windows suite` job.*?on a dispatch\./gu, /`Quick checks` counts a pull request's Windows shards.*?\)\./gu)
+  [/^- \*\*Desk files its own failing calls\.\*\*.*\n/gmu],
+
+  [/One asked for with `detail: true`.*?gets the detail\./gu])
+
+const ci = "docs/ci.md"
+replay(ci, "Windows verdict and shard count (#4591, #4622)",
+  [/On a pull request the required `Windows suite` job.*?on a dispatch\./gu],
+
+  [/`Quick checks` counts a pull request's Windows shards.*?\)\./gu])
+
+replay(ci, "standard-user cleanup and descendant validation (#2564, #2614)",
+  [/`run-as-standard-user.ps1` now stops .*?during artifact upload[.;]/gu],
+
+  [/validates Windows descendant lineage .*?on a live child\)/gu, "kills discovered Windows descendants by PID"])

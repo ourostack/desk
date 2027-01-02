@@ -456,7 +456,9 @@ const handoff = claimAs => [
 
   "Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help.",
   'On that claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".',
-  "If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>, unless it waits for something you follow up yourself: then keep the claim.",
+  "If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as <that claim's name>,",
+
+  "unless it waits for something you follow up yourself: then keep the claim.",
 ].join(" ")
 
 const statusComments = claimAs => [

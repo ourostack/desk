@@ -53,8 +53,47 @@ With --changed, it also reads GitHub for open pull requests sharing suites; this
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, oneAttempt: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
-  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
+  const options = {
+    target: null,
+    changed: false,
+    selfJudge: false,
+    isolated: false,
+    oneAttempt: false,
+    dryRun: false,
+    noReceipt: false,
+    allowStaleSources: false,
+    base: null,
+    harness: process.env.DESK_EVAL_HARNESS || "copilot",
+    subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel,
+    judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel,
+    reasoningEffort: defaultReasoningEffort,
+    subjectReasoningEffort: null,
+    judgeReasoningEffort: null,
+    concurrency: defaultConcurrency,
+    timeoutSeconds: null,
+    suiteTimeoutSeconds: defaultSuiteTimeoutSeconds,
+    cases: null,
+    keep: null,
+    inputRoot: null,
+    pluginsRoot: null,
+    printReplies: false,
+  };
+  const valued = {
+    "--subject-model": "subjectModel",
+    "--judge-model": "judgeModel",
+    "--reasoning-effort": "reasoningEffort",
+    "--subject-reasoning-effort": "subjectReasoningEffort",
+    "--judge-reasoning-effort": "judgeReasoningEffort",
+    "--harness": "harness",
+    "--base": "base",
+    "--concurrency": "concurrency",
+    "--timeout-seconds": "timeoutSeconds",
+    "--suite-timeout-seconds": "suiteTimeoutSeconds",
+    "--case": "cases",
+    "--keep": "keep",
+    "--input-root": "inputRoot",
+    "--plugins-root": "pluginsRoot",
+  };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -3072,6 +3111,7 @@ module.exports = {
   seedWorld,
   seedHome,
   commitWorld,
+
   branchAndWorktreeEvidence,
   boundedText,
   copyRunnerScripts,
