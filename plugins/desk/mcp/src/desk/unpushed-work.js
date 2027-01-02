@@ -6,10 +6,10 @@
 // are looked up with `git ls-remote`, because a push by address or another clone's push moves no ref here. That answer includes
 // GitHub's `refs/pull/<n>/head`, which outlives a branch that was squash-merged and deleted.
 
-import { execFile } from "node:child_process"
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import * as path from "node:path"
+import { spawnGitAsync } from "../runtime/spawn-git-async.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { canonicalIdentity, readResources } from "./resources.js"
 
@@ -18,7 +18,7 @@ const LOCAL_MS = 10_000
 const REMOTE_MS = 10_000
 const BUDGET_MS = 15_000
 const AT_ONCE = 4
-const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+export const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
 
 // Whether a sentence forbids this push isn't worked out here: people say it in too many ways, and a miss sends the agent against its
 // instructions. A card that mentions the subject at all gets no command, and its agent is told to read those lines first. No list of
@@ -56,12 +56,9 @@ const SHARED_BRANCH = /^refs\/heads\/(?:main|master|trunk|next|devel|develop|dev
 function gitRunner(env, signal) {
   const childEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" }
   for (const name of LOCATION_VARIABLES) delete childEnv[name]
-  return (cwd, args, timeout, { input = "", ssh } = {}) => new Promise((resolve) => {
-    const child = execFile("git", ["-C", cwd, ...args], { env: ssh === undefined ? childEnv : { ...childEnv, GIT_SSH_COMMAND: ssh }, windowsHide: true, timeout, signal, killSignal: "SIGKILL", maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout.trim()))
-    // A Git that ends before it reads its input answers through its exit code.
-    child.stdin?.on("error", () => {})
-    child.stdin?.end(input)
-  })
+  return (cwd, args, timeout, { input = "", ssh } = {}) =>
+    spawnGitAsync("git", ["-C", cwd, ...args], { env: ssh === undefined ? childEnv : { ...childEnv, GIT_SSH_COMMAND: ssh }, timeout, signal, input, windowsHide: true })
+      .then(({ status, stdout }) => (status === 0 ? stdout.trim() : null))
 }
 
 // A push address Desk can't look at. The commits are still named, with no command.

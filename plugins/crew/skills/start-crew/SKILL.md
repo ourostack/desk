@@ -34,7 +34,7 @@ Every member, the founder first, runs `platform.install.copilot` from `status` (
 
 ## Start
 
-1. Run `status` on the team's clone. `crew` means there is nothing to set up (teammates use `crew:join-crew`); `not_crew` means continue, with the tooling repository existing first if dual-repo.
+1. Run `status` on the team's clone. `crew` means there is nothing to set up (teammates use `crew:join-crew`). A path named `desks` alone is not a crew. On `refused`, or if `not_crew` names an obstacle, stop and show the message. Don't move the team's files or follow a link. Otherwise continue, with the tooling repository existing first if dual-repo.
 2. Read the repository's own `README.md` and `AGENTS.md` and its top-level folders.
 3. Run `start` without `--apply`. The plan lists every file it adds, whether it appends to `AGENTS.md`, and, under `outside`, the top-level folders outside Crew's shape.
 4. Add `--founder <alias>=<identity>` only when the first member should join in the same change.
@@ -42,7 +42,7 @@ Every member, the founder first, runs `platform.install.copilot` from `status` (
 
 Starting deletes, moves and overwrites nothing. Existing files stay byte-identical except that the root `AGENTS.md` gains a `## Crew workspace` section at its end. It adds `_meta/crew.json`, `_meta/desks.md`, `desks/_template/`, a README in `_shared/landscape/`, `_shared/decisions/` and `_shared/meetings/` when missing, and a front-page `README.md` when there is none. An existing Crew file is refused, never overwritten. Don't fall back to writing the files by hand.
 
-Results: `published` (on the default branch; teammates join with `crew:join-crew`; with `confirmed: false`, run `git pull` and `status` yourself once the network is back) · `pr_open` (waiting on the branch's rules; the same `start --apply` later reuses that pull request) · `committed` (no origin: add the team's GitHub repository as origin and run it again) · `refused` (nothing written; fix what the message names, including an origin created with a first commit: recreate it empty) · `failed` (it stopped at `stage` and left the clone as it was; fix the cause yourself, often `account`, and rerun; after a `verify` failure do not rerun, run `status` and report what the workspace holds) · `already_crew` (nothing to do).
+Results: `published` (on the default branch; teammates join with `crew:join-crew`; with `confirmed: false`, do what `message` says first, because `git pull` would silently replace a file it tells you to move, then run `git pull` and `status` yourself) · `pr_open` (waiting on the branch's rules; the same `start --apply` later reuses that pull request) · `committed` (no origin: add the team's GitHub repository as origin and run it again) · `refused` (nothing written; fix what the message names, including an origin created with a first commit: recreate it empty) · `failed` (it stopped at `stage` and left the clone as it was; fix the cause yourself, often `account`, and rerun; after a `verify` failure do not rerun, run `status` and report what the workspace holds) · `already_crew` (nothing to do).
 
 ## Move placeholder content into the shape
 

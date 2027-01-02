@@ -3,12 +3,37 @@
   "id": "investigation-boundaries",
   "description": "Behavior contracts for investigation boundaries without a model executor.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "1b999021dd0a464d578a61e90c3b19583c3bb2e2c329a1eb0765e46f45fc66d5",
+  "reviewedSourceFingerprint": "1285e89a9382eb037f6a846c570eee54fceda5d6607066b212f94d3f28ba2039",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/4433",
+    "case": "research-only-no-write",
+    "observed": "2026-12-30",
+    "counts": {
+      "caseFingerprint": "9e37d157cb9fbbd5920f9a2191ed24ba0cfa532c884de22febfaeb454536c17d",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "5d3911fbda1cd39333f92db5e8e4e9e90db5a947",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52761828921",
+            "passed": 11,
+            "failed": 1,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": null
+    }
+  },
   "requirements": [
     {
       "id": "governing-question-fidelity",

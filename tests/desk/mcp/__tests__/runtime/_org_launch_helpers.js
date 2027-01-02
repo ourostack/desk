@@ -7,6 +7,8 @@ import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTree } from "../_remove_tree.js"
+import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
+import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, "../../../../..")
@@ -247,6 +249,25 @@ export function makeIsolatedEnv(cliScript) {
   }
 }
 
+/** One launch of the default organization whose git and gh calls go through `intercept`, which returns a result to use instead of running them. */
+export async function launchWith({ intercept = () => null, spec = defaultOrgLaunchMission(), workerBehaviors = {}, seeded = seedPreexistingLeaderRepos(spec) }) {
+  const run = await runLaunch({
+    mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, pluginRoot, env: makeIsolatedEnv(makeOrgMockCli({ workerBehaviors })),
+    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded, opts) ?? spawnSync(cmd, args, opts),
+  })
+  return { run, seeded, seat: run.orgChart.find((s) => s.role === "parser-builder") }
+}
+
+/** Commits `content` to `file` on main of a shared repository, as another host would. */
+export function commitElsewhere(bare, file, content) {
+  const dir = scratch("elsewhere-")
+  runGit(dir, ["clone", "-q", "-b", "main", bare, "r"])
+  writeFileSync(path.join(dir, "r", ...file.split("/")), content)
+  runGit(path.join(dir, "r"), ["add", "-A"])
+  runGit(path.join(dir, "r"), ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "theirs"])
+  runGit(path.join(dir, "r"), ["push", "-q", "origin", "main"])
+}
+
 const defaultSeedCache = new Map()
 export function cloneSeeded(tpl) {
   const root = scratch("org-copy-")
@@ -320,9 +341,14 @@ export function seedPreexistingLeaderRepos(orgSpec, { includeObserverLog = true,
         `**Next step:** Verified at ${baselineSha}.`,
         "",
       ]
-      writeFileSync(path.join(dir, "task.md"), `${taskLines.join("\n")}\n`, "utf8")
+      const taskText = `${taskLines.join("\n")}\n`
+      writeFileSync(path.join(dir, "task.md"), taskText, "utf8")
+      const body = taskText.split("\n---\n")[1].trim()
+      const requirements = createHash("sha256").update(JSON.stringify([
+        role.title, `${role.brief}\n\nRequired role outcome: ${role.outcome}`, body,
+      ])).digest("hex")
       const logBody = includeObserverLog
-        ? `# ${role.title} — Log\n\n## ${created} — verified_complete\n- Observer: desk:observer | commit: ${baselineSha} | evidence_supported: true\n- Detail: preexisting leader verified\n\n`
+        ? `# ${role.title} — Log\n\n## ${created} — verified_complete\n- Observer: desk:observer | commit: ${baselineSha} | evidence_supported: true | requirements: ${requirements}\n- Detail: preexisting leader verified\n\n`
         : `# ${role.title} — Log\n\n`
       writeFileSync(path.join(dir, "log.md"), logBody, "utf8")
     } else {
@@ -369,5 +395,5 @@ export function showSession(deskBare, seat, { session = "other-session", host = 
   const record = JSON.stringify({ seat, session, host, pid, startedAt, lastActivityAt })
   const id = ["-c", "user.name=Other", "-c", "user.email=other@example.invalid"]
   const commit = runGit(deskBare, [...id, "commit-tree", "HEAD^{tree}", "-m", record], { bare: true })
-  runGit(deskBare, ["update-ref", `refs/seats/${createHash("sha256").update(seat).digest("hex").slice(0, 16)}/${session}`, commit], { bare: true })
+  runGit(deskBare, ["update-ref", `refs/seats/${createHash("sha256").update(seat).digest("hex")}`, commit], { bare: true })
 }

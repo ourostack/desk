@@ -127,6 +127,18 @@ test("saving the very text someone else has privately saves it, and says nothing
   assert.match(shared.note, /^_shared\//);
 });
 
+test("saving the same text as someone else's lost save leaves the word of theirs", async () => {
+  const text = "# Lost list\n\n- lamp oil\n";
+  const blob = execFileSync("git", ["hash-object", "--stdin"], { input: text }).toString().trim();
+  await service.stop();
+  service.damage("rootmarker", (db) => db.prepare("INSERT INTO held (oid, path, blob, at) VALUES (?, 'desks/jo/notes/lost-list.md', ?, ?)").run("0".repeat(40), blob, Date.now()));
+  await service.start();
+  assert.match((await save(keys.sam, { title: "Lost list", text: "- lamp oil" })).text, /^Saved\./);
+  assert.match((await search(keys.jo, { words: "passport" })).text, new RegExp(`couldn't send lost-list \\(version ${blob.slice(0, 12)}`));
+  assert.match((await save(keys.jo, { title: "Lost list", text: "- lamp oil" })).text, /^Saved\./);
+  assert.doesNotMatch((await search(keys.jo, { words: "passport" })).text, /couldn't send/);
+});
+
 test("a shared note says who saved it last and when, from here or from a checkout", async () => {
   const { note, version } = await save(keys.sam, { title: "Rota", text: "- sam: bins", space: "Home" });
   await save(keys.jo, { note, add: "- jo: dishes" });
@@ -140,6 +152,11 @@ test("a shared note says who saved it last and when, from here or from a checkou
 });
 
 test("work in the Desk plugin's tracks is listed by what changed last, and stays a card the plugin can read", async () => {
+  const card = await search(keys.sam, { note: "garden/fence/task.md" });
+  const move = await save(keys.sam, { note: card.note, version: card.version, archive: true, status: "done" });
+  assert.ok(move.isError);
+  assert.match(move.text, /whole desk/);
+  assert.equal((await search(keys.sam, { note: card.note })).version, card.version);
   const open = async () => (await search(keys.sam, { status: "open" })).text.match(/^- garden\/.+$/gm);
   assert.deepEqual(await open(), ["- garden/gate/task.md: Paint the gate (waiting) Next: Wait for dry weather.", "- garden/fence/task.md: Mend the fence (open) Next: Buy posts."]);
   await save(keys.sam, { note: "garden/fence/task.md", find: "Buy posts.", text: "Dig the holes." });
@@ -381,6 +398,34 @@ test("being stopped while saves go together tells nobody Saved, and makes none o
     const text = inMain("_shared/line/stopped.md");
     for (const line of [`- ${round} sam`, `- ${round} jo`, `- outside ${round}`]) assert.equal(text.split(line).length, 2, `${line} is there once:\n${text}`);
   }
+});
+
+test("anything a person's app asks is noted as someone using Desk, and our own checks and clean-up aren't", async () => {
+  const noted = async () => (await service.rows("SELECT kind FROM in_use")).map(({ kind }) => (kind === "person" ? kind : "version")).sort();
+  const asks = async (agent, key = keys.sam) => (await ask(key, "tools/list", {}, { headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": agent } })).status;
+  // Started afresh, because it notes a person once a minute at most.
+  await service.stop();
+  await service.start();
+  await service.rows("DELETE FROM in_use");
+  await service.tick();
+  assert.equal(await asks("hosted-desk-check"), 200);
+  assert.equal(await asks("Claude-User", "not-a-key"), 401);
+  assert.deepEqual(await noted(), ["version"]);
+  assert.equal(await asks("Claude-User"), 200);
+  assert.deepEqual(await noted(), ["person", "version"]);
+});
+
+test("a person who can't be noted at once still gets their answer, and is noted soon after", async () => {
+  const people = async () => (await service.rows("SELECT 1 FROM in_use WHERE kind = 'person'")).length;
+  await service.stop();
+  await service.start();
+  await service.rows("DELETE FROM in_use");
+  await service.rows("CREATE TRIGGER refused BEFORE INSERT ON in_use BEGIN SELECT RAISE(ABORT, 'made up'); END");
+  assert.equal((await ask(keys.sam, "tools/list")).status, 200);
+  assert.equal(await people(), 0);
+  await service.rows("DROP TRIGGER refused");
+  for (let second = 0; second < 25 && !(await people()); second++) await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(await people(), 1);
 });
 
 test("a link that is taken away stops at once", async () => {

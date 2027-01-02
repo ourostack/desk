@@ -220,7 +220,7 @@ test("with no node and nvm-windows installed, the PowerShell message says to ins
 // Git Bash takes Windows paths with forward slashes, so the reported path is written that way.
 const SCRIPT = path.join(plugin, "hooks", "node-missing.sh")
 const forwardSlashes = (file) => file.split(path.sep).join("/")
-const FOUND = (file) => `To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js ${floor} or newer. It is installed at ${file}, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool servers (desk, desk-web) cannot run and Desk tools do not work in this session.`
+const FOUND = (file) => `To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js ${floor} or newer. It is installed at ${file}, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool server cannot run and Desk tools do not work in this session.`
 
 // The Windows branch uses `${var//\\//}`, which only bash has, so these run the script under bash whatever sh is.
 function windowsShellHook(environment) {
@@ -299,8 +299,13 @@ const DATE = JSON.stringify({ sessionId: "pre-tool", toolName: "bash", toolArgs:
 function assertGoesAhead(environment, why, root = plugin) {
   assert.ok(CHECK_SHELLS.length > 0, "a shell Copilot uses is here")
   for (const [field, shell] of CHECK_SHELLS) {
+    // These checks need only the built-in modules. Don't index every SDK on the runner
+    // again for each fresh home. Session-start probes above still use the original environment.
+    const childEnv = WINDOWS && field === "powershell"
+      ? { ...environment, PSModulePath: path.join(path.dirname(shell), "Modules"), PSModuleAnalysisCachePath: process.env.PSModuleAnalysisCachePath }
+      : environment
     for (const check of checks) {
-      const result = run(shell, check[field].split("${PLUGIN_ROOT}").join(root), environment, DATE)
+      const result = run(shell, check[field].split("${PLUGIN_ROOT}").join(root), childEnv, DATE)
       const label = `${field}: ${check.matcher}`
       assert.equal(result.status, 0, `${label} exits 0, or Copilot refuses the tool: ${result.stderr}`)
       const payload = JSON.parse(result.stdout)

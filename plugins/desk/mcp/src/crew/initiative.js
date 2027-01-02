@@ -8,7 +8,7 @@
 import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { crewWorkspace } from "../desk/crew-roster.js"
+import { workspaceForActions } from "./workspace.js"
 
 const TRACKS = "_shared/tracks"
 // A card is the file a folder's reader opens first. README.md is the layout; the older names are accepted because an
@@ -51,7 +51,6 @@ No decision recorded.
 - <Primary source link and what it supports.>
 `
 
-const NOT_CREW = "Start a crew in this repository with crew:start-crew, then rerun. It is not a Crew workspace, so it has no shared initiatives."
 const notGit = (repo) => `Run this from the workspace clone or pass --repo <clone>. ${repo} is not inside a Git clone.`
 const posix = (value) => value.split(path.sep).join("/")
 
@@ -119,7 +118,8 @@ const placeholders = (text) => [...text.matchAll(/<[A-Z][^<>\n]*>/gu)].length
 function context(repo, now) {
   const top = toplevel(repo)
   if (top === null) return { result: { state: "not_git", code: "not_git", repo, message: notGit(repo) } }
-  if (!crewWorkspace(top).crew) return { result: { state: "not_crew", code: "not_crew", repo: top, message: NOT_CREW } }
+  const workspace = workspaceForActions(top)
+  if (!workspace.crew) return { result: { state: workspace.state, code: workspace.state, repo: top, message: workspace.message } }
   return { top, date: new Date(now()).toISOString().slice(0, 10) }
 }
 
