@@ -18,6 +18,7 @@ test("a pull request GitHub hasn't checked for a conflict is asked about again, 
     review: card("review", { steps: [["land", "in review", "https://github.com/o/r/pull/11"]] }),
     undecided: card("undecided", { steps: [["land", "in review", "https://github.com/o/r/pull/12"]] }),
     own: card("own", { next: "Land it. Waits for o/r#13 to merge" }),
+    release: card("release", { next: "Waits for o/r#26 to be released in v2-*" }),
   })
   github({
     issues: [issue("o/r#1", fixedBy(21)), issue("o/r#2", fixedBy(22)), issue("o/r#3", fixedBy(26))],
@@ -42,6 +43,7 @@ test("a pull request GitHub hasn't checked for a conflict is asked about again, 
   assert.equal(why(ready, "o/r#25"), "our pull request is open and nothing will merge it, and GitHub can't tell yet whether it has a conflict")
   assert.ok(![...ids(ready), ...ids(waiting)].includes("o/r#26"), "one that merged meanwhile is nobody's work")
   assert.equal(why(waiting, "o/r#3"), "o/r#26 for it has just merged", "its issue was read while it was still open")
+  assert.match(why(waiting, "home/garden/release"), /the release of o\/r#26 .*couldn't be read/u)
   const again = asked().split("\n").filter((line) => line.startsWith("asked again: ")).map((line) => line.split(" ").slice(2).sort())
   assert.deepEqual(again[0], [11, 12, 13, 21, 22, 23, 24, 25, 26].map((number) => `o/r#${number}`))
   for (const later of again.slice(1)) assert.deepEqual(later, [12, 13, 22, 24, 25].map((number) => `o/r#${number}`))
@@ -119,6 +121,33 @@ test("a card, an issue or a pull request that can't be judged is left out with t
   assert.deepEqual(ids(ready).sort(), ["home/garden/b", "o/r#2"])
   for (const id of ["home/garden/a", "o/r#1", "o/r#12"]) assert.match(why(waiting, id), /^Desk left this item waiting.*readiness check failed: Cannot read .*work ready --config <file>/u)
   assert.match(why(waiting, "o/r#13"), /readiness check failed: .*body.*work ready --config <file>/u)
+})
+
+test("skipping an item keeps its claims on shared fixes, including older comments and one-sided links", { skip }, () => {
+  const claim = { body: "<!-- ouro-claim: elm -->", viewerDidAuthor: true, updatedAt: new Date().toISOString() }
+  const replies = Array(30).fill({ body: "Checking.", author: { __typename: "Bot" } })
+  const stopped = pull("o/r#11", { ...auto, mergeable: "CONFLICTING", labels: null, comments: { nodes: replies, pageInfo: { hasPreviousPage: true } } })
+  const { host, publish } = world({
+    issues: [
+      issue("o/r#1", fixedBy(11)), issue("o/r#2"),
+      { ...issue("o/r#3", { ...fixedBy(12), comments: [claim] }), labels: null },
+      issue("o/r#4", fixedBy(12)), issue("o/r#5", { pulls: [null] }),
+    ],
+    pulls: [stopped, pull("o/r#12", { mergeable: "CONFLICTING" }), pull("o/r#13", { headRefName: cardName("o/r#5") })],
+    refs: {
+      "o/r#11": { ...stopped, comments: { nodes: [claim, ...replies] } },
+      "o/r#14": pull("o/r#14", { ...auto, closingIssuesReferences: { nodes: [null] } }),
+    },
+    reviews: { "o/r#11": { comments: [claim, ...replies] } },
+  })
+  publish({ blocked: card("blocked", { next: "Waits for o/r#14 to merge" }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#2"])
+  assert.match(why(waiting, "home/garden/blocked"), /waits for o\/r#14/u)
+  assert.match(why(waiting, "o/r#1"), /claimed o\/r#11, so it's looked at again at/u)
+  assert.match(why(waiting, "o/r#4"), /claimed o\/r#3/u)
+  assert.match(why(waiting, "o/r#5"), /incomplete list of linked issues/u)
+  for (const id of ["o/r#3", "o/r#11"]) assert.match(why(waiting, id), /readiness check failed/u)
 })
 
 test("one that couldn't be judged for a while still waits after a worker that found nothing to do", { skip }, async () => {
