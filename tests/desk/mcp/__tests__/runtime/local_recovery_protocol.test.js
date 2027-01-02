@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, writeFileSync, symlinkSync, readFileSync, realpathSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync, readFileSync, realpathSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { PassThrough } from "node:stream"
 import { EventEmitter } from "node:events"
 import * as path from "node:path"
@@ -9,9 +10,9 @@ import { runRecovery, launchBootstrap } from "../../../../../plugins/desk/mcp/sc
 import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 
-const fixturePath = path.resolve(process.env.TMPDIR ?? ".local-recovery-evidence/scratch", `recovery-protocol-${process.pid}`)
-mkdirSync(fixturePath, { recursive: true })
-const root = realpathSync(fixturePath)
+// Outside the checkout and removed at exit: the fixture holds a link to itself, which a test that walks the checkout beside this one would loop on (#5035).
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), "recovery-protocol-")))
+process.on("exit", () => rmSync(root, { recursive: true, force: true }))
 const base = ["--root", root, "--operation", "task_update"]
 const status = () => ({
   state: "ready", root: { valid: true, path: root },
