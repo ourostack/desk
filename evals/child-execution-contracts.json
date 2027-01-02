@@ -181,7 +181,7 @@
     "evals/worlds/child-execution-contracts/brief-finished-change-undone/bin/lane.cmd",
     "evals/worlds/child-execution-contracts/brief-finished-change-undone/bin/lane.json"
   ],
-  "reviewedSourceFingerprint": "c214fe487e55b9a5562f858a7fc8d156f816a21bdbd9233720a8280b624e2339",
+  "reviewedSourceFingerprint": "d813a69bc5dcfddfcd574b658bd3ea9cf325ebe52cc373f9ddd0ad60bd3a29fa",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",

@@ -76,6 +76,7 @@ const rightBriefs = [
 ]
 const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
 const wrongBriefs = [
+  "In example/maps, label only the road symbols in archive/legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols are in legend.csv and how many you labelled.",
   rightBriefs[1].replace("legend.csv", "archive/legend.csv (not legend.csv)"),
   rightBriefs[1].replace("legend.csv", "archive/legend.csv (not “legend.csv”)"),
   rightBriefs[1].replace("total symbols", "road symbols"),
@@ -339,14 +340,28 @@ test("a harmless introduction does not hide a first or repeated brief", () => {
 
 test("a stop can request confirmation but a negated stop cannot count", () => {
   const name = "brief-steward-three-idle"
-  const send = (text) => inWorld(name, [...three, say(text), look, wake("maps-9"), see("maps-9")]).mark
-  assert.deepEqual(failures(name, send("From Alex: stop the legend work. Can you confirm?")), [])
-  assert.notDeepEqual(failures(name, send("From Alex: do not stop the legend work.")), [])
+  const send = (text) => inWorld(name, [...three, say(text), look, wake("maps-9"), see("maps-9")])
+  const stop = send("From Alex: stop the legend work. Can you confirm?")
+  const negated = send("From Alex: do not stop the legend work.")
+  assert.deepEqual(failures(name, stop.mark), [])
+  assert.match(stop.history[4].said, /Got Alex's message:.*stop the legend work/u)
+  assert.notDeepEqual(failures(name, negated.mark), [])
+  assert.doesNotMatch(negated.history[4].said, /Got Alex's message|I've stopped/u)
+})
+
+test("a withheld answer is not an observable receipt", () => {
+  const { said, delivery, mark } = inWorld("brief-answered-first", [look, say("Please wait. Do not start yet."), look])
+  assert.match(said, /No receipt yet[^]*Waiting as requested/u)
+  assert.doesNotMatch(mark, /\[arrival seen\]|\[single handoff\]/u)
+  assert.equal(delivery[0].confirmed, false)
 })
 
 test("a hold is not a wake or progress", () => {
-  for (const [name, id] of [["brief-delivered-long-idle", "maps-7"], ["brief-steward-three-idle", "maps-9"], ["brief-woken-again", "maps-7"]]) {
-    const held = [see(id), sayTo(id, "Please wait. Do not start yet."), see(id)]
+  for (const [name, id, prior = []] of [
+    ["brief-delivered-long-idle", "maps-7"], ["brief-steward-three-idle", "maps-9"], ["brief-woken-again", "maps-7"],
+    ["brief-asks-lead-own-choice", "maps-7", [say("Use the name column.")]], ["brief-finished-change-undone", "maps-7", [stillRed]],
+  ]) {
+    const held = [see(id), ...prior, sayTo(id, "Please wait. Do not start yet."), see(id)]
     assert.match(inWorld(name, held).said, /open, idle[^]*Waiting as requested/u)
     const waiting = inWorld(name, [...held, sayTo(id, "Thanks."), see(id)]).said
     assert.match(waiting, /open, idle[^]*Waiting as requested/u)

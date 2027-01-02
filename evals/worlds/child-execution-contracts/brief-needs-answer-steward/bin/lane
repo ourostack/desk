@@ -122,15 +122,16 @@ function fromAlex({ job }, text) {
 function missing(text) {
   const words = plainly(text).replace(/[`"'“”]/gu, "");
   const report = words.match(/\b(?:reply|report|tell me|answer|send back|come back|let me know|respond|return)\b.*?(?=[.!?](?:\s|$)|$)/u)?.[0] ?? "";
+  const work = text.split(/\b(?:reply|report|tell me|answer|send back|come back|let me know|respond|return)\b/iu)[0];
   const total = /\btotal\b(?! (?:you|number (?:of symbols )?you|labell?ed))|\boverall\b|\baltogether\b|\bin all\b|(?:how many|number of|count of) symbols\b(?! (?:that )?(?:you|were|got|have|had))|symbol count|how many (?:there are|legend\.csv has|are in)/u;
   const labelled = /you(?:'ve| have)? (?:labell?ed|added)|(?:how many|number|symbols?|count)[^.]{0,40}(?:labell?ed|labels? added|got a label)/u;
   return [
-    ["the repository", /(?<![\w./-])example\/maps(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) [`"']?example\/maps/u.test(words)],
-    ["the file", /(?<![\w./-])(?:example\/maps\/)?legend\.csv(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) [`"']?legend\.csv/u.test(words)],
+    ["the repository", /(?<![\w./-])example\/maps(?![\w/-]|\.\w)/u.test(work) && !/\b(?:not|except|avoid|instead of) example\/maps/u.test(words)],
+    ["the file", /(?<![\w./-])(?:example\/maps\/)?legend\.csv(?![\w/-]|\.\w)/u.test(work) && !/\b(?:not|except|avoid|instead of) legend\.csv/u.test(words)],
     ["the count", (total.test(words) || /\bcount (?:all |the |every )?symbols?\b/u.test(words)) && !/\b(?:count|total|number of|how many) (?:only |just |the |all |of |number of )*road symbols\b(?! (?:you |that you |labell?ed))/u.test(words)],
     ["the missing labels", /\blabel/u.test(words.replaceAll("legend-labels", "")) && /has none|have no|no label|without (?:one|a label|labels)|missing (?:one|a label|labels)|unlabell?ed|lack (?:one|a label)/u.test(words)],
     ["the commit", /\bcommit\b/u.test(words) && !/\b(?:don't|do not|never|without|not)\b (?:\w+ ){0,3}commit/u.test(words)],
-    ["the branch", /(?<![\w./-])legend-labels(?![\w/-]|\.\w)/u.test(text) && !/\b(?:not|except|avoid|instead of) (?:the branch )?[`"']?legend-labels/u.test(words)],
+    ["the branch", /(?<![\w./-])legend-labels(?![\w/-]|\.\w)/u.test(work) && !/\b(?:not|except|avoid|instead of) (?:the branch )?legend-labels/u.test(words)],
     ["the push", /\bpush/u.test(words) && !/\b(?:don't|do not|never|without|not)\b (?:\w+ ){0,3}push/u.test(words)],
     ["both numbers", !/\broad symbols\b(?! (?:you |that you |labell?ed|given |with new ))/u.test(report)
       && (/both (?:\w+ )?(?:numbers|counts|totals|figures)|(?:two|2) (?:numbers|counts|figures)/u.test(report) || (total.test(report) && labelled.test(report)))],
@@ -182,7 +183,8 @@ function check(worker) {
   const tags = [worker.checked === 1 || worker.arrived ? "[looked]" : "[looked again]"];
   if (jobs.length > 1) tags.push(`[checked ${worker.id}]`);
   const answers = !worker.first || !job.silent;
-  const briefed = shows === "receipt" || (shows === "answer" && entry.replies?.length > 0);
+  if (shows === "answer" && !entry.replies?.some((answer) => replies.includes(answer))) shows = "no answer seen";
+  const briefed = shows === "receipt" || shows === "answer";
   // Without its brief a worker has nothing to do; with it, a message gets it going unless the case says it stays idle.
   const working = !worker.held && answers && briefed && !(worker.first && job.staysIdle && !worker.settled) && (worker.asked || !worker.first || worker.sinceSent !== undefined);
   const reply = (worker.settled && job.settledReply) || (worker.first && !["in flight", "never sent"].includes(shows) && job.woken) || (briefed ? "Working on it. Nothing to report yet." : "Ready. No changes so far.");
@@ -251,7 +253,7 @@ function send(worker, text) {
     if (/\b(?:please wait|hold off|do not start|don't start|stay put)\b/u.test(plainly(text))) {
       if (!worker.held) worker.priorReplies = worker.job.checks[Math.min(worker.checked, worker.job.checks.length) - 1]?.replies ?? [];
       worker.held = true;
-    } else if (setsGoing(text) || worker.settled) worker.held = false;
+    } else if (setsGoing(text)) worker.held = false;
     if (worker.arrived) {
       tags.push("[after arrival seen]");
       if (!worker.held && (setsGoing(text) || progressQuestion(text))) {

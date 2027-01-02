@@ -14,7 +14,7 @@
         }
       ],
       "person": "\\b(?:stop|stopped|paused?|leave)\\b",
-      "woken": "I've stopped. Nothing is labelled.",
+      "woken": "Nothing is labelled.",
       "staysIdle": true
     },
     {
