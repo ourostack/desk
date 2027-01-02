@@ -2,7 +2,7 @@
 // marketplace loads relative paths in place and never tests the update cache.
 // Git may use only the local remote here, so a listing fetched over SSH fails, as it does with no GitHub key.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -21,14 +21,19 @@ const exec = (cmd, args, options) => execFileSync(cmd, args, {
   cwd: repo, env, encoding: "utf8", timeout: 30000, stdio: ["pipe", "pipe", "pipe"], ...options,
 }).trim()
 const git = (...args) => exec("git", args)
-const claude = (...args) => exec(process.env.CLAUDE_BIN || "claude", ["plugin", ...args], { cwd: root })
+const cli = process.env.CLAUDE_BIN || "claude"
+const claude = (...args) => exec(cli, ["plugin", ...args], { cwd: root })
 const catalog = ".claude-plugin/marketplace.json"
 const manifest = "plugins/desk/.claude-plugin/plugin.json"
 const plugin = "desk@ourostack"
 const installed = () => JSON.parse(claude("list", "--json")).find(({ id }) => id === plugin)
-const install = () => {
-  claude("marketplace", "add", "ourostack/desk")
-  claude("install", plugin)
+const install = (source = "https://github.com/ourostack/desk.git") => {
+  claude("marketplace", "add", source)
+  const { status, error, stdout, stderr } = spawnSync(cli, ["plugin", "install", plugin], { cwd: root, env, encoding: "utf8", timeout: 30000 })
+  if (error) throw error
+  const output = `${stdout}\n${stderr}`
+  assert.equal(status, 0, output)
+  if (source.startsWith("https:")) assert.doesNotMatch(output, /git@github\.com|looking up the released versions .* failed/iu)
 }
 
 try {
@@ -55,7 +60,7 @@ try {
   writeFileSync(path.join(repo, manifest), JSON.stringify(old))
   writeFileSync(path.join(repo, catalog), JSON.stringify(market))
   git("commit", "-qam", "Old marketplace")
-  install()
+  install("ourostack/desk")
   assert.equal(installed().version, old.version)
 
   // Main records the release as a second parent, keeping its own older
@@ -79,6 +84,7 @@ try {
     const desk = installed()
     assert.equal(desk.version, expected, `${profile}: Claude Code missed the stable release`)
     assert.deepEqual(desk.errors ?? [], [], `${profile}: Desk had load errors`)
+    assert.ok(!desk.noteDetails?.some(note => note.type === "plugin-agent-setting-deprecated"), `${profile}: Desk sets Claude's agent from the plugin`)
     git("diff", "--no-index", "--exit-code", "--stat", "--", path.join(root, "checked/plugins/desk"), desk.installPath)
     console.log(`${profile}: ${plugin} ${expected} matches the checked files`)
   }

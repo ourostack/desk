@@ -157,7 +157,10 @@ test("the front page tells someone on another app what to do, and sign-in agrees
   const { html } = await browser(service).visit(service.url);
   assert.match(html, /<h2>Using another app\?<\/h2>/);
   const section = html.split("<h2>Using another app?</h2>")[1].split("<h2>")[0];
-  assert.match(section, /only tried Claude[\s\S]*<code>https?:[^<]+\/mcp<\/code>[\s\S]*ChatGPT[\s\S]*Business, Enterprise or Edu[\s\S]*VS Code/);
+  assert.match(section, /Only Claude has been verified[\s\S]*<code>https?:[^<]+\/mcp<\/code>[\s\S]*ChatGPT[\s\S]*Business, Enterprise or Edu[\s\S]*VS Code/);
+  assert.match(section, /trial stopped at Copilot's sign-in screen/);
+  assert.match(section, /haven't verified saving a note and finding it in a new chat/);
+  assert.doesNotMatch(section, /We've tried VS Code|We tried this with a small model/);
   assert.match(section, /Gemini, Perplexity[^.]*can't connect yet/);
   const lets = async (redirect) => !(await client(service, redirect)).address.includes("client_id=undefined");
   // The first is where ChatGPT sends a sign-in for a service like this one, which names itself in its answers.
