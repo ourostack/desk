@@ -2392,7 +2392,9 @@ test("the commands in the base-merge note fix the PR in place, and never overwri
   okGit(theirClone, ["push", "-q", "origin", "fix-1"])
   okGit(dir, ["fetch", "-q", "origin"])
   okGit(dir, ["commit", "-q", "--amend", "-m", "again"])
-  assert.notEqual(run(commandsNow()("git push")).status, 0)
+  const stale = commandsNow()
+  assert.match(stale("Settle conflicts"), /claimed .*start from .*lease that commit instead/u)
+  assert.notEqual(run(stale("git push")).status, 0)
   assert.equal(okGit(server, ["rev-parse", "fix-1"]), okGit(theirClone, ["rev-parse", "HEAD"]))
 
   // Another agent pushes from a worktree of this clone, which records its push where this worktree's is. No lease is offered.

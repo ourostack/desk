@@ -50,12 +50,12 @@ const MUTATING_TOOLS = new Set([
   "run_workflow", "run_dynamic_workflow",
 ]);
 // Chores a deterministic tool can do; a person is never the step that restarts them.
-const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
+const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|runs? (?:this|the following) command|(?:sets?|adds?) (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
 const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
 const AGENT_BEFORE_FORK_OR_PR = /\b(?:(?:I|I'll|we|we'll|the agent|the lane|lane)\s+(?:(?:can|may|will|should)\s+)?|(?:me|us|the agent|the lane)\s+to\s+)(?:(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\s+(?:and\s+then|and|then)\s+)?$/iu;
 // A quoted diagnostic may itself say "sign in". The step after it still has to be the person's.
-const REFUSED = /^Refused:\s*"(.+?)" for ([\p{L}\p{N}@._+-]+)\. (.+)$/iu;
-const PERMISSION_STEP = /\b(?:grants?|allows?|permits?|authori[sz]es?|approves?)\s+\S/iu;
+const REFUSED = /^Refused:\s*"(.+?)" for ([\p{L}\p{N}@._+-]+(?:\[bot\])?)\. (.+)$/iu;
+const PERMISSION_STEP = /\b(?:grants?|allows?|permits?|authori[sz]es?|approves?)\s+(?!(?:it|this|that|them)\b)[\p{L}\p{N}@]/iu;
 function isToolable(resume) {
   if (TOOLABLE.test(resume)) return true;
   for (const match of resume.matchAll(FORK_OR_PR_ACTION)) {
@@ -175,7 +175,8 @@ function judge(ending, evidence, now, structured = false) {
       if (!refusal || !/[\p{L}\p{N}]/u.test(refusal[1]) || !/[\p{L}\p{N}]/u.test(refusal[2]) || /\/\/|(?:authorization_?request|SAMLRequest)=|\p{Cc}/iu.test(step)) {
         return { ok: false, why: "After a denial, use `Refused: \"<safe message>\" for <account>. <permission the person grants>` without secrets or sign-in links. Don't retry the denied operation." };
       }
-      step = refusal[3].replace(/[*_`]/gu, "").trim();
+      // The name of the log isn't an instruction to sign in.
+      step = refusal[3].replace(/[*_`]/gu, "").replace(/\b(?:sign-in|login) logs?\b/giu, "logs").trim();
     }
     if (isToolable(step)) return { ok: false, why: "`resume:` hands the person a chore a tool can do (sign-in, token, secret, click, fork/PR, expiring auth URL, command). After a refusal, stop and name the permission only the person can grant. Otherwise do the work with the accounts and tools this task authorizes. Block on a person only for their voice, decision, money or a credential only they hold" };
     if (denied && (step.length < 8 || !PERMISSION_STEP.test(step))) return { ok: false, why: "Name the permission only the person can grant after the quoted refusal, for example `Ari grants access to the job log`." };

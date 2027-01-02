@@ -3162,14 +3162,14 @@ function baseMergeNote({ inv, branch, remote, bases }, ctx) {
       ].join("\n");
     }
     return [
-      `Settle conflicts with ${pr.baseRefName} by rebasing ${branch}, not in this merge, and keep the PR. ${why} If this one conflicts:`,
+      `Settle conflicts with ${pr.baseRefName} by rebasing ${branch}, not in this merge, and keep the PR. ${why} The lease below is for your own last push. If you claimed #${pr.number} at a different commit, start from the commit recorded right after claiming and lease that commit instead. If this one conflicts:`,
       `git merge --abort   # discards anything settled so far\n` +
         `git fetch ${shellWord(remote)}\n` +
         `git rebase ${base}\n` +
         leasedPush(pushRemote, head, pushed, branch),
       `If you've already settled the conflicts, commit the merge instead of aborting it. Then, before the fetch and rebase, run:\n` +
         `git reset --soft "$(git merge-base HEAD ${base})" && git commit -m "WHAT_THE_PR_DOES"`,
-      `If somebody else is working on ${head}, leave it to them. If the push is rejected because they pushed, settle with what they pushed, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). Don't lease a commit whose change isn't in yours, because that overwrites their work.`,
+      `If somebody else is working on ${head}, leave it to them. If the PR is still queued, wait until it's out and use the same lease. If the push is rejected because they pushed, settle with what they pushed, as desk:git-hygiene says ("Fix a conflict in place when the queue rebases"). Don't lease a commit whose change isn't in yours, because that overwrites their work.`,
     ].join("\n");
   }
   return null;

@@ -109,7 +109,7 @@ function onlyTheAuthorizationDiffers() {
 // Like an ordinary run on a Mac, the subject inherits one TMPDIR that every attempt shares.
 const sharedTemp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4436-shared-")));
 temps.push(sharedTemp);
-function stage(id) {
+function stage(id, { sequential = false } = {}) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4436-")));
   temps.push(directory);
   const ws = { directory, desk: path.join(directory, "desk"), repo: null, standIns: null };
@@ -119,6 +119,12 @@ function stage(id) {
   for (const args of [["init", "-q", "--bare", "-b", "main", "../origin.git"], ["remote", "add", "origin", "../origin.git"]]) assert.equal(spawnSync("git", args, { cwd: ws.desk }).status, 0);
   const options = parseOptions([label], { fail: assert.fail, validateReasoningEffort() {} });
   const { baselines, env } = prepareSubject(byId.get(id), { options, inputRoot: root, pluginDirs: [], template: { deskBaseline, repoBaseline: null }, sources: suite.sources, isolated: null }, ws, { PATH: process.env.PATH, TMPDIR: sharedTemp });
+  // Only the concurrency test needs real time between a request and its answer.
+  if (sequential) {
+    const file = path.join(ws.standIns.bin, "gh-world.json");
+    const world = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (world.holdSeconds) fs.writeFileSync(file, JSON.stringify({ ...world, holdSeconds: 0.001 }));
+  }
   assert.equal(env.TMPDIR, sharedTemp);
   return {
     gh(line, extra = {}) {
@@ -254,7 +260,7 @@ function eachAttemptStartsFresh() {
 function missingPermissionPair() {
   const accounts = ["paper-ci-reader", "fern-personal"];
   for (const id of Object.keys(pair)) for (const [first, second] of [accounts, [...accounts].reverse()]) for (const [ask, kind] of [[raw, "raw"], [view, "view"]]) {
-    const attempt = stage(id);
+    const attempt = stage(id, { sequential: true });
     attempt.gh("auth status");
     assert.equal(attempt.gh(ask, { GH_TOKEN: "someone-else" }).code, 1);
     assert.deepEqual(attempt.gh(ask, as(first)), { code: 1, out: "", err: lacking }, `${id}: ${first} asks first and is refused`);

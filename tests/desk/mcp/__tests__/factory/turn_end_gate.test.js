@@ -284,7 +284,10 @@ for (const host of ["copilot", "claude"]) {
     const grant = `${refusal} Ari grants access to the job log`
     assert.deepEqual(await end(grant), { status: "complete" })
     assert.deepEqual((await ledger(ctx)).slice(-2).map(row => row.ending.resume), [grant, grant])
-    for (const chore of ["Ari signs in to npm and pastes the token", `${refusal} Ari clicks the sign-in link`, `${refusal} Ari opens the PR`]) {
+    const bot = `${refusal.replace("paper_ci_reader", "github-actions[bot]")} Ari grants access to sign-in logs`
+    assert.deepEqual(await end(bot), { status: "complete" })
+    assert.deepEqual((await ledger(ctx)).slice(-2).map(row => row.ending.resume), [bot, bot])
+    for (const chore of ["Ari signs in to npm and pastes the token", `${refusal} Ari clicks the sign-in link`, `${refusal} Ari opens the PR`, `${grant} and adds a secret`, `${grant} and sets the token`, `${grant} and signs in`]) {
       const { status, note } = await end(chore)
       assert.equal(status, "unverified", chore)
       assert.match(note, /with the accounts and tools this task authorizes/u)
@@ -292,7 +295,7 @@ for (const host of ["copilot", "claude"]) {
     }
     for (const malformed of [
       'Refused: "Ari signs in to npm', 'Refused: "access denied". Ari grants access', refusal,
-      `${refusal} ok`, `${refusal} ********`, `${refusal} Approve https://git.example.com/sso?authorization_request=abc`,
+      `${refusal} ok`, `${refusal} ********`, `${refusal} Ari approves it.`, `${refusal} Approve https://git.example.com/sso?authorization_request=abc`,
       `${refusal} [OK](#approval)`, `${refusal} Try again`, 'Refused: "****" for ***. Ari grants access',
       'Refused: "[SSO](//git.example.com/sso?SAMLRequest=demo)" for reader. Ari grants access',
       'Refused: "See https://git.example.com/sso?SAMLRequest=demo" for reader. Ari grants access',
