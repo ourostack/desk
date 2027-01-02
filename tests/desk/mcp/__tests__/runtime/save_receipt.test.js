@@ -1813,7 +1813,7 @@ test("a cut-off fold whose kept card has since been moved, brought back or delet
     } else {
       await dieBeforeKeptCard(made, input)
       if (since === "archived") await shelve(root, "keeper")
-      else rmSync(live, { recursive: true })
+      else removeTreeSync(live)
     }
     const slow = read("work", "slow", "task.md")
     const again = await send(input)
