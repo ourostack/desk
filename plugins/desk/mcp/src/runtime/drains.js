@@ -356,12 +356,15 @@ const CARRY_ACTION = [
   "If you give the work up, hand it on the same way.",
 ].join(" ")
 
+const SAFE_PUBLISH = "For any pull request description or GitHub comment you may publish or edit, follow `pr-surface-hygiene` (PSH-015) before drafting. Finish preparing the body before publishing: use finished text on stdin or write it to a fresh private folder (for example with `mktemp -d`). If preparation fails, don't publish. For a PR creation Desk needs to verify, run the publishing command on its own with the exact private body-file path written out in single quotes. Read the full saved text back from GitHub and compare it with what you meant to send, including the title for a pull request."
+
 // A cloud worker's app tool could not sign in, and its drain's own took only its session's branch. Both read that as a refusal and
 // released reviewed fixes to "an authorized publisher", who was nobody.
 export const openPull = repo => [
   "If a change for one of these issues is pushed, and someone who didn't write it has read the whole of it, up to its newest commit, with nothing left to fix, opening its pull request is your step, whoever wrote it.",
   "First read the issue and every comment on it, and open nothing if you can't. Then do it in this turn if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it. If the issue isn't yours, claim it first, and leave it if somebody else has it. If its claim says it belongs in another pull request, take it there.",
-  `Use the repository's own publishing command if its docs name one, from a checkout of the branch if it needs one. Otherwise \`gh pr create --repo ${repo} --head <its branch> --title "<title>" --body-file <file>\` opens it from what is pushed, with no checkout or session on that branch.`,
+  SAFE_PUBLISH,
+  `Use the repository's own publishing command if its docs name one, from a checkout of the branch if it needs one. Otherwise \`gh pr create --repo ${repo} --head <its branch> --title "<title>" --body-file '<your private body file>'\` opens it from what is pushed, with no checkout or session on that branch.`,
   "An app's pull request tool that couldn't sign in, or takes only its own session's branch, has refused nothing, even if its error says \"permission denied\": use the command line with the account you already work as, and don't wait for a request that names it.",
   "If a person, a rule, the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands. Give its exact words.",
   '"An authorized publisher" with no name is nobody: that is no wait, and never release a reviewed change to one.',
@@ -440,7 +443,8 @@ export function wakeMessage(repo, events, claimAs) {
   const scope = (limited || waits || heldNews) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
   const saved = events.filter(event => event.savedAt && !event.carryOn).map(event => `#${event.number} ${claimSource(repo, event.number, event.savedAt)}`)
   const notes = saved.length && `Unfinished work: check the saved notes before using an older handoff. ${saved.join(", ")}.`
-  return [wakePrefix(repo), scope, first, news, notes, (first || news || stopped.some(event => !event.localOnly)) && openPull(repo), release, handoff, claimed && HOLD_SOURCE, (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT, limited, waits, heldNews, status].filter(Boolean).join(" ")
+  const publishing = first || news || stopped.some(event => !event.localOnly) ? openPull(repo) : (claimed || claimAs) && SAFE_PUBLISH
+  return [wakePrefix(repo), scope, first, news, notes, publishing, release, handoff, claimed && HOLD_SOURCE, (claimed || claimAs) && events.some(event => !restricted.includes(event) && !local.includes(event) && !event.localOnly) && WHO_HAS_IT, limited, waits, heldNews, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
