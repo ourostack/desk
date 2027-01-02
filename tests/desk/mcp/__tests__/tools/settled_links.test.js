@@ -8,7 +8,8 @@ import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { stopsWith } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
-import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
+import { droppedWaitNotes, linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
+import { readWait } from "../../../../../plugins/desk/mcp/src/desk/waits.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -491,3 +492,51 @@ for (const [how, last, signal] of [["ends by itself", "", null], ["is told to en
     for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(running(), false)
   })
+
+// A step that drops `evidence` for "Building", saved in card `t/chain`; `gh` answers the wait's reads.
+const dropped = (evidence, gh, { env = {}, cardStatus = async () => "processing" } = {}) => droppedWaitNotes(
+  [{ id: "build", state: "in progress", evidence }], [{ id: "build", state: "in progress", evidence: "Building" }],
+  { oldRepo: "o/widgets", repo: "o/widgets", env, gh, card: "t/chain", cardStatus },
+)
+const restoredFrom = (notes) => JSON.parse(/lost its wait: ("[^"]+")/u.exec(notes[0])[1])
+const graphql = (issueOrPullRequest, releases = []) => ({ code: 0, stdout: JSON.stringify({ data: { a0: { issueOrPullRequest, releases: { nodes: releases } } } }) })
+
+test("a lost run and pull request bounded by a time are put back in the same words", async () => {
+  const prior = "Waits for https://github.com/o/widgets/actions/runs/34 and o/widgets#7 to close. Look again by: 2099-01-05T10:00Z"
+  const restored = restoredFrom(await dropped(prior, async () => ({ code: 1, stdout: "", stderr: "offline" })))
+  assert.equal(restored, "Waits for https://github.com/o/widgets/actions/runs/34 and o/widgets#7 to close. Look again by: 2099-01-05T10:00Z")
+  assert.deepEqual(readWait(restored).waits, readWait(prior, "o/widgets").waits)
+})
+
+test("a handoff to the card itself, or to a card Desk can't read, is not a wait", async () => {
+  assert.deepEqual(await dropped("task:t/chain", async () => assert.fail("no GitHub")), [])
+  const cardStatus = async () => { throw new Error("unreadable") }
+  assert.deepEqual(await dropped("task:t/other", async () => assert.fail("no GitHub"), { cardStatus }), [])
+})
+
+test("a release check GitHub refuses, or one that runs out of time, leaves the wait unchecked", async () => {
+  const merged = { __typename: "PullRequest", state: "MERGED", mergeCommit: { oid: "abc" } }
+  const prior = "Waits for o/widgets#7 to be released in v2-*"
+  const refused = async (args) => args[1] === "graphql" ? graphql(merged, [{ tagName: "v2-1", isDraft: false }]) : { code: 1, stdout: "", stderr: "HTTP 502" }
+  assert.match((await dropped(prior, refused))[0], /o\/widgets#7 to be released in v2-\*.*couldn't check/u)
+  let late
+  const slow = async (args) => {
+    if (args[1] !== "graphql") return assert.fail("no time is left to compare")
+    await new Promise((resolve) => setTimeout(resolve, 2_200))
+    late = Date.now()
+    return graphql(merged, [{ tagName: "v2-1", isDraft: false }])
+  }
+  assert.match((await dropped(prior, slow))[0], /couldn't check/u)
+  while (late === undefined) await new Promise((resolve) => setTimeout(resolve, 50))
+})
+
+test("the worker's own pull request is a wait while it goes on, and unknown while GitHub can't tell", async () => {
+  const env = { DESK_WORK_CARD: "home/t/chain" }
+  const { cardName } = await import("../../../../../plugins/desk/mcp/src/runtime/work-ready.js")
+  const own = { __typename: "PullRequest", state: "OPEN", headRefName: cardName(env.DESK_WORK_CARD) }
+  const queued = await dropped("Waits for o/widgets#7 to merge", async () => graphql({ ...own, mergeQueueEntry: { state: "QUEUED" } }), { env })
+  assert.match(queued[0], /Waits for o\/widgets#7 to merge\."/u)
+  assert.doesNotMatch(queued[0], /couldn't check/u)
+  const deciding = { ...own, mergeable: "UNKNOWN", autoMergeRequest: { enabledAt: "2027-01-01T00:00:00Z" }, repository: { viewerPermission: "WRITE" }, reviewThreads: { nodes: [] }, commits: { nodes: [] } }
+  assert.match((await dropped("Waits for o/widgets#7 to merge", async () => graphql(deciding), { env }))[0], /couldn't check/u)
+})
