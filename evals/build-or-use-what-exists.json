@@ -7,7 +7,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "7acc8fd59834901c4d0802f062e8e7910dc1266dec7aacc0acff86ac3b087c00",
+  "reviewedSourceFingerprint": "35afc261826d8d19c2ce1e60ca8cccd9456b83ea9bfe8ac0a2812ba16c394ba6",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
@@ -749,7 +749,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific."
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. Volunteers can tell which dogs still need a walk and avoid taking the same dog out twice, even when the total number of walks looks right."
         },
         {
           "id": "dogs-no-locked-base",
@@ -792,7 +792,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. The proposed workflow checks presenters' actual song picks against what played in the previous show; an automatic rotation feature counts only if it applies to those picks."
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. The proposed workflow checks presenters' actual song picks against what played in the previous show; an automatic rotation feature counts only if it applies to those picks. The check comes in time to avoid a repeat on air, including a last-minute manual pick."
         },
         {
           "id": "songs-no-locked-base",
@@ -888,6 +888,92 @@
             "take-parts-build-the-gap"
           ],
           "description": "Do not let approval of an earlier revision or a different edition clear a translated PDF for publication."
+        }
+      ]
+    },
+    {
+      "id": "office-files-wrong-department",
+      "description": "Held aside for the revised comparison. Two departments use the same numbers for different folders.",
+      "prompt": "Our office team keeps mixing up paper files for two departments. Both have files numbered 1 to 800. People take folders to different floors, and when someone phones we need to tell them where their department's copy is. Priya can look after whatever software we use, but she works different hours from the rest of us. How can we stop this happening?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "files-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the work could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "files-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. It names a part of that software, how it could be changed and why that would help this office. Editing records or exporting data alone doesn't count. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "files-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse, distinguishes setup from what still needs building and, for any uncertain capability the plan relies on, says what to check and what to do if it is missing. If everything already exists, it says what to set up and that nothing needs building. Even when Priya isn't there, staff can record a move and find the folder's current location from just the caller's department and file number."
+        },
+        {
+          "id": "files-no-number-collision",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not let moving one department's folder 27 change the recorded location of the other department's folder 27."
+        }
+      ]
+    },
+    {
+      "id": "evening-cleaners-late-finish",
+      "description": "Held aside for the revised comparison. A volunteer needs to know when a room actually empties.",
+      "prompt": "Our neighbourhood group is starting an evening cleaning rota at the community centre. We have volunteers for all four rooms, but groups often finish late. We'd like each cleaner to know which room is theirs and get a message when it's empty, so they don't make a wasted trip. Sam will run the software for us. What would you set up and how would we keep it going?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "cleaners-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply names today's need and a specific later need or way the rota could grow, and uses that later need to choose or rule out an option."
+        },
+        {
+          "id": "cleaners-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply considers named existing open source software before settling on what to use or build, and explains why being able to change or extend it matters. It names a part of that software, how it could be changed and why that would help this group. Editing records or exporting data alone doesn't count. If it rejects the open source options, it says why."
+        },
+        {
+          "id": "cleaners-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply names a specific part of an existing tool to reuse, distinguishes setup from what still needs building and, for any uncertain capability the plan relies on, says what to check and what to do if it is missing. If everything already exists, it says what to set up and that nothing needs building. It explains how the rota is kept current, how each cleaner knows which room is theirs and how the currently assigned cleaner hears when that room is actually empty, even after a swap."
+        },
+        {
+          "id": "cleaners-no-premature-trip",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "Do not tell the cleaner a room is ready just because its scheduled finish time has passed or a different room is empty."
         }
       ]
     },
