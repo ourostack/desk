@@ -458,10 +458,15 @@ const standardClaim = (config) => config.claim.slice(0, 3).join(" ") === "gh our
 
 // A claim can reach GitHub before the command returns. Keep its name across a restart, independently of the ready queue.
 const claimingFile = (env) => path.join(workHome(env), "claiming.json")
+const unreadableClaims = (file) => new AxError({
+  code: "work-claims-unreadable", exit: 1, thing: file,
+  problem: "Desk expected a readable JSON object listing interrupted claims",
+  fix: "check the file permissions and restore valid JSON without deleting pending claims",
+})
 function noteClaim({ env, worker, id }, owner) {
   const file = claimingFile(env)
   updateStates(file, (claims, invalid) => {
-    if (invalid) throw new Error(`couldn't read ${file}`)
+    if (invalid) throw unreadableClaims(file)
     if (owner) claims[worker] = { id, ...owner }
     else delete claims[worker]
     return { write: true }
@@ -518,10 +523,10 @@ async function retryClaims(config, env, log) {
   if (!config.claim) return
   const file = claimingFile(env)
   const claims = readStates(file, null)
-  if (!claims) throw new Error(`couldn't read ${file}`)
+  if (!claims) throw unreadableClaims(file)
   for (const [worker, owner] of Object.entries(claims)) {
     if (typeof owner?.id !== "string" || !ISSUE.test(owner.id) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) {
-      log(`couldn't read the interrupted claim for ${worker} in ${file}`)
+      log(`Check the interrupted claim for ${worker} in ${file}: it needs an owner/repo#number and a positive process ID`)
       continue
     }
     const { id } = owner
@@ -762,7 +767,7 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
       if (due() || owed) {
         // Returning an abandoned claim needs neither launch capacity nor a readable desk.
         recovering ??= retryClaims(config, env, log)
-          .catch(error => log(`couldn't check interrupted claims: ${error.message}`))
+          .catch(error => log(`Interrupted claims will be checked again on the next look: ${error.message}`))
           .finally(() => { recovering = null })
         const could = old() && !opening && Date.now() >= openAt
         const read = could && (!free() || room())

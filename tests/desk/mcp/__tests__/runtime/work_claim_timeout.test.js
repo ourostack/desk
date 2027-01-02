@@ -182,8 +182,8 @@ test("serve retries a late claim after PID reuse without touching a live start",
   const serve = machine.start("serve")
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
   await until(() => serve.text.includes(`released ${worker}`), { say: () => serve.text })
-  assert.match(serve.text, /couldn't read the interrupted claim for damaged/u)
-  assert.match(serve.text, /couldn't read the interrupted claim for array/u)
+  assert.match(serve.text, /Check the interrupted claim for damaged/u)
+  assert.match(serve.text, /Check the interrupted claim for array/u)
   assert.ok(serve.text.includes(`couldn't tell whether unknown is still claiming ${id}`), serve.text)
   assert.ok(serve.text.includes(`couldn't tell whether boot is still claiming ${id}`), serve.text)
   assert.equal(read(at("owner")), "")
@@ -199,8 +199,9 @@ test("an unreadable interrupted claim record is reported rather than treated as 
   writeFileSync(path.join(home, "claiming.json"), "{")
   const serve = machine.start("serve")
   t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
-  await until(() => serve.text.includes("couldn't check interrupted claims"), { say: () => serve.text })
-  assert.match(serve.text, /couldn't read .*claiming.json/u)
-  assert.match(machine.work("run", id).stderr, /couldn't read .*claiming.json/u)
+  await until(() => serve.text.includes("checked again on the next look"), { say: () => serve.text })
+  for (const text of [serve.text, machine.work("run", id).stderr]) {
+    assert.match(text, /claiming\.json.*readable JSON object.*restore valid JSON without deleting pending claims/u)
+  }
   assert.equal(read(path.join(home, "claiming.json")), "{")
 })
