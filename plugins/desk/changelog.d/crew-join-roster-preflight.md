@@ -1,0 +1,1 @@
+**Crew join checks the roster layout before pushing a new desk.** A linked `_meta` folder, including one Git checks out as plain text, or differently cased `_Meta` and `Desks` folders now stop the join with a repair step instead of leaving a pushed desk without a roster row. A retried desk push checks the refreshed layout again.
