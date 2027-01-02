@@ -1,0 +1,63 @@
+name: Independent release comparison 4584
+on:
+  push:
+    paths:
+      - .github/workflows/verify-release-4584.yml
+      - .github/scripts/verify-release-4584-*.mjs
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            revision: 7c058e898321ef82c4eab26cea6dc27fe5c8d483
+            mode: consumer
+          - os: ubuntu-latest
+            revision: 2a7137901da05533733c22ae68b1a45ba3d161d7
+            mode: consumer
+          - os: ubuntu-latest
+            revision: c437ce16299b310e66bacf0e185d0b75263b5daa
+            mode: consumer
+          - os: macos-latest
+            revision: 7c058e898321ef82c4eab26cea6dc27fe5c8d483
+            mode: hooks
+          - os: macos-latest
+            revision: c437ce16299b310e66bacf0e185d0b75263b5daa
+            mode: hooks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: observer
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.0
+      - name: Install released copy
+        run: |
+          git clone --quiet --single-branch --branch release https://github.com/ourostack/desk.git candidate
+          git -C candidate checkout --quiet --detach "${{ matrix.revision }}"
+          git -C candidate rev-parse HEAD
+          node -p "require('./candidate/plugins/desk/.claude-plugin/plugin.json').version"
+      - name: Hooks on native Apple Bash
+        if: matrix.mode == 'hooks'
+        run: node observer/.github/scripts/verify-release-4584-hooks.mjs candidate | tee hooks.jsonl
+      - name: Interrupted catch-up
+        if: matrix.mode == 'consumer'
+        run: node observer/.github/scripts/verify-release-4584-sync.mjs candidate | tee sync.jsonl
+      - name: Stopped Git connections
+        if: matrix.mode == 'consumer'
+        run: node observer/.github/scripts/verify-release-4584-git.mjs candidate | tee git.jsonl
+      - name: Browser discovery and use
+        if: matrix.mode == 'consumer'
+        run: node observer/.github/scripts/verify-release-4584-browser.mjs candidate browser | tee browser.jsonl
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-${{ matrix.os }}-${{ matrix.revision }}
+          path: |
+            *.jsonl
+            hooks-result.json
