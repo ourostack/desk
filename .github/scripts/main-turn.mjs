@@ -6,7 +6,7 @@
 import { appendFileSync } from "node:fs"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import { gh } from "./release-gate.mjs"
+import { gh, neverStarted } from "./release-gate.mjs"
 
 export const PACE_MS = 30 * 60_000
 export const TIMING_MS = 6 * 60 * 60_000
@@ -15,10 +15,12 @@ export const TIMING_ARTIFACT = "main-timing-run"
 const NEARBY = 5
 const POLL_MS = 10_000
 const APPEAR_MS = 5 * 60_000
-const CONFIRM_MS = 2 * 60_000
+const CONFIRM_POLL_MS = 30_000
+// A start that failed on 2 January 2027 said so after 3 minutes 37 seconds, and its run kept attempt number 1 until then (#4956).
+const CONFIRM_MS = 10 * 60_000
 
 // Whether a run's suites ran or are running. The first attempt is briefly unfinished before it ends skipped, so that alone is no start.
-const started = (run) => !["cancelled", "skipped"].includes(run.conclusion) && (run.status === "completed" || run.run_attempt > 1)
+const startedIn = (repo, api) => (run) => !["cancelled", "skipped"].includes(run.conclusion) && (run.status === "completed" || run.run_attempt > 1) && !neverStarted(repo, run, api)
 
 function listRuns(repo, api) {
   const { workflow_runs: runs } = api(`repos/${repo}/actions/workflows/main-tests.yml/runs?branch=main&event=push&per_page=100`)
@@ -28,9 +30,11 @@ function listRuns(repo, api) {
 
 /**
  * Starts the newest untested push to main once PACE_MS has passed since the last start, or nothing when a started run already carries it.
+ * When GitHub fails to start that run, it is started once more. After a second failure the run still counts as untested, so the next merge's turn covers it.
  * It throws when it can't tell, and the workflow then starts its own commit's tests at once.
  */
 export async function takeTurn({ repo, sha, api, rerun, now = Date.now, sleep = delay, log = () => {} }) {
+  const started = startedIn(repo, api)
   const contains = (newer, older) => newer === older || api(`repos/${repo}/compare/${older}...${newer}`).status === "ahead"
   // The push that started this turn makes its test run at the same moment, and GitHub's list can lag behind it.
   const read = async () => {
@@ -46,7 +50,7 @@ export async function takeTurn({ repo, sha, api, rerun, now = Date.now, sleep = 
     // Near-simultaneous merges can be numbered out of order, so the commits decide which is newest and the number only limits how many are compared.
     let target = mine
     for (const run of runs) {
-      if (run.conclusion === "skipped" && run.run_number > mine.run_number - NEARBY && run !== target && contains(run.head_sha, target.head_sha)) target = run
+      if (["skipped", "startup_failure"].includes(run.conclusion) && run.run_number > mine.run_number - NEARBY && run !== target && !started(run) && contains(run.head_sha, target.head_sha)) target = run
     }
     // A run that carries the newest untested merge is itself among the newest started ones.
     return runs.filter(started).slice(0, NEARBY).some((run) => contains(run.head_sha, target.head_sha)) ? null : target
@@ -65,10 +69,24 @@ export async function takeTurn({ repo, sha, api, rerun, now = Date.now, sleep = 
   const target = choose(wait > 0 ? await read() : first)
   if (!target) return covered
   rerun(target.id)
-  // The next turn starts as soon as this one ends, so it must find this start in the list.
+  // The next turn starts as soon as this one ends, so it must find this start in the list. A failed start wakes no workflow, so only this turn can see it.
   try {
-    for (const until = now() + CONFIRM_MS; now() < until; await sleep(POLL_MS)) {
-      if (listRuns(repo, api).some((run) => run.id === target.id && run.run_attempt > target.run_attempt)) break
+    let before = target
+    let retried = false
+    for (let until = now() + CONFIRM_MS; now() < until; await sleep(CONFIRM_POLL_MS)) {
+      const run = listRuns(repo, api).find(({ id }) => id === target.id)
+      // The list can still show the run as it was before this start.
+      if (run && run.run_started_at !== before.run_started_at && neverStarted(repo, run, api)) {
+        if (retried) {
+          log(`::error::GitHub failed twice to start the tests on ${run.head_sha}: ${run.html_url}. The next merge's turn covers it, or re-run that run.`)
+          return `No tests started on ${run.head_sha}.`
+        }
+        log(`::warning::GitHub failed to start the tests on ${run.head_sha}, so they are started once more.`)
+        rerun(run.id)
+        retried = true
+        before = run
+        until = now() + CONFIRM_MS
+      } else if (run?.run_attempt > target.run_attempt && run.conclusion !== "startup_failure") break
     }
   } catch (error) {
     log(`::warning::Could not confirm the start: ${error.message}`)
@@ -78,6 +96,7 @@ export async function takeTurn({ repo, sha, api, rerun, now = Date.now, sleep = 
 
 /** The newest commit underneath `sha` whose tests started, or "". */
 export function lastTested({ repo, runId, sha, api }) {
+  const started = startedIn(repo, api)
   return listRuns(repo, api).find((run) => run.id !== runId && started(run) && api(`repos/${repo}/compare/${run.head_sha}...${sha}`).status === "ahead")?.head_sha ?? ""
 }
 
