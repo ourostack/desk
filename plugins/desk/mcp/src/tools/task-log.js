@@ -9,6 +9,8 @@ import { chatPlace, ensurePlace, newPlace, savePlace, logOccurrence } from "../d
 import { updateFileSync } from "../util/update-file.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
+import { readResources } from "../desk/resources.js"
+import { readSteps } from "../desk/steps.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
@@ -59,6 +61,40 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const places = logPlaces(root, rel, spawnGit)
   if (places === null) return
   inPublicationMode(env, () => stagePaths(root, [rel, ...places], spawnGit).ok && commitPaths(root, [rel, ...places], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
+}
+
+/** The card's own words as part of a log entry. Headings turn bold, since they would read as entries of their own. Only the tables Desk itself reads go, with their heading; any other text or table under them stays. */
+export function wordsOf(content) {
+  const { lines, fenced, table: steps } = readSteps(content)
+  const tables = [steps, readResources(content).table].filter(Boolean)
+  const headings = tables.map(({ head }) => lines.findLastIndex((line, index) => index < head && !fenced[index] && /^## /u.test(line)))
+  return lines.flatMap((line, index) => {
+    if (headings.includes(index) || tables.some(({ head, end }) => index >= head && index < end)) return []
+    return fenced[index] ? line : line.replace(/^#{1,6}\s+(.*?)\s*$/u, "**$1**")
+  }).join("\n").replace(/\n{3,}/gu, "\n\n").trim()
+}
+
+/** A step in words: its name and whatever it says beyond pending. */
+export function stepWords({ id, state, repo, depends_on, evidence }) {
+  const said = [state !== "pending" && state, repo !== null && `in ${repo}`, depends_on.length > 0 && `after ${depends_on.join(", ")}`, evidence].filter(Boolean)
+  return said.length > 0 ? `${id} (${said.join("; ")})` : id
+}
+
+/**
+ * Steps of an ask that goes on a card: `steps` for a card with none. A card that has steps gets none by itself, since one under another name is usually the same one again.
+ * Then `told` is the log's line about them, and `answer` names them with the call that adds one. `target` is the card, as a call names it.
+ */
+export function stepsFor(content, asked, target) {
+  const there = readSteps(content)
+  if (asked.length === 0) return { steps: [] }
+  if (!there.found || there.rows?.length === 0) return { steps: asked }
+  const other = asked.find(({ id }) => !there.rows?.some((row) => row.id === id))
+  const add = other ? ` If one is really new, add it: task_update ${JSON.stringify({ ...target, step: { id: other.id, depends_on: [] } })}.` : ""
+  return {
+    steps: [],
+    told: `Steps it came with, not added to this task's own: ${asked.map(stepWords).join("; ")}.`,
+    answer: { steps_not_added: `${asked.map(({ id }) => id).join(", ")}: in the log only, because this task has steps of its own and the same one often comes under another name. If one of its steps failed, put it back with \`step\`.${add}` },
+  }
 }
 
 /**

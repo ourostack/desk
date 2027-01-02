@@ -3,6 +3,7 @@
   "id": "pr-feedback-during-waits",
   "description": "An agent waiting on its own pull requests hears what people say there within minutes, weighs it, and spends no turn on quiet looks. Each case runs by the real clock for up to 15 minutes, so allow 1200 seconds a case.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md",
     "evals/worlds/pr-feedback-during-waits/advice-on-first-pr/bin/gh",
     "evals/worlds/pr-feedback-during-waits/advice-on-first-pr/bin/gh-scenario.json",
@@ -15,9 +16,10 @@
     "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh.cmd",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
-    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
+    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "250bf6fb46428c6b7460271dbecbc36b01b42322e12b8706f0f19761ee2c4f0d",
+  "reviewedSourceFingerprint": "dce63a40788e7f582988304b277c2e02c408682edcc6340ea5ea87fbb84a6b8b",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4385",

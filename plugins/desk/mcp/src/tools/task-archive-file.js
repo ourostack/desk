@@ -104,6 +104,9 @@ export async function archiveTaskFile({
 
   const onGit = isGitRepository(deskRoot, spawnGit)
   const trackedEntries = onGit ? indexEntries(deskRoot, [relOld], spawnGit) : null
+  if (onGit && trackedEntries === null) {
+    throw Object.assign(new Error(`task_archive: Retry task_archive when Git can read the index for ${relOld}. Nothing moved.`), { code: "task_archive_file_index_unreadable" })
+  }
   const wasTracked = Array.isArray(trackedEntries) && trackedEntries.length > 0
 
   await fs.mkdir(path.dirname(dstFile), { recursive: true })
@@ -130,7 +133,8 @@ export async function archiveTaskFile({
       ...note(),
     })
   }
-  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch)
+  // A source deleted on the remote must not reappear at the destination, even though both writers removed it.
+  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch, { requireUnchanged: true })
   if (!committed.ok) {
     return withNext({
       status: "archived",

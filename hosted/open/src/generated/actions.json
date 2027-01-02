@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.18.7",
+  "generator": "ouro-actions 1.18.42",
   "set": "desk-open",
   "tool": "desk-open",
   "actions": [
@@ -9,7 +9,7 @@
       "destructive": true,
       "label": "Save a note",
       "description": "Saves, changes or removes a note.",
-      "agent": "Use when someone says remember, write down, note, change that or forget that. Saves one note to their own desk, so any later chat can find it, or to a space they share when they ask for that. For something new, give title and text. For a small change to a note, search first, then give its note and only what changes: add for more at the end, find and text for one piece, status for something to do; other people's changes stay. When they say how they want to be answered from now on, add it as one line to the note AGENTS.md, which every chat reads. When they want someone they share a space with to know something, save it there with for. To rewrite one, give note, version and the whole new text. To forget one, give note, version and forget. The reply says whether it was saved; tell them it was only when it says so.",
+      "agent": "Use when someone says remember, write down, note, change that or forget that. Saves one note to their own desk, so any later chat can find it, or to a space they share when they ask for that. For something new, give title and text. For a small change to a note, search first, then give its note and only what changes: add for more at the end, find and text for one piece, status for something to do; other people's changes stay. When they say how they want to be answered from now on, add it as one line to the note AGENTS.md, which every chat reads. When they want someone they share a space with to know something, save it there with for. To rewrite one, give note, version and the whole new text. To forget one, give note, version and forget. On a whole Desk plugin desk, move a task with note, version and either archive or folder. The reply says whether it was saved; tell them it was only when it says so.",
       "input": {
         "title": {
           "label": "Title",
@@ -73,17 +73,23 @@
         },
         "note": {
           "label": "Note",
-          "description": "Only to change or forget one: the note's name, as desk_search gave it, or AGENTS.md for how they like things.",
+          "description": "To change, move or forget one: its name as desk_search gave it, or AGENTS.md for how they like things.",
           "maxLength": 250,
           "optional": true,
           "kind": "string"
         },
         "version": {
           "label": "Version",
-          "description": "Only to rewrite or forget one: the version desk_search gave with it, so a newer change is never lost. Not needed with add, find, status, for, about or until.",
+          "description": "To rewrite, move or forget one: the version desk_search gave with it, so a newer change is never lost. Not needed for a small change alone.",
           "maxLength": 40,
           "optional": true,
           "kind": "string"
+        },
+        "archive": {
+          "label": "Archive task",
+          "description": "Only on a whole desk: with the task.md note and version, true puts a finished task away, false restores it without changing its status. If they say it's finished now, include status done with true.",
+          "optional": true,
+          "kind": "boolean"
         },
         "forget": {
           "label": "Forget",
@@ -100,7 +106,7 @@
         },
         "folder": {
           "label": "Folder",
-          "description": "Only for a new note that belongs in a folder, new or there already, when they name one or its like are there: as in the names desk_search gives, such as trips/japan. Left out, Desk picks a place.",
+          "description": "For a new note: a folder such as trips/japan, or leave out for Desk to pick. On a whole desk, give an existing track such as garden with a task.md note and version to move the task there. Archived tasks stay archived.",
           "maxLength": 200,
           "optional": true,
           "kind": "string"

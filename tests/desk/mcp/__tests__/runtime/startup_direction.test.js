@@ -96,10 +96,15 @@ test("a binding whose folder is missing is named as unusable, never as setup mod
     assert.match(saved, /Desk cannot use the desk it is bound to/u)
     assert.match(saved, /rebind with desk:first-run-bootstrap/u)
     assert.equal(saved.split("does not fall back").length, 2, "the line says it once")
-    // A missing $DESK is fixed by correcting DESK, not by rebinding.
     const fromEnv = copilotStartupDirection({ env: { ...env, DESK: path.join(env.HOME, "moved") }, homeDir: env.HOME })
     assert.match(fromEnv, /correct or unset DESK and reconnect the Desk MCP server/u)
-    assert.doesNotMatch(fromEnv, /first-run-bootstrap/u)
+    assert.match(fromEnv, /start a new desk there, follow desk:first-run-bootstrap/u)
+    for (const DESK of [binding, path.join(binding, "sub", "desk")]) {
+      assert.doesNotMatch(copilotStartupDirection({ env: { ...env, DESK }, homeDir: env.HOME }), /first-run-bootstrap/u)
+    }
+    const other = path.join(env.HOME, "other")
+    mkdirSync(path.join(other, "desk"), { recursive: true })
+    assert.deepEqual(resolveStartupRoot({ env: { ...env, DESK: fallback }, homeDir: env.HOME, cwd: other }), { root: fallback, source: "env:DESK" })
     assert.equal(fromEnv.split("does not fall back").length, 2, "the line says it once")
     assert.equal(resolveStartupRoot({ env, homeDir: env.HOME, explicitRoot: path.join(env.HOME, "nope") }).unavailable.path, path.join(env.HOME, "nope"))
   })

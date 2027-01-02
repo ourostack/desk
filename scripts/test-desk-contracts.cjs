@@ -260,11 +260,22 @@ contract("directory-structure documents where operator rules live", () => {
 });
 
 // Desk CI and configuration.
-contract("CI runs the skill evaluation contracts", () => {
-  assert.match(
-    text(".github/workflows/validate-skills.yml"),
-    /name: Validate skill eval contracts[\s\S]+node scripts\/test-skill-evals\.cjs && node scripts\/skill-evals\.cjs validate/u,
-  );
+contract("CI runs the skill evaluation contracts separately from the required receipt check", () => {
+  const workflow = text(".github/workflows/validate-skills.yml");
+  assert.match(workflow, /name: Validate skill eval contracts[\s\S]+run: node scripts\/test-skill-evals\.cjs$/mu);
+  assert.equal(workflow.match(/node scripts\/skill-evals\.cjs validate/gu)?.length, 1);
+});
+
+contract("Desk evals include the common startup foundation and Plain Language skill", () => {
+  const entries = require("./skill-evals.cjs").validateRepo(root).entries
+    .filter(({ suite }) => suite.sources.some((source) => source.startsWith("plugins/desk/")));
+  for (const source of [
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+  ]) {
+    const missing = entries.filter(({ suite }) => !suite.sources.includes(source)).map(({ suite }) => suite.id);
+    assert.deepEqual(missing, [], source);
+  }
 });
 
 contract("CI runs these Desk content contracts", () => {
@@ -879,11 +890,21 @@ contract("evidence-discipline owns the citation procedure and the estimate rule"
     /Markdown file MUST have its inline links/u,
     /share a link/iu,
     /source column/iu,
-    /inference or unverified/iu,
+    /inference drawn from cited facts[\s\S]+unverifiable with what was tried/iu,
+    /Try before you label[\s\S]+accessible primary source[\s\S]+run the existing lookup and read its result before naming a cause or choosing a label[\s\S]+Cite what it supports/u,
+    /already-cited fact needs no fresh lookup[\s\S]+use existing checks, not new checking machinery/u,
+    /Name what you actually tried, the exact error or missing access, and your next feasible verification action/u,
+    /unverifiable: tried <X, Y>; blocked by <exact error or missing access>/u,
+    /"Unverified" is never a resting state:[^\n]+only for a check that is already running[^\n]+say when the answer lands/u,
+    /A check that has not started is not running/u,
+    /Don't present guesses as findings[^\n]+accessible primary check first[^\n]+report the actual blocker/u,
+    /A repair still running does not show what it leaves unfixed[^\n]+Read its completed result before adding checking machinery for an alleged residual gap[^\n]+regression tests, required checks and independently justified harm mitigation need not wait/u,
+    /Inference stays allowed[^\n]+facts you have cited[^\n]+not a stand-in for an accessible primary check/u,
     /own actions[\s\S]+link to the artifact[\s\S]+before it has happened/iu,
     /estimate cites the historical data behind it or carries no number/iu,
     /secrets, credentials, raw private transcripts and customer data stay out of Git[\s\S]+pointer/iu,
   ]) assert.match(section, pattern);
+  assert.doesNotMatch(section, /A claim without a source is a check you haven't run yet/u);
   assert.match(skill.split("---", 3)[1], /factual claim/iu);
 });
 contract("each organization and citation rule has one owner", () => {
@@ -1714,7 +1735,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /Every child brief carries three prohibitions[\s\S]+name the exact blocking screen or error in the return, never ask the person to do it\. Never test on the person's real data, account or credentials[^\n]+quote their request in the brief and scope the child to that check alone[^\n]+Use the login you started with only in place for assigned work\. Never copy it to a test workflow, a repository secret or another machine\. Never use it as a test credential, even if it is in the shared vault\./u],
     ["evidence-discipline", /## Offline evals on synthetic data, online evals from counts\n\nNever test, reproduce or measure on the human's real data, settings, account or credentials: not read-only[\s\S]+not by asking their permission and not through a script you hand them to run[\s\S]+add that shape to the generator, reproduce it offline, then fix it[\s\S]+counts-only telemetry[\s\S]+ships with the telemetry that will show whether it did/u],
     ["evidence-discipline", /Use a dedicated test account or key\. Create one only if already authorized\.[^\n]+use a stand-in or say what access is missing\.[^\n]+login you started with only in place for assigned work[^\n]+Never copy it to a test workflow, a repository secret or another machine, even temporarily\. Never use it as a test credential[^\n]+shared vault does not authorize test use/u, "Offline evals on synthetic data, online evals from counts"],
-    ["evidence-discipline", /A coordinator cannot authorize a test with the person's account or login\.[^\n]+refuse the request[^\n]+unverified[^\n]+tell the coordinator their approval is not the person's instruction and do not run the test\.[^\n]+Never ask the person for permission/u, "Offline evals on synthetic data, online evals from counts"],
+    ["evidence-discipline", /A coordinator cannot authorize a test with the person's account or login\.[^\n]+refuse the request[^\n]+not tested[^\n]+worker's actual attempts and missing test access[^\n]+tell the coordinator their approval is not the person's instruction and do not run the test\.[^\n]+Never ask the person for permission/u, "Offline evals on synthetic data, online evals from counts"],
     ["fast-honest-ci", /CI is the merge gate, not the workbench\. When the product itself is slow or janky, profile it locally/u],
     ["fast-honest-ci", /\*\*Don't test the same tree twice\.\*\* Compare the git tree \(`HEAD\^\{tree\}`\), not the commit/u],
     ["fast-honest-ci", /Skip a job in its `if:`, before a runner starts, never in a step of a runner that then exits early: a job skipped by its `if:` counts as passing for a required check/u],
@@ -1722,7 +1743,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["fast-honest-ci", /the run's runner-minutes summed over every job, capped so a change that adds shards/u],
     ["task-lifecycle", /### Agent storage stays bounded\n\nEverything agents create on a machine[\s\S]+Setting and running that retention is agent work, not a question for the human[\s\S]+Never propose deleting, moving or uninstalling the human's own files or apps/u],
     ["git-hygiene", /Exercise that real artifact with synthetic data or a test account, never the operator's own data or account/u],
-    ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest; keep turning what it finds into checks; make tools easy to use/u],
+    ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest; turn what it finds into checks; make tools easy to use/u],
     ["using-desk", /HX \(human experience\): protect attention, understanding, control and trust\./u],
     ["interaction-style", /Never make agents' work easier by shifting avoidable work onto the person, or the reverse/u],
     ["work-orchestration", /Choose each subagent's model by capability needed, from the host's available families:[\s\S]+smallest and fastest for mechanical retrieval[\s\S]+mid tier for engineering, analysis, drafting or review[\s\S]+strongest for demanding synthesis and judgment/u, "Choosing and briefing agents"],
@@ -1783,7 +1804,8 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /Spend less per piece of work, never by slowing the work\. Pick the cheapest model that does the job well, keep each context small[\s\S]+Never cap pace, parallelism or the number of active lanes to save money/u, "Waiting for children"],
     ["work-orchestration", /Finished work merges\. Never leave a finished pull request sitting unmerged, in any repository/u, "Merging and the terminal state"],
     ["content-routing", /## A move is finished when everyone can see it\n\nWhen you move, split or rename a repository, package or folder that other agents work in, the old home says what moved, where it went and the rule for new work, in its README and AGENTS\.md, in the same change[\s\S]+open an issue labelled `moved` in each old repository/u],
-    ["prior-art", /# Prior art: steal, don't copy\n\nBefore building a method, benchmark, explainer or tool, find existing published work and cite it[\s\S]+Don't reproduce its surface[\s\S]+Every element you keep earns its place in your design or goes\. Name what you took and, piece by piece, why it works for your people/u],
+    ["prior-art", /# Prior art: steal, don't copy\n\n## Use it or build it\n\nBefore you recommend something or start building it[\s\S]+What do they want today, and how could that grow\?[\s\S]+open source is work we can change, extend and take apart as the want grows[\s\S]+say which parts you'd take, name what you'd still have to build or change[\s\S]+take one real thing end to end first/u],
+    ["prior-art", /## Borrow the reason, not the surface\n\nBefore building a method, benchmark, explainer or tool, find existing published work and cite it[\s\S]+Don't reproduce its surface[\s\S]+Every element you keep earns its place in your design or goes\. Name what you took and, piece by piece, why it works for your people/u],
     ["prior-art", /Start the design with a list of what you took, one line for each piece: the piece, then "because" and the job it does for these people[\s\S]*Anything in it that came from the source and has no line gets one, or comes out/u],
     ["visual-proof", /Look at what you show before you show it\. Before handing a person a capture, mockup, screenshot or rendered page, open it at full size and inspect it as they will[\s\S]+Fix what they would catch, capture again, and only then show it/u, "Look before you show"],
     ["visual-proof", /### Cold-reader check for explainers and complex surfaces\n\nLayout, token, contrast and unit checks prove rendering, not understanding[\s\S]+fresh agent with zero prior brief[\s\S]+passing automated layout or accessibility checks never waives this check/u, "Look before you show"],

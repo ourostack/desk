@@ -116,6 +116,12 @@ export default class Database {
     runSqlite(() => this._db.exec(sql))
   }
 
+  /** Changes whenever this connection or another one has written to the file. */
+  version() {
+    this._version ??= [this.prepare("PRAGMA data_version").pluck(), this.prepare("SELECT total_changes()").pluck()]
+    return this._version.map((statement) => statement.get()).join(":")
+  }
+
   prepare(sql) {
     return new Statement(runSqlite(() => this._db.prepare(sql)))
   }

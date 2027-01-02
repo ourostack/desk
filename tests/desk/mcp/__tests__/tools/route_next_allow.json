@@ -41,8 +41,8 @@
   },
   {
     "file": "desk-save.js",
-    "match": "return { status: \"failed\", reason, route_around: commitRoute({ root: deskRoot, paths: rels",
-    "reason": "notCommitted's route sits under commit; desk_save's export leads its answer with withNext"
+    "match": "({ status: \"failed\", reason, route_around: route })",
+    "reason": "a failed commit's route sits under commit; desk_save's export leads its answer with withNext"
   },
   {
     "file": "shared-write.js",

@@ -419,7 +419,7 @@ async function isolatedTurnsKeepTheirOwnEnvironment() {
     pluginDirs: [], environment: () => ({ PATH: process.env.PATH }), evidence: workspaceEvidence,
     confined(command, directory, env) {
       fs.writeFileSync(file, `export DESK_EVAL_TURN='${env.DESK_EVAL_TURN}'\n`);
-      return [...command.slice(0, 3), "/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
+      return [...command.slice(0, 4), "/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
     },
   };
   const checks = [{ id: "answered", evidence: "seen", passed: true }];

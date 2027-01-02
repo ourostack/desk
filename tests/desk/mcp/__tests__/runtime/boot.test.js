@@ -2076,6 +2076,26 @@ test("bootOnce: agent-work, unchecked and ran migrations become instructions whi
   assert.ok(result.instructions.some((line) => line.startsWith("05-done ran at startup")))
 })
 
+test("bootOnce: a session-only migration stays pending without a disappearing command", async () => {
+  const root = await mkDeskWorkspace()
+  const home = await mkTempRoot("boot-session-runner-")
+  const pluginRoot = path.join(home, ".local", "agency", "plugins", "sessions", "agency-plugin-fixture.p123", "root-3", "desk")
+  await fs.mkdir(path.join(pluginRoot, "mcp", "scripts"), { recursive: true })
+  await fs.mkdir(path.join(pluginRoot, "migrations"))
+  await fs.writeFile(path.join(pluginRoot, "mcp", "scripts", "migrations.js"), "")
+  await fs.writeFile(path.join(pluginRoot, "migrations", "02-tidy-desk.md"), "")
+  const env = osEnv({ HOME: home, DESK: root, XDG_CACHE_HOME: path.join(home, "cache") })
+  const instruction = "02-tidy-desk is pending: no lasting plugin copy with the same migration is available. Update the Desk plugin in this host, then start a new session to check it again."
+  for (const state of ["unchecked", "agent_work", "restart", "run"]) {
+    const result = await healthyBoot(root, {
+      env, pluginRoot, healCopiesFn: async () => ({ state: "none" }),
+      migrationsFn: async () => [{ id: "02-tidy-desk", state, reason: "not finished" }],
+    })
+    assert.ok(result.instructions.includes(instruction), state)
+    assert.deepEqual(result.migrations, [{ id: "02-tidy-desk", state }])
+  }
+})
+
 test("bootOnce: a migration bash could not check degrades boot and is named, so it never reads as ready", async () => {
   const root = await mkDeskWorkspace()
   const result = await healthyBoot(root, { platform: "win32", migrationsFn: async () => [{ id: "09-x", state: "bash_unavailable" }] })

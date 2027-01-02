@@ -161,8 +161,10 @@ async function clearNodeStatus(file) {
 // (`startRepair`). The launcher finds a compatible Node and re-executes the
 // repair in it.
 async function launchRepair(root, env, spawnImpl = spawn) {
-  await launchCommand([process.execPath, REPAIR_ENTRY_POINT, "--repair", root], env, spawnImpl);
+  await launchCommand(repairCommand(root), env, spawnImpl);
 }
+
+const repairCommand = (root) => [process.execPath, REPAIR_ENTRY_POINT, "--repair", root];
 
 // A command that runs `script` and its arguments in a compatible Node,
 // through the `--compatible` launcher started in this (possibly old) Node.
@@ -348,9 +350,10 @@ async function runBootChecks(options = {}) {
   // Index tracing (spec.md §3): resolved once, the same way
   // `deskHealthCheck` resolves its own desk root, and only watched when it
   // is itself a Git repository.
-  const { traceBootIndex, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
+  const { traceBootIndex, bootStagedEntries, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
   const driftRoot = await boundRoot({ env, host: options.host, sessionFolder: options.sessionFolder, shared });
-  const tracksIndex = typeof driftRoot === "string";
+  const trace = typeof driftRoot === "string" ? { root: driftRoot, spawnGit, remaining } : null;
+  const drifts = [];
   // A failure's raw text (a staged path, an error message) never becomes an
   // argument on the detached filer's own command line unredacted -- `ps`
   // shows a process's argv to every account on the machine, not just this
@@ -384,7 +387,7 @@ async function runBootChecks(options = {}) {
     }
     const cancellation = new AbortController();
     // Snapshots share the registry deadline without consuming the check's own work allowance.
-    const finishTrace = tracksIndex ? traceBootIndex({ root: driftRoot, spawnGit, remaining }) : null;
+    const finishTrace = trace ? traceBootIndex(trace) : null;
     budget = Math.min(budget, remaining());
     if (budget < 1) {
       if (check.budgetLine) lines.push(oneLine(check.budgetLine));
@@ -409,7 +412,10 @@ async function runBootChecks(options = {}) {
     // snapshot itself succeeded: a failed or timed-out "before" makes any
     // diff meaningless, and trying again risks the same hang twice.
     const change = finishTrace?.();
-    if (change?.drift.length) lines.push(await formatIndexDriftProblem({ kind: "boot check", label: check.id, ...change, env, host: options.host, fileProblem: indexDriftFileProblem }));
+    if (change?.drift.length) {
+      drifts.push({ position: lines.length, label: check.id, change });
+      lines.push("");
+    }
     if (outcome.overrun || elapsed > budget || remaining() < 1) {
       cancellation.abort();
       if (check.budgetLine) lines.push(oneLine(check.budgetLine));
@@ -434,6 +440,12 @@ async function runBootChecks(options = {}) {
     const { line, repair } = outcome.value ?? {};
     if (typeof line === "string" && line.trim() !== "") lines.push(oneLine(line.trim()));
     if (validRepair(repair)) repairs.push(repair.command);
+  }
+  // Recheck once, after the other checks have had their time but before starting our repairs.
+  // Keep every warning in its original position even when the recheck fails or runs out of time.
+  const recheck = drifts.length ? bootStagedEntries(trace) : null;
+  for (const { position, label, change } of drifts) {
+    lines[position] = await formatIndexDriftProblem({ kind: "boot check", label, ...change, recheck, env, host: options.host, fileProblem: indexDriftFileProblem });
   }
   for (const command of repairs) {
     try {
@@ -594,7 +606,7 @@ function main(argv = process.argv.slice(2)) {
   const run = command === "--compatible" && root
     ? runCompatible(root, argv.slice(2))
     : command === "--fast-forward" && root
-    ? import("../../mcp/src/runtime/desk-health.js").then(({ fastForwardStateBranch }) => fastForwardStateBranch({ env: process.env, root }))
+    ? import("../../mcp/src/runtime/desk-health.js").then(({ fastForwardStateBranch }) => fastForwardStateBranch({ env: process.env, root, background: true }))
     : command === "--repair" && root
     ? startRepair(root)
     : command === "--ack" && root && id && digest && canonicalEvidence
@@ -613,6 +625,6 @@ function main(argv = process.argv.slice(2)) {
 module.exports = {
   checks, deskHealthCheck, workspaceTidyCheck,
   runBootChecks, boundRoot, migrationLine, launchCommand,
-  runRepair, startRepair, launchRepair, runCompatible, compatibleCommand, acknowledgeRepair, reportPath, readReport, TOTAL_BUDGET_MS, REPAIR_NODE_ENV,
+  runRepair, startRepair, launchRepair, repairCommand, runCompatible, compatibleCommand, acknowledgeRepair, reportPath, readReport, TOTAL_BUDGET_MS, REPAIR_NODE_ENV,
   timing, main,
 };

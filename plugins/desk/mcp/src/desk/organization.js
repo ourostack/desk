@@ -186,7 +186,7 @@ const MAX_CARD_BYTES = 64 * 1024
 // or `/pullrequest/<number>` (Azure DevOps' `.../pullrequest/<n>`).
 const PR_URL_RE = /https?:\/\/[^\s)"'<>]+\/pull(?:request)?\/\d+/g
 
-const REDACTED_SEGMENT = "<redacted segment>"
+export const REDACTED_SEGMENT = "<redacted segment>"
 
 function isUnderscoreDir(name) {
   return name.startsWith("_")

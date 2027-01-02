@@ -13,7 +13,7 @@ export const FILE_WARNING_SECONDS = 450
 const defaultTests = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "desk", "mcp", "__tests__")
 
 // Each run attempt uploads under `<name>-attempt-<n>` (and `-retry` if the primary upload failed after reserving the name), so reruns and upload retries keep earlier attempts intact. A shard is judged by its latest attempt (with `-retry` ranked after the primary upload of the same attempt); a folder without `-attempt-<n>` is attempt 0.
-function latestAttempts(folders) {
+export function latestAttempts(folders) {
   const latest = new Map()
   for (const folder of folders) {
     const [, base, attempt, retry] = /^(.*?)(?:-attempt-(\d+))?(-retry)?$/u.exec(folder.name)
@@ -35,10 +35,13 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
   const reported = new Map()
   const numbers = new Set()
   for (const folder of folders) {
-    const { shard, results, complete, running } = JSON.parse(fs.readFileSync(path.join(root, folder.name, "results.json"), "utf8"))
-    // A shard the job cancelled uploads what it had: the finished files stay judged, and the file it was running is named.
-    if (complete === false) problems.push(`${folder.name}: the shard did not finish (${results.length} files reported${running ? `, ${running.file} was running since ${running.startedAt}` : ""})`)
+    const { shard, results, complete, running, runningFiles = running ? [running] : [] } = JSON.parse(fs.readFileSync(path.join(root, folder.name, "results.json"), "utf8"))
+    if (complete === false) {
+      const unfinished = runningFiles.map(r => `, ${r.file} was running since ${r.startedAt}`).join("")
+      problems.push(`${folder.name}: the shard did not finish (${results.length} files reported${unfinished})`)
+    }
     const named = /(\d+)(?:-attempt-\d+)?(?:-retry)?$/u.exec(folder.name)?.[1]
+    if (!/^[1-9]\d*$/u.test(named) || Number(named) > expected) problems.push(`${folder.name}: expected a shard number from 1 to ${expected}`)
     if (shard !== `${named}/${expected}`) problems.push(`${folder.name}: its results say shard ${shard}, not ${named}/${expected}`)
     numbers.add(named)
     for (const r of results) {

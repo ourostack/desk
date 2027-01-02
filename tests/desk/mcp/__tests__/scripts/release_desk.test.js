@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 import { gate, releaseCandidates, requestedRelease } from "../../../../../.github/scripts/release-gate.mjs"
+import { makeLegacyFixture } from "../../../../../evals/offline/__tests__/helpers/legacy-fixture.mjs"
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const require = createRequire(import.meta.url)
@@ -519,6 +520,8 @@ test("publication requires a fresh read-only verdict for the original input even
   assert.ok(jobs.push.needs.includes("confirm"))
   const step = stepNamed(jobs.confirm, "Recheck the release input")
   assert.equal(step.env.PROOF, "${{ needs.main-ci.outputs.proof }}")
+  assert.equal(step.env.PREVIOUS_ATTEMPTS, "${{ needs.main-ci.outputs.watch }}")
+  assert.equal(jobs["main-ci"].outputs.watch, "${{ steps.gate.outputs.watch }}")
   const proof = "a".repeat(40)
   for (const [answer, success] of [["exit 1", false], ["echo release=false", false], [`echo release=true; echo head=${"b".repeat(40)}`, false], [`echo release=true; echo head=${proof}; echo full=true`, true]]) {
     const result = spawnSync("bash", ["-c", `git() { echo "$PROOF"; }\nnode() { ${answer}; }\n${step.run}`], {
@@ -613,9 +616,12 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(verify.run, /git diff --no-renames --name-status "\$BASE" "\$SHA"/u, "the pushed commit changes only release surfaces and fragments")
   assert.match(verify.run, /git -c core\.hooksPath=\/dev\/null push --atomic --porcelain --no-verify origin "\$\{refspecs\[@\]\}"/u, "the push sends the recorded commit with hooks disabled")
   assert.equal(verify.env.CHECKED, "${{ needs.main-ci.outputs.head }}")
+  assert.equal(verify.env.VERIFIED, "${{ needs.main-ci.outputs.proof }}")
   assert.equal(verify.env.TIP, "${{ needs.main-ci.outputs.tip }}")
   assert.equal(verify.env.FULL, "${{ needs.confirm.outputs.full }}")
   assert.equal(verify.env.CONFIRMED, "${{ needs.confirm.outputs.current }}")
+  assert.equal(verify.env.WATCH, "${{ needs.confirm.outputs.watch }}")
+  assert.equal(workflow.jobs.confirm.outputs.watch, "${{ steps.check.outputs.watch }}")
   assert.equal(verify.env.LAST, "${{ needs.main-ci.outputs.last }}")
   assert.match(verify.run, /if \[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]; then refspecs\+=\("\$SHA:refs\/heads\/release"\); fi/u, "only a stable release moves the release channel")
   assert.doesNotMatch(verify.run, /HEAD:main/u)
@@ -706,7 +712,8 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     return git(root, "rev-parse", "HEAD")
   }
   mkdirSync(path.join(root, "scripts"))
-  for (const name of ["build-and-check-release.sh", "release-desk.cjs", "check-release-integrity.cjs"]) {
+  makeLegacyFixture(root, "validate-ok")
+  for (const name of ["build-and-check-release.sh", "release-desk.cjs", "check-release-integrity.cjs", "skill-evals.cjs"]) {
     copyFileSync(path.join(repoRoot, "scripts", name), path.join(root, "scripts", name))
   }
   // The full package checks need the rest of the repo. Record which commit the shared helper hands them.
@@ -766,13 +773,48 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     }`
     const reads = `gh() {
       [ "$1" = api ] || exit 91
+      if [[ "$2" == */runs/77/attempts/2/jobs* ]]; then
+        [[ "$2" == *'?per_page=50' && "$3" == --paginate && "$4" == --slurp ]] || { echo 'HTTP 502' >&2; return 1; }
+        if [ -n "\${DISPATCH_SHA:-}" ]; then
+          jq -nc --arg sha "$DISPATCH_SHA" --arg state "$DISPATCH_JOB" '
+            [{total_count:1,jobs:[{id:1,run_id:77,run_attempt:2,head_sha:$sha,status:"completed",
+              name:(if $state == "missing" then "Quick checks" else "macOS checks" end),
+              conclusion:(if $state == "missing" then "success" else $state end)}]}]'
+          return
+        fi
+        local status=queued conclusion=null
+        if [[ "\${LATE:-}" == before || ( "\${LATE:-}" == retry && -e "$RUNNER_TEMP/moved" ) ]]; then
+          status=completed; conclusion='"failure"'
+        fi
+        jq -nc --arg sha "$BASE" --arg status "$status" --argjson result "$conclusion" --arg change "\${LATE:-}" '
+          [{id:1,name:"Linux / macOS checks",status:$status,conclusion:$result},
+           {id:2,name:"Linux / Release checks",status:"completed",conclusion:(if $change=="skipped" then "skipped" else "success" end)},
+           {id:3,name:"Linux / Main Windows / Windows suite",status:"completed",conclusion:"success"}]
+          | map(select((.id|tostring) != $change) | . + {run_id:77,run_attempt:2,head_sha:$sha})
+          | [range(4;215) | {id:.,run_id:77,run_attempt:2,head_sha:$sha,name:"Shard",status:"completed",conclusion:"success"}] + .
+          | . as $jobs | [range(0;length;50) as $i | {total_count:length,jobs:$jobs[$i:$i+50]}]
+          | if $change == "short" then .[1].jobs |= .[1:] else . end'
+        return
+      fi
+      if [[ "$2" == */runs/77 ]]; then
+        if [ -n "\${DISPATCH_SHA:-}" ]; then
+          printf '{"id":77,"run_attempt":2,"head_sha":"%s","head_branch":"main","event":"workflow_dispatch","path":".github/workflows/desk-mcp-tests.yml","status":"queued","conclusion":null}\\n' "$DISPATCH_SHA"
+          return
+        fi
+        printf '{"id":77,"run_attempt":%s,"head_sha":"%s","head_branch":"main","event":"push","path":".github/workflows/main-tests.yml","status":"queued","conclusion":null}\\n' "\${ATTEMPT:-2}" "$BASE"
+        return
+      fi
+      if [[ -n "\${DISPATCH_SHA:-}" && "$2" == */desk-mcp-tests.yml/*"head_sha=$DISPATCH_SHA"* ]]; then
+        printf '{"total_count":%s,"workflow_runs":[{"id":77,"run_attempt":2,"head_sha":"%s","created_at":"2026-12-01T01:00:00Z","head_branch":"main","event":"workflow_dispatch","display_title":"Full","status":"queued","conclusion":null}]}\\n' "\${COUNT:-1}" "$DISPATCH_SHA" | jq -r "$4"
+        return
+      fi
       [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]] || { echo none; return; }
       if [[ "$2" == */main-tests.yml/* ]]; then echo "2026-12-01T01:00:00Z failure"
       elif [ -n "\${DISPATCHED:-}" ]; then echo "$DISPATCHED success"
       else echo none; fi
     }`
     const args = [pushScript(extra.RUNNER_TEMP, `${reads}\n${name === "first" ? race : ""}\n${verify}`)]
-    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
+    const inputs = { ...extra, BASE: output.base, VERIFIED: passed, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
     assert.throws(() => run(push, "bash", args, { ...inputs, CHECKED: "e".repeat(40) }), "build cannot substitute its own base")
     if (name === "first") {
       assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.status === 91, "must hand off when another stage released during the build")
@@ -785,11 +827,26 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       git(changed, "commit", "-qam", "Edit an old fragment")
       assert.throws(() => run(changed, "bash", args, inputs), (error) => error.stdout.includes("fragment changed on main"))
       const failed = git(push, "rev-parse", "HEAD")
+      assert.throws(() => run(push, "bash", args, { ...inputs, FAILED: passed }), (error) => error.stdout.includes(`main failed on ${passed}`), "a new failed run on the proof itself stops the push")
+      for (const DISPATCH_SHA of [passed, failed]) {
+        for (const DISPATCH_JOB of ["failure", "skipped", "missing"]) {
+          assert.throws(() => run(push, "bash", args, { ...inputs, DISPATCH_SHA, DISPATCH_JOB, CONFIRMED: failed }),
+            (error) => error.stdout.includes("since confirmation"), `a late ${DISPATCH_JOB} Mac on ${DISPATCH_SHA} blocks publication`)
+        }
+      }
+      assert.throws(() => run(push, "bash", args, { ...inputs, DISPATCH_SHA: passed, DISPATCH_JOB: "success", COUNT: "101" }),
+        (error) => error.stderr.includes("Incomplete workflow history"))
+      const watched = { ...inputs, WATCH: `77:2:${passed}:ready` }
+      for (const change of [{ LATE: "before" }, { ATTEMPT: "3" }, { LATE: "1" }, { LATE: "2" }, { LATE: "3" }, { LATE: "skipped" }, { LATE: "short" }, { LATE: "retry" }]) {
+        assert.throws(() => run(push, "bash", args, { ...watched, ...change }), (error) => error.stdout.includes("since confirmation"), JSON.stringify(change))
+        assert.equal(git(origin, "rev-parse", "release"), extra.LAST)
+        assert.equal(git(origin, "rev-parse", "main"), change.LATE === "retry" ? git(root, "rev-parse", "main") : failed)
+      }
       assert.throws(() => run(push, "bash", args, { ...inputs, FAILED: failed, CONFIRMED: failed }), (error) => error.stdout.includes(`main failed on ${failed}`))
       assert.equal(git(origin, "rev-parse", "release"), extra.LAST, "a failure visible on the second attempt holds both refs")
       const earlier = { ...inputs, FAILED: failed, CONFIRMED: failed, DISPATCHED: "2026-12-01T00:00:00Z" }
       assert.throws(() => run(push, "bash", args, earlier), (error) => error.stdout.includes(`main failed on ${failed}`), "a dispatched pass older than main's failure does not clear it")
-      Object.assign(inputs, { FAILED: failed, DISPATCHED: "2026-12-01T02:00:00Z" })
+      Object.assign(inputs, { FAILED: failed, DISPATCHED: "2026-12-01T02:00:00Z", WATCH: watched.WATCH })
     }
     run(push, "bash", args, inputs)
     assert.equal(git(origin, "rev-parse", "release"), output.sha)
@@ -934,7 +991,7 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     "desk-native-windows", "macos-checks", "unused-code",
   ])
   assert.equal(tests.jobs["ci-gate"].name, "CI gate")
-  assert.equal(tests.jobs["ci-gate"].if, "${{ always() }}")
+  assert.equal(tests.jobs["ci-gate"].if, "${{ !cancelled() || github.event_name != 'pull_request' }}")
   const release = stepNamed(releaseWorkflow().workflow.jobs.build, "Build and check the release").run
   assert.match(release, /scripts\/build-and-check-release\.sh --skip-release-tests --stage "\$RELEASE_STAGE"$/mu)
   assert.doesNotMatch(release, /--dry-run/u)
@@ -972,6 +1029,24 @@ console.log(JSON.stringify({ released: found.length > 0, to: "9.9.9-alpha.1", fr
   return { root, git, head: () => git("rev-parse", "HEAD").stdout.trim() }
 }
 const runDryRun = (repo) => spawnSync("bash", ["scripts/build-and-check-release.sh", "--dry-run"], { cwd: repo.root, encoding: "utf8", env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "NODE_TEST_CONTEXT")) })
+
+test("a missing evaluation receipt allows the dry run but blocks the release even when release tests are skipped", t => {
+  const repo = dryRunRepo({ tests: 'require("node:test")("t", () => {})\n' })
+  t.after(() => removeTreeSync(repo.root))
+  copyFileSync(path.join(repoRoot, "scripts/skill-evals.cjs"), path.join(repo.root, "scripts/skill-evals.cjs"))
+  const { suite } = makeLegacyFixture(repo.root, "validate-ok")
+  suite.cases[0].prompt = "A new request awaiting evaluation."
+  writeFileSync(path.join(repo.root, "evals/fixture.json"), JSON.stringify(suite))
+  fragment(repo.root, "pending.md", "Pending change.")
+  repo.git("add", "--all")
+  repo.git("commit", "-qm", "Change an evaluated prompt")
+  const dry = runDryRun(repo)
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr)
+  assert.match(dry.stdout, /release test step passed/u)
+  const release = spawnSync("bash", ["scripts/build-and-check-release.sh", "--skip-release-tests"], { cwd: repo.root, encoding: "utf8", env: bareEnv })
+  assert.equal(release.status, 1, release.stdout + release.stderr)
+  assert.match(release.stderr, /without a matching run receipt .*fixture\.json is missing/u)
+})
 
 test("a dry run with no fragment pending still folds and checks a throwaway fragment, then restores the tree", () => {
   const repo = dryRunRepo({ tests: 'require("node:test")("t", () => {})\n' })
@@ -1062,7 +1137,10 @@ git() {
   if [ -f "$PUSH_STATE_DIR/exit.$count" ]; then exit_code="$(cat "$PUSH_STATE_DIR/exit.$count")"; fi
   return "$exit_code"
 }
-gh() { printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/gh.log"; }
+gh() {
+  if [ "$1" = api ]; then echo none; return; fi
+  printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/gh.log"
+}
 sleep() { printf '%s\\n' "$*" >> "$PUSH_STATE_DIR/sleep.log"; }
 ${stepRun}
 `
@@ -1097,6 +1175,7 @@ ${stepRun}
         BASE: base,
         TIP: tip,
         CHECKED: base,
+        VERIFIED: base,
         LAST: base,
         FULL: "true",
         CONFIRMED: tip,

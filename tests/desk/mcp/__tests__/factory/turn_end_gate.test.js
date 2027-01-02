@@ -7,7 +7,7 @@ import { spawn, spawnSync, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import childAgent from "../../../../../plugins/desk/hooks/lib/child-agent.cjs"
 import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
-import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import { checkTurnEnd, classifyPauseIntent, endingOf, errorDetail, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { EXACT, sameFile } from "../../../../../plugins/desk/mcp/src/util/file-identity.js"
@@ -173,6 +173,24 @@ for (const host of ["copilot", "claude"]) {
     await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
     assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_unreadable", card: "desk-plugin/keep-moving" })
     assert.deepEqual((await ledger(ctx)).map(e => [e.card, e.ending]), [["desk-plugin/keep-moving", { kind: "unverified", why: "Desk could not judge this ending (transcript_unreadable)" }]])
+    assert.match((await ledger(ctx))[0].detail, /^line \d+ \(byte \d+\) is not JSON \(SyntaxError\)$/u)
+  }))
+  test(`${host}: the ledger says why a transcript was unreadable, and never quotes it`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    const log = f.payload.transcriptPath ?? f.payload.transcript_path
+    const original = await fs.readFile(log)
+    const lines = original.toString("utf8").split("\n").filter(Boolean).length
+    await fs.appendFile(log, "null\n")
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    await fs.writeFile(log, Buffer.concat([original, Buffer.from([0xff, 0x0a])]))
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    await fs.writeFile(log, Buffer.concat([original, Buffer.from('{"secret":"do-not-quote"')]))
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    const details = (await ledger(ctx)).map(e => e.detail)
+    assert.match(details[0], new RegExp(`^line ${lines + 1} \\(byte ${original.length}\\) broke the gate \\(TypeError at (?:[\\w$.]+ \\()?turn-end-gate\\.cjs:\\d+:\\d+\\)?\\)$`, "u"))
+    assert.equal(details[1], `line ${lines + 1} (byte ${original.length}) is not UTF-8`)
+    assert.equal(details[2], `line ${lines + 1} (byte ${original.length}) is not JSON (SyntaxError); it is the last line and has no line ending`)
+    assert.ok(details.every(d => !d.includes("do-not-quote") && !d.includes(ctx.base)))
   }))
   test(`${host}: an ending Desk can't judge before it finds a card is in the ledger with no card, and its reader doesn't count it`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "More soon." })
@@ -265,6 +283,15 @@ for (const host of ["copilot", "claude"]) {
       [["task_focus", FOCUS, focused()], ["task_focus", { clear: true }, { status: "cleared" }]]]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Done talking." }))).status, "no_open_job")
     }
+  }))
+  test(`${host}: a create whose name was taken leaves the focus where it was`, () => scratch(async ctx => {
+    const steps = [FOCUS_STEP, ["task_create", { ...OTHER, title: "Other", focus: true }, { status: "created", path: "desk-plugin/other-card-2/task.md", focus_note: "Call task_focus" }]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
+    assert.equal((await ledger(ctx))[0].card, "desk-plugin/keep-moving")
+  }))
+  test(`${host}: a create sent again takes the status of the card that was there`, () => scratch(async ctx => {
+    const steps = [["task_create", { ...OTHER, title: "Other", focus: true }, { status: "already_there", path: "desk-plugin/other-card/task.md", focused: true, work_context: { status: "processing" } }]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Looking now." }))).status, "unverified")
   }))
   test(`${host}: an interrupted turn is never corrected`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "Stopped.", edit(lines) {
@@ -580,6 +607,13 @@ test("replacing the transcript during a read invalidates even a complete ending"
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
   assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
 }))
+
+test("a reason names where the gate broke without any of its install path", () => {
+  const broke = stack => errorDetail(Object.assign(new TypeError("x"), { stack }), "line 2 (byte 10)", true)
+  assert.equal(broke("TypeError: x\n    at claude (/Users/Jane Doe/Library/Application Support/p/turn-end-gate.cjs:661:20)"), "line 2 (byte 10) broke the gate (TypeError at claude (turn-end-gate.cjs:661:20))")
+  assert.equal(broke("TypeError: x\n    at C:\\Users\\jane doe\\.copilot\\turn-end-gate.cjs:300:5"), "line 2 (byte 10) broke the gate (TypeError at turn-end-gate.cjs:300:5)")
+  assert.equal(broke("TypeError: x\n    at elsewhere (/a b/other.cjs:1:1)"), "line 2 (byte 10) broke the gate (TypeError)")
+})
 
 // Claude Code writes its own lines while the Stop hook runs, so the check often starts with the file still growing, sometimes inside a line.
 for (const [when, tail, rest] of [["after whole lines", "", '{"type":"data-flow-records"}\n'], ["inside a line", '{"type":"data-flow', '-records"}\n'], ["inside a character", Buffer.from('{"note":"\u00e9').subarray(0, -1), Buffer.concat([Buffer.from([0xa9]), Buffer.from('"}\n')])]]) {
@@ -1790,7 +1824,7 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(t4NewTask)).status, "unverified")
 
     // task_create({ focus: true }) also never inherits the previous task's pause.
-    const createNewFocused = ["task_create", { track: OTHER.track, slug: "fresh-card", focus: true, status: "processing" }, { status: "created" }]
+    const createNewFocused = ["task_create", { track: OTHER.track, slug: "fresh-card", focus: true, status: "processing" }, { status: "created", focused: true }]
     const t4CreateTask = await fixture(ctx, host, {
       steps: [blockedCard, blockedClosure],
       reply: newTaskReply,
@@ -1966,7 +2000,7 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(pauseBeforeFocus)).status, "paused")
 
     const createPaused = await fixture(ctx, host, {
-      steps: [["task_create", { track: OTHER.track, slug: "held-card", focus: true, status: "paused" }, { status: "created" }]],
+      steps: [["task_create", { track: OTHER.track, slug: "held-card", focus: true, status: "paused" }, { status: "created", focused: true }]],
       reply: "Created paused card.",
       edit(lines) {
         if (host === "copilot") lines[1].data.content = "Create a parked card."

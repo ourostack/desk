@@ -2,7 +2,7 @@
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -24,6 +24,7 @@ import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listH
 import { ackSchedule, confirmSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
 import { validHoldName, waitsForHold } from "./issue-waits.js"
+import { validPickupOperation } from "./issue-pickup.js"
 import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, shepherdCommand, whyOf } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
@@ -51,6 +52,7 @@ function refreshLauncher(env) {
 
 const CONFIG = { type: "string", description: "The config file to read instead of the default." }
 const STATE = { type: "string", description: "The state file to keep instead of the default." }
+const CLAIMS = { type: "string", placeholder: "<folder>", description: "A folder that schedule runners on several hosts share, so only one of them offers each due run. Leave it out on a single host." }
 const LANDING = {
   occurrence: { type: "string", required: true, description: "The full 16-character occurrence for this due slot." },
   offer: { type: "string", required: true, description: "The original landed offerId (full UUID), never a blocked copy or wake id." },
@@ -81,6 +83,7 @@ const pathsOf = (defaults, flags) => ({
   ...defaults,
   ...(flags.config ? { config: path.resolve(flags.config) } : {}),
   ...(flags.state ? { state: path.resolve(flags.state) } : {}),
+  ...(flags.claims ? { claims: path.resolve(flags.claims) } : {}),
 })
 
 // `shepherd install --cli` writes this script. Read where it leads; never run it.
@@ -164,6 +167,15 @@ function withDesk(result, { script, env, launcher = refreshLauncher(env) }) {
   return { ...result, desk, status: [line, ...result.status], launcher }
 }
 
+/** Ends a pass that is still running when its lease ends: a newer pass may already own the state. */
+/* istanbul ignore next -- it ends the process; tests pass their own */
+function outlivedLease(thing) {
+  const stop = { code: "relays_lease_outlived", message: `Wait for the next poll, which carries on from what each relay saved: this ${thing} outlived its lease, so it stopped` }
+  // Written at once: an ordinary stderr write to a pipe can be lost when the process exits straight after.
+  writeSync(2, `${stop.message} (${stop.code})\n`)
+  process.exit(1)
+}
+
 /** The github.com logins signed in to the GitHub CLI, active first; empty when it cannot be asked. */
 function ghSignedIn(env) {
   const result = spawnSync("gh", ["auth", "status", "--hostname", "github.com"], { encoding: "utf8", timeout: 10_000, env: ghCliEnv(env), windowsHide: true })
@@ -174,12 +186,13 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
+function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes, outlived }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
   const scheduleArgs = input => {
     const paths = pathsOf(schedulePaths({ env }), input)
-    return { paths, ackCommand, passConfig: Boolean(input.config), ackFlags: ackFlags(input, paths), dir: drainsHome({ env }) }
+    const claims = paths.claims ? ["--claims", paths.claims] : []
+    return { paths, ackCommand, passConfig: Boolean(input.config), ackFlags: [...ackFlags(input, paths), ...claims], dir: drainsHome({ env }) }
   }
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def,
     run: (...args) => withCallbackReceipt([...ackCommand, ...argv], () => run(...args)) })
@@ -220,13 +233,21 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         config: CONFIG, state: STATE,
         "pickup-receipts": { type: "boolean", description: "Repeat unsaved pickups. Save each pickup and its operation before running its ack. With --resume, check only that pickup before dispatch." },
         resume: { type: "string", placeholder: "<owner/name#123>", description: "Recover this observer’s previous pickup in resumed. Check for an existing worker first. Without --pickup-receipts this also runs the ordinary poll." },
+        "pickup-operation": { type: "string", placeholder: "<json>", description: "With --pickup-receipts --resume, bind an exact worker, report a refused post, or request a successor for a definitively ended worker. A saved successor rechecks in pickupDispatch, not resumed. See Shared pickup in the issue drains guide." },
       }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
         const resume = input.resume?.toLowerCase()
         if (resume !== undefined && !WHY_TARGET.test(resume)) throw new AxError({ code: "poll-resume", exit: 2, thing: "poll", problem: "--resume needs one issue", fix: "Run drains poll --resume owner/name#123 on the original observer." })
         const pickupReceipts = input["pickup-receipts"]
+        let pickupOperation
+        if (input["pickup-operation"] !== undefined) {
+          try { pickupOperation = JSON.parse(input["pickup-operation"]) } catch { pickupOperation = null }
+          if (!resume || !pickupReceipts || !input.config || !input.state || !validPickupOperation(pickupOperation)) {
+            throw new AxError({ code: "poll-pickup-operation", exit: 2, thing: "poll", problem: "No pickup operation was run", fix: "Use --pickup-receipts --resume owner/name#123 with the runner's --config and --state and JSON for bind, posting-refused, or successor as described in the issue drains guide." })
+          }
+        }
         const launcher = pickupReceipts ? installLauncher({ env }) : undefined
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, pickupOperation, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
@@ -239,11 +260,11 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         const pickup = input.wake.startsWith("pickup-")
         if (pickup && (!input.config || !input.state)) paths.config = null
         const acked = await ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now(), env })
-        return input.error && !pickup && !input.wake.startsWith("alert-") ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
+        return input.error && !pickup && !input.wake.startsWith("alert-") ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now(), env }) } : acked
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now())
+        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now(), undefined, env)
         report.status.push(...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env }))
         return withDesk(report, { script, env })
       }),
@@ -271,10 +292,10 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         if (!target) throw usageError("why-target", `${WHY_NEEDS}, not ${JSON.stringify(input.target)}`, "run drains why owner/name#123 or drains why --relay <relay name>")
         return { ...whyOf(readDrainStates(paths.state), target[1], Number(target[2])), relays: relaysOfPull(relays, relayStates, target[1], Number(target[2])) }
       }),
-      command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+      command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE, claims: CLAIMS } }, async (input) => {
         return withDesk(await pollSchedules({ ...scheduleArgs(input), now: now() }), { script, env })
       }),
-      command("schedule ack", ACK("schedule", { name: { type: "string", required: true, placeholder: "<schedule>", description: "The schedule the wake was for." }, config: CONFIG }), (input) => {
+      command("schedule ack", ACK("schedule", { name: { type: "string", required: true, placeholder: "<schedule>", description: "The schedule the wake was for." }, config: CONFIG, claims: CLAIMS }), (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
         return ackSchedule({ paths, name: input.name, wake: input.wake, error: input.error, now: now() })
       }),
@@ -346,7 +367,17 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
-        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env }), { script, env })
+        // A pass whose runner was restarted keeps running under launchd; it stops when its lease ends, so it never runs beside the next one.
+        let stop
+        try {
+          return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env, startedAt: Number(env.DESK_DRAINS_POLL_STARTED_AT) || undefined,
+            onLease: (until) => {
+              stop = setTimeout(() => outlived("relays poll"), Math.max(0, until - Date.now()))
+              stop.unref()
+            } }), { script, env })
+        } finally {
+          clearTimeout(stop)
+        }
       }),
       command("relays status", { effect: "private", summary: "List the relays and refresh the local launcher without acting on relays.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
@@ -400,8 +431,8 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
   })
 }
 
-export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }) }) {
+export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }), outlived = outlivedLease }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes, outlived }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }

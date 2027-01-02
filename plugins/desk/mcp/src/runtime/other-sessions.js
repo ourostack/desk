@@ -107,7 +107,9 @@ export function sessionProcesses(rows, { hostPid = null, byPid = new Map(rows.ma
     const parent = nearestSession(row.ppid, (pid) => byPid.get(pid))
     if (!parent) continue
     const wrapper = sessionKind(parent)
-    if (wrapper === "agency" || (kind === "copilot-runtime" && wrapper === "copilot")) wrappedBy.set(row.pid, parent.pid)
+    // An npm install runs as `node …/copilot` and the native copilot it starts directly. One started from a session's shell is its own session.
+    const npmPair = kind === "copilot" && wrapper === "copilot" && row.ppid === parent.pid && NODE_LAUNCHER.test(parent.command)
+    if (wrapper === "agency" || (kind === "copilot-runtime" && wrapper === "copilot") || npmPair) wrappedBy.set(row.pid, parent.pid)
   }
   const own = new Set()
   const host = nearestSession(hostPid, (pid) => byPid.get(pid))

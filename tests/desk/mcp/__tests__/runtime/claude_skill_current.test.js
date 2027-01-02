@@ -30,7 +30,7 @@ async function profile(folder = "profile") {
   }
   function install(version, text, dir = path.join(cache, version)) {
     cpSync(path.join(plugin, "hooks"), path.join(dir, "hooks"), { recursive: true })
-    for (const file of ["package.json", "src/factory/headless-flag.cjs", "src/runtime/last-start.js", "src/runtime/test-state-guard.js", "src/util/rename-retry.js"]) {
+    for (const file of ["package.json", "src/factory/headless-flag.cjs", "src/runtime/given-once.cjs", "src/runtime/last-start.js", "src/runtime/test-state-guard.js", "src/util/rename-retry.js"]) {
       cpSync(path.join(plugin, "mcp", file), path.join(dir, "mcp", file))
     }
     write(path.join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "desk", version }))

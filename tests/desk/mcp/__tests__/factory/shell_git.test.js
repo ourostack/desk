@@ -24,7 +24,7 @@ test("-C sets the directory, relative -C resolves against the cwd, and several -
   assert.deepEqual(find("git -C /abs/desk commit -m x"), ["/abs/desk"])
   assert.deepEqual(find("git -C sub commit -m x"), ["/base/repo/sub"])
   assert.deepEqual(find("git -C a -C b commit"), ["/base/repo/a/b"])
-  assert.deepEqual(find("git -C /x -C ../y commit"), ["/y"])
+  assert.deepEqual(find("git -C /other -C ../y commit"), ["/y"])
 })
 
 test("global options before the subcommand are skipped, with or without a value", () => {
@@ -51,12 +51,12 @@ test("other subcommands, git words in arguments, lookalike subcommands and comme
 })
 
 test("cd earlier in the same command moves later commits; separators inside quotes do not split", () => {
-  assert.deepEqual(find("cd /d && git add x && git commit -q -m \"a && b; c | d\""), ["/d"])
-  assert.deepEqual(find("cd /d; git commit -m 'one; two'"), ["/d"])
-  assert.deepEqual(find("cd /p >/dev/null || exit 1\ngit commit"), ["/p"])
+  assert.deepEqual(find("cd /desk && git add x && git commit -q -m \"a && b; c | d\""), ["/desk"])
+  assert.deepEqual(find("cd /desk; git commit -m 'one; two'"), ["/desk"])
+  assert.deepEqual(find("cd /project >/dev/null || exit 1\ngit commit"), ["/project"])
   assert.deepEqual(find("cd sub && git -C inner commit"), ["/base/repo/sub/inner"])
-  assert.deepEqual(find("(cd /s && git commit) & wait"), ["/s"])
-  assert.deepEqual(find("cd -P /q && git commit"), ["/q"])
+  assert.deepEqual(find("(cd /sub && git commit) & wait"), ["/sub"])
+  assert.deepEqual(find("cd -P /dir && git commit"), ["/dir"])
 })
 
 test("--git-dir, --work-tree, GIT_DIR and GIT_WORK_TREE point Git elsewhere, so the directory is unknown", () => {
@@ -97,7 +97,7 @@ test("pushd, popd and subshells are not modeled: the directory becomes unknown u
 })
 
 test("two commits in one command are both found, and the same directory is reported once", () => {
-  assert.deepEqual(find("git commit -m a && git -C /x commit -m b"), [BASE, "/x"])
+  assert.deepEqual(find("git commit -m a && git -C /other commit -m b"), [BASE, "/other"])
   assert.deepEqual(find("git commit -m a; git commit -m b"), [BASE])
 })
 
@@ -109,8 +109,8 @@ test("assignments and wrapper words before git are skipped", () => {
 })
 
 test("a heredoc body is never read as commands, quoted or not", () => {
-  const quoted = "git commit -F - <<'EOF'\ncd /evil\ngit -C /other commit\nEOF\ngit -C /y commit"
-  assert.deepEqual(find(quoted), [BASE, "/y"])
+  const quoted = "git commit -F - <<'EOF'\ncd /evil\ngit -C /other commit\nEOF\ngit -C /next commit"
+  assert.deepEqual(find(quoted), [BASE, "/next"])
   const unquoted = "git commit -F - <<-EOF\n\tgit -C /other commit\n\tEOF\n"
   assert.deepEqual(find(unquoted), [BASE])
   const doubleQuoted = "cat <<\"END\" > f\ngit -C /other commit\nEND\ngit commit"
@@ -119,7 +119,7 @@ test("a heredoc body is never read as commands, quoted or not", () => {
   const substituted = "git commit -q -m \"$(cat <<'EOF'\nsubject; git -C /other commit\n\nbody\nEOF\n)\""
   assert.deepEqual(find(substituted), [BASE])
   // A here-string (`<<<`) is not a heredoc.
-  assert.deepEqual(find("git commit -F - <<< msg\ngit -C /z commit"), [BASE, "/z"])
+  assert.deepEqual(find("git commit -F - <<< msg\ngit -C /last commit"), [BASE, "/last"])
   // An unterminated heredoc swallows the rest.
   assert.deepEqual(find("git commit -F - <<EOF\ngit -C /never commit"), [BASE])
   // Space before the delimiter is allowed.
@@ -223,7 +223,7 @@ test("nothing but directories ever comes back: the commit message and other argu
 
 const spellEntry = (entry) => (typeof entry === "string" ? posixSpelling(entry) : { ...entry, cwd: posixSpelling(entry.cwd), paths: entry.paths.map(posixSpelling) })
 const effects = (command, overrides = {}) => {
-  const found = shellEffects({ command, cwd: "/d", home: HOME, ...overrides })
+  const found = shellEffects({ command, cwd: "/desk", home: HOME, ...overrides })
   // The PowerShell dialect always uses Windows paths, so its fixtures state them as they are.
   if (overrides.dialect === "powershell") return found
   return { commits: found.commits.map(spellEntry), adds: found.adds.map(spellEntry), writes: found.writes.map(spellEntry) }
@@ -231,41 +231,88 @@ const effects = (command, overrides = {}) => {
 
 test("git add and git commit report the files they name, resolved against the cwd", () => {
   assert.deepEqual(effects("git add a/b/task.md && git commit -m x"), {
-    commits: [{ cwd: "/d", paths: [] }],
-    adds: [{ cwd: "/d", paths: ["/d/a/b/task.md"] }],
+    commits: [{ cwd: "/desk", paths: [] }],
+    adds: [{ cwd: "/desk", paths: ["/desk/a/b/task.md"] }],
     writes: [],
   })
-  assert.deepEqual(effects("git -C /d commit -m x -- t/s/task.md").commits, [{ cwd: "/d", paths: ["/d/t/s/task.md"] }])
-  assert.deepEqual(effects("cd /d && git commit -q -m x t/s/task.md t/s/notes.md").commits, [
-    { cwd: "/d", paths: ["/d/t/s/task.md", "/d/t/s/notes.md"] },
+  assert.deepEqual(effects("git -C /desk commit -m x -- t/s/task.md").commits, [{ cwd: "/desk", paths: ["/desk/t/s/task.md"] }])
+  assert.deepEqual(effects("cd /desk && git commit -q -m x t/s/task.md t/s/notes.md").commits, [
+    { cwd: "/desk", paths: ["/desk/t/s/task.md", "/desk/t/s/notes.md"] },
   ])
-  assert.deepEqual(effects("git -C sub add x.md", { cwd: "/d" }).adds, [{ cwd: "/d/sub", paths: ["/d/sub/x.md"] }])
+  assert.deepEqual(effects("git -C sub add x.md", { cwd: "/desk" }).adds, [{ cwd: "/desk/sub", paths: ["/desk/sub/x.md"] }])
+})
+
+test("Git Bash and native drives name the same working folder, git paths and writes on Windows", () => {
+  const run = (root) => shellEffects({
+    platform: "win32",
+    command: `cd '${root}' && git add track/task/task.md && git commit -m x -- '${root}/track/task/task.md'`
+      + ` && echo x >> '${root}/log.md' && echo x | tee '${root}/notes.md'`,
+  })
+  const cwd = "C:\\Work Space\\desk"
+  const entry = { cwd, paths: [`${cwd}\\track\\task\\task.md`] }
+  const expected = { commits: [entry], adds: [entry], writes: [`${cwd}\\log.md`, `${cwd}\\notes.md`] }
+  for (const root of ["/c/Work Space/desk", "c:/Work Space/desk", cwd]) assert.deepEqual(run(root), expected, root)
+  const { commits, writes } = shellEffects({
+    platform: "win32", dialect: "posix", cwd: "/c/desk",
+    command: "git commit -- task.md; git -C /D/other -C ../desk commit -- a\\ b.md; echo x > out.md",
+  })
+  assert.deepEqual(commits, [
+    { cwd: "C:\\desk", paths: ["C:\\desk\\task.md"] },
+    { cwd: "D:\\desk", paths: ["D:\\desk\\a b.md"] },
+  ])
+  assert.deepEqual(writes, ["C:\\desk\\out.md"])
+})
+
+test("only literal single-letter Git Bash drive prefixes change, and only on Windows", () => {
+  const command = "git -C /c/desk commit -- /c/desk/a.md; echo x > /c/desk/b.md"
+  const posix = { commits: [{ cwd: "/c/desk", paths: ["/c/desk/a.md"] }], adds: [], writes: ["/c/desk/b.md"] }
+  assert.deepEqual(shellEffects({ command, platform: "linux" }), posix)
+  for (const dialect of ["powershell", "native"]) {
+    assert.deepEqual(shellEffects({ command, dialect, platform: "win32" }), {
+      commits: [{ cwd: "\\c\\desk", paths: ["\\c\\desk\\a.md"] }], adds: [], writes: ["\\c\\desk\\b.md"],
+    })
+  }
+  const { commits } = shellEffects({
+    platform: "win32", command: "git -C /c/ commit; git -C /cc/desk commit; git -C //host/share/desk commit; git -C /c/$UNKNOWN commit",
+  })
+  assert.deepEqual(commits.map(({ cwd }) => cwd), ["C:\\", "\\cc\\desk", "\\\\host\\share\\desk", null])
+  assert.deepEqual(gitCommitCwds({ command }), [process.platform === "win32" ? "C:\\desk" : "/c/desk"])
+})
+
+test("a bare Git Bash drive root anchors subsequent relative steps", () => {
+  for (const root of ["/c", "/c/", "C:/"]) {
+    const { commits, writes } = shellEffects({
+      platform: "win32", command: `cd ${root} && cd work/desk && git -C ${root} -C work/desk commit -- task.md && echo x >> log.md`,
+    })
+    assert.deepEqual(commits, [{ cwd: "C:\\work\\desk", paths: ["C:\\work\\desk\\task.md"] }], root)
+    assert.deepEqual(writes, ["C:\\work\\desk\\log.md"], root)
+  }
 })
 
 test("whole-tree forms and a bare dot name no path", () => {
   for (const command of ["git add -A", "git add .", "git add --all", "git add -u", "git add --update", "git add -A t/s/task.md"]) {
-    assert.deepEqual(effects(command).adds, [{ cwd: "/d", paths: [] }], command)
+    assert.deepEqual(effects(command).adds, [{ cwd: "/desk", paths: [] }], command)
   }
   for (const command of ["git commit -a -m x", "git commit -am x", "git commit --all -m x", "git commit -qam x"]) {
-    assert.deepEqual(effects(command).commits, [{ cwd: "/d", paths: [] }], command)
+    assert.deepEqual(effects(command).commits, [{ cwd: "/desk", paths: [] }], command)
   }
 })
 
 test("option values are not paths, and -- ends the options without being a path", () => {
-  assert.deepEqual(effects("git commit -m 'a b' --author 'N <n@x>' -F msg.txt t/s/task.md").commits[0].paths, ["/d/t/s/task.md"])
-  assert.deepEqual(effects("git commit --message=hello --file=m.txt --amend --no-edit t/s/task.md").commits[0].paths, ["/d/t/s/task.md"])
-  assert.deepEqual(effects("git commit -mfix t/s/task.md").commits[0].paths, ["/d/t/s/task.md"])
-  assert.deepEqual(effects("git commit -m x -- -odd.md t/s/task.md").commits[0].paths, ["/d/-odd.md", "/d/t/s/task.md"])
-  assert.deepEqual(effects("git commit --trailer 'a: b' --date now -c HEAD t/s/task.md").commits[0].paths, ["/d/t/s/task.md"])
-  assert.deepEqual(effects("git add --pathspec-from-file list.txt x.md").adds[0].paths, ["/d/x.md"])
-  assert.deepEqual(effects("git add --chmod=+x x.md x.md").adds[0].paths, ["/d/x.md"])
-  assert.deepEqual(effects("git add -f -- x.md").adds[0].paths, ["/d/x.md"])
+  assert.deepEqual(effects("git commit -m 'a b' --author 'N <n@x>' -F msg.txt t/s/task.md").commits[0].paths, ["/desk/t/s/task.md"])
+  assert.deepEqual(effects("git commit --message=hello --file=m.txt --amend --no-edit t/s/task.md").commits[0].paths, ["/desk/t/s/task.md"])
+  assert.deepEqual(effects("git commit -mfix t/s/task.md").commits[0].paths, ["/desk/t/s/task.md"])
+  assert.deepEqual(effects("git commit -m x -- -odd.md t/s/task.md").commits[0].paths, ["/desk/-odd.md", "/desk/t/s/task.md"])
+  assert.deepEqual(effects("git commit --trailer 'a: b' --date now -c HEAD t/s/task.md").commits[0].paths, ["/desk/t/s/task.md"])
+  assert.deepEqual(effects("git add --pathspec-from-file list.txt x.md").adds[0].paths, ["/desk/x.md"])
+  assert.deepEqual(effects("git add --chmod=+x x.md x.md").adds[0].paths, ["/desk/x.md"])
+  assert.deepEqual(effects("git add -f -- x.md").adds[0].paths, ["/desk/x.md"])
   assert.deepEqual(effects("git commit -m").commits[0].paths, [])
   assert.deepEqual(effects("git commit -m x ''").commits[0].paths, [])
 })
 
 test("quoted paths with spaces, the desk marker and home resolve; dynamic and unknown-cwd paths are skipped", () => {
-  assert.deepEqual(effects("git add 'my track/a task/task.md' \"x y.md\"").adds[0].paths, ["/d/my track/a task/task.md", "/d/x y.md"])
+  assert.deepEqual(effects("git add 'my track/a task/task.md' \"x y.md\"").adds[0].paths, ["/desk/my track/a task/task.md", "/desk/x y.md"])
   assert.deepEqual(effects("git add $DESK/t/s/task.md ~/n.md $VAR/x.md $(pwd)/y.md").adds[0].paths, [`${DESK_MARKER}/t/s/task.md`, `${HOME}/n.md`])
   assert.deepEqual(effects("git add rel.md /abs/a.md", { cwd: undefined }).adds, [{ cwd: null, paths: ["/abs/a.md"] }])
   assert.deepEqual(effects("cd $UNKNOWN && git commit -m x rel.md /abs/a.md").commits, [{ cwd: null, paths: ["/abs/a.md"] }])
@@ -281,19 +328,19 @@ test("other git subcommands and unreadable git lines report nothing", () => {
     assert.deepEqual(found.commits, [], command)
     assert.deepEqual(found.adds, [], command)
   }
-  assert.deepEqual(effects("git add").adds, [{ cwd: "/d", paths: [] }])
+  assert.deepEqual(effects("git add").adds, [{ cwd: "/desk", paths: [] }])
 })
 
 test("> , >> and tee report literal targets only", () => {
-  assert.deepEqual(effects("cat >> /d/t/s/task.md <<'EOF'\nbody\nEOF").writes, ["/d/t/s/task.md"])
-  assert.deepEqual(effects("echo x | tee -a /d/t/s/log.md").writes, ["/d/t/s/log.md"])
-  assert.deepEqual(effects("echo x > out.txt >| other.txt >> out.txt").writes, ["/d/out.txt", "/d/other.txt"])
-  assert.deepEqual(effects("cd sub && echo x > out.txt && echo y | tee -- -dash.txt b.txt").writes, ["/d/sub/out.txt", "/d/sub/-dash.txt", "/d/sub/b.txt"])
-  assert.deepEqual(effects("> only.txt").writes, ["/d/only.txt"])
+  assert.deepEqual(effects("cat >> /desk/t/s/task.md <<'EOF'\nbody\nEOF").writes, ["/desk/t/s/task.md"])
+  assert.deepEqual(effects("echo x | tee -a /desk/t/s/log.md").writes, ["/desk/t/s/log.md"])
+  assert.deepEqual(effects("echo x > out.txt >| other.txt >> out.txt").writes, ["/desk/out.txt", "/desk/other.txt"])
+  assert.deepEqual(effects("cd sub && echo x > out.txt && echo y | tee -- -dash.txt b.txt").writes, ["/desk/sub/out.txt", "/desk/sub/-dash.txt", "/desk/sub/b.txt"])
+  assert.deepEqual(effects("> only.txt").writes, ["/desk/only.txt"])
   assert.deepEqual(effects("echo x | tee").writes, [])
   assert.deepEqual(effects("make 2>/dev/null >/dev/null; make >&2 2>&1; echo x > $OUT; echo y > $(mktemp) ; cat > >(sort)").writes, [])
   assert.deepEqual(effects("echo x > ").writes, [])
-  assert.deepEqual(effects("(cd /s && echo x > a.txt); echo y > b.txt").writes, ["/s/a.txt"])
+  assert.deepEqual(effects("(cd /sub && echo x > a.txt); echo y > b.txt").writes, ["/sub/a.txt"])
   assert.deepEqual(effects("echo x > rel.txt", { cwd: undefined }).writes, [])
   assert.deepEqual(effects("echo x > $DESK/t/s/task.md").writes, [`${DESK_MARKER}/t/s/task.md`])
 })
@@ -311,7 +358,7 @@ test("PowerShell and unreadable input never throw and give no writes for Out-Fil
 })
 
 test("gitCommitCwds still lists each directory once, in order", () => {
-  assert.deepEqual(find("git commit -m a t/s/task.md && git commit -m b && git -C /x commit"), [BASE, "/x"])
+  assert.deepEqual(find("git commit -m a t/s/task.md && git commit -m b && git -C /other commit"), [BASE, "/other"])
 })
 
 test("shellEffects returns paths and directories only, never message text", () => {

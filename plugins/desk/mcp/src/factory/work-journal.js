@@ -1,10 +1,15 @@
 // Shared per-card records. Each replacement is a direct child of the exact remote version read by this clone.
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
+import { spawnGitAsync } from "../runtime/spawn-git-async.js"
+import { reachesRemote } from "../runtime/spawn-git-sync.js"
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 
+const cutOff = (error) => error?.killed === true || error?.code === "ETIMEDOUT"
+
 export function runWorkCommand(command, args, { input, ...options }) {
+  if (command === "git" && reachesRemote(args)) return spawnGitAsync(command, args, { ...options, windowsHide: true })
   return new Promise((resolve) => {
     let inputError = null
     const child = execFile(command, args, { ...options, windowsHide: true }, (error, stdout, stderr) => {
@@ -28,7 +33,7 @@ export function createWorkJournal({ repo, card, env = process.env, spawn = runWo
       windowsHide: true, maxBuffer: 1024 * 1024,
     })
     if (result.status !== 0 && !allowed.includes(result.status)) {
-      throw Object.assign(new Error(`Retry keepers poll after checking Git access: ${String(result.stderr || result.error?.message || `exit ${result.status}`).trim()}`), { code: "work_journal_git_failed", timedOut: result.error?.killed === true, command: ["git", "-C", repo, ...args] })
+      throw Object.assign(new Error(`Retry keepers poll after checking Git access: ${String(result.stderr || result.error?.message || `exit ${result.status}`).trim()}`), { code: "work_journal_git_failed", timedOut: cutOff(result.error), command: ["git", "-C", repo, ...args] })
     }
     return result
   }
@@ -87,7 +92,7 @@ export function createWorkJournal({ repo, card, env = process.env, spawn = runWo
       }
       if (pushed.status === 0 || (current !== null && heads.get(current) !== parent)) return false
       if (/\[rejected\].*(?:fetch first|non-fast-forward|already exists|stale info)|cannot lock ref/iu.test(`${pushed.stdout}\n${pushed.stderr}`)) return false
-      throw Object.assign(new Error(`Retry keepers poll after checking Git access: the shared record was not confirmed: ${String(pushed.stderr).trim()}`), { code: "work_journal_push_unconfirmed", timedOut: pushed.error?.killed === true, command: ["git", "-C", repo, ...push] })
+      throw Object.assign(new Error(`Retry keepers poll after checking Git access: the shared record was not confirmed: ${String(pushed.stderr).trim()}`), { code: "work_journal_push_unconfirmed", timedOut: cutOff(pushed.error), command: ["git", "-C", repo, ...push] })
     },
   }
 }

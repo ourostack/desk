@@ -176,10 +176,12 @@ function delegate(file) {
     const current = currentDesk({ pluginRoot, hookFile });
     if (current === null) return false;
     // The host took its tool descriptions from this copy, so the newer hook needs to know which one it was.
-    const env = { ...process.env, DESK_HOOK_DELEGATED: "1", DESK_HOOK_LOADED_ROOT: pluginRoot };
+    const env = { ...process.env, DESK_HOOK_DELEGATED: "1", DESK_HOOK_LOADED_ROOT: pluginRoot, DESK_HOOK_HOLDER: String(process.pid) };
     for (const name of ["PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "COPILOT_PLUGIN_ROOT", "DESK_PLUGIN_ROOT"]) if (typeof env[name] === "string" && env[name] !== "") env[name] = current.dir;
-    const ran = childProcess.spawnSync(process.execPath, [path.join(current.dir, "hooks", hookFile), ...process.argv.slice(2)], { stdio: "inherit", env, windowsHide: true });
+    const ran = childProcess.spawnSync(process.execPath, [path.join(current.dir, "hooks", hookFile), ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit", "pipe"], env, windowsHide: true });
     if (ran.error) return false;
+    // The host reads the answer only when this process ends, so what the newer hook told once is held until then.
+    try { if (ran.output[3]?.length > 0) require("../../mcp/src/runtime/given-once.cjs").holdFor(ran.output[3]); } catch { /* It is offered again. */ }
     process.exitCode = ran.status === null ? 1 : ran.status;
     return true;
   } catch {

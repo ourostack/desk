@@ -47,7 +47,7 @@ function nodeRequiredLine({
     const command = bootstrap().installCommand({ platform, env, homeDir, major: null });
     const floor = /^>=\s*v?(\d+)(?:\.([1-9]\d*))?\.0$/u.exec(String(range).trim());
     const needed = floor ? `Node.js ${floor[1]}${floor[2] ? `.${floor[2]}` : ""} or newer` : `Node.js ${range}`;
-    return `To fix this, run \`${command}\` in a terminal. ${RESTART} Desk needs ${needed}, and the \`node\` on PATH is ${current.version} with no newer Node.js installed, so the Desk tool servers (desk, desk-web) cannot run and Desk tools do not work in this session.`;
+    return `To fix this, run \`${command}\` in a terminal. ${RESTART} Desk needs ${needed}, and the \`node\` on PATH is ${current.version} with no newer Node.js installed, so the Desk tool server cannot run and Desk tools do not work in this session.`;
   } catch {
     return "";
   }

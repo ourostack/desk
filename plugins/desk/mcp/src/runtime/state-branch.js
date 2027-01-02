@@ -7,7 +7,7 @@
 // - no Git operation in progress (merge, cherry-pick, revert, bisect, rebase) and no index.lock;
 // - no local-only commits: `git branch -r --contains HEAD` is non-empty, or the branch equals its upstream;
 // - `refs/heads/<state branch>` exists.
-// The repair is `git switch --no-guess <state branch>`, which keeps untracked files and refuses rather than overwrite one; HEAD is read again right before it, and a HEAD that moved since the check aborts it. Desk never fetches or resets.
+// The repair is `git switch --no-guess <state branch>`, which keeps untracked files and refuses rather than overwrite one. It does overwrite an ignored one, so Desk looks for those first and leaves the checkout alone when it finds one (#4284). HEAD and the state branch are read again right before it, and either one having moved since the check aborts it. Desk never fetches or resets.
 //
 // When the switch happens (fix round 1 ruling): automatically only during the session's first admission attempt, whatever that attempt ends in (fix round 3 ruling), and then only for a detached HEAD or a branch equal to its upstream. Mid-session, a HEAD that leaves the state branch makes writes read-only and is never switched back automatically; the agent asks for the switch with desk_doctor's switch_state_branch repair, which runs the same preconditions.
 //
@@ -16,7 +16,10 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
+import { Worker } from "node:worker_threads"
 import { fastGitAnswer } from "./fast-refs.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
+import { reachesRemote } from "./spawn-git-sync.js"
 
 export const STATE_BRANCH_REPAIR = "switch_state_branch"
 const OPERATION_MARKERS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"]
@@ -31,17 +34,28 @@ export function isStateBranchName(value) {
 }
 
 /** Run one git command in `cwd` without blocking. Never rejects: a missing git or a failed command is `{ ok: false }`. */
-export function runGit({ cwd, args, execFileImpl = execFile, env = process.env }) {
+export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, timeoutMs = 15_000, includeExitCode = false, indexFile }) {
   // Branch and ref questions on a plain checkout are answered from `.git`; a process costs 100-250 ms on a loaded machine.
-  const quick = execFileImpl === execFile && env === process.env ? fastGitAnswer(cwd, args) : null
-  if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "" })
+  const quick = execFileImpl === execFile && env === process.env && !indexFile ? fastGitAnswer(cwd, args) : null
+  if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "", ...(includeExitCode ? { exitCode: quick.status } : {}) })
   const childEnv = { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }
   for (const name of GIT_LOCATION_VARIABLES) delete childEnv[name]
+  if (indexFile) childEnv.GIT_INDEX_FILE = indexFile
+  // A command that reaches a remote has a connection process of its own, which `execFile`'s timeout leaves running.
+  if (reachesRemote(args) && execFileImpl === execFile) {
+    return spawnGitAsync("git", ["-C", cwd, ...args], { env: childEnv, timeout: timeoutMs, windowsHide: true }).then(({ status, stdout, stderr, error }) => ({
+      ok: status === 0,
+      stdout: stdout.trim(),
+      stderr: stderr.trim() || (error?.message ?? ""),
+      ...(error?.code === "ETIMEDOUT" ? { timedOut: true } : {}),
+      ...(includeExitCode && Number.isInteger(status) ? { exitCode: status } : {}),
+    }))
+  }
   return new Promise((resolve) => {
     execFileImpl("git", ["-C", cwd, ...args], {
       encoding: "utf8",
       env: childEnv,
-      timeout: 15000,
+      timeout: timeoutMs,
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     }, (error, stdout, stderr) => {
@@ -49,6 +63,8 @@ export function runGit({ cwd, args, execFileImpl = execFile, env = process.env }
         ok: !error,
         stdout: String(stdout ?? "").trim(),
         stderr: String(stderr ?? "").trim() || (error ? error.message : ""),
+        ...(error?.killed ? { timedOut: true } : {}),
+        ...(includeExitCode && Number.isInteger(error?.code) ? { exitCode: error.code } : {}),
       })
     })
   })
@@ -131,15 +147,38 @@ async function readHead(git, toplevel) {
   return { detached: !symbolic.ok, headBranch: symbolic.ok ? symbolic.stdout : null, sha }
 }
 
+const LOST_TO_CHECKOUT = `
+  const { workerData: { url, move }, parentPort } = require("node:worker_threads")
+  import(url).then(mod => parentPort.postMessage(mod.lostToCheckout(move)))
+`
+
+/** `lostToCheckout` on a thread of its own, because it waits for Git, and without Git's location variables, which `runGit` drops too. Null when it did not answer. */
+function filesLostTo(move) {
+  const env = { ...process.env }
+  for (const name of GIT_LOCATION_VARIABLES) delete env[name]
+  return new Promise((resolve) => {
+    const worker = new Worker(LOST_TO_CHECKOUT, { eval: true, env, workerData: { url: new URL("./deliver.js", import.meta.url).href, move } })
+    worker.once("message", resolve)
+    for (const ended of ["error", "exit"]) worker.once(ended, () => resolve(null))
+  })
+}
+
 /** Switch back to the state branch when `inspection` says it is safe. Returns the one-line report, or why it did not switch. */
-export async function repairStateBranch({ inspection, git = runGit }) {
+export async function repairStateBranch({ inspection, git = runGit, filesInWay = filesLostTo }) {
   if (!inspection?.checked || inspection.ok || !inspection.repairable) {
     return { repaired: false, reason: "preconditions_not_met", blockers: inspection?.blockers ?? [] }
   }
+  const stateCommit = async () => (await git({ cwd: inspection.toplevel, args: ["rev-parse", "--verify", "--quiet", `refs/heads/${inspection.branch}`] })).stdout
+  const target = await stateCommit()
+  const lost = await filesInWay({ root: inspection.toplevel, from: inspection.head.sha, to: target })
   // The checks above took several git calls; a commit or checkout in between would make them stale.
   const now = await readHead(git, inspection.toplevel)
-  if (now.headBranch !== inspection.head.branch || now.sha !== inspection.head.sha) {
-    return { repaired: false, reason: "head_moved", message: "Run it again: HEAD moved while Desk was checking it", blockers: inspection.blockers }
+  if (now.headBranch !== inspection.head.branch || now.sha !== inspection.head.sha || await stateCommit() !== target) {
+    return { repaired: false, reason: "head_moved", message: `Run it again: HEAD moved, or ${inspection.branch} did, while Desk was checking them`, blockers: inspection.blockers }
+  }
+  if (lost?.length !== 0) {
+    const message = lost ? `it would replace ${lost.join(", ")}, and Git has no other copy: move or rename what is named here` : "Git did not say whether it would replace a file it has no copy of"
+    return { repaired: false, reason: "switch_failed", message, blockers: inspection.blockers }
   }
   const switched = await git({ cwd: inspection.toplevel, args: ["switch", "--no-guess", inspection.branch] })
   if (!switched.ok) {

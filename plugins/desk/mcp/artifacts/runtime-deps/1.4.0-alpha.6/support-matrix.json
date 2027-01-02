@@ -11,7 +11,7 @@
       "arch": "any",
       "node_abi": "any",
       "prod_dependency_lock_hash": "465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4",
-      "archive_sha256": "b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10",
+      "archive_sha256": "6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891",
       "artifact_path": "any-any-node-any/465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4"
     }
   ]

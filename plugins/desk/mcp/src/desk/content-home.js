@@ -131,7 +131,7 @@ function classify(declaration, policy, tool) {
 // HEAD may stand ahead of the published base by commits Desk's own write tools made and are still waiting for their
 // publication, which on a checked-pull-request repository takes minutes. It may not hold a merge, another policy file or
 // a commit made any other way: those are the unpublished bytes this guard exists to keep out of a mutation.
-function holdsOnlyDeskWrites(root, head, admission) {
+function holdsOnlyDeskWrites(root, head, admission, alsoAccept = () => false) {
   if (typeof admission.policy_sha256 !== "string") return false
   let policySha = headPolicies.get(`${root}\0${head}`)
   if (policySha === undefined) {
@@ -153,7 +153,17 @@ function holdsOnlyDeskWrites(root, head, admission) {
     }
   }
   const made = readToolCommits(root)
-  return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && made.has(sha)))
+  return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && (made.has(sha) || alsoAccept(sha))))
+}
+
+// True when a commit only brings files to versions the published branch gave them since HEAD left it, as the steps of a refused save ask (`main-publish.js`): it holds no unpublished bytes.
+function takesInPublished(root, sha, head, tip) {
+  const raw = ["--raw", "--no-abbrev", "--no-renames", "-z"]
+  const versions = (run) => [...String(run.stdout).matchAll(/:\d+ (\d+ )\S+ (\S+ )[A-Z]\0([^\0]+)/gu)].map(([, mode, blob, file]) => ({ file, version: mode + blob + file }))
+  const own = versions(git(root, ["diff-tree", "-r", "--no-commit-id", ...raw, sha]))
+  if (own.length === 0) return false
+  const published = new Set(versions(git(root, ["log", "-m", "--format=", ...raw, `${head}..${tip}`, "--", ...own.map(({ file }) => `:(top,literal)${file}`)])).map(({ version }) => version))
+  return own.every(({ version }) => published.has(version))
 }
 
 // True when every file HEAD changed since it left the base's history already has HEAD's bytes in the base, as after a squash merge of a branch that HEAD still holds as separate commits.
@@ -167,15 +177,14 @@ function holdsNothingUnpublished(root, head, base) {
   return git(root, ["diff", "--quiet", head, base, "--", ...paths.map((p) => `:(top)${p}`)]).status === 0
 }
 
-// The admission's base, or else the published tip when it carries the same policy, whichever already holds every byte HEAD changed; null when neither does.
-function publishedBaseHolding(root, head, admission) {
-  if (holdsNothingUnpublished(root, head, admission.policy_commit)) return admission.policy_commit
+// The published tip while it carries the admission's policy, else null.
+function tipWithSamePolicy(root, admission) {
   const upstream = upstreamCommit(root)
   if (upstream.status !== 0 || typeof admission.policy_sha256 !== "string") return null
   const tip = upstream.stdout.trim()
   const policy = git(root, ["show", `${tip}:${POLICY}`])
   if (policy.status !== 0 || sha256(policy.stdout) !== admission.policy_sha256) return null
-  return holdsNothingUnpublished(root, head, tip) ? tip : null
+  return tip
 }
 
 // The policy file's digest at a commit never changes.
@@ -203,8 +212,13 @@ export function assertPublishedContentBase(root, admission, tool) {
   }
   if (holdsOnlyDeskWrites(root, tip, admission)) return
   // The bytes HEAD holds may be on the published tip now rather than on the base read at admission, which a fast-moving main leaves behind within the hour.
-  const base = publishedBaseHolding(root, tip, admission)
-  if (base !== null) {
+  const published = tipWithSamePolicy(root, admission)
+  const base = [admission.policy_commit, published].find((commit) => commit !== null && holdsNothingUnpublished(root, tip, commit))
+  const takesIn = () => published !== null && holdsOnlyDeskWrites(root, tip, admission, (sha) => takesInPublished(root, sha, tip, published))
+  // Moving the checkout unstages what is staged, and a save may be about to publish exactly that.
+  const staged = git(root, ["diff", "--cached", "--quiet"]).status !== 0
+  if ((staged || base === undefined) && takesIn()) return
+  if (base !== undefined) {
     // A squash or rebase merge published these commits as new ones, so the checkout never became an ancestor of the base: it holds no bytes the base lacks, and is moved onto the base, keeping any local edits.
     // An ignored file in the way stops the move, as Git itself stops it for a local edit or an untracked file.
     if (lostToCheckout({ root, from: tip, to: base, spawnGit: gitSeam.spawn })?.length === 0) git(root, ["reset", "--keep", "-q", base])

@@ -36,7 +36,7 @@ export function writeCaptureRecord({ stateDir, root, paths, message, capture, de
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
   if (id === null) pruneOld(dirOf(stateDir), now)
   id ??= randomUUID()
-  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, created: new Date(now).toISOString() }
+  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, ignored: capture.ignored, created: new Date(now).toISOString() }
   replaceRecord(stateDir, record)
   return id
 }

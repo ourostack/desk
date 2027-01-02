@@ -12,7 +12,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const ROOTS = ["plugins/desk", "plugins/crew"]
 // Calls that are not a child process start, or that forward options a caller already built with `windowsHide`.
 const NOT_A_START = new Set([
-  "plugins/desk/mcp/src/runtime/boot.js spawnGit(...args)", // a test stand-in's forwarder; the real path is fetchAsync
+  "plugins/desk/mcp/src/runtime/boot.js spawnGit(...args)", // a test stand-in's forwarder; the real path is spawnGitAsync
   "plugins/desk/mcp/src/runtime/sync-worker.js spawnWorker({ root, env, debounceMs })", // Desk's own function
 ])
 // Names that match the pattern but never start a process.

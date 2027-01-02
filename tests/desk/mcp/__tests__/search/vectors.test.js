@@ -26,6 +26,25 @@ test("vectors are kept by text hash and model, survive reopening, and the first 
   other.close()
 })
 
+test("the texts with no vector and every text's score come from one read each, for this model only", async () => {
+  const stateDir = path.join(await mkTempRoot("desk-vectors-set-"), ".state")
+  const other = openVectorStore(stateDir, "model-b")
+  other.save([["c", new Float32Array([9, 9])]])
+  const store = openVectorStore(stateDir, "model-a")
+  store.save([["d", new Float32Array([3, 4])], ["b", new Float32Array([1, 2])], ["z", new Float32Array([0, 1])]])
+  assert.deepEqual(store.missing(["a", "b", "c", "d", "e"]), ["a", "c", "e"])
+  assert.deepEqual(store.missing([]), [])
+  const scoreOf = store.scores(new Float32Array([2, 1]))
+  assert.deepEqual(["a", "b", "c", "d"].map(scoreOf), [undefined, 4, undefined, 10])
+
+  const before = store.version
+  assert.equal(store.version, before)
+  other.save([["e", new Float32Array([1, 1])]])
+  assert.notEqual(store.version, before, "another session's save is noticed")
+  other.close()
+  store.close()
+})
+
 test("opening a large vector store does not eagerly load all embeddings into JS ArrayBuffers (#2308)", async () => {
   const stateDir = path.join(await mkTempRoot("desk-vectors-bounded-"), ".state")
   const seed = openVectorStore(stateDir, "model-a")
@@ -105,6 +124,9 @@ test("a damaged file that cannot be moved aside keeps serving the vectors that a
   assert.equal(read(), first)
   assert.throws(() => store.save([["hash-new", new Float32Array([1, 0])]]), { code: "SQLITE_CORRUPT" })
   assert.equal(read(), first)
+  const scoreOf = store.scores(new Float32Array([1, 0]))
+  assert.equal(hashes.filter((hash) => scoreOf(hash) !== undefined).length, first)
+  assert.deepEqual(store.missing([...hashes].sort()), hashes.filter((hash) => !store.vectors.has(hash)).sort())
   assert.equal(existsSync(`${file}.corrupt-7`), false)
 
   allowMoves()

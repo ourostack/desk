@@ -96,7 +96,7 @@ async function readGitignoreAtBase(deskRoot, baseDir) {
   }
 }
 
-function parseGitignore(raw, baseDir) {
+export function parseGitignore(raw, baseDir) {
   return raw
     .split(/\r?\n/u)
     .map((line) => line.trim())

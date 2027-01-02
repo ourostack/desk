@@ -1,16 +1,15 @@
-// Who is working on a seat, decided from what can be seen. A seat's id is its Desk card, `<track>/<slug>`, the same on every host.
-// Ownership comes first: a seat linked to a GitHub issue or pull request belongs to the issue's assignees or the pull request's
-// author. Only where nobody owns it, or two hosts share its owner's account, can two launchers both start it; then each shows
-// what its session was last seen doing on `refs/seats/<seat>/<session>` in the shared Desk repo. These records are observations:
-// nothing is granted or renewed, and a seat with no recent activity is simply missing, so the next host to look starts it.
-// "Recent" is measured by the looking host alone: it notes when it first saw each record, so no two hosts' clocks are compared.
+// Who is working on a seat. A seat is one ref in the shared Desk repo, `refs/seats/<sha256 of its id>`, holding who is there and since when.
+// Each change is one push that names the commit you last saw, so Git lets exactly one of two hosts through. A seat whose process is gone from
+// this machine, or that hasn't changed for ten minutes since this host first saw it like that, is taken over by whoever looks next.
 import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
-import { drainsHome } from "./drains.js"
-import { readStates, savePolled } from "./poll-state.js"
+import { drainsHome, readStates, savePolled } from "./poll-state.js"
+import { processGone } from "./process-gone.js"
 
 const RECENT_MS = 10 * 60_000
+// Every Git repository has the empty tree, so a seat's commit sends nothing else along.
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 const WORK_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/([1-9]\d*)$/u
 
 export function validateWork(value, field) {
@@ -39,88 +38,95 @@ function ownedElsewhere(work, tools) {
   }
 }
 
-function processGone(pid) {
-  try {
-    process.kill(pid, 0)
-    return false
-  } catch (error) {
-    return error.code === "ESRCH"
-  }
+export const hashOf = (id) => createHash("sha256").update(id).digest("hex")
+
+/** Every seat somebody shows, or only `ref`'s, as a Map from ref to `{ sha, at, record, live }`. `at` is when this host first saw it like that. */
+export function readSeats({ git, host, env, clock = Date.now, staleMs, ref = "refs/seats/*" }) {
+  const file = path.join(drainsHome({ env }), "seats-seen.json")
+  const before = readStates(file)
+  const shown = git(["ls-remote", "origin", ref]).stdout.split("\n").map((line) => line.split("\t")).filter(([, name]) => /^refs\/seats\/[0-9a-f]{64}$/u.test(name))
+  const fresh = shown.filter(([sha, name]) => before[name]?.sha !== sha)
+  // By commit, because a seat can change or go since it was listed, and then its name fails for all of them.
+  if (fresh.length > 0) git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin", ...fresh.map(([sha]) => sha)])
+  const seats = shown.map(([sha, name]) => {
+    if (before[name]?.sha === sha) return [name, before[name]]
+    const said = git(["log", "-1", "--format=%s", sha]).stdout
+    let record = null
+    try { record = JSON.parse(said) } catch { /* not a seat's record, so it shows nobody working */ }
+    return [name, { sha, at: clock(), record }]
+  })
+  // One not shown here may be another desk's, so it's only forgotten after a day.
+  savePolled(file, before, Object.fromEntries([...Object.entries(before).filter(([, seen]) => clock() - seen.at < 24 * 3_600_000), ...seats]))
+  return new Map(seats.map(([name, seen]) => [name, { ...seen, live: seen.record !== null && !seen.record.unfinished && clock() - seen.at < staleMs && !(seen.record.host === host && processGone(seen.record.pid)) }]))
 }
 
-const olderFirst = (a, b) => a.startedAt.localeCompare(b.startedAt) || a.session.localeCompare(b.session)
-
 /**
- * Starts `seat` for this session unless its work is someone else's or another live session is on it. Returns `{ reason, owner, host }`
- * when there is nothing to start here. Otherwise returns `{ record, active, overtaken, leave }`: call `active` every so often while the
- * session works, `overtaken` before publishing (it returns `{ reason, owner, host }` when a live session started first or the card
- * changed, so this one is the duplicate and stands down), and `leave` when the session ends. `cardBlob` is the card as this session
- * read it: a card changed since then may be finished work. `git(args, { allowFailure })` runs in a clone of the shared Desk.
+ * Takes `seat` for this session. Returns `{ reason, owner, host }` when its work is someone else's or another live session is on it, else
+ * `{ record, before, active, overtaken, leave }`, `before` being the record of a session that didn't take its seat away. Call `active` every so often while the session works (false once another session has the seat, null
+ * when it couldn't be sent), `overtaken` before publishing (`{ reason, owner, host }` when this session was replaced or the card is no longer
+ * `cardBlob`), and `leave` at the end; `leave(true)` lets the seat show that the work was cut off halfway. It returns false when the seat is still there. `work` starts without `cardBlob` and never asks. `git(args, { allowFailure })` runs in a clone of the shared Desk.
  */
-export function startSeat({ seat, work, session, host, deskBranch, cardBlob, git, env, spawn, clock = Date.now }) {
+export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, pid = process.pid, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
   const elsewhere = ownedElsewhere(work, { env, spawn })
   if (elsewhere) return { ...elsewhere, host: null }
-  const folder = `refs/seats/${createHash("sha256").update(seat).digest("hex").slice(0, 16)}`
-  const ref = `${folder}/${session}`
-  const sightings = path.join(drainsHome({ env }), "seats-seen.json")
-  const others = () => {
-    git(["fetch", "-q", "--prune", "--no-tags", "origin", `+${folder}/*:${folder}/*`])
-    const lines = git(["for-each-ref", "--format=%(refname) %(objectname) %(contents:subject)", folder]).stdout.split("\n").filter(Boolean)
-    const seen = { live: [], ended: [] }
-    const before = readStates(sightings)
-    const after = Object.fromEntries(Object.entries(before).filter(([name]) => !name.startsWith(`${folder}/`)))
-    for (const line of lines) {
-      const [name, sha] = line.split(" ", 2)
-      if (name === ref) continue
-      const at = before[name]?.sha === sha ? before[name].at : clock()
-      after[name] = { sha, at }
-      let record = null
-      try { record = JSON.parse(line.slice(name.length + sha.length + 2)) } catch { /* not an activity record, so it shows nobody working */ }
-      const live = record?.seat === seat && clock() - at < RECENT_MS && !(record.host === host && processGone(record.pid))
-      if (live) seen.live.push(record)
-      else seen.ended.push(name)
-    }
-    savePolled(sightings, before, after)
-    seen.live.sort(olderFirst)
-    return seen
+  const ref = `refs/seats/${hashOf(seat)}`
+  const record = { seat, session, host, pid, startedAt: new Date(clock()).toISOString() }
+  let mine = ""
+  let before = null
+  const other = () => {
+    const { sha = "", live = false, record: seen = null } = readSeats({ git, host, env, clock, staleMs, ref }).get(ref) ?? {}
+    const ours = seen?.session === session
+    return { sha, ours, seen, live: live && !ours, taken: { reason: `running_on:${seen?.host ?? "nobody"}`, owner: seen?.session ?? null, host: seen?.host ?? null } }
   }
-  const record = { seat, session, host, pid: process.pid, startedAt: new Date(clock()).toISOString() }
-  const show = (options) => {
+  /** Puts a new commit of ours where `expected` is. False means somebody else's is there. */
+  const show = (expected) => {
     record.lastActivityAt = new Date(clock()).toISOString()
-    const commit = git(["commit-tree", "HEAD^{tree}", "-m", JSON.stringify(record)]).stdout.trim()
-    git(["push", "-q", "origin", `+${commit}:${ref}`], options)
+    const commit = git(["commit-tree", EMPTY_TREE, "-m", JSON.stringify(record)]).stdout.trim()
+    const push = git(["push", "-q", `--force-with-lease=${ref}:${expected}`, "origin", `${commit}:${ref}`], { allowFailure: true })
+    // A push whose answer got lost may have arrived, even an earlier one, so the ref itself decides.
+    const now = push.status === 0 ? { sha: commit, ours: true } : other()
+    if (now.sha === expected) throw new Error(String(push.stderr || push.error?.message || "the push did not arrive").trim())
+    if (now.ours) mine = now.sha
+    return now.ours
   }
   // A look that fails is tried again; when it keeps failing nobody can tell who is on the seat, and the reason says so.
   const look = (what) => {
     for (let attempt = 1; ; attempt += 1) {
-      try {
-        return what()
-      } catch (error) {
-        if (attempt === 3) return { reason: `activity_unreadable:${error.message}`, owner: null, host: null }
-      }
+      try { return what() } catch (error) { if (attempt === 3) return { reason: `activity_unreadable:${error.message}`, owner: null, host: null } }
     }
   }
-  const runningOn = (other) => ({ reason: `running_on:${other.host}`, owner: other.session, host: other.host })
   const overtaken = () => look(() => {
-    const elder = others().live.find((other) => olderFirst(other, record) < 0)
-    if (elder) return runningOn(elder)
+    const seen = other()
+    if (!seen.ours) return seen.taken
     git(["fetch", "-q", "origin", deskBranch])
     const card = git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${deskBranch}:${seat}/task.md`], { allowFailure: true }).stdout.trim()
     return card === cardBlob ? null : { reason: "card_changed", owner: null, host: null }
   })
-  const leave = () => { git(["push", "-q", "origin", "--delete", ref], { allowFailure: true }) }
+  const leave = (unfinished = false) => {
+    if (!mine) return true
+    if (unfinished) {
+      record.unfinished = true
+      try { show(mine) } catch { /* it's free anyway once it's stale */ }
+      return true
+    }
+    const gone = () => git(["push", "-q", `--force-with-lease=${ref}:${mine}`, "origin", `:${ref}`], { allowFailure: true }).status === 0
+    // A delete whose answer got lost is refused the second time, and so is one of somebody else's seat.
+    if (gone() || gone()) return true
+    try { return !other().ours } catch { return false }
+  }
 
   const blocked = look(() => {
-    const seen = others()
-    if (seen.live.length > 0) return runningOn(seen.live[0])
-    if (seen.ended.length > 0) git(["push", "-q", "origin", "--delete", ...seen.ended], { allowFailure: true })
-    show()
-    return null
-  }) ?? overtaken()
+    const seen = other()
+    // A second look may find our own, when the answer to the first push got lost.
+    if (!seen.ours) before = seen.seen
+    if (!seen.live && show(seen.sha)) return null
+    const { live, taken } = other()
+    if (!live) throw new AxError({ code: "seat-came-free", exit: 1, thing: "seat", problem: "it came free while it was read", fix: "start the work again" })
+    return taken
+  }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {
     leave()
     return blocked
   }
-  // A note that fails to go out is only a missed sighting; the next one follows shortly.
-  return { record, overtaken, leave, active: () => { try { show({ allowFailure: true }) } catch { /* see above */ } } }
+  return { record, before, overtaken, leave, active: () => { try { return show(mine) } catch { return null } } }
 }

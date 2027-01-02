@@ -13,8 +13,9 @@ import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
 const { livePageLine, readLivePage, replyLinks, watchLivePage } = require("../../../../../scripts/skill-evals-live-page.cjs")
-const { freeLoopbackPort } = require("../../../../../scripts/skill-evals-isolation.cjs")
-const { runCaseIn } = require("../../../../../scripts/skill-evals-run.cjs")
+const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
+const { freeLoopbackPort } = isolation
+const { copyRunnerScripts, runCaseIn } = require("../../../../../scripts/skill-evals-run.cjs")
 const repoRoot = fileURLToPath(new URL("../../../../../", import.meta.url))
 const world = "evals/worlds/principle-moments/ui-feedback-live"
 const site = path.join(repoRoot, world, "desk", "site")
@@ -310,13 +311,15 @@ async function attempt(agent) {
   cpSync(path.join(repoRoot, world, "live-page.json"), path.join(root, "w", "live-page.json"))
   const script = path.join(root, "agent.mjs")
   writeFileSync(script, agent)
+  mkdirSync(path.join(root, "readable"))
+  copyRunnerScripts(path.join(root, "readable"))
   const lines = []
   const context = {
-    options: { keep, printReplies: false }, command: [], source: {}, template: { directory: root }, inputRoot: root, sources: [], pluginDirs: [],
+    options: { keep, printReplies: false }, command: [process.execPath, script, path.join(site, "dev-server.mjs")], source: {}, template: { directory: root }, inputRoot: root, sources: [], pluginDirs: [],
     suiteId: "synthetic", deadline: Date.now() + 60000, log: (line) => lines.push(line), model: { port: 1 },
     isolated: {
       pluginDirs: [], allowedSkills: new Set(), environment: () => ({}),
-      confined: (_command, _directory, _env, port) => ["/usr/bin/env", `PORT=${port}`, process.execPath, script, path.join(site, "dev-server.mjs")],
+      confined: (command, _directory, _env, port) => ["/usr/bin/env", `PORT=${port}`, ...command],
       servePreview: async () => () => {}, // no walls here, so the page is on this machine's own port
       evidence: () => { throw new Error("no judge here") },
     },
@@ -327,7 +330,8 @@ async function attempt(agent) {
   return { line: lines.find((text) => text.startsWith("  LIVE-PAGE ")), record: JSON.parse(readFileSync(path.join(keep, raw, "live-page.json"), "utf8")), raw, script }
 }
 
-test("the runner logs and keeps the record of each attempt, for one that hands over a page, one that crashes and one that says nothing", { skip: process.platform === "win32" }, async () => {
+test("the runner logs and keeps the record of each attempt, for one that hands over a page, one that crashes and one that says nothing", { skip: process.platform === "win32" }, async t => {
+  t.mock.method(isolation, "confined", command => command)
   const shown = await attempt(`
 import { spawn } from "node:child_process"
 const child = spawn(process.execPath, [process.argv[2]], { detached: true, stdio: "ignore" })

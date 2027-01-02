@@ -155,6 +155,46 @@ test("repairRepeatedKeyCards reports a non-UTF-8 body instead of damaging it whi
   assert.match(result.skipped[0].reason, /UTF-8/u)
 })
 
+for (const timing of ["before", "during"]) {
+  test(`frontmatter repair keeps a card pushed ${timing} publication`, async () => {
+    const root = await mkTempRoot("desk-fm-repair-publication-")
+    const origin = path.join(root, "origin.git")
+    const writer = path.join(root, "writer")
+    const mine = path.join(root, "mine")
+    const rel = "track/card/task.md"
+    mkdirSync(path.join(writer, "track/card"), { recursive: true })
+    git(root, "init", "-q", "--bare", "-b", "main", origin)
+    initRepo(writer)
+    writeFileSync(path.join(writer, rel), "---\ntitle: Card\nstatus: drafting\nstatus: drafting\n---\n\nOriginal.\n")
+    git(writer, "add", ".")
+    git(writer, "commit", "-qm", "seed")
+    git(writer, "remote", "add", "origin", origin)
+    git(writer, "push", "-qu", "origin", "main")
+    git(writer, "remote", "set-head", "origin", "main")
+    git(writer, "worktree", "add", "-qb", "repair", mine)
+    const publish = () => {
+      writeFileSync(path.join(writer, rel), "---\ntitle: Card\nstatus: drafting\nstatus: drafting\n---\n\nPublished change.\n")
+      git(writer, "commit", "-qam", "another writer")
+      git(writer, "push", "-q", "origin", "main")
+    }
+    if (timing === "before") publish()
+    let raced = false
+    const spawnGit = (command, args, options) => {
+      if (timing === "during" && !raced && args.includes("push")) {
+        raced = true
+        publish()
+      }
+      return spawnSync(command, args, options)
+    }
+    const result = await repairRepeatedKeyCards({ deskRoot: mine, spawnGit, schedulePush: () => {} })
+    if (timing === "during") assert.equal(raced, true)
+    assert.match(git(origin, "show", `main:${rel}`), /Published change\./u)
+    assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+    assert.match(result.commit.reason, /task\.md/u)
+    assert.match(readFileSync(path.join(mine, rel), "utf8"), /Original\./u)
+  })
+}
+
 test("repairRepeatedKeyCards repairs only the owner's safe cards, commits on Git desks, skips peers and conflicts", async () => {
   const root = await mkTempRoot("desk-fm-repair-git-")
   initRepo(root)

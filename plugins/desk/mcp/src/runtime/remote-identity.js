@@ -128,6 +128,40 @@ export function ghEnvFor({ host, owner, repo, env, spawn, cache = lookupCache, n
   return env
 }
 
+// Whether GitHub itself says the login can't push here: its answer is no, or it doesn't know the login or show it the
+// repository. A timeout says nothing, and neither does a 403, which GitHub also sends when the hourly allowance is used up.
+function cannotPush({ host, login, owner, repo, env, spawn, cache, now }) {
+  const token = tokenFor({ host, login, env, spawn })
+  if (token === "") return false
+  const result = spawn("gh", ["api", `repos/${owner}/${repo}`, "--hostname", host, "--jq", ".permissions.push"], { windowsHide: true, encoding: "utf8", timeout: ACCESS_TIMEOUT_MS, env: { ...cleanEnv(env), GH_TOKEN: token } })
+  const no = result.status === 0 ? result.stdout.trim() === "false" : /\bHTTP 40[14]\b/u.test(String(result.stderr))
+  if (no) cache.set([host, login, owner, repo, true].join("\0"), { value: false, at: now() })
+  return no
+}
+
+/**
+ * Runs one `gh` command about a repository: `run(env)` with the environment `ghEnvFor` would give, and its result. The
+ * owner of a personal repository can push to it, so when that account is signed in the command goes first and GitHub is
+ * asked only after a failure; each short-lived push worker used to ask before its first command (#4842). Only when
+ * GitHub then says the owner can't push does it run again as the account that can. So a command that can do part of its
+ * work without push access, such as a comment, must not come here: it would do that part twice.
+ */
+/* istanbul ignore next -- the defaults are the real cache and clock; tests inject both. */
+export function runGhFor({ host, owner, repo, env, spawn, run, cache = lookupCache, now = Date.now }) {
+  const about = { host, owner, repo, env, spawn, cache, now }
+  const held = cache.get([host, owner, owner, repo, true].join("\0"))
+  const refused = held?.value === false && now() - held.at < CACHE_MS
+  const chosen = TOKEN_VARIABLES.some((name) => (env[name] ?? "") !== "")
+  if (refused || chosen || host !== "github.com" || !LOGIN.test(owner) || !REPO.test(repo)) return run(ghEnvFor(about))
+  const token = tokenFor({ host, login: owner, env, spawn })
+  if (token === "") return run(ghEnvFor(about))
+  const result = run({ ...env, GH_TOKEN: token })
+  // A command that was cut off may have done its work, so it isn't run again.
+  if (result.status === 0 || result.status === null || !cannotPush({ ...about, login: owner })) return result
+  const other = ghEnvFor(about)
+  return other === env || other.GH_TOKEN === token ? result : run(other)
+}
+
 function gitText(spawn, root, args, env) {
   const result = (spawn === spawnSync || spawn.real === spawnSync ? fastGitAnswer(root, args) : null) ?? spawn("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: LOOKUP_TIMEOUT_MS, env })
   return result.status === 0 ? result.stdout.trim() : ""

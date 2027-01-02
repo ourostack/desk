@@ -69,7 +69,7 @@ function testSubjectCache(root) {
       cases: ["retry", "peer", "last"].map((name) => ({
         id: `${id}-${name}`, description: name, prompt: `${id}-${name}`,
         checks: ["must", "must_not"].map((polarity) => ({
-          id: `${id}-${name}-${polarity}`, polarity, evidenceType: "response", covers: [id], description: name,
+          id: `${id}-${name}-${polarity}`, polarity, evidenceType: "response", covers: [id], description: `No fault in ${name}.`,
         })),
       })),
     };

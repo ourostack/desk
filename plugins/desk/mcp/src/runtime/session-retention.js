@@ -9,6 +9,8 @@ import { promises as fsp } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { resolveStateHome } from "../util/paths.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
+import { reachesRemote } from "./spawn-git-sync.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -134,6 +136,7 @@ const DEFAULT_DEPS = {
 
 function runCommand(cmd, argv, { cwd, timeout = 120_000 } = {}) {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+  if (cmd === "git" && reachesRemote(argv)) return spawnGitAsync(cmd, argv, { cwd, timeout, env, windowsHide: true }).then(({ status, stdout, stderr }) => ({ ok: status === 0, stdout, stderr }))
   return new Promise((resolve) => {
     execFile(cmd, argv, { cwd, timeout, env, windowsHide: true, maxBuffer: 64 * MB }, (error, stdout, stderr) =>
       resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr) }))

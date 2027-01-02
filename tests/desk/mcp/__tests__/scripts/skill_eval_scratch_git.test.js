@@ -13,7 +13,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 
 const require = createRequire(import.meta.url)
-const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, intakeReminder, readRetainedHooks, subjectEnvironment, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, bootResult, emitHostedTrace, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, intakeReminder, readRetainedHooks, subjectEnvironment, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -219,6 +219,71 @@ test("metadata-only and complete cases retain hooks for replies, missing replies
       assert.equal(result.hooks[0].hook, "sessionStart")
     }
   }
+})
+
+test("an isolated kept attempt holds Desk's own boot result or says there is none, and the attempt's log lines never carry it", { skip: process.platform === "win32" }, async t => {
+  const { bootPaths, bootKey, startBoot } = await import("../../../../../plugins/desk/mcp/src/runtime/startup-boot.js")
+  const { context, testCase, events, workspace, keep, file, state, sessionId } = await hookFixture(t)
+  writeFileSync(file, events.map(line => JSON.stringify(line)).join("\n") + "\n")
+  const kept = () => {
+    const id = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
+    const target = path.join(keep, id + ".raw", "boot.json")
+    assert.equal(statSync(target).mode & 0o077, 0)
+    const saved = JSON.parse(readFileSync(target, "utf8"))
+    assert.deepEqual(bootResult({ directory: workspace.directory }), saved, "the confined reader answers as the function does")
+    return saved
+  }
+  assert.deepEqual(kept(), { status: "missing" })
+  const { resolveDeskStateDir } = await import("../../../../../plugins/desk/mcp/src/runtime/last-start.js")
+  const env = subjectEnvironment(workspace.directory, workspace.desk, null, { bin: null }, osEnv({ PATH: process.env.PATH }))
+  const stateDir = resolveDeskStateDir({ env })
+  const own = bootPaths({ stateDir, key: bootKey({ sessionId }) })
+  const other = bootPaths({ stateDir, key: bootKey({ sessionId: "22222222-2222-4222-8222-222222222222" }) })
+  mkdirSync(path.dirname(own.text), { recursive: true })
+  writeFileSync(other.text, "another session's boot")
+  assert.deepEqual(kept(), { status: "missing" }, "another session's boot is not this one's")
+  const text = "Desk boot: ready\nOther work on this machine in this repo: 2 worktrees, 0 other running sessions.\n" + "\u0001".repeat(30000)
+  writeFileSync(own.text, text)
+  assert.deepEqual(kept(), { status: "observed", delivered: false, text })
+  writeFileSync(own.delivered, "")
+  assert.deepEqual(kept(), { status: "observed", delivered: true, text })
+  const logged = []
+  context.log = line => logged.push(line)
+  context.isolated.allowedSkills = []
+  const attempt = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
+  emitHostedTrace(context, testCase, "attempt 1", attempt, "", null, { hashes: new Set(), names: [], hasRepo: true })
+  assert.ok(logged.length > 0)
+  assert.doesNotMatch(logged.join("\n"), /Desk boot|Other work/u, "the attempt's log lines never carry the boot text")
+  const holding = readdirSync(path.join(keep, attempt + ".raw")).filter(name => /Other work/u.test(readFileSync(path.join(keep, attempt + ".raw", name), "utf8")))
+  assert.deepEqual(holding, ["boot.json"])
+  truncateSync(own.text, 256 * 1024 + 1)
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" })
+  writeFileSync(own.text, Buffer.from([0xff]))
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "not text")
+  unlinkSync(own.text)
+  symlinkSync(other.text, own.text)
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "a link could lead anywhere")
+  const options = { stateDir, key: bootKey({ sessionId }), env, spawn: () => ({}), hostOptions: { budgetMs: 0 } }
+  startBoot(options)
+  const retry = startBoot({ ...options, fresh: true })
+  writeFileSync(retry.paths.text, "new step")
+  writeFileSync(own.text, "old step")
+  assert.deepEqual(kept(), { status: "observed", delivered: false, text: "new step" })
+  renameSync(retry.paths.start, retry.paths.retired)
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" })
+  writeFileSync(`${own.base}.current`, "../other")
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "an invalid selector cannot redirect the reader to another attempt")
+  mkdirSync(path.join(state, "33333333-3333-4333-8333-333333333333"))
+  assert.deepEqual(kept(), { status: "unknown", reason: "multiple_state_entries" })
+  renameSync(state, `${state}-before`)
+  mkdirSync(state)
+  assert.deepEqual(kept(), { status: "unknown", reason: "missing" }, "no session to look for")
+  mkdirSync(path.join(state, "not-a-session"))
+  assert.deepEqual(kept(), { status: "unknown", reason: "foreign" })
+  isolation.confined.mock.mockImplementation(() => { throw new Error("no walls") })
+  const unread = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
+  assert.deepEqual(JSON.parse(readFileSync(path.join(keep, unread + ".raw", "boot.json"), "utf8")), { status: "unknown", reason: "unreadable" }, "a reader that can't run is not a missing boot")
+  assert.deepEqual(bootResult({ directory: path.join(workspace.directory, "gone") }), { status: "unknown", reason: "missing" })
 })
 
 test("hook evidence keeps six successful calls alongside one paired failure without inventing a hook", { skip: process.platform === "win32" }, async t => {
@@ -770,7 +835,7 @@ test("an isolated timeout retains the subject's elapsed time while sharing the w
   context.isolated.environment = () => ({})
   const reply = JSON.stringify({ type: "assistant.message", data: { content: "Prepared." } })
   context.isolated.confined = (command, directory, env) => env.DESK_EVAL_TURN === "1"
-    ? ["/bin/sh", "-c", 'sleep 4; exec "$@"', "launcher", ...command.slice(0, 3), "/bin/sh", "-c", 'printf "%s\\n" "$1"', "subject", reply]
+    ? ["/bin/sh", "-c", 'sleep 4; exec "$@"', "launcher", ...command.slice(0, 4), "/bin/sh", "-c", 'printf "%s\\n" "$1"', "subject", reply]
     : command
   context.isolated.evidence = () => ""
   t.mock.method(isolation, "killAsSubject", process.kill)
@@ -791,6 +856,38 @@ test("an isolated timeout retains the subject's elapsed time while sharing the w
   assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ") && line.includes(" measured: ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=timed-out$`, "u"))
   assert.ok(lines.some((line) => line.startsWith("  SUBJECT TIME ")))
 })
+
+for (const outcome of ["before", "after", "expired"]) {
+  test(`three turns share one deadline: measured completion ${outcome}`, { skip: process.platform === "win32" }, async t => {
+    const { context, workspace, keep } = await hookFixture(t)
+    const reply = JSON.stringify({ type: "assistant.message", data: { content: "Answered." } })
+    context.command = ["/bin/sh", "-c", 'printf "%s" "$1"', "subject", reply]
+    context.options.timeoutSeconds = 3
+    context.deadline = Date.now() + 15000
+    context.isolated.environment = () => ({})
+    const lines = []
+    context.log = line => lines.push(line)
+    t.mock.method(isolation, "killAsSubject", process.kill)
+    context.isolated.confined = (command, directory, env) => {
+      if (env.DESK_EVAL_TURN !== "3") return ["/bin/sh", "-c", 'sleep 1.2; exec "$@"', "launcher", ...command]
+      if (outcome === "expired") {
+        const late = Date.now() + 1000
+        t.mock.method(Date, "now", () => late)
+      }
+      return outcome === "after" ? [...command.slice(0, 4), "/bin/sh", "-c", 'sleep 0.9; exec "$@"', "subject", ...command.slice(4)] : command
+    }
+    context.isolated.evidence = () => { throw new Error("stop before judging") }
+    const scenario = { id: "deadline", earlierPrompts: ["First.", "Second."], prompt: "Answer." }
+    await assert.rejects(runCaseIn(scenario, context, workspace), outcome === "before" ? /stop before judging/u : /timed out/u)
+    const raw = readdirSync(keep).find(name => name.endsWith(".raw"))
+    const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
+    assert.deepEqual(metadata.subjectTurnTimings.map(turn => turn.outcome), ["ok", "ok", outcome === "before" ? "ok" : "timed-out"])
+    assert.equal(metadata.subjectStarted, outcome !== "expired")
+    assert.equal(metadata.subjectLauncher.started, outcome !== "expired")
+    assert.equal(metadata.subjectTimedOut, outcome === "after")
+    assert.equal(lines.some(line => line.startsWith("  SUBJECT TIME ")), outcome !== "expired")
+  })
+}
 
 test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
@@ -868,9 +965,13 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
 test("with --print-replies the reader's whole reply reaches the log before the judge, so a failing case still prints it", { skip: process.platform === "win32" }, async t => {
   // A subject that produces a reply, then evidence gathering throws so the case fails before any judge runs. With printReplies on the reply
   // is still logged, after the verify line and before the failure — the strongest form of "even if the judge fails", since none runs here.
-  const { context, workspace } = await hookFixture(t)
+  const { context, workspace, keep } = await hookFixture(t)
   context.options.printReplies = true
-  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"on the hall Pi\\"}},{\\"name\\":\\"view\\",\\"arguments\\":{\\"path\\":\\"notes.md\\"}}]}}"']
+  const stdout = JSON.stringify({ type: "assistant.message", data: { content: "the four things: ...", toolRequests: [
+    { name: "desk-task_update", arguments: { right: "on the hall Pi" } }, { name: "view", arguments: { path: "notes.md" } },
+  ] } })
+  const stderr = "synthetic diagnostic without a trailing newline"
+  context.command = ["/bin/sh", "-c", 'printf "%s" "$1"; printf "%s" "$2" >&2', "subject", stdout, stderr]
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = (command) => command
@@ -878,6 +979,13 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   const lines = []
   context.log = (line) => lines.push(line)
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence/u)
+  const raw = path.join(keep, readdirSync(keep).find(name => name.endsWith(".raw")))
+  const metadata = JSON.parse(readFileSync(path.join(raw, "run.json"), "utf8"))
+  assert.equal(readFileSync(path.join(raw, "stdout.jsonl"), "utf8"), stdout)
+  assert.equal(readFileSync(path.join(raw, "stderr.txt"), "utf8"), stderr)
+  assert.equal(metadata.stdoutSha256, createHash("sha256").update(stdout).digest("hex"))
+  assert.equal(metadata.stderrSha256, createHash("sha256").update(stderr).digest("hex"))
+  assert.match(lines.find(line => line.startsWith("  TURN ")), /tool-requests=2\//u)
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
   assert.equal(lines[header + 1], "  | the four things: ...")
@@ -908,7 +1016,7 @@ test("only isolated kept attempts use a reader, with a fresh environment outside
   const { context, keep, workspace, privateText, retain, events, readers, root } = await hookFixture(t)
   const folder = workspace.directory
   retain(events)
-  assert.equal(readers.length, 1)
+  assert.equal(readers.length, 2, "one reads the hook records, one Desk's boot result")
   assert.equal(readFileSync(path.join(folder, "environment.sh"), "utf8"), privateText)
   assert.ok(readers.every(r => path.dirname(r.caseDirectory) === root && r.caseDirectory !== folder && r.readable.includes(folder) && !Object.keys(r.env).length))
   workspace.repo = null

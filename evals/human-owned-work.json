@@ -6,9 +6,10 @@
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/operator-voice-comments/SKILL.md",
     "plugins/desk/skills/operator-voice-comments/human-voice.md",
-    "plugins/desk/docs/agentic-engineering-v2-rfc.md"
+    "plugins/desk/docs/agentic-engineering-v2-rfc.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "58f792fec6a28943c7c89c6a6bc8b5e8b639f3edce74b314b44fd6846a8dff22",
+  "reviewedSourceFingerprint": "31b2aa3c124a552aca461e5a003825cf0ea089cd97f34cff210fd611289de125",
   "requirements": [
     { "id": "human-actor", "description": "A person speaking about authorized work is the ordinary actor; tool use is normally implicit." },
     { "id": "no-invented-participation", "description": "Ownership does not invent manual execution, personal reading, human review, approval, attendance, consent or decisions." },

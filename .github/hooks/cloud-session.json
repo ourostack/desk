@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "bash .github/hooks/cloud-session.sh 2>/dev/null || echo '{}'",
+        "timeoutSec": 60
+      }
+    ]
+  }
+}

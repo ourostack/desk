@@ -8,13 +8,13 @@ name: desk MCP tests
 # workflow that a path filter skipped would never report and would block the pull request forever. On main, main-tests.yml calls
 # it, at most once every 30 minutes, for the newest merge.
 #
-# One tier (AGENTS.md, "CI tiers"). A pull request runs everything main runs: Quick checks first (every changed file parses and the
-# changed tests pass), then the coverage shards, the offline eval tests when the change touches them, unused code, the Linux, macOS and
+# One tier (AGENTS.md, "CI tiers"). A pull request runs everything except the Mac: Quick checks first (every changed file parses and the
+# changed tests pass), then the coverage shards, the offline eval tests when the change touches them, unused code, the Linux and
 # Windows legs of the browser, Crew member-binding and black-box checks, the runtime packs, native Windows and the auto, rc and stable
 # release dry runs. The Windows suite (desk-windows-suite.yml, one machine for each shard) starts last, once the checks that run only on Ubuntu passed and the pull request is not a
 # draft, so a commit that cannot merge yet never starts it (#4067). A pull request that changes only the docs no test reads
 # (the --outside list in Quick checks) skips all of that and still gets a green CI gate. The Desk release trusts these required
-# checks when the pull request was tested against the main it landed on; otherwise main's own run starts the release when it passes (release-gate.mjs).
+# checks when the pull request tested exactly what landed; otherwise Linux and Windows on main wake the release (release-gate.mjs).
 # A red run on main opens a "main is red" issue that holds every release.
 
 on:
@@ -127,6 +127,8 @@ jobs:
       code: ${{ steps.scope.outputs.code }}
       evals: ${{ steps.scope.outputs.evals }}
       shard-list: ${{ steps.shards.outputs.shard-list }}
+      windows-shards: ${{ steps.windows-shards.outputs.shards }}
+      windows-shard-list: ${{ steps.windows-shards.outputs.shard-list }}
     steps:
       # One fetch from the Git server took all 10 of this job's minutes, and turned main red (#4077). Stop a stalled checkout, then restore the
       # copy the checkout-copy job keeps: asking the server again from the same machine can stall too (#3966). Every job here recovers with the
@@ -201,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-walls-linux.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-busy.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-scratch.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs .github/scripts/prepare-eval-walls.sh)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-overlap.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-walls-linux.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-busy.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-scratch.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs .github/scripts/prepare-eval-walls.sh)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -209,6 +211,11 @@ jobs:
       - name: Count the coverage shards the measured test times need
         id: shards
         run: node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"
+
+      # Counted here, so the Windows suite doesn't wait for a runner that only counts them (#4585).
+      - name: Count the Windows shards the measured test times need
+        id: windows-shards
+        run: node .github/scripts/suite-durations.mjs shards >> "$GITHUB_OUTPUT"
 
       - name: Set up Node
         if: steps.scope.outputs.code == 'true'
@@ -910,6 +917,10 @@ jobs:
         working-directory: plugins/desk/mcp
         run: npm ci
 
+      - name: Check lane planning with macOS ps, pgrep and lsof
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test ./tests/desk/mcp/__tests__/runtime/lanes.test.js
+
       # A member's session in a Crew workspace clone binds the clone and writes as that member (see Crew member binding).
       - name: Run the member-binding tests
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
@@ -1204,31 +1215,37 @@ jobs:
           key: desk-mcp-node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('plugins/desk/mcp/package-lock.json') }}
 
       - name: Install test dependencies
+        id: install
         if: steps.node-modules.outputs.cache-hit != 'true'
         working-directory: plugins/desk/mcp
         run: npm ci
 
       - name: Verify source-bound evaluation contracts on Windows
-        run: node scripts/skill-evals.cjs validate
+        run: node -e "require('./scripts/skill-evals.cjs').validateRepo()"
 
       - name: Exercise real NTFS protection, the factory outbox and the source mirror
+        if: &windows-ready ${{ !cancelled() && (steps.node-modules.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         working-directory: plugins/desk/mcp
         run: |
           node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/factory/windows_acl.test.js ../../../tests/desk/mcp/__tests__/factory/outbox_windows.test.js ../../../tests/desk/mcp/__tests__/runtime/native_source_mirror.test.js
 
       # Both host MCP configs start Desk through mcp/bootstrap.cjs with whatever node the host has, so native Windows must complete a real MCP handshake through it.
       - name: Complete an MCP handshake through the Desk bootstrap on Windows
+        if: *windows-ready
         working-directory: plugins/desk/mcp
         run: |
           node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/launch/bootstrap.test.js
 
       # A host may start the bootstrap with an older Node than the one Desk ships a pack for; Node 20 has no Windows pack, so the bootstrap must find the Node 24 set up above and run index.js in it.
       - name: Set up an older Node that the bootstrap must re-exec from
+        if: *windows-ready
+        id: older-node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
       - name: Complete an MCP handshake through the bootstrap's re-exec path on Windows
+        if: ${{ !cancelled() && steps.older-node.outcome == 'success' }}
         working-directory: plugins/desk/mcp
         run: |
           node --version
@@ -1258,7 +1275,9 @@ jobs:
       - desk-native-windows
       - macos-checks
       - unused-code
-    if: ${{ always() }}
+    # It runs after a failed or skipped job. A cancelled pull request run takes no runner for it: a new push can't start until the run it replaces
+    # has finished, so waiting here for a runner held every new push back (#4585).
+    if: ${{ !cancelled() || github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -1289,9 +1308,74 @@ jobs:
             echo "::error::A job that had to run did not succeed, so the gate fails."
             exit 1
           fi
+      # Unlike run.pull_requests, this attempt's step name survives the merge. The release checks both
+      # parents and the tree of the commit Actions actually checked out.
+      - name: Tested pull request ${{ github.event.number }} on main at merge ${{ github.sha }}
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: echo "Tested $GITHUB_SHA"
+
+  # Main still starts both suites in parallel. Keep this call separate from the PR's staged Windows run.
+  main-windows:
+    name: Main Windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/desk-windows-suite.yml
+    with:
+      base: ${{ inputs.base }}
+
+  # On main every test runs. The ordinary CI gate still waits for macOS and reports red main.
+  release-checks:
+    name: Release checks
+    needs:
+      - checkout-copy
+      - quick-checks
+      - blackbox
+      - browser
+      - crew-member-binding
+      - paired-shepherd
+      - desk-mcp-coverage-shards
+      - offline-eval-tests
+      - eval-walls
+      - release-dry-run
+      - desk-mcp-tests
+      - desk-runtime-packs
+      - desk-native-windows
+      - unused-code
+      - main-windows
+      - windows-suite-result
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every Linux and Windows result
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" || {
+            echo "::error::Linux or Windows did not pass. Check the failed or missing job before releasing."
+            exit 1
+          }
+
+  start-release:
+    name: Start Desk release
+    needs: release-checks
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release-checks.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask the release gate to check the latest main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage=auto
 
   # The whole Windows suite, for a pull request that can merge. It waits for the checks that run only on Ubuntu: they fail most often and finish in about 6 minutes.
-  # The jobs with a Windows leg would add a wait for Windows machines. main-tests.yml calls the suite itself, so a push skips this.
+  # The jobs with a Windows leg would add a wait for Windows machines. main-windows calls the suite on a push.
   windows:
     name: Windows
     needs: [quick-checks, paired-shepherd, desk-mcp-tests, desk-runtime-packs, offline-eval-tests, eval-walls, release-dry-run, unused-code]
@@ -1306,16 +1390,25 @@ jobs:
       contents: read
       issues: write
     uses: ./.github/workflows/desk-windows-suite.yml
+    with:
+      judged-by-caller: true
+      shards: ${{ needs.quick-checks.outputs.windows-shards }}
+      shard-list: ${{ needs.quick-checks.outputs.windows-shard-list }}
+      checkout-copy: desk-mcp-tests-checkout-copy
 
-  # The required check. GitHub counts a skipped required check as passed, so this job never skips. Where the suite isn't due it reports under
-  # another name: on a draft "Windows suite" is then missing, which blocks the merge until the run that starts when the draft is marked ready.
+  # The required check. GitHub counts a skipped required check as passed, so no condition here skips it on a run that goes on; a cancelled pull request
+  # run takes no runner for it, as for the CI gate. It runs the suite's verdict itself (the steps after the first are desk-windows-suite.yml's).
+  # Where the suite isn't due it reports under another name: on a draft "Windows suite" is then missing, which blocks the merge until the run that
+  # starts when the draft is marked ready.
   windows-suite-result:
     name: ${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}
     needs: [quick-checks, windows]
-    if: ${{ always() }}
+    if: ${{ !cancelled() || github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Require the Windows suite to have passed
         env:
@@ -1324,6 +1417,7 @@ jobs:
           QUICK: ${{ needs.quick-checks.result }}
           CODE: ${{ needs.quick-checks.outputs.code }}
           WINDOWS: ${{ needs.windows.result }}
+          SHARDS: ${{ needs.quick-checks.outputs.windows-shards }}
         run: |
           if [ "$EVENT" != pull_request ]; then
             echo "Only a pull request runs the Windows tests from here. On main they run beside this, and by hand from desk-windows-suite.yml."
@@ -1331,8 +1425,8 @@ jobs:
             echo "This is a draft, so its Windows tests start when it is marked ready."
           elif [ "$QUICK" = success ] && [ "$CODE" = false ]; then
             echo "Only docs that no test reads changed, so there is nothing to run on Windows."
-          elif [ "$WINDOWS" = success ]; then
-            echo "Every Windows test passed."
+          elif [ "$WINDOWS" = success ] && [ -n "$SHARDS" ]; then
+            echo "Every Windows job succeeded."
           elif [ "$WINDOWS" = skipped ]; then
             echo "::error::The Windows tests did not start, because a job they wait for failed or was cancelled. Fix or re-run that job; they start by themselves once it passes."
             exit 1
@@ -1340,6 +1434,50 @@ jobs:
             echo "::error::The Windows tests did not pass ($WINDOWS). Open the failed \"Windows / ...\" job to see why."
             exit 1
           fi
+
+      - name: Check out the verdict script
+        id: checkout
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The verdict compares the shards' files with the suite's test files, so it needs the tests folder's names too.
+          sparse-checkout: |
+            .github/scripts
+            tests/desk/mcp/__tests__
+      - *await-late-copy
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
+
+      - name: Download every standard-user shard's results
+        id: download-shard-results
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: windows-standard-shard-*
+          path: shard-results
+
+      - name: Clean partial standard-user shard results before retry
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped' && steps.download-shard-results.outcome == 'failure' }}
+        run: rm -rf shard-results
+
+      - name: Download every standard-user shard's results (retry)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped' && steps.download-shard-results.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          pattern: windows-standard-shard-*
+          path: shard-results
+
+      - name: Fail unless every shard reported and every file passed
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.result != 'skipped' }}
+        run: node .github/scripts/windows-suite-verdict.mjs shard-results ${{ needs.quick-checks.outputs.windows-shards }} tests/desk/mcp/__tests__ ""
 
   # A red CI gate on main opens a "main is red: CI gate" issue for its owner (AGENTS.md, "Red main"), and a green one closes it.
   report-main-health:

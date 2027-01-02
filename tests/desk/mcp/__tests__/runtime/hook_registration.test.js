@@ -2,6 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -85,10 +86,25 @@ test("no shipped Desk file reads a test seam, and no hook requires or imports a 
 // A missing file sourced without the check ends dash with 2, which sends Claude back to work.
 const TURN_END = /^desk_host=(?:claude|copilot); desk_root="[^"]+"; if \[ -r "[^"]+\/hooks\/turn-end\.sh" \]; then \. "[^"]+\/hooks\/turn-end\.sh"; fi$/u
 const NODE_GUARD = /^if command -v node >\/dev\/null 2>&1; then (?:node "[^"]+"(?: "[^"]+")*|desk_host=(?:claude|copilot); desk_root="[^"]+"; if \[ -r "[^"]+\/hooks\/session-start\.sh" \]; then \. "[^"]+\/hooks\/session-start\.sh"; fi); else desk_host=(?:claude|copilot); \. "[^"]+\/hooks\/node-missing\.sh"; fi$/u
-const NODE_GUARD_POWERSHELL = /^if \(Get-Command node -CommandType Application -ErrorAction SilentlyContinue\) \{ node "[^"]+" \} else \{ \$nodeDir = .+; if \(\$nodeDir\) \{ .+ \} elseif \(\$env:NVM_HOME\) \{ '\{"additionalContext":"[^']+"\}' \} else \{ '\{"additionalContext":"[^']+"\}' \} \}$/u
+const NODE_GUARD_POWERSHELL = /^if \(Get-Command node -CommandType Application -ErrorAction SilentlyContinue\) \{ \$env:DESK_START_REPAIRS = "[^"]+"; node ("[^"]+[\\/]hooks[\\/]copilot-session-start\.cjs"); \$code = \$LASTEXITCODE; try \{ if \(\[IO\.File\]::Exists\(\$env:DESK_START_REPAIRS\)\) \{ .+ --repairs"\); .+\[Diagnostics\.Process\]::Start\(\$deskStart\) \} \} catch \{ node \1 --repairs \}; exit \$code \} else \{ \$nodeDir = .+; if \(\$nodeDir\) \{ .+ \} elseif \(\$env:NVM_HOME\) \{ '\{"additionalContext":"[^']+"\}' \} else \{ '\{"additionalContext":"[^']+"\}' \} \}$/u
 // Copilot refuses the tool when a pre-tool command fails, so these say why the check didn't run and let the call through. PowerShell throws when there's no `node`, so its form starts inside a try.
+// Copilot runs its `bash` text in bash, and uses a whole core from the start of a hook until the hook reads its input: a Mac with many pipes open gives a
+// new one 512 bytes. So the hooks that run on every command or edit take the input in the shell before node starts. `cat` takes what is left of a large one.
+const READ_FIRST = `IFS= read -r -d '' -n 16384 hook_call && hook_call="$hook_call$(cat)"; printf %s "$hook_call" | `
+const READS_FIRST = /\/hooks\/(?:git-guard|copilot-durable-files)\.cjs"/u
 const PRE_TOOL = /^node "[^"]+\/hooks\/([\w-]+\.cjs)"(?: [a-z]+)* \|\| \{ .*desk_hook=\1\b.*\/hooks\/pre-tool-failed\.sh".*; fi; \}$/u
 const PRE_TOOL_POWERSHELL = /^\$global:LASTEXITCODE = \$null; try \{ node "[^"]+\/hooks\/([\w-]+\.cjs)"(?: [a-z]+)* \} catch \{ \}; if \(\$LASTEXITCODE -ne 0\) \{ .*\$deskHook = '\1';.*\/hooks\/pre-tool-failed\.ps1".*\}; exit 0$/u
+// Windows PowerShell starts the session-end worker itself, so the worker doesn't hold the output pipe Copilot waits for.
+const SESSION_END_POWERSHELL = /^try \{ \$deskInput = .+; \$env:DESK_SESSION_END = .+\[Diagnostics\.Process\]::Start\(\$deskStart\) \} catch \{ node "[^"]+\/hooks\/session-end\.cjs" copilot \}$/u
+test("a hook that reads first hands node the whole input and keeps node's exit code", { skip: process.platform === "win32" }, () => {
+  const count = `node -e 'let n = 0; process.stdin.on("data", (d) => { n += d.length }).on("end", () => { console.log(n); process.exitCode = 3 })'`
+  for (const size of [0, 1, 16383, 16384, 16385, 200000]) {
+    const input = "é".repeat(size)
+    const run = spawnSync("bash", ["--norc", "--noprofile", "-c", READ_FIRST + count], { input, encoding: "utf8", env: { ...process.env, LC_ALL: "C.UTF-8" } })
+    assert.deepEqual([run.stdout.trim(), run.status], [String(Buffer.byteLength(input)), 3], `${size} characters`)
+  }
+})
+
 test("no command in hooks.json or copilot-hooks.json starts with bash or sh, and only session start runs a node check first", () => {
   const claude = JSON.parse(read("plugins", "desk", "hooks", "hooks.json"))
   const copilot = JSON.parse(read("plugins", "desk", "hooks", "copilot-hooks.json"))
@@ -97,11 +113,15 @@ test("no command in hooks.json or copilot-hooks.json starts with bash or sh, and
     ...Object.entries(copilot.hooks).flatMap(([event, hooks]) => hooks.flatMap((hook) => [[event, hook.bash, false], [event, hook.powershell, true]])),
   ]
   assert.ok(commands.length >= 10)
-  for (const [event, command, powershell] of commands) {
-    assert.equal(typeof command, "string")
+  for (const [event, text, powershell] of commands) {
+    assert.equal(typeof text, "string")
+    const readsFirst = /^(?:pre|post)ToolUse$/u.test(event) && !powershell && READS_FIRST.test(text)
+    if (readsFirst) assert.ok(text.startsWith(READ_FIRST), `${text} must read its input before it starts node`)
+    const command = readsFirst ? text.slice(READ_FIRST.length) : text
     assert.doesNotMatch(command, /^\s*(?:bash|sh|\/bin\/(?:ba)?sh)(?:\s|$|\.exe)/iu, `${command} starts a shell`)
     if (/^sessionstart$/iu.test(event)) assert.match(command, powershell ? NODE_GUARD_POWERSHELL : NODE_GUARD, `${event} must check for node first`)
     else if (/^(?:stop|agentstop)$/iu.test(event) && !powershell) assert.match(command, TURN_END)
+    else if (event === "sessionEnd" && powershell) assert.match(command, SESSION_END_POWERSHELL)
     else if (event === "preToolUse") assert.match(command, powershell ? PRE_TOOL_POWERSHELL : PRE_TOOL)
     else assert.match(command, /^node\s/u, `${command} must start with node`)
   }

@@ -54,6 +54,26 @@ test("a runtime behind a shell belongs to its Copilot wrapper, but a separate Cl
   assert.deepEqual(sessionProcesses(rows, { hostPid: 200 }).map((row) => row.pid), [100, 201])
 })
 
+test("an npm install of Copilot runs as a node launcher and its native child, and they count as one session", () => {
+  const alone = [
+    "node 2 1 01:00 node /usr/local/bin/copilot -p hello",
+    "copilot 24 2 00:59 /usr/local/lib/node_modules/@github/copilot/node_modules/@github/copilot-linux-x64/copilot -p hello",
+  ]
+  const second = ["node 50 1 00:40 node /usr/local/bin/copilot", "copilot 51 50 00:39 /opt/copilot-linux-x64/copilot"]
+  const nested = ["bash 60 24 00:21 /bin/bash", "node 61 60 00:20 node /usr/local/bin/copilot -p task", "copilot 62 61 00:19 /opt/copilot-linux-x64/copilot -p task"]
+  const direct = ["copilot 70 24 00:10 /opt/copilot-linux-x64/copilot -p task"]
+  for (const hostPid of [2, 24]) {
+    const others = (...rows) => sessionProcesses(parseProcesses([...alone, ...rows.flat()].join("\n")), { hostPid }).map((row) => row.pid)
+    assert.deepEqual(others(), [], `alone, seen from ${hostPid}`)
+    assert.deepEqual(others(second), [50], `a second session, seen from ${hostPid}`)
+    assert.deepEqual(others(nested), [61], `a session this one started from its shell, seen from ${hostPid}`)
+    assert.deepEqual(others(direct), [70], `a session the native process started itself, seen from ${hostPid}`)
+  }
+  assert.deepEqual(sessionProcesses(parseProcesses([...alone, ...second].join("\n"))).map((row) => row.pid), [2, 50], "each pair counts once when this session is unknown")
+  const shellUnderNode = ["node 80 1 00:40 node /usr/local/bin/copilot", "bash 81 80 00:30 /bin/bash", "copilot 82 81 00:29 /opt/copilot-linux-x64/copilot -p task"]
+  assert.deepEqual(sessionProcesses(parseProcesses(shellUnderNode.join("\n"))).map((row) => row.pid), [80, 82], "only the launcher's direct child is its other half")
+})
+
 test("spaces in a launcher or executable path do not hide a session or turn an argument into one", () => {
   const rows = parseProcesses([
     "agency 100 1 08:28 /Applications/GitHub Copilot.app/Contents/MacOS/agency copilot",

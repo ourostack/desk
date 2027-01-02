@@ -65,7 +65,7 @@ test("#3908: a conflict and an uncommitted file in the way are both named, and t
   await write(desk, "notes/shared.md", "settled since\n")
   git(desk, ["reset", "-q", "--hard", "HEAD"])
   assert.equal(compactStatus({ status: "ok", state: "ready", ...await desk_status({ deskRoot: desk, env }) }).sync, "4 commit(s) behind origin", "a file settled since the last sync is not blamed")
-  assert.equal(await stillHeldBackAsync({ root: path.join(desk, "missing"), checkout: first.checkout }), null, "a failed read blames no file")
+  assert.deepEqual(await stillHeldBackAsync({ root: path.join(desk, "missing"), checkout: first.checkout }), first.checkout, "a failed read settles nothing (#4384)")
   assert.equal(await stillHeldBackAsync({ root: desk, checkout: null }), null)
   await write(desk, "notes/shared.md", "another session is mid-edit\n")
   git(desk, ["add", "--", "notes/shared.md"])

@@ -15,6 +15,19 @@ after(() => service?.close());
 const counts = async (ours = 0) => Object.fromEntries((await service.rows(`SELECT name, sum(count) AS n FROM counts WHERE ours = ${ours} GROUP BY name`)).map(({ name, n }) => [name, n]));
 const key = { title: "Spare key", text: "The spare key is with Jo at number 12." };
 
+test("a designated test person gets a desk without adding real people or sending news", async () => {
+  const people = () => service.rows("SELECT (SELECT count(*) FROM accounts WHERE ours = 0) + (SELECT coalesce(sum(count), 0) FROM counts WHERE ours = 0 AND name = 'desk_deleted') AS n");
+  const before = await people();
+  const news = await service.rows("SELECT * FROM news");
+  const tester = await connect(service, person("designated@ours.example"));
+  assert.match((await tester.search()).text, /desk is empty/);
+  assert.deepEqual(await people(), before);
+  assert.equal((await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n, 1);
+  await service.tick();
+  assert.deepEqual(await service.rows("SELECT * FROM news"), news);
+  assert.equal(service.ouro.newsAttempts.length, 0);
+});
+
 test("someone new signs in, saves, and finds it later from a new client", async () => {
   const sam = person();
   const first = await connect(service, sam);
@@ -144,7 +157,10 @@ test("the front page tells someone on another app what to do, and sign-in agrees
   const { html } = await browser(service).visit(service.url);
   assert.match(html, /<h2>Using another app\?<\/h2>/);
   const section = html.split("<h2>Using another app?</h2>")[1].split("<h2>")[0];
-  assert.match(section, /only tried Claude[\s\S]*<code>https?:[^<]+\/mcp<\/code>[\s\S]*ChatGPT[\s\S]*Business, Enterprise or Edu[\s\S]*VS Code/);
+  assert.match(section, /Only Claude has been verified[\s\S]*<code>https?:[^<]+\/mcp<\/code>[\s\S]*ChatGPT[\s\S]*Business, Enterprise or Edu[\s\S]*VS Code/);
+  assert.match(section, /trial stopped at Copilot's sign-in screen/);
+  assert.match(section, /haven't verified saving a note and finding it in a new chat/);
+  assert.doesNotMatch(section, /We've tried VS Code|We tried this with a small model/);
   assert.match(section, /Gemini, Perplexity[^.]*can't connect yet/);
   const lets = async (redirect) => !(await client(service, redirect)).address.includes("client_id=undefined");
   // The first is where ChatGPT sends a sign-in for a service like this one, which names itself in its answers.
@@ -236,10 +252,11 @@ test("saying no goes back to Claude with nothing connected", async () => {
 });
 
 test("news is a number, once each, sent again until it arrives, and never about our own people", async () => {
+  const ownPeople = (await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n;
   for (let one = 0; one < 2; one += 1) await (await connect(service, person())).save(key);
   const quiet = await connect(service, person("tester@ours.example"));
   await quiet.save(key);
-  assert.equal((await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n, 1);
+  assert.equal((await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n, ownPeople + 1);
   assert.equal((await counts(1)).first_save, 1);
   service.ouro.newsDown = true;
   await service.tick();
@@ -250,7 +267,7 @@ test("news is a number, once each, sent again until it arrives, and never about 
   // Someone who signed up and then deleted their desk still signed up.
   const strangers = (await counts()).desk_made;
   assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [[`${strangers} people have signed up`, strangers]]);
-  assert.match(service.ouro.news[0].delivery, /^people-\d+$/);
+  assert.equal(service.ouro.news[0].delivery, (await service.rows("SELECT delivery FROM news WHERE what = 'people'"))[0].delivery);
   assert.deepEqual(Object.keys(service.ouro.news[0]).sort(), ["delivery", "event", "number", "what"]);
 });
 

@@ -39,7 +39,7 @@ export const TOOL_NAMES = [
 
 const HAND_WRITTEN_DESCRIPTIONS = {
   task_create:
-    "Use when new work needs its own card: create a task card at <track>/<slug>/task.md. `slug` is best as an outcome name: 1-6 lowercase kebab-case words, at most 48 characters; the answer says when another would be easier to find. Starting paused, give `pause_reason`.",
+    "Use when work needs a card: creates <track>/<slug>/task.md. The answer also shows the closest cards already there and how to fold this one into the card that was already meant for it, so asking for something again ends on its own card. `slug` is best as an outcome name: 1-6 lowercase kebab-case words, at most 48 characters; the answer says when another would be easier to find, and which name the card got if yours was taken. Starting paused, give `pause_reason`.",
   task_update:
     "Use when an existing task card changes; a direct edit skips the commit and checks. Merge `frontmatter`, record progress with `note` and `next_step`, fix a wrong fact with `correct`, put rulings and evidence pointers in `log`, or change `step`, `resource` or a section. List tools that need this path in `frontmatter.live_readers`, so archiving names them. Give `paused` its `pause_reason` and `done` its `evidence`. On `archive_due` the owning main agent calls task_archive. To move or rename, pass `to_track`, `to_slug`, `unarchive` or `into_task`, with or without other changes.",
   task_archive:

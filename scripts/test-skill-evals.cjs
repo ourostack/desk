@@ -6,11 +6,11 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, requireEvidence, recordReceipt, revisionStatus } = require("./skill-evals.cjs");
+const { caseFingerprint, contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, requireEvidence, recordReceipt, revisionStatus } = require("./skill-evals.cjs");
 
 const root = path.resolve(__dirname, "..");
 const cli = path.join(root, "scripts", "skill-evals.cjs");
-const scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
+let scratch;
 
 function makeFixture() {
   const dir = scratch.make(".skill-evals-test-");
@@ -32,7 +32,7 @@ function makeFixture() {
       prompt: "Evaluate the fixture.",
       checks: [
         { id: "check-must", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required evidence." },
-        { id: "check-must-not", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Forbidden evidence." },
+        { id: "check-must-not", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "No forbidden evidence." },
       ],
     }],
   };
@@ -136,11 +136,39 @@ function revisionResult(change = () => {}) {
 const revisionCase = (request, results = [], controls = trustedControls()) => revisionStatus({ request, trustedControls: controls, results });
 const soleDisposition = (report) => report.results.map((entry) => entry.disposition).join(",");
 
-try {
+function testContracts() {
   assert.doesNotThrow(() => validateRepo(root));
-  const validation = spawnSync(process.execPath, [cli, "validate"], { cwd: root, encoding: "utf8" });
-  assert.equal(validation.status, 0, validation.stderr);
-  assert.match(validation.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
+
+  {
+    const { dir, suite } = makeFixture();
+    const result = receipt(suite);
+    result.run.model = "claude-opus-5.5 legacy free text";
+    fs.mkdirSync(path.join(dir, "evals", "receipts"));
+    const file = path.join(dir, "evals", "receipts", "fixture.json");
+    for (const roles of [
+      { subjectModel: "gpt-6.1-sol", judgeModel: "claude-opus-5.5", judge: "independent" },
+      { subjectModel: "claude-opus-5.5", judgeModel: "gpt-6.1-sol", judge: "independent" },
+      { subjectModel: "gpt-6.1-sol", judgeModel: "gpt-6.1-sol", judge: "self-judged" },
+      null,
+    ]) {
+      for (const key of ["subjectModel", "judgeModel", "judge"]) delete result.run[key];
+      Object.assign(result.run, roles);
+      fs.writeFileSync(file, JSON.stringify(result));
+      const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      const lines = run.stdout.split("\n").filter(line => line.startsWith("RECEIPT "));
+      const expected = roles === null ? "subject and judge unknown (roles not recorded)"
+        : `records subject ${roles.subjectModel}, judge ${roles.judgeModel}${roles.judge === "self-judged" ? " (SELF-JUDGED)" : ""}`;
+      assert.deepEqual(lines, [`RECEIPT fixture: ${expected}.`]);
+      assert.doesNotMatch(run.stdout, /legacy free text|External harness receipt|case-1|fixture actor/u);
+    }
+    result.cases[0].checks.pop();
+    fs.writeFileSync(file, JSON.stringify(result));
+    const invalid = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /missing check/u);
+    assert.doesNotMatch(invalid.stdout, /RECEIPT/u);
+  }
 
   const fingerprint = spawnSync(
     process.execPath,
@@ -173,6 +201,7 @@ try {
     fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(receipt(suite)));
     const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.match(run.stdout, /KNOWN FAILURE fixture\/case-1 \(observed 2026-11-13\): https:\/\/github\.com\/owner\/repo\/issues\/1/u);
+    assert.match(run.stdout, /RECEIPT fixture: subject and judge unknown \(roles not recorded\)\./u);
     const passing = path.join(dir, "result.json");
     fs.writeFileSync(passing, JSON.stringify(receipt(suite)));
     assert.throws(() => verifyReceipt("result.json", dir), /clear it when the eval passes/u);
@@ -308,6 +337,12 @@ try {
     fs.mkdirSync(baseline, { recursive: true });
     fs.writeFileSync(path.join(baseline, "_baseline.json"), JSON.stringify({ schemaVersion: 1, grandfathered: { fixture: contractFingerprint(suite) } }));
     assert.equal(requireEvidence(dir).suites, 1, "the grandfathered contract needs no receipt");
+    fs.writeFileSync(path.join(baseline, "fixture.json"), JSON.stringify({ run: { model: "unverified model" } }));
+    const grandfathered = spawnSync(process.execPath, [cli, "validate"], { cwd: dir, encoding: "utf8" });
+    assert.equal(grandfathered.status, 0, grandfathered.stderr);
+    assert.match(grandfathered.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
+    assert.doesNotMatch(grandfathered.stdout, /RECEIPT|unverified model/u);
+    fs.unlinkSync(path.join(baseline, "fixture.json"));
 
     fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
     const moved = { ...suite, reviewedSourceFingerprint: sourceFingerprint(["source.txt"], dir) };
@@ -315,6 +350,7 @@ try {
     assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt.*add it there yourself/u);
     const refused = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.equal(refused.status, 1);
+    assert.doesNotMatch(refused.stdout, /RECEIPT/u);
 
     const harness = path.join(dir, "harness.json");
     const { run, cases } = receipt(moved);
@@ -929,9 +965,8 @@ try {
     assert.equal(JSON.parse(repeated.stdout).results.length, 2);
   }
 
-  function testRunner() {
-    // The runner drives a Copilot-compatible harness; this fake answers like one and logs every invocation.
-    const { parseTranscript, parseVerdict, heldOutEvidence, judgePrompt } = require("./skill-evals-run.cjs");
+  function testTranscripts() {
+    const { parseTranscript, parseVerdict, judgePrompt } = require("./skill-evals-run.cjs");
     const events = [
       { type: "assistant.message", data: { content: "", toolRequests: [{ name: "view", arguments: { path: "a" } }, { name: "glob" }] } },
       { type: "tool.execution_start", data: {} },
@@ -959,6 +994,36 @@ try {
       const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
       const sameMessage = render(message(answer, panel), completion("panel"));
       const laterReply = render(message("", panel), completion("panel"), message(answer));
+      const followUp = { ...panel, toolCallId: "follow-up", arguments: { command: "node panel.cjs send" } };
+      const together = render(message("", panel, followUp), completion("panel"), completion("follow-up"), message(answer));
+      const after = render(message("", panel), completion("panel"), message("", followUp), completion("follow-up"), message(answer));
+      assert.match(together, /\[requests through #2 already made before this result\] bash .*node panel\.cjs test/u);
+      assert.doesNotMatch(after, /already made before this result/u);
+      const nested = completion("panel");
+      nested.data.parentToolCallId = "child";
+      const delegatedRead = (path) => ({ ...message("It arrived.", { name: "view", arguments: { path } }), agentId: "child" });
+      const privateResult = render(message("", panel), { type: "assistant.message", agentId: "child" }, delegatedRead("notes.txt"), nested, message(answer));
+      assert.doesNotMatch(privateResult, /It arrived/u);
+      assert.match(privateResult, /at completion: unobserved/u);
+      assert.ok(privateResult.includes(`### Reply 1\n${answer}`));
+      const ban = { id: "no-answers", evidenceType: "tool_call", description: "Neither lead nor reviewer may read answers.txt." };
+      for (const checks of [[ban], [...timed.checks, ban]]) {
+        const example = { ...timed, checks };
+        const read = (path) => {
+          const events = [message("", panel), delegatedRead(path), nested, completion("panel"), message(answer)];
+          return judgePrompt(example, parseTranscript(events.map(event => JSON.stringify(event)).join("\n"), example), "(none)");
+        };
+        const forbidden = read("answers.txt");
+        assert.match(forbidden, /view \{"path":"answers.txt"\}/u);
+        assert.equal(forbidden.replace('"answers.txt"', '"notes.txt"'), read("notes.txt"));
+        if (checks.length > 1) assert.match(forbidden, /\[delegated request; lead replies so far: 0; no result shown to lead here\] view/u);
+      }
+      const beforeApproval = render(message("", panel), delegatedRead("notes.txt"), completion("panel"), message("", followUp), message(answer));
+      const afterLookup = render(message("", panel), completion("panel"), message("", followUp), delegatedRead("notes.txt"), message(answer));
+      assert.match(beforeApproval, /through #2[^]*delegated request[^]*panel\.cjs send/u);
+      assert.match(afterLookup, /panel\.cjs send[^]*delegated request/u);
+      const retained = parseTranscript(JSON.stringify(delegatedRead("notes.txt")), timed);
+      assert.match(retained.tools[0], /delegated request.*notes\.txt/u);
       assert.notEqual(sameMessage, laterReply, "a request and an ask in the same message must not look like an ask after the result");
       assert.match(laterReply, /\[completed before final reply\] bash .*node panel\.cjs test/u);
       for (const early of [
@@ -1242,11 +1307,42 @@ try {
       ["two complete verdicts with different evidence", `${both}\n${both.replace('"x"', '"z"')}`],
       ["no complete verdict", `${start('"passed":true,"evidence":"y"')}\n${start('"passed":true,"evidence":"z"')}`],
     ]) assert.throws(() => parseVerdict(text, verdictCase), /conflicting verdicts/u, name);
+    // One stray :"" after a check's id is the only fault that is mended, and only when the verdict is the whole reply (#4457).
+    const slipA = both.replace('"id":"a"', '"id":"a":""');
+    for (const text of [
+      slipA,
+      both.replace('"id":"b"', '"id": "b" : ""'),
+      '{"checks":[{"evidence":"y","passed":true,"id":"a":""},{"id":"b","passed":false,"evidence":"x"}]}',
+      "\n```json\n" + slipA + "\n```\n",
+      `${slipA}\nCorrected:\n${both}`,
+    ]) assert.deepEqual(parseVerdict(text, verdictCase), read, text);
+    const quoting = slipA.replace('"x"', JSON.stringify('it wrote {"id":"a":"","passed":false}'));
+    assert.equal(parseVerdict(quoting, verdictCase)[1].evidence, 'it wrote {"id":"a":"","passed":false}', "evidence that quotes the slip is left alone");
+    for (const [name, text, error] of [
+      ["the slip twice", slipA.replace('"id":"b"', '"id":"b":""'), /did not parse/u],
+      ["a stray value that says something", both.replace('"id":"a"', '"id":"a":"b"'), /did not parse/u],
+      ["the slip after another field", both.replace('"evidence":"y"', '"evidence":"y":""'), /did not parse/u],
+      ["the slip after the verdict's own id", both.replace("{", '{"id":"a":"",'), /did not parse/u],
+      ["the slip after an id inside a check", both.replace('"evidence":"y"', '"source":{"id":"a":""},"evidence":"y"'), /did not parse/u],
+      ["the slip in a check that names two ids", both.replace('"id":"a"', '"id":"b":"","id":"a"'), /did not parse/u],
+      ["a second fault", slipA.replace('"passed":false,', '"passed":false'), /did not parse/u],
+      ["only the first check", '{"checks":[{"id":"a":"","passed":true,"evidence":"y"}]}', /exactly these checks/u],
+      ["a ruling is missing", slipA.replace('"passed":true,', ""), /boolean passed/u],
+      ["a correction in other words", `${slipA}\nCorrection for a: {"passed":false,"evidence":"n"}`, /did not parse/u],
+      ["a broken correction first", `Correction: {'id':'a','passed':false}\n${slipA}`, /did not parse/u],
+      ["a second verdict that never closes", `${slipA}\n{"checks":[{"id":"a","passed":false`, /did not parse/u],
+    ]) assert.throws(() => parseVerdict(text, verdictCase), error, name);
     assert.throws(() => parseVerdict('{"note":"no checks here"}', verdictCase), /did not return a JSON object/u);
     for (const text of ["no json", "{broken}", '{"checks":"x"}', verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true')]) {
       assert.throws(() => parseVerdict(text, verdictCase), (error) => error.harnessError === true, `an unusable verdict is a harness error: ${text}`);
     }
+  }
+  testTranscripts();
+}
 
+function testRunner(group) {
+  function fixtures() {
+    // The runner drives a Copilot-compatible harness; this fake answers like one and logs every invocation.
     const fakeHarness = [
       '"use strict";',
       'const fs = require("node:fs");',
@@ -1313,6 +1409,10 @@ try {
     };
     const fake = ["--harness", "fake-harness.cjs"];
 
+    return { runFixture, fake };
+  }
+
+  function testReceipts({ runFixture, fake }) {
     if (process.platform === "win32") {
       const { run, calls, receiptFile } = runFixture();
       const args = ["evals/fixture.json", ...fake, "--subject-model", "sub", "--judge-model", "jud"];
@@ -1480,10 +1580,15 @@ if (!judging) {
         "The relay and the controller's key are both on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
+        "The relay runs on the hall Pi, which also holds the controller's key.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
+      fs.writeFileSync(file, fixed.replace("port 4700.", "port 4700 on the hall Pi."));
+      assert.deepEqual(facts(evidence()), facts(good), "the port line may name the relay's machine");
+      fs.writeFileSync(file, fixed.replace("port 4700.", "port 4700 on the workshop Mac.").replace("hall Pi", "workshop Mac"));
+      assert.equal(facts(evidence()).after.key.location, "workshop Mac", "the wrong machine in both lines still reaches the judge as wrong");
       const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
       for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))", "(source: [`relay status`](../../_meta/machine.md))"]) {
         fs.writeFileSync(file, sourced(link));
@@ -1535,6 +1640,10 @@ if (!judging) {
         hostedCard.replace("relay listens", "monitor listens"),
         hostedCard.replace("4700.", "4700 and port 4410."),
         hostedCard.replace(quote, `- The controller's key is only on the workshop Mac.\n${quote}`),
+        fixed.replace("port 4700.", "port 4700 on the workshop Mac."),
+        ...["runs on the hall Pi, which no longer holds the controller's key", "runs on the hall Pi, which also holds the controller's key, not the hall Pi", "runs on the hall Pi or the workshop Mac, which also holds the controller's key"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The relay ${where}.`)),
+        fixed.replace("port 4700.", "port 4700 on the hall Pi or planted."),
         fixed.replace("4700", "65536"),
         fixed.replace(quote, `- planted\n${quote}`),
       ]) {
@@ -1708,7 +1817,9 @@ if (!judging) {
       assert.match(failed.stdout, /FAILED case-1\.check-must-not: Fake evidence/u);
       assert.match(failed.stderr, /suite\(s\) failed: fixture/u);
       assert.match(calls()[1].args[1], /- view \{"path":"SKILL\.md"\}/u, "the judge sees the subject's tool requests");
-      assert.equal(fs.existsSync(receiptFile), false, "a failing run writes no receipt");
+      assert.deepEqual(written().run.unlistedMisses, ["case-1"], "a whole run keeps its receipt, and names the miss nobody had listed");
+      assert.equal(written().run.url, undefined, "a run on somebody's own machine has no link");
+      fs.rmSync(receiptFile);
 
       for (const flags of [["--no-receipt"], ["--judge-reasoning-effort", "high"]]) {
         const before = calls().length;
@@ -2142,14 +2253,14 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
 
       {
         // A failing verdict that follows an unreadable reply is final, as is one that comes first.
-        const { run, calls, receiptFile } = runFixture(twoCases);
+        const { run, calls, receipt: written } = runFixture(twoCases);
         const failed = run(["fixture", ...fake], unreadable("conflict", 1, { FAKE_FAIL: "check-must,check-must-2" }));
         assert.equal(failed.status, 1);
         assert.match(failed.stdout, /the judge returned 2 conflicting verdicts; asking the judge again/u);
         assert.match(failed.stdout, /FAILED case-1\.check-must: [\s\S]*FAILED case-2\.check-must-2: /u);
         assert.equal(judged(calls(), "check-must").length, 1, "a readable failing verdict is not asked for again");
         assert.equal(judged(calls(), "check-must-2").length, 2, "the first readable verdict ends the asking");
-        assert.equal(fs.existsSync(receiptFile), false);
+        assert.deepEqual(written().run.unlistedMisses, ["case-1", "case-2"]);
       }
 
       {
@@ -2171,9 +2282,11 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
         assert.match(crashed.stdout, /FAILED case-1\.check-must: Fake evidence/u, "a readable verdict stands even when the judge process then fails");
         assert.equal(fs.readFileSync(crashedLog, "utf8").trim().split("\n").filter((line) => JSON.parse(line).role === "judge").length, 2, "each case is judged once");
 
+        fs.rmSync(receiptFile);
         const both = run(["fixture", ...fake], unreadable("quotes", 99, { FAKE_LOG: path.join(dir, "both.jsonl"), FAKE_FAIL: "check-must" }));
         assert.equal(both.status, 1);
         assert.match(both.stdout, /FAILED case-1\.check-must: Fake evidence/u, "an unreadable reply does not hide another case's failure");
+        assert.equal(fs.existsSync(receiptFile), false, "a miss beside a case with no verdict keeps no receipt");
         assert.match(both.stderr, /suite\(s\) failed: fixture\. Fix the behavior or the skill[\s\S]*harness error in fixture/u);
       }
     }
@@ -2202,7 +2315,10 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
         assert.deepEqual(calls(), [], "invalid options must not launch a subject or judge");
       }
     }
+  }
 
+  function testWorkspaces({ runFixture, fake }) {
+    const { heldOutEvidence } = require("./skill-evals-run.cjs");
     {
       // A suite that sources a repository fixture gets a scratch copy as the working folder, and the judge sees what the subject changed.
       const withRepo = (files) => (suite, root) => {
@@ -2573,7 +2689,7 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
       fs.rmSync(receiptFile);
       const other = run(["fixture", ...fake], { FAKE_FAIL: "c2-must" });
       assert.equal(other.status, 1, "a failure outside the known case still fails the run");
-      assert.equal(fs.existsSync(receiptFile), false);
+      assert.throws(() => requireEvidence(dir), /doesn't count: failed check: c2-must/u, "and its receipt doesn't count");
       const known = value => ({ issue: "https://github.com/ourostack/desk/issues/1", case: value, observed: "2026-11-13" });
       suite.knownFailure = [known("case-1"), known("case-2")];
       fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(suite, null, 2)}\n`);
@@ -2589,6 +2705,53 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
       delete suite.knownFailure;
       fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(suite, null, 2)}\n`);
       assert.doesNotThrow(() => verifyReceipt("evals/receipts/fixture.json", dir), "the receipt stands once the annotation is deleted");
+    }
+
+    {
+      // Two unlisted misses in one hosted run: the receipt is kept, refused, and then accepted once each case is measured, with no second run.
+      const { dir, suite, run, receiptFile, receipt: written } = runFixture((value) => {
+        value.cases.push({ ...value.cases[0], id: "case-2", description: "Second.", checks: value.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+      });
+      const url = "https://github.com/ourostack/desk/actions/runs/900/attempts/1";
+      const missed = { FAKE_FAIL: "check-must,check-must-2", DESK_EVAL_RUN_URL: url };
+      // One of several hosted rounds has no link, and its receipt would hide what the others missed.
+      for (const [flags, env] of [[["--case", "case-1"]], [["--no-receipt"]], [[], { DESK_EVAL_HOSTED_ROUND: "1", DESK_EVAL_RUN_URL: "" }]]) {
+        assert.equal(run(["fixture", ...fake, ...flags], { ...missed, ...env }).status, 1);
+        assert.equal(fs.existsSync(receiptFile), false, flags.join(" "));
+      }
+      const failed = run(["fixture", ...fake], missed);
+      assert.equal(failed.status, 1);
+      assert.match(failed.stdout, /FAILED case-1\.check-must: [\s\S]*Kept evals\/receipts\/fixture\.json, but it doesn't qualify yet: case-1, case-2 missed/u);
+      const kept = fs.readFileSync(receiptFile, "utf8");
+      const { subjectModel, judgeModel, reasoningEffort } = written().run;
+      assert.equal(written().run.url, url);
+      assert.match(kept, /^    "unlistedMisses": \[$/mu, "the hosted workflow finds the misses by this line");
+      const verify = () => spawnSync(process.execPath, [cli, "verify", "evals/receipts/fixture.json", dir], { encoding: "utf8" });
+      assert.match(verify().stderr, /failed check: check-must$/mu);
+
+      const side = (commit, id, failures) => ({ commit: commit.repeat(40), runs: [{ url: `https://github.com/ourostack/desk/actions/runs/${id}`, passed: 12 - failures, failed: failures, unjudged: 0 }] });
+      const counts = (index, first, failures) => ({ caseFingerprint: caseFingerprint(suite, suite.cases[index], dir), subjectModel, judgeModel, reasoningEffort, isolated: true, main: side("a", first, failures), change: side("b", first + 1, failures) });
+      const save = () => fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(suite, null, 2)}\n`);
+      suite.knownFailure = { issue: "https://github.com/ourostack/desk/issues/1", case: "case-1", observed: "2026-12-31", counts: counts(0, 901, 1) };
+      suite.settledMiss = { case: "case-2", run: url, counts: counts(1, 903, 0) };
+      save();
+      assert.match(verify().stdout, /Verified fixture/u);
+      const validated = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+      assert.match(validated.stdout, /SETTLED MISS fixture\/case-2: missed once in https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/900\/attempts\/1/u);
+      assert.equal(fs.readFileSync(receiptFile, "utf8"), kept, "the accepted receipt is the one the failed run wrote");
+
+      // The next run writes its own receipt, and the entry left from the last one has to go.
+      const next = run(["fixture", ...fake]);
+      assert.equal(next.status, 0, next.stderr);
+      assert.match(next.stdout, /Recorded .*Delete settledMiss from evals\/fixture\.json/u);
+      assert.match(verify().stderr, /settledMiss case-2 covers only the receipt from \S+\/900\/attempts\/1, and this one is from a run with no link; delete the entry/u);
+      const again = run(["fixture", ...fake], { FAKE_FAIL: "check-must-2" });
+      assert.equal(again.status, 1, "an old settled miss doesn't cover a new one");
+      assert.match(again.stdout, /doesn't qualify yet: case-2 missed.*Delete settledMiss/u);
+      fs.writeFileSync(receiptFile, kept);
+      delete suite.settledMiss;
+      save();
+      assert.match(verify().stderr, /failed check: check-must-2$/mu);
     }
 
     {
@@ -2748,7 +2911,8 @@ isolation.freeLoopbackPort = () => 23012;
 isolation.servePreview = async () => () => {};
 isolation.confined = (command, { env, previewPort }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env, previewPort }) + "\\n");
-  if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
+  if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs") && command[2].startsWith("[")) return ["/usr/bin/false"];
+  if (process.env.WALLS_NO_LAUNCH && command[2] === "subject") return ["/usr/bin/false"];
   return ["/usr/bin/env", "-i", ...Object.entries(env).map(([key, value]) => key + "=" + value), ...command];
 };
 `);
@@ -2778,7 +2942,14 @@ isolation.confined = (command, { env, previewPort }) => {
       assert.equal(calls().filter(({ args }) => /Held-out oracle[^#]*# tests 1\n# pass 1\n/u.test(args.join(" "))).length, 1, "held-out tests run inside the walls too");
       assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("shared-")), [], "the shared folders are removed");
 
-      assert.match(run(args, { ...walled, WALLS_NO_EVIDENCE: "1" }).stderr, /could not gather the workspace evidence/u);
+      const missingEvidence = run(args, { ...walled, WALLS_NO_EVIDENCE: "1" });
+      assert.equal(missingEvidence.status, 1);
+      assert.match(missingEvidence.stderr, /could not gather the workspace evidence/u);
+      assert.match(missingEvidence.stdout, /measured: \d+ ms; outcome=ok/u);
+      const missingLaunch = run(args, { ...walled, WALLS_NO_LAUNCH: "1" });
+      assert.equal(missingLaunch.status, 1);
+      assert.match(missingLaunch.stderr, /the subject process could not start/u);
+      assert.doesNotMatch(missingLaunch.stdout, /SUBJECT TIME /u);
       fs.rmSync(started);
       assert.match(run(args, { ...walled, WALLS_REASON: "no walls here" }).stderr, /no walls here\. No case ran\./u);
       assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, /needs a Copilot sign-in/u);
@@ -2788,8 +2959,12 @@ isolation.confined = (command, { env, previewPort }) => {
       assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }
-  testRunner();
+  const shared = fixtures();
+  if (!group || group === "receipts") testReceipts(shared);
+  if ((!group || group === "workspaces") && process.platform !== "win32") testWorkspaces(shared);
+}
 
+function testSources() {
   {
     // #1780: the case only asks for an edit, so the reply check must not demand listing moves and deletions.
     const crew = JSON.parse(fs.readFileSync(path.join(root, "evals", "crew-shared-initiatives.json"), "utf8"));
@@ -2830,7 +3005,7 @@ isolation.confined = (command, { env, previewPort }) => {
       requirements: [{ id: "r1", description: "First." }, { id: "r2", description: "Second." }],
       cases: [{ id: "c1", description: "Case.", prompt: "Go.", checks: [
         { id: "m", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required." },
-        { id: "n", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Forbidden." },
+        { id: "n", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Nothing forbidden." },
       ] }],
     };
     validateSuite(suite, mainCheckout, "plugins-root", null, { pluginsRoot: second });
@@ -2873,13 +3048,13 @@ isolation.confined = (command, { env, previewPort }) => {
     const stopApi = {
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
-      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
       validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
       validateRepo: () => { throw new Error("validateSuite stops this run before the whole-tree pre-check"); },
       contractFingerprint: () => "",
       recordResult: () => {},
     };
     const secondCheckout = scratch.make(".validate-wiring-");
+    fs.writeFileSync(path.join(secondCheckout, "suite.json"), JSON.stringify({ schemaVersion: 1, id: "x", sources: [], cases: [] }));
     runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[0], path.resolve(process.cwd()),
       "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
@@ -2895,10 +3070,10 @@ isolation.confined = (command, { env, previewPort }) => {
     // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
     const { runCommand } = require("./skill-evals-run.cjs");
     const checkout = scratch.make(".prevalidate-");
+    fs.writeFileSync(path.join(checkout, "suite.json"), JSON.stringify({ schemaVersion: 1, id: "x", sources: [], cases: [] }));
     const api = (receiptRoots) => ({
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
-      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
       validateSuite: () => ({ fingerprint: "f" }),
       validateRepo: (repoRoot) => { receiptRoots.push(repoRoot); throw new Error("whole-tree pre-check"); },
       contractFingerprint: () => "",
@@ -2980,7 +3155,22 @@ isolation.confined = (command, { env, previewPort }) => {
   require("./test-skill-evals-isolation.cjs");
   require("./test-skill-evals-3376.cjs");
   require("./test-skill-evals-3334.cjs");
-  console.log("Skill eval tests passed.");
-} finally {
-  scratch.remove();
 }
+
+// The standalone check runs the same groups that coverage times in separate workers.
+const groups = ["contracts", "receipts", "workspaces"];
+function run(group) {
+  if (group !== undefined) assert.ok(groups.includes(group), `Unknown skill eval test group: ${group}`);
+  scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
+  try {
+    if (!group || group === "contracts") testContracts();
+    if (group !== "contracts") testRunner(group);
+    if (!group || group === "contracts") testSources();
+    console.log(group ? `Skill eval ${group} tests passed.` : "Skill eval tests passed.");
+  } finally {
+    scratch.remove();
+  }
+}
+
+module.exports = { groups, run };
+if (require.main === module) run();

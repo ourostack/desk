@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
+import { syncBuiltinESMExports } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -13,8 +14,12 @@ const scratchPath = require.resolve("../../../../../scripts/skill-evals-scratch.
 const runnerPath = require.resolve("../../../../../scripts/skill-evals-run.cjs")
 const { markScratch, removeAbandoned, suiteScratch } = require(scratchPath)
 const { stopAbandoned } = require(runnerPath)
+const childProcesses = require("node:child_process")
 
-test("only complete records of confirmed-dead runners are removed", { skip: process.platform === "win32" }, async () => {
+const startAt = time => process.platform === "win32" ? `win32:${time}` : process.platform === "darwin" ? `darwin:${time}` : `linux:00000000-0000-0000-0000-000000000001:${Date.parse(time)}`
+const tempEnv = temp => ({ ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp })
+
+test("only complete records of confirmed-dead runners are removed", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-check-"))
   try {
     const make = (name, record) => {
@@ -22,8 +27,8 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
       if (record !== undefined) fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), record)
       return directory
     }
-    const start = process.platform === "darwin" ? "darwin:2026-01-01T00:00:00.000Z" : "linux:00000000-0000-0000-0000-000000000001:123"
-    const later = process.platform === "darwin" ? "darwin:2026-01-01T00:00:01.000Z" : "linux:00000000-0000-0000-0000-000000000001:456"
+    const start = startAt("2026-01-01T00:00:00.000Z")
+    const later = startAt("2026-01-01T00:00:01.000Z")
     const record = (pid, started = start, isolated = false) => JSON.stringify({ pid, start: started, isolated })
     const absent = make("absent", record(101))
     const reused = make("reused", record(102))
@@ -85,6 +90,39 @@ test("a runner that can't say when it started leaves no marker", t => {
     Object.defineProperty(process, "platform", platform)
   }
   assert.deepEqual(fs.readdirSync(directory), [])
+})
+
+test("Windows cleanup preserves scratch when either owner cannot be confirmed", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-owner-"))
+  const directory = path.join(root, "skill-eval-owner's")
+  fs.mkdirSync(directory)
+  fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), JSON.stringify({ pid: 101, start: "win32:2020-01-01T00:00:00.123Z", isolated: false }))
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")
+  const spawnSync = childProcesses.spawnSync
+  let reply
+  t.mock.method(childProcesses, "spawnSync", (file, args, options) => {
+    if (!args.includes("-EncodedCommand")) return spawnSync(file, args, options)
+    const script = Buffer.from(args.at(-1), "base64").toString("utf16le")
+    assert.ok(script.includes("skill-eval-owner''s"))
+    assert.match(script, /\$folder -eq \$self -and \$file -eq \$self/u)
+    return reply
+  })
+  syncBuiltinESMExports()
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+  try {
+    for (reply of [{ status: 0, stdout: "" }, { status: 1, stdout: "owned" }, { status: null, stdout: "" }]) {
+      await removeAbandoned(root, {
+        kill: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }) },
+        stop: () => assert.fail("an unconfirmed owner cannot be removed"),
+      })
+      assert.equal(fs.existsSync(directory), true)
+    }
+  } finally {
+    Object.defineProperty(process, "platform", platform)
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    removeTreeSync(root)
+  }
 })
 
 test("a record that can't be published leaves nothing half-written", { skip: process.platform === "win32" }, t => {
@@ -180,13 +218,21 @@ const exited = child => child.exitCode !== null || child.signalCode !== null
 
 async function killGroups(children) {
   for (const child of children) {
+    if (process.platform === "win32") {
+      if (!exited(child)) {
+        const exit = once(child, "exit")
+        child.kill("SIGKILL")
+        await exit
+      }
+      continue
+    }
     const exit = exited(child) ? null : once(child, "exit")
     try { process.kill(-child.pid, "SIGKILL") } catch (error) { if (error.code !== "ESRCH" && error.code !== "EPERM") throw error }
     await exit
   }
 }
 
-test("every folder family stays out of the checkout and goes on a normal exit, and a stopped run's go at the next start", { skip: process.platform === "win32", timeout: 120000 }, async () => {
+test("every folder family stays out of the checkout and goes on a normal exit, and a stopped run's go at the next start", { timeout: 120000 }, async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-families-"))
   const checkout = path.join(base, "checkout")
   const temp = path.join(base, "temp")
@@ -205,7 +251,7 @@ test("every folder family stays out of the checkout and goes on a normal exit, a
     else setInterval(() => {}, 1000)
   `
   const start = async mode => {
-    const child = spawn(process.execPath, ["-e", program, checkout, mode, ...families], { detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"], env: { ...process.env, TMPDIR: temp } })
+    const child = spawn(process.execPath, ["-e", program, checkout, mode, ...families], { detached: process.platform !== "win32", stdio: ["ignore", "ignore", "inherit", "ipc"], env: tempEnv(temp) })
     children.push(child)
     const exit = once(child, "exit")
     const [message] = await Promise.race([once(child, "message"), exit.then(([code]) => assert.fail(`the fixture run ended early with ${code}`))])
@@ -243,7 +289,54 @@ test("every folder family stays out of the checkout and goes on a normal exit, a
   }
 })
 
-const deadStart = process.platform === "darwin" ? "darwin:2020-01-01T00:00:00.000Z" : "linux:00000000-0000-0000-0000-000000000001:1"
+test("a stopped run's own temp folders go at the next start, and a finished run leaves none", { timeout: 120000 }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-process-"))
+  const checkout = path.join(base, "checkout")
+  const temp = path.join(base, "temp")
+  const children = []
+  // The git settings every run makes, and the sockets and filter an isolated run makes on Linux.
+  const program = `
+    const fs = require("node:fs"), path = require("node:path")
+    const [mode, repo] = process.argv.slice(1)
+    fs.mkdirSync(repo)
+    require(${JSON.stringify(runnerPath)}).commitBaseline(repo)
+    if (process.platform !== "win32") require(${JSON.stringify(path.join(repository, "scripts", "skill-evals-walls-linux.cjs"))}).modelSocketPath()
+    process.send(fs.readdirSync(require("node:os").tmpdir()))
+    if (mode === "finish") process.disconnect()
+    else setInterval(() => {}, 1000)
+  `
+  const start = async (mode, name) => {
+    const child = spawn(process.execPath, ["-e", program, mode, path.join(base, name)], { detached: process.platform !== "win32", stdio: ["ignore", "ignore", "inherit", "ipc"], env: tempEnv(temp) })
+    children.push(child)
+    const exit = once(child, "exit")
+    const [made] = await Promise.race([once(child, "message"), exit.then(([code]) => assert.fail(`the fixture run ended early with ${code}`))])
+    return { child, exit, made }
+  }
+  const kinds = names => names.map(name => name.replace(/-[^-]+$/u, "")).sort()
+  const both = process.platform === "win32" ? ["skill-eval-gitconfig"] : ["skill-eval-gitconfig", "skill-eval-walls"]
+  try {
+    fs.mkdirSync(checkout)
+    fs.mkdirSync(temp)
+    const finished = await start("finish", "finished")
+    assert.deepEqual(kinds(finished.made), both)
+    assert.deepEqual((await finished.exit)[0], 0)
+    assert.deepEqual(fs.readdirSync(temp), [])
+
+    const live = await start("hold", "live")
+    const stopped = await start("hold", "stopped")
+    stopped.child.kill("SIGKILL")
+    await stopped.exit
+    assert.deepEqual(kinds(fs.readdirSync(temp)), [...both, ...both].sort())
+    const next = openAndFinish(checkout, temp)
+    assert.equal(next.status, 0, next.stderr)
+    assert.deepEqual(fs.readdirSync(temp).sort(), live.made.sort())
+  } finally {
+    await killGroups(children)
+    removeTreeSync(base)
+  }
+})
+
+const deadStart = startAt("2020-01-01T00:00:00.000Z")
 function deadScratch(root, name, isolated) {
   const directory = path.join(root, `skill-eval-${name}`)
   fs.mkdirSync(path.join(directory, "case"), { recursive: true })
@@ -252,7 +345,7 @@ function deadScratch(root, name, isolated) {
   fs.writeFileSync(path.join(directory, ".skill-eval-runner.json"), JSON.stringify({ pid: process.pid, start: deadStart, isolated }))
   return directory
 }
-const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: { ...process.env, TMPDIR: temp } })
+const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })
 
 test("a start clears dead isolated and ordinary scratch and leaves the rest", { skip: process.platform === "win32", timeout: 120000 }, () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-kinds-"))
@@ -379,40 +472,63 @@ test("a removal refused after its record has gone is tried again", { skip: proce
   assert.deepEqual(fs.readdirSync(root), [])
 })
 
-test("the real harness tests, killed partway in a disposable checkout, leave nothing untracked and are cleared by the next run", { skip: process.platform === "win32", timeout: 300000 }, async () => {
+test("the real harness tests, killed partway in a disposable checkout, leave nothing untracked and are cleared by the next run", { timeout: 300000 }, async () => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "scratch-harness-")))
   const checkout = path.join(base, "checkout")
   const temp = path.join(base, "temp")
   const children = []
+  // Another run may rename a scratch folder to `.removing` and delete it between the two reads, so a folder that is gone holds no fixture.
+  const entries = directory => {
+    try { return fs.readdirSync(directory) } catch (error) { if (error.code === "ENOENT") return []; throw error }
+  }
   const scratchWithFixture = known => fs.readdirSync(temp).map(name => path.join(temp, name))
-    .find(directory => !known.includes(directory) && path.basename(directory).startsWith("skill-eval-tests-") && fs.readdirSync(directory).some(name => name.startsWith(families[0])))
+    .find(directory => !known.includes(directory) && path.basename(directory).startsWith("skill-eval-tests-") && !directory.endsWith(".removing") && entries(directory).some(name => name.startsWith(families[0])))
   const start = async (known = []) => {
-    const child = spawn(process.execPath, ["scripts/test-skill-evals.cjs"], { cwd: checkout, detached: true, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, TMPDIR: temp } })
+    const child = spawn(process.execPath, ["scripts/test-skill-evals.cjs"], { cwd: checkout, detached: process.platform !== "win32", stdio: ["ignore", "ignore", "pipe"], env: tempEnv(temp) })
     children.push(child)
+    let stderr = ""
+    child.stderr.on("data", data => { stderr = `${stderr}${data}`.slice(-8000) })
     for (;;) {
       const inCheckout = fs.readdirSync(checkout).some(name => name.startsWith(families[0]))
       const directory = scratchWithFixture(known)
       if (inCheckout || directory !== undefined) return { child, directory }
-      assert.equal(exited(child), false, "the harness tests ended before making a folder")
+      assert.equal(exited(child), false, `the harness tests ended before making a folder: ${stderr}`)
       await new Promise(resolve => setTimeout(resolve, 20))
     }
   }
   try {
     fs.mkdirSync(temp)
     git(base, "clone", "-q", "--shared", repository, checkout)
+    // A draft waiting for evaluation must reach the harness tests too.
+    removeTreeSync(path.join(checkout, "evals", "receipts"))
     for (const name of ["test-skill-evals.cjs", "test-skill-evals-scratch.cjs", "skill-evals-scratch.cjs", "skill-evals-isolation.cjs"]) fs.copyFileSync(path.join(repository, "scripts", name), path.join(checkout, "scripts", name))
     git(checkout, "add", "-A")
-    const first = await start()
+    const unmarked = path.join(temp, "skill-eval-tests-unmarked")
+    fs.mkdirSync(unmarked)
+    fs.writeFileSync(path.join(unmarked, "keep.txt"), "unmarked")
+    // Hold a real harness scratch owner at a fixture, so unrelated assertions later in the full script cannot end the live control.
+    const liveChild = spawn(process.execPath, ["-e", `
+      const fs = require("node:fs"), path = require("node:path")
+      const scratch = require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1])
+      fs.writeFileSync(path.join(scratch.make(${JSON.stringify(families[0])}), "keep.txt"), "live")
+      process.send(scratch.directory)
+      setInterval(() => {}, 1000)
+    `, checkout], { detached: process.platform !== "win32", stdio: ["ignore", "ignore", "inherit", "ipc"], env: tempEnv(temp) })
+    children.push(liveChild)
+    const liveExit = once(liveChild, "exit")
+    const [liveDirectory] = await Promise.race([once(liveChild, "message"), liveExit.then(([code]) => assert.fail(`the live control ended early with ${code}`))])
+    const liveContents = fs.readdirSync(liveDirectory)
+    const first = await start([liveDirectory])
     const exit = once(first.child, "exit")
     first.child.kill("SIGKILL")
     await exit
     assert.deepEqual(untracked(checkout), [])
-    const second = await start([first.directory])
+    const second = await start([liveDirectory, first.directory])
     assert.equal(fs.existsSync(first.directory), false, "the next run removed what the killed one left")
-    const third = await start([second.directory])
-    assert.equal(fs.existsSync(second.directory), true, "a run still going keeps its folder")
-    assert.equal(exited(second.child), false)
-    assert.notEqual(third.directory, second.directory)
+    assert.equal(exited(liveChild), false)
+    assert.deepEqual(fs.readdirSync(liveDirectory), liveContents, "a run still going keeps its files")
+    assert.notEqual(second.directory, liveDirectory)
+    assert.equal(fs.readFileSync(path.join(unmarked, "keep.txt"), "utf8"), "unmarked")
     assert.deepEqual(untracked(checkout), [])
   } finally {
     await killGroups(children)

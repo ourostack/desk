@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { callbackCopy, legacyCallback, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { shellQuote } from "../util/shell-quote.js"
@@ -694,6 +695,7 @@ export function scheduleStatusLines(schedules, states, now) {
     }
     const gate = gateStatus(schedule, state, now)
     if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state.targetGone, state.offered, schedule.source)}${gate ? ` ${gate}.` : ""}${recovery}`
+    if (state.claimedElsewhere?.blocked) return `${claimedLine(schedule.name, state.claimedElsewhere)}${recovery}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name}${schedule.source ? ` in ${schedule.source}` : ""} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
@@ -702,7 +704,8 @@ export function scheduleStatusLines(schedules, states, now) {
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
     const wait = due - now
     const next = wait <= 0 ? "due now" : `next run in ${span(wait)} (${new Date(due).toISOString()})`
-    return `${head}, ${sent}, ${next}${retired}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${recovery}`
+    const claim = state.claimedElsewhere ? `, ${claimedLine(schedule.name, state.claimedElsewhere)}` : ""
+    return `${head}, ${sent}, ${next}${claim}${retired}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${recovery}`
   })
 }
 
@@ -949,6 +952,81 @@ function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, origi
   return printing
 }
 
+// Runners on several hosts can share one claims folder (`paths.claims`). Each schedule name has one claim there: the runner
+// that holds it is the only one that offers that schedule's due run, and its acknowledgement records the delivery in the claim
+// before its own state, so a runner whose receipt went missing, and every other runner, reconcile against it before sending.
+// Without a claims folder nothing here runs.
+const CLAIMS_FILE = "schedule-claims.json"
+const claimsFile = paths => paths.claims ? path.join(paths.claims, CLAIMS_FILE) : null
+const claimant = paths => digest([os.hostname(), foldPath(paths.state)])
+// A runner that stopped polling gives up its claim, so a live one can carry the schedule on.
+const claimLease = schedule => Math.max(2 * checkInterval(schedule), 60 * MINUTE_MS)
+const claimFree = (claim, schedule, now, lastSentAt) => claim.sent
+  ? Boolean(lastSentAt) && claim.sent <= lastSentAt
+  : !(now - Date.parse(claim.at) < claimLease(schedule))
+
+function recordLanding(state, at) {
+  clearOffer(state)
+  const confirmed = exactTime(state.lastSentAt) ? Math.max(at, Date.parse(state.lastSentAt)) : at
+  return {
+    ...state,
+    lastSentAt: new Date(confirmed).toISOString(),
+    nextAt: new Date(confirmed + checkInterval(state)).toISOString(),
+    ...(state.whenEveryMinutes ? { notBefore: new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
+  }
+}
+
+/**
+ * Takes or refreshes this runner's claim. Refused while another runner holds it, and whenever the claim records a delivery
+ * this runner hasn't counted, its own included: an acknowledgement can land while a poll is still working from older state.
+ */
+function takeClaim(paths, schedule, { wake, slot, at, now, lastSentAt, blocked }) {
+  const me = claimant(paths)
+  return updateStates(claimsFile(paths), (claims, invalid) => {
+    const claim = claims[schedule.name]
+    const free = !claim || (claim.sent ? claim.wake !== wake && claimFree(claim, schedule, now, lastSentAt) : claim.by === me || claimFree(claim, schedule, now, lastSentAt))
+    if (invalid || !free) return { result: { ok: false, claim } }
+    claims[schedule.name] = { by: me, wake, slot, at, ...(blocked ? { blocked } : {}) }
+    return { write: true, result: { ok: true } }
+  }, { create: true })
+}
+
+function settleClaim(paths, name, wake, sent) {
+  const me = claimant(paths)
+  updateStates(claimsFile(paths), claims => {
+    const claim = claims[name]
+    if (claim?.by !== me || claim.wake !== wake) return { result: false }
+    claim.sent = sent
+    delete claim.blocked
+    return { write: true, result: true }
+  }, { create: true })
+}
+
+/**
+ * What the shared claim says about a schedule before this runner acts: its own delivery whose receipt went missing here,
+ * another runner's delivery, or another runner still working on the run. Returns the state to keep and whether to stand down.
+ */
+function reconcileClaim(paths, schedule, state, claim, now) {
+  const me = claimant(paths)
+  delete state.claimedElsewhere
+  if (!claim) return { state }
+  if (claim.sent) {
+    const mine = claim.by === me && claim.wake === state.owedKey
+    const newer = !state.lastSentAt || claim.sent > state.lastSentAt
+    return { state: mine || newer ? recordLanding(state, Date.parse(claim.sent)) : state }
+  }
+  if (claim.by === me || claimFree(claim, schedule, now, state.lastSentAt)) return { state }
+  // Another runner owns this run. An offer of ours from before its claim can no longer confirm delivery.
+  if (state.offer) state.offer.withdrawn = true
+  state.claimedElsewhere = { since: claim.at, ...(claim.blocked ? { blocked: claim.blocked } : {}) }
+  return { state, standDown: true }
+}
+
+function claimedLine(name, { since, blocked }) {
+  if (!blocked) return `claimed by another runner since ${since}`
+  return `Schedule ${JSON.stringify(name)} is blocked on another runner. Session ${blocked.session}: ${blocked.reason}. No owner was told. ${blocked.fix} Set alertSession on the schedule to a reachable owner.`
+}
+
 /**
  * Print the schedules that are due. A new schedule is first due one interval after it is first seen. A due schedule is offered
  * once per poll with the same id until a delivery lands, so a runner that holds it (the session still has the last prompt
@@ -971,6 +1049,9 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   const holds = new Map()
   const wakes = new Map()
   const callback = callbackFor.bind(null, { ackCommand, passConfig, paths, ackFlags })
+  const sharing = Boolean(claimsFile(paths))
+  const claimed = sharing ? readStates(claimsFile(paths), null) : null
+  if (sharing && !claimed) throw problem("desk_schedules_claims_invalid", "schedule claims", `${claimsFile(paths)} is not a JSON object`, "check the folder given as the claims location", "restore the claims file from the runner that wrote it last, then poll again")
   for (const schedule of schedules) {
     const done = id => callback(schedule.name, id)
     const previous = currentState(schedule, stored)
@@ -988,28 +1069,42 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       delete polled[schedule.name].lastGate
       delete polled[schedule.name].notBefore
     }
-    const state = polled[schedule.name]
+    if (!sharing) delete polled[schedule.name].claimedElsewhere
+    let state = polled[schedule.name]
     if (state.targetGone) {
       // A withdrawn prompt can still have a blocked destination. The owner alert has its own reservation.
-      if (state.targetGone.alertedAt || state.offered) continue
-      const gone = { ...state.targetGone }
-      state.targetGone = gone
-      const recipient = reserveOwner(paths, schedule, gone, gone.session)
-      if (!recipient) continue
-      gone.message ??= alertMessage(schedule.name, state, now)
-      const id = alertId(schedule, recipient, state.owedKey)
-      state.offered = id
-      wakes.set(schedule.name, {
-        id, name: `Schedule alert: ${schedule.name}`, session: recipient,
-        occurrence: scheduleOccurrence(schedule, ["alert", state.owedKey, recipient]),
-        // Pin the recipient even when the runner has a broad fallback. Shepherd refuses a second send to the same id.
-        fallback: { session: recipient }, seenAt: state.owedAt, message: gone.message, done: done(id),
-      })
+      const waiting = state.targetGone.alertedAt || state.offered
+      const gone = waiting ? state.targetGone : (state.targetGone = { ...state.targetGone })
+      const recipient = waiting ? null : reserveOwner(paths, schedule, gone, gone.session)
+      if (recipient) {
+        gone.message ??= alertMessage(schedule.name, state, now)
+        const id = alertId(schedule, recipient, state.owedKey)
+        state.offered = id
+        wakes.set(schedule.name, {
+          id, name: `Schedule alert: ${schedule.name}`, session: recipient,
+          occurrence: scheduleOccurrence(schedule, ["alert", state.owedKey, recipient]),
+          // Pin the recipient even when the runner has a broad fallback. Shepherd refuses a second send to the same id.
+          fallback: { session: recipient }, seenAt: state.owedAt, message: gone.message, done: done(id),
+        })
+      }
+      // Keep the run claimed while its destination is blocked, and tell the other runners when nobody else was told.
+      if (sharing && state.owedKey) {
+        const blocked = gone.needsOwner ? { session: gone.session, reason: gone.reason, fix: gone.fix } : undefined
+        takeClaim(paths, schedule, { wake: state.owedKey, slot: state.nextAt, at: nowIso, now, lastSentAt: state.lastSentAt, blocked })
+      }
       continue
     }
+    if (sharing) {
+      const reconciled = reconcileClaim(paths, schedule, state, claimed[schedule.name], now)
+      state = polled[schedule.name] = reconciled.state
+      if (reconciled.standDown) continue
+    }
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
+    const before = sharing ? structuredClone(state) : null
     const follow = readHold(stored, schedule.name, true)
-    const retry = state.offer && !state.offer.withdrawn
+    // Shared runners never replay a check's report older than one check: a second sender may act on it.
+    const stale = sharing && schedule.when && state.offer && !(now - Date.parse(state.owedAt) < checkInterval(schedule))
+    const retry = state.offer && !state.offer.withdrawn && !stale
     // Retries share a wake id. A refusal can only settle the latest attempt.
     const unanswered = state.offered && (state.receipt || !state.lastError || deliveryUnconfirmed(state))
     if (unanswered && state.lastError?.startsWith(NOT_DELIVERED)) state.lastError = MISSING_RECEIPT
@@ -1051,6 +1146,13 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       state.offer = { scope: scope(paths), authority: authority(schedule) }
     }
     const id = state.owedKey
+    if (sharing) {
+      const taken = takeClaim(paths, schedule, { wake: id, slot: state.nextAt, at: nowIso, now, lastSentAt: state.lastSentAt })
+      if (!taken.ok) {
+        polled[schedule.name] = reconcileClaim(paths, schedule, before, taken.claim, now).state
+        continue
+      }
+    }
     state.receipt = retry && unanswered ? "missing" : "pending"
     state.offered = id
     wakes.set(schedule.name, {
@@ -1108,6 +1210,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     const { name } = schedule
     const state = currentState(schedule, states)
     if (state.lastError) errors.push({ name, error: state.targetGone && state.lastError !== HELD ? alertMessage(name, state, now) : state.lastError })
+    else if (state.claimedElsewhere?.blocked) errors.push({ name, error: claimedLine(name, state.claimedElsewhere) })
   }
   return { at: nowIso, wakes: accepted, errors, status: scheduleStatusLines(visible, states, observationTime() ?? now) }
 }
@@ -1167,6 +1270,8 @@ export function ackSchedule({ paths, name, wake, error, now }) {
     if (!owner && (state.offer?.withdrawn || state.owedKey !== wake)) return { result: ignored() }
     const result = applyReceipt(states, { name, wake, error, now, source: schedule.source })
     if (state.offer && result.changed) state.offer.evidence = evidence(name, state)
+    // The shared record comes first: if this runner's own write is lost, the claim still says the run landed.
+    if (claimsFile(paths) && !owner && !error && result.changed) settleClaim(paths, name, wake, states[name].lastSentAt)
     if (!owner && !error && result.changed) result.id = wake
     return { write: result.changed, result }
   })
@@ -1193,14 +1298,7 @@ function applyReceipt(states, { name, wake, error, now, source }) {
     if (state.targetGone) refreshFix(state, name, source)
     else if (state.lastError.startsWith(UNCONFIRMED)) return { ok: true, changed: true, reason: "delivery unconfirmed; the schedule stays due" }
   } else {
-    clearOffer(state)
-    const confirmed = exactTime(state.lastSentAt) ? Math.max(now, Date.parse(state.lastSentAt)) : now
-    states[name] = {
-      ...state,
-      lastSentAt: new Date(confirmed).toISOString(),
-      nextAt: new Date(confirmed + checkInterval(state)).toISOString(),
-      ...(state.whenEveryMinutes ? { notBefore: new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
-    }
+    states[name] = recordLanding(state, now)
   }
   if (state.targetGone) return { ok: true, changed: true, reason: alertMessage(name, state, now) }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the schedule stays due" : "recorded the delivery and moved the next run one interval on" }

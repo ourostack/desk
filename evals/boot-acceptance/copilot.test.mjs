@@ -329,7 +329,7 @@ test("removing a run's folder removes the shared-cache link and never the shared
     const shared = path.join(dir, "shared", "copilot-pkg")
     const run = path.join(dir, "run")
     mkdirSync(run, { recursive: true })
-    shareCopilotPackageCache({ homeDir: path.join(run, "home"), sharedDir: shared })
+    shareCopilotPackageCache({ homeDir: path.join(run, "home"), sharedDir: path.relative(process.cwd(), shared) }) // `--out-dir` can be relative
     writeFileSync(path.join(shared, "runtime.bin"), "x")
     assert.equal(existsSync(path.join(run, "home", "Library", "Caches", "copilot", "pkg", "runtime.bin")), true)
     assert.equal(await cleanupRunDir(run), true)

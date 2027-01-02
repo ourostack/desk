@@ -1,0 +1,3 @@
+Desk now explains how to start a new desk when `DESK` points to a missing folder. The [setup guide](../../SETUP.md) uses HTTPS for Claude Code and its dependencies, without requiring an SSH key. Claude Code is retiring plugin-selected agents. If you relied on the plugin default, set `"agent": "desk:worker"` in your Claude user settings or start with `claude --agent desk:worker`.
+
+When other priorities match, `desk_ready` puts a card with a next step ahead of one edited more recently without one. The [Obsidian template](templates/mdbase/README.md) includes a CSS snippet that labels task history and delivery decisions instead of showing raw JSON. The records stay in the card.

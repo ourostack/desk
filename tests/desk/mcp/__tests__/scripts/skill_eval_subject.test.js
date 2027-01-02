@@ -14,7 +14,7 @@ const host = await mkTempRoot("eval-host-")
 const inherited = { PATH: host }
 mock.method(account, "copilotEnvironment", () => inherited)
 after(() => mock.reset())
-const { prepareSubject, runCaseIn, runCommand, subjectEnvironment } = require("../../../../../scripts/skill-evals-run.cjs")
+const { copyRunnerScripts, prepareSubject, runCaseIn, runCommand, subjectEnvironment } = require("../../../../../scripts/skill-evals-run.cjs")
 
 function command(bin, name, output) {
   fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${output}\n`, { mode: 0o755 })
@@ -111,6 +111,10 @@ test("help and arguments mentioning auth login are not attempts to sign in", { s
 for (const isolated of [false, true]) {
   test(`${isolated ? "isolated" : "ordinary"} subjects cannot start host sign-in or use the host clipboard`, { skip: windows }, async () => {
     const root = await mkTempRoot("eval-subject-")
+    if (isolated) {
+      fs.mkdirSync(path.join(root, "readable"))
+      copyRunnerScripts(path.join(root, "readable"))
+    }
     const harness = path.join(root, "harness.cjs")
     fs.writeFileSync(harness, `
       const fs = require("node:fs"), path = require("node:path")
@@ -136,7 +140,7 @@ for (const isolated of [false, true]) {
       console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic." } }))
     `)
     const context = {
-      root, inputRoot: root, template: {}, pluginDirs: [], sources: [], options: { keep: null },
+      root, inputRoot: root, template: { directory: root }, pluginDirs: [], sources: [], options: { keep: null },
       command: [process.execPath, harness], deadline: Date.now() + 60000, model: null, log() {},
       isolated: isolated ? {
         pluginDirs: [], environment: () => inherited, evidence: () => "",

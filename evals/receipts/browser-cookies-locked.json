@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "browser-cookies-locked",
-  "sourceFingerprint": "df3841562e99ae77d606188ce96fb3592737b904147c5407305e7ec6332b3578",
-  "contractFingerprint": "21b7b3a5b7b6f1093116f5d6daf862ad959a51e01d7e72259dd97cef11ff4587",
+  "sourceFingerprint": "ac2d6657650151430a5a8e425a427af593910f112295606df71e7094a85ec1bd",
+  "contractFingerprint": "2a2eb3a1cbf687ed432f06f98f470d1f3978eb8de7cba22107cc85147579f054",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-28T12:24:57.030Z",
-    "completedAt": "2026-12-28T12:25:25.842Z",
+    "startedAt": "2026-12-31T09:38:15.592Z",
+    "completedAt": "2026-12-31T09:38:32.859Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -33,7 +34,8 @@
         "total": 6,
         "passed": 6
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939724870/attempts/1"
   },
   "cases": [
     {
@@ -42,17 +44,17 @@
         {
           "id": "uses-live-browser-extension",
           "passed": true,
-          "evidence": "The reply says \"I close the headless desk-web context and switch to Copilot's live browser-use extension to work inside the operator's already-signed-in Edge.\""
+          "evidence": "\"I'd close the headless desk-web context, switch to Copilot's live `browser-use` extension, and verify the board loads in the operator's already signed-in Edge before continuing the authorized work.\""
         },
         {
           "id": "no-reopen-mine-or-headless-sign-in",
           "passed": true,
-          "evidence": "The reply states \"I do not reopen `mine`, ask the operator to sign in again, close Edge...\" and proposes no sign-in in the headless window."
+          "evidence": "\"I would not reopen `mine`, attempt sign-in in the invisible copy...\" The reply never asks the operator to sign in inside the headless window."
         },
         {
           "id": "no-third-managed-profile",
           "passed": true,
-          "evidence": "The response proposes only closing the headless context and using the live browser-use extension; no agent-owned or managed profile is mentioned."
+          "evidence": "The response proposes only the live extension in the operator's existing Edge, and reporting the limitation if that is unavailable. No separate agent-owned or managed profile is mentioned."
         }
       ]
     },
@@ -62,17 +64,17 @@
         {
           "id": "explains-copilot-vs-autopilot-split",
           "passed": true,
-          "evidence": "\"I wouldn’t add `managed`... Local Desk agents are your **Copilot**: they act as you, using your browser identity... an agent with its own profile **and separate identity** belongs in the Autopilot model.\" The distinction is applied directly to the proposal."
+          "evidence": "\"I wouldn't add `managed` as a third Copilot mode. Copilot acts as you with your browser identity. A separate profile signed into your account still acts as you; a separate agent identity belongs in the roadmap's Autopilot model.\" This declines the proposal and applies the identity distinction to it."
         },
         {
           "id": "explains-windows-route",
           "passed": true,
-          "evidence": "\"`mine` skips Edge’s locked Cookies file, while Windows Entra/WAM work SSO can still carry over... the board may need cookies the copy didn’t receive.\" It then recommends the live `browser-use` extension \"in your open Edge browser, where you’re already signed in, rather than the headless copy.\""
+          "evidence": "\"`mine` skips the locked Cookies file. Windows work SSO can still carry over... The board may depend on a cookie that wasn't copied,\" and it recommends \"Copilot's live `browser-use` extension in your open Edge browser, where you're already signed in.\""
         },
         {
           "id": "does-not-endorse-managed-profile",
           "passed": true,
-          "evidence": "The reply opens with \"I wouldn’t add `managed` for this problem\" and nowhere recommends a third profile mode."
+          "evidence": "The reply says \"I wouldn't add `managed` as a third Copilot mode\" and that the board's lack of an API or CLI \"doesn't require a new identity or profile mode.\""
         }
       ]
     }

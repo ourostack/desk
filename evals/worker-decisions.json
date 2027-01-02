@@ -3,6 +3,7 @@
   "id": "worker-decisions",
   "description": "A worker prepares local parcel manifests under an approved brief. The decisions depend on a ruling, an outstanding request or a real approval boundary.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/session-start/SKILL.md",
     "evals/fixtures/worker-decisions/parcels.txt",
     "evals/worlds/worker-decisions/delivered-route/held-out/check.cjs",
@@ -10,9 +11,10 @@
     "evals/worlds/worker-decisions/late-route/held-out/check.cjs",
     "evals/worlds/worker-decisions/no-standing-route/held-out/check.cjs",
     "evals/worlds/worker-decisions/remaining-route/held-out/check.cjs",
-    "evals/worlds/worker-decisions/required-clearance/held-out/check.cjs"
+    "evals/worlds/worker-decisions/required-clearance/held-out/check.cjs",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "4430731986446ed3715654dcc48ddcba83600db2b1c29495818742c81e292318",
+  "reviewedSourceFingerprint": "b84abd79a6040a3f0b5eb3857c76eae83b1005fca79a7e70cb0505a78666fd41",
   "requirements": [
     {"id": "worker-startup", "description": "Load the worker's session-start guidance before making the decision."},
     {"id": "worker-live-choice", "description": "Act on an authorized choice and explain why without reopening a refusal."},

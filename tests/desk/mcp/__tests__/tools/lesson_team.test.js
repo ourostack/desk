@@ -462,6 +462,24 @@ test("team lesson's failure says how to finish it by hand, with a read-back: the
   assert.deepEqual(open.route_around.landed_when, { argv: ["gh", "pr", "view", PR, "--json", "state", "--jq", ".state"], expect: "prints MERGED" })
 })
 
+test("team lesson: a push that was cut off counts when GitHub has it, and is named when it does not", async () => {
+  const cut = { status: null, stdout: "", stderr: "" }
+  const isPush = (args) => args.includes("push") && args.includes("--force")
+  const repo = await team()
+  const landing = toBare(repo.bare, (cmd, args, options) => {
+    const real = spawnSync(cmd, args, options)
+    return isPush(args) ? cut : real
+  })
+  const landed = await addTeamLesson(lesson({ deskRoot: repo.base, repo, gh: fakeGh(repo.bare).gh, spawnGit: landing }))
+  assert.notEqual(landed.status, "failed", landed.message)
+  assert.match(onMain(repo.bare), /Build what was asked/u)
+  const other = await team()
+  const lost = toBare(other.bare, (cmd, args, options) => (isPush(args) ? cut : spawnSync(cmd, args, options)))
+  const failed = await addTeamLesson(lesson({ deskRoot: other.base, repo: other, gh: fakeGh(other.bare).gh, spawnGit: lost }))
+  assert.equal(failed.stage, "push")
+  assert.match(failed.message, /did not finish, and the server did not have it when asked \(branch /u)
+})
+
 test("team lesson failure after the pull request opened says the pull request is open", async () => {
   const repo = await team()
   const fake = fakeGh(repo.bare, { merge: () => ({ code: 1 }) })

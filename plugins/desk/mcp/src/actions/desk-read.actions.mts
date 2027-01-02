@@ -35,10 +35,10 @@ export const deskSearch = defineAction({
   consent: "read",
   label: "Search the desk",
   description: "Find documents on the desk by their exact words.",
-  agent: "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Pass a hit's `path` to read that whole file.",
+  agent: "Use to find exact words across registered desks or see what changed. Cite desk, path and source when shown. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Read a hit with `desks: [hit.desk]` and `path: hit.path`. When both copies exist, `fetched` holds the origin/main copy.",
   input: {
     query: field.string({ label: "Query", description: "The search query. Omit it to list documents by update time.", optional: true }),
-    path: field.string({ label: "Path", description: "Read this one file in full, with who last changed it and the `hash` desk_save takes as `expected_hash`.", optional: true }),
+    path: field.string({ label: "Path", description: "Read this file in full with its last change. Only a local copy has a `hash` for desk_save's `expected_hash`.", optional: true }),
     newest: field.boolean({ label: "Newest first", description: "Pass true to order by update time, newest first, instead of by match.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),
     scope: SCOPE,
@@ -65,7 +65,7 @@ export const deskRecall = defineAction({
   consent: "read",
   label: "Recall",
   description: "Recall what the desk says about a topic.",
-  agent: "Use to recall what the operator said about a topic across registered desks. Cite each hit's desk and path. Matches exact words and, when available, meaning. `scope`: 'active', 'archived' or 'all' (default).",
+  agent: "Use to recall what the operator said about a topic across registered desks. Cite desk, path and source when shown. Read the full file with desk_search using `desks: [hit.desk]` and `path: hit.path`. Matches exact words and, when available, meaning. `scope`: 'active', 'archived' or 'all' (default).",
   input: {
     topic: field.string({ label: "Topic", description: "What to recall." }),
     limit: field.integer({ label: "Limit", description: "Maximum number of results.", optional: true, min: 1 }),
@@ -92,7 +92,7 @@ export const deskReady = defineAction({
   consent: "read",
   label: "Ready queue",
   description: "List active tasks ranked by readiness.",
-  agent: "Use when choosing what to work on next: returns active non-terminal tasks ranked by readiness, prioritizing tasks that unblock other tasks, have ready steps, or are actively moving, while skipping blocked, waiting and paused tasks (unless `include_paused: true`). Read-only.",
+  agent: "Use when choosing what to work on next: returns active tasks in order: those with an open item under `## Asked for` first, then those that unblock others, have ready steps or are moving. Skips blocked, waiting and paused tasks (`include_paused: true` adds paused) and those that wait for a date still ahead. Read-only.",
   input: {
     track: field.string({ label: "Track", description: "Optional track folder name to filter the queue.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of tasks to return (1-100, default 20).", optional: true, min: 1 }),

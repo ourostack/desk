@@ -16,6 +16,7 @@ import { openVectorStore } from "./vectors.js"
 import { removeGoneWorktreeSearch, removeOldIndex } from "./old-index.js"
 import { directLexicalSearch } from "./direct-lexical.js"
 import { scopedSearch } from "./files-router.js"
+import { ANSWER_WITHIN_MS } from "./read-files.js"
 import { needsMember } from "../desk/read-desks.js"
 import { Worker } from "node:worker_threads"
 
@@ -192,13 +193,15 @@ export const SEARCH_WORDING = Object.freeze({
   modelFailed: (reason) => `Meaning-based search could not load its model (${reason}); exact-word search is ready, and Desk tries again shortly.`,
   recallPreparing: (pending, total) => `${pending} of ${total} desk sections are still being prepared for meaning-based search, so exact-word matches are included.`,
   recallGettingReady: "Meaning-based search is getting ready, so these results match exact words.",
+  recallBehind: "Desk is still catching up with this desk's files, so these results match exact words in what it had already read, and recent changes may be missing. Send it again for results by meaning.",
+  recallTooSlow: "This computer is too busy to search by meaning in time, so these results match exact words. Send it again for results by meaning.",
   recallFromFiles: "The search index is unavailable, so these results match exact words in the desk's files.",
   oldIndexRemoved: (bytes) => `Desk removed its old search index (${bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`}), which this version no longer uses.`,
 })
 
 export function createSearchEngine(options) {
   if (options.filesOnly || needsMember(options.deskRoot)) return scopedSearch(options)
-  const { deskRoot, stateDir, semantic, loadModel, watch, batchSize, pauseMs, now, cleanup, modelWaitMs, modelIdleMs } = {
+  const { deskRoot, stateDir, semantic, loadModel, watch, batchSize, pauseMs, now, cleanup, modelWaitMs, modelIdleMs, answerWithinMs } = {
     stateDir: path.join(options.deskRoot, ".state"),
     semantic: "background",
     loadModel: loadEmbedder,
@@ -209,6 +212,7 @@ export function createSearchEngine(options) {
     cleanup: removeOldIndex,
     modelWaitMs: MODEL_WAIT_MS,
     modelIdleMs: MODEL_IDLE_MS,
+    answerWithinMs: ANSWER_WITHIN_MS,
     ...options,
   }
   // Keeping `.state/` out of Git and installing the card guard run git several times, which takes hundreds of milliseconds
@@ -216,6 +220,7 @@ export function createSearchEngine(options) {
   // Linked sessions keep the cache outside Git and must not edit the primary checkout's shared hooks or excludes.
   const tidying = options.linkedWorktree ? null : tidyRepository(deskRoot)
   const indexFile = indexDbPath(stateDir)
+  const indexedBefore = existsSync(indexFile)
   let db = null
   let openedFile = null
   let inMemory = false
@@ -517,14 +522,17 @@ export function createSearchEngine(options) {
     clearTimeout(timer)
   }
 
-  // Distinct section texts by hash, one row at a time: a large desk has over 100,000.
-  const sectionHashes = () => db.prepare("SELECT DISTINCT text_hash FROM chunks").pluck().iterate()
-
-  // Those with no vector yet. Their texts are read a batch at a time.
+  // The distinct section texts, by hash, with no vector yet. Their texts are read a batch at a time. Every recall asks several times, so the answer is kept until either file changes.
+  let knownPending = null
   function pendingHashes() {
-    const pending = []
-    for (const hash of sectionHashes()) if (!store.vectors.has(hash)) pending.push(hash)
-    return pending
+    const vectors = store.version
+    const version = `${db.version()} ${vectors}`
+    if (vectors === null || knownPending?.db !== db || knownPending.version !== version) {
+      // Read before the vectors are, so damage in the index is not taken for damage in the vectors file.
+      const hashes = db.prepare("SELECT DISTINCT text_hash FROM chunks WHERE text_hash IS NOT NULL ORDER BY text_hash").pluck().all()
+      knownPending = { db, version, hashes: store.missing(hashes) }
+    }
+    return knownPending.hashes
   }
 
   function sectionCounts() {
@@ -596,37 +604,24 @@ export function createSearchEngine(options) {
     return result
   }
 
-  function sections() {
-    return db.prepare(`SELECT c.id, c.text_hash, c.doc_id, d.path AS doc_path, d.kind, d.track, d.task_slug,
-      d.status, d.updated_at, d.snapshot_date, d.is_archived FROM chunks c JOIN docs d ON d.id = c.doc_id`).all()
-  }
-
   // The best-scoring section per document, best documents first.
-  function rankByMeaning(vector, rows, scope, limit, effectiveNow) {
-    const eligible = rows.filter((row) => passesScope(row, scope, "all"))
-    const owners = loadTaskContext(db, eligible)
-    const enrichedByDoc = new Map()
+  function rankByMeaning(vector, scope, limit, effectiveNow) {
+    const docs = db.prepare("SELECT id, path AS doc_path, kind, track, task_slug, status, updated_at, snapshot_date, is_archived FROM docs").all()
+      .filter((row) => passesScope(row, scope, "all"))
+    const owners = loadTaskContext(db, docs)
+    const eligible = new Map(docs.map((row) => [row.id, row]))
+    const scoreOf = store.scores(vector)
     const best = new Map()
-    const seen = new Map()
-    for (const row of eligible) {
-      let section = seen.get(row.text_hash)
-      if (section === undefined && !seen.has(row.text_hash)) {
-        section = store.vectors.get(row.text_hash)
-        seen.set(row.text_hash, section)
-      }
-      if (section === undefined) continue
-      let enriched = enrichedByDoc.get(row.doc_id)
-      if (enriched === undefined) {
-        enriched = enrichSearchRow({ row, owners, now: effectiveNow })
-        enrichedByDoc.set(row.doc_id, enriched)
-      }
-      let score = 0
-      for (let i = 0; i < vector.length; i++) score += vector[i] * section[i]
+    for (const { id, doc_id, text_hash } of db.prepare("SELECT id, doc_id, text_hash FROM chunks").iterate()) {
+      const row = eligible.get(doc_id)
+      const score = row && scoreOf(text_hash)
+      if (score === undefined) continue
+      const enriched = row.enriched ??= enrichSearchRow({ row, owners, now: effectiveNow })
       const weighted = score * enriched.multiplier
-      if (!(best.get(row.doc_id)?.score >= weighted)) {
-        best.set(row.doc_id, {
+      if (!(best.get(doc_id)?.score >= weighted)) {
+        best.set(doc_id, {
           path: row.doc_path, kind: row.kind, track: row.track, task_slug: row.task_slug, status: enriched.status,
-          updated_at: row.updated_at, ...enriched.extra, chunk: row.id, score: Number(weighted.toFixed(4)), match: "meaning",
+          updated_at: row.updated_at, ...enriched.extra, chunk: id, score: Number(weighted.toFixed(4)), match: "meaning",
         })
       }
     }
@@ -646,25 +641,48 @@ export function createSearchEngine(options) {
     const limit = Number.isInteger(request.limit) && request.limit > 0 ? Math.min(request.limit, MAX_LIMIT) : DEFAULT_LIMIT
     const effectiveNow = request.opts?.now ?? now()
     try {
-      return await recallFromIndex(topic, request.scope, limit, effectiveNow, request.coverageFirst)
+      return await recallFromIndex(topic, request.scope, limit, effectiveNow, request.coverageFirst, Math.min(answerWithinMs, request.answerWithinMs ?? answerWithinMs))
     } catch (error) {
       const found = await fromFiles({ query: topic, scope: request.scope ?? "all", limit, now: effectiveNow, coverageFirst: request.coverageFirst }, error)
       return { topic, results: asExactWords(found), search_mode: "exact_words", note: SEARCH_WORDING.recallFromFiles }
     }
   }
 
-  async function recallFromIndex(topic, scope, limit, effectiveNow, coverageFirst) {
-    const loading = modelWithin(modelWaitMs)
-    if (!built) await current()
-    await loading
-    await current()
+  // Whether an earlier read of the desk, by this session or a previous one, can be searched while a new one runs.
+  function hasEarlierRead() {
+    if (indexFailure !== null || closed || !(built || indexedBefore)) return false
+    return ensureDb().prepare("SELECT 1 FROM docs LIMIT 1").get() !== undefined
+  }
+
+  async function recallFromIndex(topic, scope, limit, effectiveNow, coverageFirst, withinMs) {
+    const started = performance.now()
+    const byWords = async (note) => ({ topic, results: await exactWords(topic, scope, limit, effectiveNow, coverageFirst), search_mode: "exact_words", note })
+    const catchingUp = (async () => {
+      const loading = modelWithin(modelWaitMs)
+      if (!built) await current()
+      await loading
+      await current()
+      return true
+    })()
+    let timer
+    const inTime = await Promise.race([catchingUp, new Promise((resolve) => { timer = setTimeout(resolve, withinMs, false) })])
+    clearTimeout(timer)
+    if (!inTime) {
+      if (hasEarlierRead()) {
+        // It goes on, for the next search. A failure is kept by the refresh itself.
+        void Promise.allSettled([catchingUp])
+        return byWords(SEARCH_WORDING.recallBehind)
+      }
+      await catchingUp
+    }
     embedInBackground()
+    if (model !== null && performance.now() - started > withinMs) return byWords(SEARCH_WORDING.recallTooSlow)
     let meaning = null
     try {
       if (model !== null) meaning = embedText(topic)
     } catch { /* answered by exact words */ }
     if (meaning === null) {
-      return { topic, results: await exactWords(topic, scope, limit, effectiveNow, coverageFirst), search_mode: "exact_words", note: SEARCH_WORDING.recallGettingReady }
+      return byWords(SEARCH_WORDING.recallGettingReady)
     }
     scheduleModelUnload()
     // The rankings, fused by reciprocal rank: a document strong on meaning, on exact words and in its file name rises
@@ -672,7 +690,7 @@ export function createSearchEngine(options) {
     // Fuse the same full public page for every multi-desk limit, after ranking the entire lexical match set.
     const pool = coverageFirst ? MAX_LIMIT : Math.max(limit * 5, MAX_LIMIT)
     const { pending, total } = sectionCounts()
-    const rankings = [rankByMeaning(meaning, sections(), scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
+    const rankings = [rankByMeaning(meaning, scope, pool, effectiveNow), await exactWords(topic, scope, pool, effectiveNow, coverageFirst)]
     const results = fuseRankings([...rankings, rankByPath(topic, rankings.flat())], limit, coverageFirst)
     if (pending === 0) return { topic, results, search_mode: "meaning" }
     return { topic, results, search_mode: "meaning_and_exact_words", note: SEARCH_WORDING.recallPreparing(pending, total) }

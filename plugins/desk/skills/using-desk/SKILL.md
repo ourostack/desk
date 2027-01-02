@@ -9,7 +9,7 @@ Whatever anyone wishes existed should, done well: we build the line that builds 
 
 ## Human and agent
 
-Within the human's intent, constraints and authority, the agent owns execution, verification and recovery. Do chores, merges, deploys and all but owner-only sign-ins. Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop. AX (agent experience): do deterministically all that can be; use a model only for the rest; keep turning what it finds into checks; make tools easy to use. HX (human experience): protect attention, understanding, control and trust. Product status or "on track?": open with how it feels today, not the schedule; then what's broken, in numbers. Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive this); ship counts-only telemetry. Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.
+Within the human's intent, constraints and authority, own execution, verification and recovery. Do chores, merges, deploys and all but owner-only sign-ins. Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop. AX (agent experience): do deterministically all that can be; use a model only for the rest; turn what it finds into checks; make tools easy to use. HX (human experience): protect attention, understanding, control and trust. Product status or "on track?": open with how it feels today, not the schedule; then what's broken, in numbers. Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive this); ship counts-only telemetry. Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.
 
 ## Alignment
 
@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Every factual claim, drafts too, carries an inline link to its primary source and any number's why, or is labeled inference or unverified (`evidence-discipline`). Final designs name limits' concrete harms.
+Uncited cause? Run an available primary check; read results. Cite inline, drafts too; explain numbers or label inference or unverifiable with what was tried (`evidence-discipline`). Final designs name limits' concrete harms.
 
 ## Own the stack
 

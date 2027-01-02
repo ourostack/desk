@@ -1,11 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { spawnSync } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
-import { makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos, showSession } from "./_org_launch_helpers.js"
+import { commitElsewhere, launchWith, makeIsolatedEnv, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos, showSession } from "./_org_launch_helpers.js"
 
 test("blind observer and org critic receive exact-byte file-digests.json (no verify.files or verdict leaks), pass correct-digest claims, reject wrong-digest claims, and surface unobserved reasons", async () => {
   const { createHash } = await import("node:crypto")
@@ -164,25 +163,6 @@ if (agent === "desk:observer") {
   assert.match(rUnobs.status[0], /unobserved: cannot verify external checksum/u)
 })
 
-/** One launch of the default organization whose git and gh calls go through `intercept`, which returns a result to use instead of running them. */
-async function launchWith({ intercept = () => null, spec = defaultOrgLaunchMission(), workerBehaviors = {}, seeded = seedPreexistingLeaderRepos(spec) }) {
-  const run = await runLaunch({
-    mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, pluginRoot, env: makeIsolatedEnv(makeOrgMockCli({ workerBehaviors })),
-    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded) ?? spawnSync(cmd, args, opts),
-  })
-  return { run, seeded, seat: run.orgChart.find((s) => s.role === "parser-builder") }
-}
-
-/** Commits `content` to `file` on main of a shared repository, as another host would. */
-function commitElsewhere(bare, file, content) {
-  const dir = scratch("elsewhere-")
-  runGit(dir, ["clone", "-q", "-b", "main", bare, "r"])
-  writeFileSync(path.join(dir, "r", ...file.split("/")), content)
-  runGit(path.join(dir, "r"), ["add", "-A"])
-  runGit(path.join(dir, "r"), ["-c", "user.name=O", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "theirs"])
-  runGit(path.join(dir, "r"), ["push", "-q", "origin", "main"])
-}
-
 test("a seat is left alone when its work is someone else's, cannot be read, or its card has just changed", async () => {
   const owned = () => {
     const spec = defaultOrgLaunchMission()
@@ -197,7 +177,7 @@ test("a seat is left alone when its work is someone else's, cannot be read, or i
 
   let changed = false
   const card = await launchWith({ intercept: (_cmd, args, seeded) => {
-    if (!changed && args.some((arg) => arg.startsWith("+refs/seats/"))) {
+    if (!changed && args.some((arg) => arg.includes(":refs/seats/"))) {
       changed = true
       commitElsewhere(seeded.deskBare, "catalog/parser-builder/log.md", "theirs\n")
       commitElsewhere(seeded.deskBare, "catalog/parser-builder/task.md", "---\nstatus: processing\n---\n")
@@ -216,10 +196,74 @@ test("the critic's seat is left to a session already on it", async () => {
   assert.equal(run.holdReason, "running_on:other-host")
 })
 
+test("a recorded tip survives a role reopening, but a new unknown tip is held even after preflight", async () => {
+  const spec = defaultOrgLaunchMission()
+  const [leader, parser, , critic] = spec.roles
+  spec.roles = [leader, parser, { ...critic, dependsOn: [parser.id] }]
+  const seeded = seedPreexistingLeaderRepos(spec)
+  const { run } = await launchWith({ spec, seeded })
+  assert.ok(run.ok, JSON.stringify(run))
+  const card = `${parser.card}/task.md`
+  const done = runGit(seeded.deskBare, ["show", `main:${card}`], { bare: true })
+  const open = done.replace("status: done", "status: processing").replace(/evidence:\n(?:  .*\n)+/, "")
+  commitElsewhere(seeded.deskBare, card, open)
+  const reopened = await launchWith({ spec, seeded })
+  assert.equal(reopened.run.workersSpawned, 1)
+  assert.match(reopened.seat.holdReason, /why it was reopened/)
+  const log = `${parser.card}/log.md`
+  const old = runGit(seeded.deskBare, ["show", `main:${log}`], { bare: true })
+  commitElsewhere(seeded.deskBare, log, `${old}\n- Observer: desk:observer | commit: ${run.target.headCommit} | evidence_supported: false | requirements: ${"a".repeat(64)}\n`)
+  commitElsewhere(seeded.deskBare, card, `${open}\nNew ask: check that negative amounts are supported.\n`)
+  const revised = await launchWith({ spec, seeded })
+  assert.equal(revised.run.workersSpawned, 1)
+  assert.equal(revised.seat.holdReason, "worker_made_no_commit")
+  commitElsewhere(seeded.deskBare, card, open)
+  let intervened = false
+  const drift = await launchWith({ spec, seeded, intercept: (cmd, args) => {
+    if (!intervened && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect") {
+      intervened = true
+      commitElsewhere(seeded.repoBare, "unrelated.txt", "Not reviewed\n")
+    }
+  } })
+  assert.ok(intervened)
+  assert.equal(drift.run.workersSpawned, 0)
+  assert.match(drift.seat.holdReason, /unrecorded_commits_past_verified_roles/)
+})
+
 test("a push to the shared branch or the Desk that does not go through is reported as what happened", async () => {
   const toTarget = (args) => args.includes("push") && path.basename(args[1]) === "target-publish"
   const refused = await launchWith({ intercept: (_cmd, args) => (toTarget(args) ? { status: 1, stdout: "", stderr: "protected branch\nmore" } : null) })
   assert.equal(refused.seat.holdReason, "target_push_rejected:protected branch")
+
+  // The push landed, and only its answer was cut off.
+  let cut = 0
+  const landed = await launchWith({ intercept: (cmd, args, seeded) => {
+    if (cut > 0 || !toTarget(args)) return null
+    cut += 1
+    runGit(seeded.repoBare, ["fetch", "-q", args[1], "+HEAD:refs/heads/main"], { bare: true })
+    return { status: null, stdout: "", stderr: "" }
+  } })
+  assert.equal(cut, 1)
+  assert.equal(landed.seat.holdReason ?? null, null)
+
+  // The remote could not be asked straight after, so the branch itself decides.
+  for (const arrived of [true, false]) {
+    const { seat } = await launchWith({ intercept: (_cmd, args, seeded) => {
+      if (args.includes("--refs")) return { status: 128, stdout: "", stderr: "" }
+      if (!toTarget(args)) return null
+      if (arrived) runGit(seeded.repoBare, ["fetch", "-q", args[1], "+HEAD:refs/heads/main"], { bare: true })
+      return { status: null, stdout: "", stderr: "" }
+    } })
+    assert.equal(seat.holdReason ?? null, arrived ? null : "target_push_rejected:the push did not finish, and the server could not be asked whether it arrived")
+  }
+
+  // The server stays silent from that push on, for the Desk too: the launch still answers with the seat's reason.
+  let silent = false
+  const outage = await launchWith({ intercept: (_cmd, args) => {
+    silent ||= toTarget(args)
+    return silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null, stdout: "", stderr: "" } : null
+  } })
+  assert.equal(outage.seat.holdReason, "target_repo_unreadable")
 
   // The other host changed the same file, so this seat's commits cannot be carried onto it.
   let moved = false
