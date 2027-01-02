@@ -99,7 +99,8 @@ function ownedScratch(directory, folder, file) {
   }
 }
 
-function windowsRecordRetry() {
+// Windows can refuse a record for a moment while another process holds it.
+function busyRetry() {
   let retries = 0;
   return async (operation) => {
     for (;;) {
@@ -132,7 +133,7 @@ function scratchEntry(target) {
   return fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
 }
 
-function readWindowsRecord(fd) {
+function readRecord(fd) {
   // Published records are small. Require EOF instead of accepting the prefix of an oversized or growing record.
   const bytes = Buffer.allocUnsafe(maxRecordBytes + 1);
   let offset = 0;
@@ -149,21 +150,19 @@ async function readOwnedRecord(directory, keep) {
   const recordPath = path.join(directory, marker);
   const folder = scratchEntry(directory);
   const file = scratchEntry(recordPath);
-  if (!folder?.isDirectory() || !file?.isFile()) return null;
-  const retry = process.platform === "win32" ? windowsRecordRetry() : null;
+  // Open the record only once its folder and record are confirmed as ours, and check its owner once however often it is busy.
+  if (!folder?.isDirectory() || !file?.isFile() || !ownedScratch(directory, folder, file)) return null;
+  if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
   const stillNamed = () => sameRecord(scratchEntry(recordPath), file) && sameEntry(scratchEntry(directory), folder);
-  // Read only after checking ownership of the folder and the open record.
-  const fd = retry === null ? null : await retry(() => fs.openSync(recordPath, "r"));
+  const retry = busyRetry();
+  const fd = await retry(() => fs.openSync(recordPath, "r"));
   try {
-    if (!ownedScratch(directory, folder, file)) return null;
-    if (fd !== null && (!sameOpenRecord(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed())) return null;
-    if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
-    const text = fd === null ? fs.readFileSync(recordPath, "utf8") : await retry(() => readWindowsRecord(fd));
-    if (text === null) return null;
-    if (fd !== null && !stillNamed()) return null;
+    if (!sameOpenRecord(fs.fstatSync(fd, { bigint: true }), file) || !stillNamed()) return null;
+    const text = await retry(() => readRecord(fd));
+    if (text === null || !stillNamed()) return null;
     return { folder, file, record: JSON.parse(text) };
   } finally {
-    if (fd !== null) fs.closeSync(fd);
+    fs.closeSync(fd);
   }
 }
 
