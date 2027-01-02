@@ -5,7 +5,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 const scripts = path.resolve(import.meta.dirname, "..", "..", "..", "..", "..", ".github", "scripts")
-const { PACE_MS, lastTested, takeTurn } = await import(pathToFileURL(path.join(scripts, "main-turn.mjs")).href)
+const { PACE_MS, TIMING_MS, lastTested, takeTurn, timingDue, timingRuns } = await import(pathToFileURL(path.join(scripts, "main-turn.mjs")).href)
 
 const MIN = 60_000
 const shaOf = (number) => String(number).padStart(40, "0")
@@ -123,4 +123,22 @@ test("a cancelled or skipped run is no start, and a list that never shows the ne
   const before = w.time
   assert.match(await w.take(w.runs[3], { rerun: () => {} }), /Started/u)
   assert.ok(w.time - before <= 3 * MIN)
+})
+
+test("one main run in six hours times each file on its own, a full rerun replaces every old shard, and an unreadable list is no answer", () => {
+  const now = Date.parse("2027-01-02T12:00:00Z")
+  const mark = (id, ago, branch = "main") => ({ created_at: new Date(now - ago).toISOString(), workflow_run: { id, head_branch: branch } })
+  const api = (artifacts) => (route) => {
+    assert.equal(route, "repos/o/r/actions/artifacts?name=main-timing-run&per_page=100")
+    return { artifacts }
+  }
+  const due = (artifacts, attempt = 2, runId = 9) => timingDue({ repo: "o/r", runId, attempt, api: api(artifacts), now: () => now })
+  assert.equal(due([]), true)
+  assert.equal(due([mark(1, TIMING_MS - MIN)]), false)
+  assert.equal(due([mark(1, TIMING_MS)]), true)
+  assert.equal(due([mark(1, MIN, "someone/branch")]), true, "only main's runs count")
+  assert.equal(due([mark(9, 2 * TIMING_MS)], 3), true)
+  assert.equal(due([mark(1, 2 * TIMING_MS)], 3), true, "an unshared attempt with a lost mark must never become a smaller shared attempt")
+  assert.throws(() => due(undefined), /Missing artifacts/u)
+  assert.deepEqual(timingRuns({ repo: "o/r", api: api([mark(1, 5 * MIN), mark(2, MIN), mark(1, 9 * MIN)]) }).map((run) => run.id), [2, 1])
 })

@@ -205,7 +205,7 @@ When a recovery step runs `finish-commit.js --commit`, an unrelated commit can l
 - `desk_skill` — reads Desk's skills through the server, for a client that cannot load them as plugin skills (claude.ai, ChatGPT); no name lists them, a name returns that skill's text. On a hosted Desk, a skill that needs a shell opens with what can't run there.
 
 **Search:**
-- `desk_search` — exact-word search; with no query, or `newest: true`, it lists documents by update time, newest first, inside the since/until window
+- `desk_search` — search for exact words or a task's exact slug. With no query, or `newest: true`, it lists documents by update time, newest first, inside the since/until window
 - `desk_recall` — meaning-based recall; until the model and vectors are ready it answers with exact-word matches and says so
 - `desk_ready` — ranked ready-queue over active non-terminal tasks: skips blocked and waiting tasks, and those whose steps wait for a date that hasn't come (`Waits for 2027-01-05`, or `Look again by:`). Tasks with an open item under `## Asked for` come first, then those that unblock other tasks or have ready steps, then status and recency. The [work command](../docs/work.md) opens agents in the same order. Pass `include_paused: true` to include paused tasks and their recorded reasons.
 - `desk_context` — deterministic token-budgeted context bundle for one task (`task.md` with its next step and the same handover reminder as `task_focus`, parent `track.md` scope, tail of `log.md`, matching shelved lessons from `LESSONS.md`, artifact/evidence paths, and the card's current revision `{ hash, mtime_ms }` for conflict-safe updates)
@@ -309,6 +309,8 @@ Desk records each state change in its state directory, `$XDG_STATE_HOME/ouroboro
 ### Search
 
 `desk_search` and `desk_recall` search the current desk and the desks registered through `DESK_REGISTRY` or `~/.config/desk/registry-path`. Use `desks: "current"` or `desks: ["field"]` to narrow either tool. Cite each result by `desk` and `path`. `desks_searched` lists the desks searched and `skipped_desks` explains missing or inaccessible entries. The limit applies to the combined results. Startup names the desks recall covers. A desk's own routing notes cannot grant access to another folder. In a Crew they cover your own desk, `_meta/` and `_shared/`. `desk_search` with a `path` reads that whole file and returns the `hash` that `desk_save` takes as `expected_hash`.
+
+To find a card by its folder name, pass the slug as the whole `query` and use `scope: "all"` to include archived cards. Exact cards come before word matches. A desk whose full-text search timed out stays in `skipped_desks` even if the folder lookup found the card. Search that desk alone to wait for the other matches.
 
 Across desks, a match on more of the query words comes first, with ties ranked by each desk's result order. `newest` still orders by update time. Other desks, Crew workspaces and read-only children search local files in batches and keep one matching section per document in memory. Crew searches and their Git history lookups stay within `desks/<your alias>/`, `_meta/` and `_shared/`. A sibling Crew requires a matching local GitHub identity on its roster. Reads and task focus do not change where you write. Card tools and `desk_save` use the current desk unless you pass `desk` on that call.
 

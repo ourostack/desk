@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
-const { assignShards, shardFiles, loadDurations, defaultTablePath, shardsNeeded, SHARD_TARGET_SECONDS, windowsPullRequestJobs } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
+const { assignShards, shardFiles, loadDurations, defaultTablePath, shardsNeeded, SHARD_TARGET_SECONDS, windowsSharedJobs } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
@@ -84,11 +84,11 @@ test("every file lands on exactly one shard, for the real suite at every shard c
   assert.deepEqual(shardFiles(files, 1, 8, real), assignShards(files, 8, real)[0].files)
 })
 
-test("a pull request shares machines without changing any Windows test group or its time budget", () => {
+test("sharing machines goes without changing any Windows test group or its time budget", () => {
   const files = suiteFiles(testsRoot)
   const durations = loadDurations()
   const before = assignShards(files, shardsNeeded(files, durations), durations)
-  const jobs = windowsPullRequestJobs(files, durations)
+  const jobs = windowsSharedJobs(files, durations)
   assert.ok(jobs.length < before.length / 2)
   assert.ok(jobs.every(job => job.length > 0 && job.length <= 4))
   for (const file of ["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"]) {
@@ -98,13 +98,13 @@ test("a pull request shares machines without changing any Windows test group or 
   assert.deepEqual(jobs.flat().sort((a, b) => a.files[0].localeCompare(b.files[0])), before.sort((a, b) => a.files[0].localeCompare(b.files[0])))
   assert.deepEqual(jobs.flatMap(job => job.flatMap(group => group.files)).sort(), [...files].sort())
 
-  const count = (event) => {
-    const result = spawnSync(process.execPath, [path.join(scripts, "suite-durations.mjs"), "shards"], { encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event } })
+  const count = (share) => {
+    const result = spawnSync(process.execPath, [path.join(scripts, "suite-durations.mjs"), "shards"], { encoding: "utf8", env: { ...process.env, SHARE_MACHINES: share } })
     assert.equal(result.status, 0, result.stderr)
     return result.stdout.trim()
   }
-  for (const [event, total] of [["pull_request", jobs.length], ["push", before.length], ["workflow_dispatch", before.length]]) {
-    assert.equal(count(event), `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`)
+  for (const [share, total] of [["true", jobs.length], ["false", before.length], ["", before.length]]) {
+    assert.equal(count(share), `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`)
   }
 })
 
@@ -300,7 +300,9 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.equal(step(cache, "Restore installed dependencies").with.key, step(shard, "Restore installed dependencies").with.key)
   assert.equal(step(cache, "Restore installed dependencies").with.path, step(shard, "Restore installed dependencies").with.path)
   assert.equal(step(cache, "Set up Node").with["node-version"], step(shard, "Set up Node").with["node-version"])
-  assert.equal(cache["runs-on"], shard["runs-on"])
+  // The image main's shards name; a pull request's `windows-latest` is the same one.
+  assert.equal(cache["runs-on"], "windows-2025")
+  assert.ok(shard["runs-on"].includes(`'${cache["runs-on"]}'`))
   assert.deepEqual(warm.on.push.branches, ["main"])
   assert.ok(warm.on.push.paths.includes("plugins/desk/mcp/package-lock.json"))
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")
