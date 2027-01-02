@@ -1332,15 +1332,9 @@ function requiredText(value, field) {
 const looseKey = (key) => key.toLowerCase().replace(/[\s_-]/gu, "")
 const NEXT_STEP_KEYS = new Set(["nextstep", "nextsteps", "next", "nextaction"])
 
-/** A task_update call in its ordinary form, for reading only: objects sent as JSON text are parsed, and a status or next step inside `frontmatter` stands at the top. What can't be read is left out, and the update itself refuses it. */
+/** A task_update call in its ordinary form, for reading only: objects sent as JSON text are parsed, and a status or next step inside `frontmatter` stands at the top. What can't be read is refused, as the update itself does. */
 export function ordinaryForm(input) {
-  const object = (field) => {
-    try {
-      return objectInput(input[field], { tool: "task_update", field })
-    } catch {
-      return undefined
-    }
-  }
+  const object = (field) => objectInput(input[field], { tool: "task_update", field })
   const { status, ...frontmatter } = object("frontmatter") ?? {}
   let nextStep = input.next_step
   for (const key of Object.keys(frontmatter).filter((name) => NEXT_STEP_KEYS.has(looseKey(name)))) {

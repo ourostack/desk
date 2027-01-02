@@ -23,8 +23,8 @@ const plain = (text) => text.replace(/\r\n/gu, "\n")
 
 /** The write that ends a call with these fields: once it has landed, only its commit can be missing. */
 function lastWrite(input) {
+  if (input.into_task !== undefined) return "move"
   const others = Object.keys(input).filter((name) => input[name] !== undefined && ![...TARGET_FIELDS, ...TASK_MOVE_FIELDS].includes(name))
-  if (input.into_task !== undefined || (taskMoveRequested(input) && others.every((name) => name.startsWith("expected_")))) return "move"
   return others.every((name) => name === "log" || name === "child_session") ? "log" : "card"
 }
 
@@ -51,14 +51,6 @@ function landed(step) {
 
 const GUARDS = ["expected_hash", "expected_mtime", "child_session"]
 const ADDED = ["note", "body_append", "correct", "log"]
-// What the call corrects, or nothing: the update itself refuses a `correct` that can't be read.
-function correctionsIn(input) {
-  try {
-    return correctionList(input.correct) ?? []
-  } catch {
-    return []
-  }
-}
 // Either text can hold the other. New text that is part of the old shows nothing while the old is there, and old text inside the new isn't left over. Desk puts its "(checked ...)" before a closing mark.
 function isCorrected(text, { wrong, right }) {
   const old = plain(wrong).trim()
@@ -71,7 +63,7 @@ function textsThere(input, file, entry) {
   const text = existsSync(file) ? plain(readFileSync(file, "utf8")) : ""
   const logFile = path.join(path.dirname(file), "log.md")
   const log = existsSync(logFile) ? plain(readFileSync(logFile, "utf8")) : ""
-  const corrections = correctionsIn(input)
+  const corrections = correctionList(input.correct) ?? []
   const there = {
     correct: () => corrections.every((item) => isCorrected(text, item)),
     log: () => entry === undefined ? false : log.includes(entry.id),

@@ -1789,3 +1789,54 @@ test("a correction that ends in a comma is found behind Desk's mark", async () =
   const again = await send(input)
   assert.deepEqual([again.status, again.no_longer_there], ["already_saved", undefined], JSON.stringify(again))
 })
+
+test("a cut-off fold whose kept card has since been moved, brought back or deleted names the card there is, and writes nothing", async () => {
+  for (const since of ["archived", "brought back", "deleted"]) {
+    const made = await desk({ slugs: ["slow", "keeper"], onGit: false })
+    const { root, send, read } = made
+    const shelf = path.join(root, "work", "_archive", "keeper")
+    const live = path.join(root, "work", "keeper")
+    if (since === "brought back") await shelve(root, "keeper")
+    const input = { ...FOLDED, log: WORDS.log }
+    // An archived card is noted before it comes back, a live one before its own write.
+    if (since === "brought back") {
+      const dying = made.receipt(input)
+      await dying.find({ deskRoot: root, person: null })
+      const real = dying.begin
+      dying.begin = (...steps) => {
+        real.call(dying, ...steps)
+        if (steps.some(({ part }) => part === "kept_card")) throw new Error("the server died here")
+      }
+      await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt: dying, schedulePush: () => "deferred" }), /the server died here/u)
+      made.crash()
+      await plainly(root, { ...KEEPER, unarchive: true, return_reason: "Wanted again." })
+    } else {
+      await dieBeforeKeptCard(made, input)
+      if (since === "archived") await shelve(root, "keeper")
+      else rmSync(live, { recursive: true })
+    }
+    const slow = read("work", "slow", "task.md")
+    const again = await send(input)
+    assert.equal(again.status, "unfinished", `${since}: ${JSON.stringify(again)}`)
+    assert.deepEqual(again.files, { archived: ["work/_archive/keeper/task.md"], "brought back": ["work/keeper/task.md"], deleted: [] }[since], `${since}: ${JSON.stringify(again)}`)
+    assert.match(again.summary, since === "deleted" ? /Read the card that stays, which desk_search finds,/u : /Read `files` and decide/u)
+    assert.equal(read("work", "slow", "task.md"), slow, since)
+    for (const dir of [shelf, live]) if (existsSync(dir)) assert.doesNotMatch(readFileSync(path.join(dir, "task.md"), "utf8"), /The fold's step/u, since)
+  }
+})
+
+test("a call whose fields can't be read is refused each time it is sent, and its card stays as it was", async () => {
+  for (const bad of [{ frontmatter: "{not json" }, { replace_section: "{not json" }, { correct: [{ wrong: "Old." }] }]) {
+    for (const move of [{}, { into_task: "keeper" }]) {
+      const label = JSON.stringify({ ...bad, ...move })
+      const { root, send, read } = await desk({ slugs: ["slow", "keeper"], onGit: false })
+      const before = read("work", "slow", "task.md")
+      const kept = [read("work", "keeper", "task.md")]
+      for (const hash of [undefined, hashOf(path.join(root, "work", "slow", "task.md"))]) await assert.rejects(send({ ...SLOW, ...move, ...bad, ...(hash && { expected_hash: hash }) }), /task_update/u, label).then(() => kept.push(read("work", "keeper", "task.md")))
+      assert.equal(read("work", "slow", "task.md"), before, label)
+      // A fold asks the kept card for its work again before it reads the other fields. Sent again, it doesn't ask twice.
+      assert.equal(kept[2], kept[1], label)
+      if (!move.into_task) assert.equal(kept[1], kept[0], label)
+    }
+  }
+})
