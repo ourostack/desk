@@ -2448,7 +2448,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         const asked = replies.findLast(asksForLook)
         const lastClaim = asked && replies.filter(reply => reply.created_at > asked.created_at && /<!-- ouro-claim(?:-release)?: /u.test(reply.body ?? ""))
           .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1)
-        lookOver = !issue.labels?.some(label => (label.name ?? label).toLowerCase() === "waiting") || Boolean(lastClaim?.body.includes("<!-- ouro-claim: "))
+        lookOver = !issue.labels?.some(label => /^waiting$/iu.test(label?.name ?? label ?? "")) || Boolean(lastClaim?.body.includes("<!-- ouro-claim: "))
         const progressNotes = drainProgress(self, replies)
         const waitSources = progressNotes.size || before?.quietHandoff || before?.released || judgesClaims() && replies.some(reply => reply.body?.includes("<!-- ouro-claim-release:"))
           ? trustedIssueNotes(self, replies) : undefined
