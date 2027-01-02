@@ -458,6 +458,7 @@ async function azJsonGh(ctx, args) {
 
 const call = (cmd, args, extra = {}) => ({ cmd, args, ...extra });
 const az = (...args) => call("az", args.flat());
+const callKey = ({ cmd, args, input }) => JSON.stringify([cmd, args, input]);
 
 function hasRole(assignments, principalId, role) {
   return assignments.some((assignment) => assignment.principalId === principalId && assignment.roleDefinitionName === role);
@@ -796,8 +797,10 @@ async function execStep(ctx, step) {
     } catch (error) {
       if (mayHaveWorked(error)) {
         const name = entraSecretName(ctx.env);
-        const credential = added.length === 1 ? `key-id ${added[0]}` : displayName;
-        throw new Error(`Key Vault may have saved the secret, so the new credential is kept (${credential}). Check the secret's tags before running this again: az keyvault secret show --vault-name ${VAULT} --name ${name} --query tags`);
+        const check = added.length === 1
+          ? `Check for key-id ${added[0]} before running this again: az keyvault secret show --vault-name ${VAULT} --name ${name} --query tags`
+          : `The write was untagged, so the tags cannot identify which credential ${name} uses. Do not delete any. Check for ${displayName} with az ad app credential list --id ${appId} and verify the stored secret before running again.`;
+        throw new Error(`Key Vault may have saved the secret, so the new credential is kept. ${check}`);
       }
       const own = await ownKeyIds();
       if (own.length === 1) {
@@ -811,10 +814,8 @@ async function execStep(ctx, step) {
     return;
   }
   if (step.adminSecret) {
-    // The new secret goes from az's stdout into the keychain through `security -i`'s stdin and nowhere else. It is
-    // stored and read back first, so a slow credential listing never costs a working secret. Only if the write or the
-    // readback fails does the run wait for Graph to list the credential it created, by its unique name, and delete
-    // that one by keyId.
+    if (ctx.created.adminSecret) throw new Error(`The new ${ADMIN_APP_NAME} credential is not visible. Check the keychain before running this again.`);
+    // A failed write or readback alone doesn't show that the keychain lacks the new secret.
     const reset = step.calls[0].args;
     const appId = reset[reset.indexOf("--id") + 1];
     const displayName = reset[reset.indexOf("--display-name") + 1];
@@ -822,7 +823,15 @@ async function execStep(ctx, step) {
     const password = secretFromAz(await execCall(ctx, step.calls[0]), `The ${ADMIN_APP_NAME} app's new client secret`);
     try {
       await storeAdminSecret({ runner: ctx.runner, tenantId: ctx.tenantId, appId, secret: password });
-    } catch (error) {
+    } catch {
+      const kept = `The admin credential ${displayName} is kept. Check ${adminKeychainService(ctx.tenantId)} before running this again.`;
+      let stored;
+      try {
+        stored = await readAdminSecret({ runner: ctx.runner, tenantId: ctx.tenantId, appId });
+      } catch {
+        throw new Error(`The keychain write could not be verified. ${kept}`);
+      }
+      if (stored === password) throw new Error(`The keychain now holds the new secret despite an earlier error. ${kept}`);
       let added = await ownKeyIds();
       for (let attempt = 0; added.length !== 1 && attempt < GRAPH_LAG_TRIES; attempt += 1) {
         await ctx.sleep(GRAPH_LAG_MS);
@@ -834,7 +843,7 @@ async function execStep(ctx, step) {
       } else {
         ctx.log(`    a credential named ${displayName} may be left on ${ADMIN_APP_NAME} (${added.length} found); delete it with az ad app credential delete --id ${appId} --key-id <its keyId>`);
       }
-      throw error;
+      throw new Error(`security -i failed or the keychain item doesn't read back as the new secret. Check keychain access before running this again.`);
     }
     ctx.created.adminSecret = true;
     ctx.log(`    stored the ${ADMIN_APP_NAME} app's new client secret (${displayName}) in the keychain as ${adminKeychainService(ctx.tenantId)} (fingerprint ${fingerprint(password)}, ends ${reset[reset.indexOf("--end-date") + 1]})`);
@@ -860,7 +869,7 @@ async function execStep(ctx, step) {
   let last = "";
   for (const stepCall of step.calls) {
     // Include the payload: different changes to the same object must still be sent.
-    const key = JSON.stringify([stepCall.cmd, stepCall.args, stepCall.input]);
+    const key = callKey(stepCall);
     if (ctx.created.calls.has(key)) {
       ctx.log(`    already done: ${stepCall.args.slice(0, 4).join(" ")}`);
       continue;
@@ -922,7 +931,7 @@ async function reconcile(ctx) {
   ctx.vaultId = await vaultId(ctx);
   ctx.vaultReadable = await ensureOperatorRole(ctx, "Key Vault Secrets Officer", ctx.vaultId);
   if (!ctx.vaultReadable) ctx.log("The operator can't read Key Vault until that role exists, so this dry run plans every vault secret as missing.");
-  let previous = null;
+  let staleReads = 0;
   for (let pass = 0; pass < 30; pass += 1) {
     const state = await readState(ctx);
     if (!ctx.dryRun) {
@@ -948,9 +957,12 @@ async function reconcile(ctx) {
       ctx.log("Dry run: nothing was changed.");
       return;
     }
-    const names = steps.map(({ name }) => name).join("|");
-    if (names === previous) throw new Error(`These changes are not visible yet: ${steps.map(({ name }) => name).join(", ")}. Check their state before running this again.`);
-    previous = names;
+    if (steps.every((step) => step.calls.length && step.calls.every((item) => ctx.created.calls.has(callKey(item))))) {
+      if (++staleReads > GRAPH_LAG_TRIES) throw new Error(`These changes are not visible yet: ${steps.map(({ name }) => name).join(", ")}. Check their state before running this again.`);
+      await ctx.sleep(GRAPH_LAG_MS);
+      continue;
+    }
+    staleReads = 0;
     for (const step of steps) {
       ctx.log(`==> ${step.name}`);
       await execStep(ctx, step);

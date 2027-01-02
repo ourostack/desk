@@ -88,16 +88,18 @@ const refused = ({ status }) => status >= 400 && status < 500 && status !== 408 
 const LOST = "connection-lost";
 const AZ_REFUSED = /^ERROR: (?:Bad Request|Unauthorized|Payment Required|Forbidden|Not Found|Method Not Allowed|Not Acceptable|Conflict|Gone|Length Required|Precondition Failed|Payload Too Large|Request Entity Too Large|Unsupported Media Type|Unprocessable Entity|Locked|Too Many Requests) *(?:\(|$)/i;
 const AZ_SIGN_IN = /^ERROR: (?:AADSTS\d+|Please run 'az login'|User '[^'\n]*' does not exist in MSAL token cache)/i;
-const AZ_SERVICE_REFUSAL = /^ERROR: \(?(BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter|Conflict|AuthorizationFailed)(?:\)|$)/i;
-const TRANSPORT_FAILURE = /(?:connection|socket) (?:reset|aborted|closed)|ECONNRESET|socket hang up|timed? out|timeout|broken pipe|while (?:sending|reading)|service\s*unavailable|internal\s*server\s*error|bad gateway|gateway time-out|\b(?:HTTP\s*)?(?:5\d\d|408|429)\b/i;
+const AZ_SERVICE_REFUSAL = /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter|Conflict|AuthorizationFailed)(?:\)|$)/i;
+const TRANSPORT_FAILURE = /(?:connection|socket) (?:reset|aborted|closed|lost)|ECONNRESET|RemoteDisconnected|closed (?:the )?connection|without (?:a )?response|socket hang up|timed? out|timeout|broken pipe|while (?:sending|reading)/i;
+const SERVICE_FAILURE = /service\s*unavailable|internal\s*server\s*error|bad gateway|gateway time-out|(?:\bHTTP(?:\/[\d.]+)?\s*|\bStatus(?: code)?:\s*|^ERROR: )(?:5\d\d|408|429)\b/im;
 
 // Only a CLI diagnostic, not a phrase inside Graph's response body, can show that a call was never sent.
 export function azFailure(error) {
   const stderr = String(error?.stderr ?? "").trim();
   const diagnostic = stderr.match(/^ERROR: .*/im)?.[0] ?? "";
-  if (error?.status) return refused(error) ? "refused" : "unclear";
   const text = `${stderr}\n${error?.message ?? ""}\n${error?.code ?? ""}`;
-  if (TRANSPORT_FAILURE.test(text)) return "unclear";
+  if (TRANSPORT_FAILURE.test(text) || SERVICE_FAILURE.test(text)) return "unclear";
+  if (error?.status) return refused(error) ? "refused" : "unclear";
+  if (/^ERROR: HTTP\s*4\d\d\b/i.test(diagnostic)) return "refused";
   if (AZ_REFUSED.test(diagnostic) || AZ_SERVICE_REFUSAL.test(diagnostic) || /^ERROR: Resource '[^']+' does not exist/i.test(diagnostic)) return "refused";
   if (/\b(?:HTTP|Status:)\s*4\d\d\b/i.test(stderr)) return "unclear";
   if (AZ_SIGN_IN.test(diagnostic)) return "sign-in";
