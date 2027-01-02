@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1681 — 2027-01-02
+
+**An issue stays free while a slow tool starts its worker.** The [drain guide](docs/issue-drains.md#start-a-worker) told a drain that starts workers with a tool, not a command, to claim the issue first. On a busy machine such a tool took over half an hour to answer, and the issue looked taken with nobody on it. Now only the worker claims, as its first step.
+
+**A card's wait may say why it waits.** A step that ends with `Waits for <run> (does it still fail?) and <run> (the fix)` now waits for both runs. Before, one note in brackets made the whole wait unreadable, so `work` gave the card a new agent while the runs were still going.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1680 — 2027-01-01
 
 A drain now checks that a claim is live before it writes that somebody has the work. If the claim has lapsed, its note says when, where the newest version is, what is left and that anyone may take it over after checking for a newer sign. It also takes out an old question to a worker who has stopped. It renews its own claim only while it or a worker it started is doing the work, or while it follows up an answer somebody live owes it.
