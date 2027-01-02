@@ -33,8 +33,8 @@ const forget = (file) => {
   try { unlinkSync(file) } catch { /* already gone */ }
 }
 
-/** Whether a lease no longer keeps anyone out: unreadable, past its time, or its process is gone. */
-const leaseLapsed = (held, now, alive = processIsAlive) => held === null || Date.parse(held.until) <= now || !alive(held.pid)
+/** Whether a lease no longer keeps anyone out: gone, unreadable, past its time, or its process is gone. */
+const leaseLapsed = (held, now, alive) => !held || Date.parse(held.until) <= now || !alive(held.pid)
 
 /**
  * Takes the lease at `file` until `until` (ms). Returns `{ busy }` with the live holder's record when another pass has it, else the
@@ -60,10 +60,11 @@ export function takeLease(file, { until, now = Date.now(), pid = process.pid, al
           },
         }
       } catch (error) {
+        /* istanbul ignore if -- a lease folder Desk cannot link in fails the poll, as unwritable state does */
         if (error.code !== "EEXIST") throw error
       }
+      // A lease released since the link found it is moved aside below as if lapsed, which finds it gone and tries again.
       const held = readLease(file)
-      if (held === undefined) continue
       if (!leaseLapsed(held, now, alive)) return { busy: { pid: held.pid, until: held.until } }
       const aside = `${file}.${token}.lapsed`
       try {
