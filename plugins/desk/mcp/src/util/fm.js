@@ -104,19 +104,22 @@ const HELD_OPEN = new Set(["EPERM", "EBUSY", "EACCES"])
 const RENAME_ATTEMPTS = 40
 const RENAME_DELAY_CAP_MS = 50
 
-export async function writeMarkdown(filePath, data, content, { atomic = false } = {}) {
+export async function writeMarkdown(filePath, data, content, { atomic = false, before } = {}) {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
-  if (!atomic) return fs.writeFile(filePath, serializeMarkdown(data, content), "utf8")
-  return writeFileAtomic(filePath, serializeMarkdown(data, content))
+  if (!atomic) {
+    await before?.()
+    return fs.writeFile(filePath, serializeMarkdown(data, content), "utf8")
+  }
+  return writeFileAtomic(filePath, serializeMarkdown(data, content), { before })
 }
 
 /**
  * Write `text` to an existing file through a temporary file beside it and a rename (over what a symlinked file points at), so a reader sees the old file or
  * the new one. The temporary name is unique to this write and the file keeps its mode. Where something holds the file open the rename is retried with a short
  * backoff; the card is never written in place, because two in-place writers interleave and leave the tail of the longer text behind. If every retry is
- * refused the write fails and the card keeps its old text.
+ * refused the write fails and the card keeps its old text. `before`, when given, runs just before each rename and stops the write by throwing.
  */
-export async function writeFileAtomic(filePath, text) {
+export async function writeFileAtomic(filePath, text, { before } = {}) {
   const target = await fs.realpath(filePath)
   const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
   try {
@@ -124,6 +127,7 @@ export async function writeFileAtomic(filePath, text) {
     await fs.chmod(temporary, (await fs.stat(target)).mode & 0o7777)
     for (let attempt = 1; ; attempt += 1) {
       try {
+        await before?.()
         return await fs.rename(temporary, target)
       } catch (error) {
         if (!HELD_OPEN.has(error.code) || attempt >= RENAME_ATTEMPTS) throw error
