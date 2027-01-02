@@ -970,7 +970,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const place = labelsOf(issue).includes("asked-for") ? { group: 0, place: -Date.parse(sinceOf(issue)) } : labelsOf(issue).includes("priority") ? { group: 2, place: 0, created: sinceOf(issue) } : null
     return place ? [[refOf(issue).toLowerCase(), place]] : []
   }))
-  const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
+  // Of several with `priority`, the newest counts, because those go newest first.
+  const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort((a, b) => nearest(a, b) || Date.parse(b.created) - Date.parse(a.created))[0]
   // A card gives its place to the cards it needs, unless theirs is nearer the front.
   const placeOfCard = new Map()
   const neededBy = (card, dep) => cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep))
@@ -994,7 +995,15 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   const places = new Map()
   const asking = cards.filter(({ status }) => status !== "paused").flatMap((card) => rowsOf(card).map(({ names, waits }) => ({ card, waits: waits ?? [], ...urgentFirst(placeOfCard.get(card), WORKED.includes(card.status) ? names : [], card.asked_at ?? 0) }))).filter(({ group }) => group <= 0).sort(nearest)
   for (const { card, waits, group, place } of asking) for (const { ref } of waits) if (ref && !places.has(ref.toLowerCase())) places.set(ref.toLowerCase(), { group, place, card })
-  for (const [card, { names = [] }] of judged) placeOfCard.set(card, urgentFirst(placeOfCard.get(card), names, card.asked_at ?? 0))
+  // When something urgent waits for an issue that a card can go on with now, that card goes there and keeps the issue, so that it gets one agent.
+  const inHand = new Set()
+  for (const [card, { names = [], waits }] of judged) {
+    const its = waits ? [] : names.map((name) => name.toLowerCase())
+    for (const ref of its) inHand.add(ref)
+    const near = its.flatMap((ref) => places.get(ref) ?? []).filter(({ group }) => group < 0).map(({ group, place }) => ({ group, place }))
+    placeOfCard.set(card, [urgentFirst(placeOfCard.get(card), names, card.asked_at ?? 0), ...near].sort(nearest)[0])
+  }
+  for (const ref of inHand) if (places.get(ref)?.group < 0) places.delete(ref)
   const placeOf = (ref, group) => places.get(ref.toLowerCase()) ?? { group }
 
   const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
@@ -1036,8 +1045,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || somebody || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
       const usual = placeOf(id, judged.look ? 1 : labels.includes("priority") ? 2 : onlyConflicts(stoppedOf(own)) ? 3 : labels.length === 0 || labels.includes("bug") ? 4 : 5)
-      // One a card has goes where that card's wait puts it, so that the card's own agent isn't overtaken.
-      const place = urgentFirst(orWanted(usual, [id]), taken(issue) ? [] : [id], Date.parse(sinceOf(issue)))
+      // One that a card can go on with now goes where a wait puts it, so that the card's own agent isn't overtaken.
+      const place = urgentFirst(orWanted(usual, [id]), inHand.has(id.toLowerCase()) ? [] : [id], Date.parse(sinceOf(issue)))
       const saved = github.saved.get(issue)
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }

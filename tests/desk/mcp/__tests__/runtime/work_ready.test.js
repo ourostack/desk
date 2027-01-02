@@ -963,14 +963,27 @@ test("a card takes the place of a hurting issue its step is about, and so does w
     later: card("later", { steps: [["dig", "pending", "—"], ["fix", "in progress", `For o/r#3. Waits for ${AHEAD}`]] }),
   })
   assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["o/r#7", "home/garden/has", "home/garden/asks", "o/r#8", "home/garden/later"])
+  // When a more urgent step waits for an issue that a card has, the card goes there and not the issue. One that can't go on itself leaves its issues free, each in its own place.
+  const old = hurt("o/r#9", "Hurt: 2026-11-29, somebody")
+  github({ issues: [...issues, old], refs: Object.fromEntries([...issues, old].map((one) => [`o/r#${one.number}`, one])) })
+  publish({
+    asks: card("asks", { steps: [["dig", "pending", "—"], ["use", "pending", "Waits for o/r#9 to close"]], asked: "- [ ] A door, 2026-12-22" }),
+    has: card("has", { steps: [["fix", "pending", "For o/r#1"]] }),
+    held: card("held", { steps: [["fix", "in progress", "For o/r#2. Waits for o/r#1 to close"]] }),
+    later: card("later", { steps: [["fix", "in progress", "For o/r#3. Waits for o/r#7 to close"]] }),
+    stuck: card("stuck", { steps: [["fix", "pending", "For o/r#7 and o/r#9"]] }).replace("track: garden", "track: garden\ndepends_on: [garden/later]"),
+  })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#7", "home/garden/has", "o/r#9", "home/garden/asks", "o/r#8"])
+  assert.match(why(waiting, "o/r#1"), /the card .* has it/u)
 })
 
 test("a card that has an issue labelled priority takes that issue's place", { skip }, () => {
   const { host, publish, github } = world()
   const on = (number, day) => issue(`o/r#${number}`, { labels: ["priority"], createdAt: `2026-12-${day}T00:00:00Z` })
-  const issues = [on(1, "05"), on(2, "04"), on(3, "03"), issue("o/r#4")]
-  github({ issues, refs: { "o/r#2": issues[1] } })
-  const fix = { steps: [["fix", "pending", "For o/r#2"]] }
+  const issues = [on(1, "05"), on(2, "04"), on(3, "03"), issue("o/r#4"), on(5, "02")]
+  github({ issues, refs: { "o/r#2": issues[1], "o/r#5": issues[4] } })
+  const fix = { steps: [["old", "pending", "For o/r#5"], ["fix", "pending", "For o/r#2"]] }
   publish({ has: card("has", fix) })
   const oak = host("oak", { issues: "org:o" })
   assert.deepEqual(ids(oak.ready().ready), ["o/r#1", "home/garden/has", "o/r#3", "o/r#4"])
