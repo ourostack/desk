@@ -91,8 +91,10 @@ test("a pull request shares machines without changing any Windows test group or 
   const jobs = windowsPullRequestJobs(files, durations)
   assert.ok(jobs.length < before.length / 2)
   assert.ok(jobs.every(job => job.length > 0 && job.length <= 4))
-  const browser = jobs.find(job => job.some(group => group.files.includes("launch/web.test.js")))
-  assert.equal(browser.length, 1, "the browser PID checks must not race another group starting processes")
+  for (const file of ["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"]) {
+    const machine = jobs.find(job => job.some(group => group.files.includes(file)))
+    assert.equal(machine.length, 1, `${file} must not check process exit while other groups start processes`)
+  }
   assert.deepEqual(jobs.flat().sort((a, b) => a.files[0].localeCompare(b.files[0])), before.sort((a, b) => a.files[0].localeCompare(b.files[0])))
   assert.deepEqual(jobs.flatMap(job => job.flatMap(group => group.files)).sort(), [...files].sort())
 

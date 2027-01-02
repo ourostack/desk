@@ -40,14 +40,16 @@ export function shardsNeeded(files, table = loadDurations()) {
   return total
 }
 
+// These tests check exited PIDs against the real process table. Other groups rapidly start processes on the same machine (#4901, #4908).
+const isolated = new Set(["launch/web.test.js", "runtime/workspace_tidy_boot.test.js", "runtime/workspace_tidy_receipts.test.js"])
+
 // Share the four cores of a public Windows runner on pull requests. Keep main's groups intact so its per-file timings still measure one file at a time.
 export function windowsPullRequestJobs(files, table) {
   const total = shardsNeeded(files, table)
   const width = Math.ceil(total / 4)
   const jobs = Array.from({ length: width }, () => [])
   assignShards(files, total, table).forEach((group, i) => {
-    // The browser close tests check PIDs while other groups rapidly start processes (#4901).
-    if (group.files.includes("launch/web.test.js")) jobs.push([group])
+    if (group.files.some(file => isolated.has(file))) jobs.push([group])
     else jobs[i % width].push(group)
   })
   return jobs.filter(job => job.length)
