@@ -9,11 +9,10 @@ import { gitDirs } from "../runtime/fast-refs.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { removeCaptureRecord, waitingCaptures, writeCaptureRecord } from "./capture-record.js"
 import { detailsAndPath, git, held, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
-import { findLandedCommit, headOf, indexEntries, indexLockHeld, withLocksNamed } from "./git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, findLandedCommit, headOf, indexEntries, indexLockHeld, withLocksNamed } from "./git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { canonicalPath } from "./paths.js"
 import { recordToolCommit } from "./tool-commits.js"
-import { writeFileAtomic } from "./fm.js"
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex")
 const relative = (root, file) => path.relative(root, file).split(path.sep).join("/")
@@ -67,10 +66,8 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
   if (!branch || before === null) return null
   const stateDir = store(dirs)
   const card = { pid: process.pid, host: hostname(), files: [], policy: policy?.policy_sha256, updateRow, publish: defaultBranchForPublication(root, spawnGit), linked: Boolean(worktreePublication()) }
-  if (card.publish) {
-    card.destination = destination(root, spawnGit)
-    if (!card.destination) throw stopped(file, "Git could not identify the publication destination")
-  }
+  card.destination = destination(root, spawnGit)
+  if (card.publish && !card.destination) throw stopped(file, "Git could not identify the publication destination")
   const capture = { before, branch, expected: [], card }
   const paths = []
   let id = null
@@ -107,7 +104,7 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
   if (!add(file, text, original)) return null
   return {
     add,
-    root, paths, publishing: card.publish !== null,
+    root, paths,
     temporary: statSync(stateDir).dev === statSync(path.dirname(file)).dev ? path.join(stateDir, `${id}.tmp`) : undefined,
     beforeReplace() {
       checkOwner()
@@ -116,16 +113,36 @@ export function beginCardSave({ deskRoot, file, text, message, spawnGit, policy,
           !same(staged(root, paths, spawnGit), card.files.map(item => item.prior).filter(Boolean).sort())) throw stopped(paths[i], "the file or index changed while Desk was writing")
     },
     async stage() {
-      const prior = card.files.map(item => item.prior).filter(Boolean)
-      const result = await stageRecorded(root, paths, prior, capture.expected, spawnGit, () => {
-        checkOwner()
-        if (readCurrentBranch(spawnGit, root).branch !== branch ||
-            !paths.every((name, i) => disk(path.join(root, name))?.hash === card.files[i].hash)) throw stopped(paths[0], "the branch or card changed before staging")
-      }, true)
+      const head = headOf(root, spawnGit)
+      const prior = card.publish && head && head !== before ? treeLines(spawnGit, root, head, paths) : card.files.map(item => item.prior).filter(Boolean)
+      if (!prior) throw stopped(paths[0], "Git could not read the published version")
+      let result
+      try {
+        result = await stageRecorded(root, paths, prior, capture.expected, spawnGit, () => {
+          checkOwner()
+          if (readCurrentBranch(spawnGit, root).branch !== branch || !paths.every((name, i) => {
+            const file = disk(path.join(root, name))
+            return file?.hash === card.files[i].hash && file.mode === card.files[i].mode
+          })) throw stopped(paths[0], "the branch or card changed before staging")
+        }, true)
+      } catch (error) {
+        if (error.code !== "task_update_interrupted_save_unresolved") throw error
+        return { ok: false, stderr: error.message }
+      }
       if (result?.status !== 0 || result.error) return { ok: false, stderr: withLocksNamed(root, result?.stderr || "The index changed before staging. Keep the staged edits and check the card.", spawnGit) }
       card.staged = true
       record()
       return { ok: true }
+    },
+    commit() {
+      const expected = [...capture.expected].sort()
+      if (!same(staged(root, paths, spawnGit), expected) || destination(root, spawnGit) !== card.destination) {
+        return { ok: false, readback: "absent", stderr: "The index or destination changed after staging. Keep the card and compare the staged edits." }
+      }
+      if (card.publish) return publishCardCommit({ root, relPaths: paths, message, defaultBranch: card.publish,
+        expectedEntries: expected, keepNewer: [paths[0]], spawnGit })
+      const files = [...entries(expected)].map(([name, entry]) => ({ ...entry, path: name, stage: "0" }))
+      return commitIndexPaths(root, paths, files, message, spawnGit, branch, { head: before, budgetMs: COMMIT_RETRY_TIMEOUT_MS })
     },
     finish() { removeCaptureRecord({ stateDir, id }) },
   }
@@ -155,11 +172,11 @@ function gone({ pid, host }) {
 // stage the planned row over what is still the original track file.
 function writtenPart(record, spawnGit) {
   const { root, paths, card, expected } = record
-  if (card?.staged || paths.length !== 2 || card?.files?.length !== 2) return record
-  const [file, companion] = paths
-  const { previous, prior } = card.files[1]
+  if (card?.staged || paths.length < 2 || card?.files?.length !== paths.length) return record
+  const companion = paths.at(-1)
+  const { previous, prior } = card.files.at(-1)
   if (!same(disk(path.join(root, companion)), previous) || !same(staged(root, [companion], spawnGit), prior ? [prior] : [])) return record
-  return { ...record, paths: [file], expected: [expected[0]], card: { ...card, files: [card.files[0]] } }
+  return { ...record, paths: paths.slice(0, -1), expected: expected.slice(0, -1), card: { ...card, files: card.files.slice(0, -1) } }
 }
 
 // Compare the raw bytes as well as Git's version: clean filters and line
@@ -217,12 +234,13 @@ export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy })
   const { root, card } = saved
   if (card.policy && card.policy !== policy?.policy_sha256) stop("the published content policy changed")
   if (Boolean(worktreePublication()) !== card.linked || defaultBranchForPublication(root, spawnGit) !== card.publish ||
-      card.publish && destination(root, spawnGit) !== card.destination) stop("the publication destination changed")
+      destination(root, spawnGit) !== card.destination) stop("the publication destination changed")
   const part = writtenPart(saved, spawnGit)
   if (part !== saved && inspect(part, spawnGit)?.state === "written") {
-    const companion = path.join(root, saved.paths[1])
-    await writeFileAtomic(companion, card.files[1].content, {
-      create: !card.files[1].previous,
+    const { writeFileAtomic } = await import("./fm.js")
+    const companion = path.join(root, saved.paths.at(-1))
+    await writeFileAtomic(companion, card.files.at(-1).content, {
+      create: !card.files.at(-1).previous,
       save: { beforeReplace() {
         if (writtenPart(saved, spawnGit) === saved || inspect(part, spawnGit)?.state !== "written") stop("the companion changed before recovery")
       } },
@@ -238,7 +256,7 @@ export async function recoverCardSave({ deskRoot, file, env, spawnGit, policy })
     if (!blob.ok || entries(expected).get(name)?.sha !== blob.stdout.trim()) stop("the Git copy differs from the recorded card")
   }
   let answer = { path: paths[0], commit: state.commit }
-  if (card.updateRow && paths.length === 1) answer.update_track = true
+  if (card.updateRow && !paths.some(name => path.basename(name) === "track.md")) answer.update_track = true
   if (state.state === "unwritten") {
     const ref = keepText(record, spawnGit)
     if (!ref) stop("Git could not keep the interrupted text")

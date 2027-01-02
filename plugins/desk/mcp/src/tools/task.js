@@ -712,24 +712,27 @@ function stageAndCommitCard(...args) {
 }
 
 async function commitPreparedCard(filePath, message, spawnGit, companions, card, deskRoot, save) {
-  if (!save || save.paths.length !== companions.length + 1 || spawnGit !== spawnSync || save.publishing) {
+  if (!save || save.paths.length !== companions.length + 1 || spawnGit !== spawnSync) {
     return commitCard(filePath, message, spawnGit, companions, card, deskRoot)
   }
-  return commitCard(filePath, message, spawnGit, companions, card, deskRoot, save, await save.stage())
+  const { root, paths } = save
+  worktreePublication()?.beforeStage(paths.map(file => path.join(root, file)))
+  const staged = await save.stage()
+  if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
+  const committed = save.commit()
+  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
+    : { commit: commitFailure({ root, paths, message, committed, card, deskRoot }) }
 }
 
-function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), save = null, prepared = null) {
+function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath)) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
-  const staged = prepared ?? stagePaths(dir, paths, spawnGit)
+  const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
-  const fromTop = save && paths.length > 1 && save.paths.length === paths.length && spawnGit === spawnSync
-  const committed = fromTop
-    ? commitPaths(save.root, save.paths, message, spawnGit, undefined, { keepNewer: [save.paths[0]] })
-    : commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
+  const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
   return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
-    : { commit: commitFailure({ root: fromTop ? save.root : dir, paths: fromTop ? save.paths : paths, message, committed, card, deskRoot }) }
+    : { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot }) }
 }
 
 function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
@@ -1787,7 +1790,7 @@ async function updateCard({ deskRoot, input, person = null, search, statusContex
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow?.file) search?.noteChange(relPath(deskRoot, trackRow.file))
   const rowNote = trackRow?.note ? { track_row_note: trackRow.note } : {}
-  if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit, ...rowNote })
+  if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit, ...rowNote, ...(recovered && { recovered_save: recovered }), ...(recoveredRow && { recovered_track_save: recoveredRow }) })
   // A note on an archived card doesn't start its job's evaluation again.
   const finishedNow = !archived || statusChanged || given !== undefined
   if (finishedNow && TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })

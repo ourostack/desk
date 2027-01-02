@@ -1987,6 +1987,7 @@ function crewCheckout(git, local, ref, recovering) {
     let installed
     try {
       if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
+      if (recovering && !rollback && deskLock(index)?.kind === "archiving") clearDeadLock(git, index)
       if (!rollback?.release) copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
       // A Git killed while it used index.lock as its index leaves its own lock beside it. Holding index.lock, and
@@ -2078,6 +2079,13 @@ function crewCheckout(git, local, ref, recovering) {
       if (recovering && installed) installed.release = () => unlinkSync(lock)
       return installed ?? true
     } catch {
+      if (restore && installed?.savedIndex) {
+        // If the index rename failed, make room for the originals only where
+        // the files still have the identity and timestamps we installed.
+        for (const [name, before] of installed.files) {
+          if (stamp(name) === before) unlinkSync(path.join(top, name))
+        }
+      }
       return false
     } finally {
       if (owned) {
