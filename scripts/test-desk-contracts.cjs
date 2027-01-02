@@ -145,6 +145,11 @@ contract("git hygiene description names ref changes, failures and proof reuse", 
     /after every ref change[\s\S]+required check fails[\s\S]+validation proof may be reused/iu,
   );
 });
+contract("git hygiene leaves new work without a go to start-task", () => {
+  const frontmatter = text("plugins/desk/skills/git-hygiene/SKILL.md").split("---", 3)[1];
+  assert.match(frontmatter, /before the first write in a repo once the work has a go \(new work starts with `start-task`\)/u);
+  assert.doesNotMatch(frontmatter, /before work in a repo|Use at session start,/u);
+});
 contract("git hygiene attributes failures only after they occur", () => {
   assert.match(
     subsection("plugins/desk/skills/git-hygiene/SKILL.md", "Attribute failures after they happen"),

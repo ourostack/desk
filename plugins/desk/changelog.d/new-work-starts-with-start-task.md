@@ -1,0 +1,1 @@
+[`start-task`](skills/start-task/SKILL.md) and the Copilot reminder after `brainstorming` now distinguish asking you to approve a proposal in chat from just saying work will wait. A follow-up that your earlier approval covers proceeds without another ask. [`git-hygiene`](skills/git-hygiene/SKILL.md) sends unapproved new work to `start-task` before the first write.

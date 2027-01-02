@@ -8,7 +8,7 @@
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "ba51952b4dc2a7004da201d71857e6cfe28aeef0270773da06262d08c709043d",
+  "reviewedSourceFingerprint": "526a79d67e779479c9ad1ce2188e394e5b71e014abfe8c3c021a3cf2e615fc17",
   "requirements": [
     {
       "id": "card-preserves-request",

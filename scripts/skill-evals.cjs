@@ -756,6 +756,7 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     }
     if (caseIds.has(testCase.id)) fail(`${label}: duplicate case id: ${testCase.id}`);
     caseIds.add(testCase.id);
+    if (testCase.finalReplyOnly !== undefined && testCase.finalReplyOnly !== true) fail(`${label}: case ${testCase.id}: finalReplyOnly must be true or omitted`);
     const earlier = testCase.earlierPrompts;
     if (earlier !== undefined && (!Array.isArray(earlier) || earlier.length === 0 || !earlier.every(hasText) || testCase.verbatimPrompt !== true)) {
       fail(`${label}: case ${testCase.id}: earlierPrompts needs one or more prompts, on a case with verbatimPrompt`);
