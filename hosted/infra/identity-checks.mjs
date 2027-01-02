@@ -40,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { APPLE_RENEWED_TAG, KEY_ID_TAG, SUBSCRIPTION, VAULT, appleActiveSecretName, appleActiveSetArgs, appleCertificateData, appleKeyProblem, appleKeySecretName, entraSecretName, environment, isRevoked, loadRecord } from "./identity-record.mjs";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
-import { adminKeychainService, createAdminGraph, mayHaveWorked, readAdminSecret } from "./admin-graph.mjs";
+import { adminKeychainService, azFailure, createAdminGraph, mayHaveWorked, readAdminSecret } from "./admin-graph.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GRAPH = "https://graph.microsoft.com/v1.0/";
@@ -367,8 +367,11 @@ async function renewApple(ctx) {
     try {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
-      if (error?.unsent || error?.code === "no-connection") {
-        ctx.log(`apple-renewal: the update to slot ${send} wasn't made. ${error.message}`);
+      const failure = ctx.admin ? null : azFailure(error);
+      if (error?.unsent || error?.code === "no-connection" || failure === "sign-in" || failure === "dns") {
+        const login = failure === "sign-in" || error?.unsent;
+        const check = login ? "Check sign-in to login.microsoftonline.com" : "Check the connection to graph.microsoft.com";
+        ctx.log(`apple-renewal: the update to slot ${send} wasn't sent. ${check}, then retry --renew-apple.`);
         return result("apple-renewal", "unreached");
       }
       // The message could be Graph's own words, so it isn't shown.

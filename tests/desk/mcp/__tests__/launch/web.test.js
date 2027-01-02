@@ -1488,6 +1488,15 @@ test("a fresh browser's screenshot is copied to the evidence folder, which close
   assert.equal(fs.readFileSync(kept, "utf8"), "PNG", "the picture outlives the context")
 })
 
+test("a fresh browser takes mine's --full for a whole-page screenshot", async () => {
+  const { options, calls } = await setup()
+  const controller = web.createController(options)
+  const opened = json(await controller.call("browser_context", { action: "open" }))
+  await controller.call("browser_command", { contextId: opened.contextId, args: ["screenshot", "--full"] })
+  assert.deepEqual(calls().at(-1).args.slice(1), ["screenshot", "--full-page"])
+  await controller.call("browser_context", { action: "close", contextId: opened.contextId })
+})
+
 test("a fresh screenshot that wrote no picture claims nothing was kept", async () => {
   const { options } = await setup({ mode: "no-picture" })
   const controller = web.createController(options)

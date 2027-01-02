@@ -51,6 +51,16 @@ function fullRun(run, sha) {
 const shaPattern = /^[a-f0-9]{40}$/u
 const passed = (job) => job?.status === "completed" && job.conclusion === "success"
 
+/**
+ * Whether GitHub failed to start this run, so it says nothing about the code (#4956). Every attempt is read: a run can keep its number when a
+ * re-run doesn't start, and a failed start must not hide an earlier attempt that did run. Anything unreadable counts as a run that did.
+ */
+export function neverStarted(repo, run, api) {
+  if (run?.status !== "completed" || run.conclusion !== "startup_failure") return false
+  const { total_count: total, jobs } = api(`repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`)
+  return Array.isArray(jobs) && jobs.length === total && jobs.every((job) => job.status === "completed" && job.conclusion === "skipped")
+}
+
 // The default jobs endpoint can mix attempts. A partial rerun without both verdicts waits for full main CI.
 function attemptJobs(repo, run, api) {
   if (![run.id, run.run_attempt].every((id) => Number.isSafeInteger(id) && id > 0)) return []
@@ -209,6 +219,7 @@ function checkHistory(repo, api, jobsFor, proof) {
       if (passed(run)) return found ? checkDispatches(repo, api, jobsFor, run) : "The tested main run is no longer current"
       if (placeholder(run) && active(run) && !selected) continue
       if (!selected && run.status === "completed" && ["skipped", "cancelled"].includes(run.conclusion)) continue
+      if (!selected && neverStarted(repo, run, api)) continue
       const detail = `${run.head_sha} (Main tests ${run.id}, attempt ${run.run_attempt})`
       if (!active(run)) return `No passing verdict on ${detail}: ${run.conclusion || run.status}`
       const jobs = jobsFor(run)
@@ -222,7 +233,7 @@ function checkHistory(repo, api, jobsFor, proof) {
 }
 
 // For each suite, only the latest full run on this exact main commit counts: main's shared run or one dispatched by hand.
-export function mainVerified(sha, runsFor, jobsFor) {
+export function mainVerified(sha, runsFor, jobsFor, unstarted = () => false) {
   const missing = new Set()
   let pending = 0
   let failed = 0
@@ -235,7 +246,7 @@ export function mainVerified(sha, runsFor, jobsFor) {
     const workflow = shared.includes(run) ? MAIN_WORKFLOW : suite
     if (!run) { pending += 1; missing.add(`${workflow} has no run on this commit`) }
     else if (run.status !== "completed") { pending += 1; missing.add(`${workflow} is still running`) }
-    else if (["cancelled", "skipped"].includes(run.conclusion)) { pending += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
+    else if (["cancelled", "skipped"].includes(run.conclusion) || unstarted(run)) { pending += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
     else if (run.conclusion !== "success") { failed += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
   }
   if (jobsFor) {
@@ -308,7 +319,7 @@ export function gate({ repo, head, releases = [], event, api, redMain, candidate
     }
     throw new Error(`Cannot find the latest full ${workflow} run on ${sha} within the API limit`)
   }
-  const verifiedOn = (sha, read = runsFor) => mainVerified(sha, read, jobsFor)
+  const verifiedOn = (sha, read = runsFor) => mainVerified(sha, read, jobsFor, (run) => neverStarted(repo, run, api))
   // A release commit's push starts its own run, which can replace the waiting run of the merge under it. A finished one answers for both; until then the merge under it may already have proof.
   let verified = null
   for (const sha of releases) {
