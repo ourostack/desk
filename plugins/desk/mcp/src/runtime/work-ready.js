@@ -505,11 +505,11 @@ const lostWait = (lost, look) => `waited for ${lost.join(" and ")}, closed witho
 
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
-const heldByStep = ({ names, waits, state }, { refs, now, branch, searchedPulls }) => {
+const heldByStep = ({ names, waits, state }, { refs, now, branch, linkedPulls }) => {
   const has = (ref) => names.some((name) => name.toLowerCase() === ref.toLowerCase())
   const own = []
   const awaited = (waits ?? []).filter(({ ref }) => ref).flatMap(({ ref, by }) => {
-    const pull = searchedPulls?.get(ref.toLowerCase()) ?? refs.get(ref)
+    const pull = linkedPulls?.get(ref.toLowerCase()) ?? refs.get(ref)
     // A stopped review is the step's work even when the step also waits for it.
     if (pull?.__typename === "PullRequest" && (pull.headRefName === branch || (state === "in review" && has(ref) && soleReview(names, refs)))) own.push(ref)
     return [ref, ...(pull?.state === "OPEN" && !own.includes(ref) && !(by <= now) ? (pull.closingIssuesReferences?.nodes ?? []).map(refOf) : [])]
@@ -670,7 +670,10 @@ function issueWaits(issue) {
 async function judgeIssue(issue, pulls, known) {
   const merged = pulls.find(justMerged)
   if (merged) return { waits: `${refOf(merged)} for it has just merged` }
-  const stopped = stoppedOf(pulls)
+  // Dispatch can see another stopped fix reserved by a card. Keep the selection, but check every fix for merges and waits.
+  const selected = known.selectedPull && pulls.find((pull) => pull && refOf(pull) === known.selectedPull && stoppedBy(pull))
+  if (known.selectedPull && !selected && pulls.some((pull) => pull && stoppedBy(pull))) return { waits: "the selected pull request no longer needs that work" }
+  const stopped = selected ?? stoppedOf(pulls)
   if (!stopped?.requiredFailure) {
     const unsure = pulls.filter((pull) => pull === undefined || stoppedBy(pull) === undefined).map(unsureOf)
     if (unsure.length > 0) return { waits: `a pull request fixes it, and ${unsure.includes(UNREAD) ? UNREAD : UNDECIDED}` }
@@ -691,12 +694,12 @@ async function judgeIssue(issue, pulls, known) {
   // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
   const said = issue.comments.nodes.findLast((comment) => JSON.stringify(issueWaits({ ...issue, body: null, comments: { nodes: [comment] } })) === JSON.stringify(waits))?.updatedAt
   // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
-  const over = pulls.find((pull) => pull && setToMerge(pull) && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
+  const over = pulls.find((pull) => pull && (!selected || pull === selected) && setToMerge(pull) && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
   if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
-  const pull = over ?? stopped
+  const pull = selected ?? over ?? stopped
   const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : pull ? `${refOf(pull)} for it ${stoppedBy(pull)}` : "what it waited for has come"
   return { reason: reason + runNote(waits, known), ...(look && { look }) }
 }
@@ -816,10 +819,7 @@ export async function judgeAgain({ desk, path: wanted, issue, search, prefix, wo
       const hold = activity(withSaid(claims, [found, ...cloud]), now, new Map([[issue, endedWorker(env, issue)]])).cloudBusy(issue, cloud)
       if (hold) return hold
     }
-    // A different stopped fix may be reserved by a card. Recheck the selected one, not the first in GitHub's list.
-    const eligible = selectedPull ? own.filter((pull) => !pull || justMerged(pull) || refOf(pull) === selectedPull || !stoppedBy(pull)) : own
-    if (own.length && !eligible.length) return { waits: "the selected pull request is no longer a fix for it" }
-    const judged = await judgeIssue(found, eligible, { refs, now, env, branch })
+    const judged = await judgeIssue(found, own, { refs, now, env, branch, selectedPull })
     if (judged.waits) return judged
     const problems = []
     const saved = await savedBranches([found], env, problems).catch(() => null)
@@ -948,13 +948,26 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   const { issues, refs, problems } = github
   const searchedPulls = new Map(github.pulls.map((pull) => [refOf(pull).toLowerCase(), pull]))
-  const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id), searchedPulls })
+  const issueFixes = new Set(issues.flatMap(fixes).map((ref) => ref.toLowerCase()))
   const reviews = cards.flatMap(reviewsOf)
   // A paused card isn't judged. Its other review can still distinguish a stacked prerequisite from a wait for its own review.
-  const stacked = reviews.filter(({ names, waits }) => names.length > 1 && waits?.some(({ ref }) => searchedPulls.has(ref?.toLowerCase()) && names.some((name) => name.toLowerCase() === ref.toLowerCase())))
+  const stacked = reviews.filter(({ names, waits }) => names.length > 1 && waits?.some(({ ref }) => {
+    const id = ref?.toLowerCase()
+    return (searchedPulls.has(id) || issueFixes.has(id)) && names.some((name) => name.toLowerCase() === id)
+  }))
   // What cards name is read as soon as a card names it, and again with the rest.
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...stacked.flatMap(({ names }) => names), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt, { now, seconds: config.undecidedSeconds })
+  // Either end of a closing link may be beyond its first page. A wait for the fix frees its issue whichever end listed it.
+  const linkedPulls = new Map(searchedPulls)
+  for (const issue of issues) for (const ref of fixes(issue)) {
+    const pull = refs.get(ref)
+    if (pull) linkedPulls.set(ref.toLowerCase(), pull)
+    if (pull?.state === "OPEN" && !pull.closingIssuesReferences.nodes.some((node) => refOf(node) === refOf(issue))) {
+      pull.closingIssuesReferences.nodes.push({ number: issue.number, repository: issue.repository, state: "OPEN" })
+    }
+  }
+  const held = (card) => heldBy(card, { refs, now, branch: cardName(card.id), linkedPulls })
   // One can be merged or closed while GitHub is asked about it again.
   const pulls = github.pulls.filter(({ state }) => state === "OPEN")
 
@@ -1048,7 +1061,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const print = JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid]), ...(saved ?? [])])
       return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print, fixedBy: own.filter(Boolean).map(refOf), standsFor: Boolean(somebody) || !judged.waits, saved, begun: leftSince(own), idea: labels.includes(config.turn?.label), ...judged }
     })),
-    ...pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
+    ...pulls.filter((pull) => !onCard(pull) && !branches.has(pull.headRefName) && !issueFixes.has(refOf(pull).toLowerCase()) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
       return { id: refOf(pull), title: pull.title, ...placeOf(refOf(pull), onlyConflicts(pull) ? 3 : 5), changed: changed(pull), created: pull.createdAt, begun: leftSince([pull]), print: JSON.stringify([pull.headRefOid, stopped?.replace(`, and ${UNDECIDED}`, "")]), ...(stopped ? claimed(refOf(pull), withIssues(pull)) || busy(pull) || { reason: `our pull request ${stopped}` } : { waits: stopped === undefined ? unsureOf(pull) : `it ${going(pull)}` }) }
     }),

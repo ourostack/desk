@@ -1089,6 +1089,36 @@ test("a claim the mentioning card found behind a page of comments still protects
   assert.match(why(oak.ready().waiting, "o/r#11"), /claimed/u)
 })
 
+test("an issue can be the only link to a stopped prerequisite, including when the pull search misses it", { skip }, async () => {
+  const repository = { nameWithOwner: "o/r" }
+  const fix = (number) => ({ number, repository })
+  const stopped = (number) => pull(`o/r#${number}`, { mergeable: "CONFLICTING", viewerDidAuthor: true })
+  const refs = { "o/r#11": stopped(11), "o/r#12": stopped(12), "o/r#18": stopped(18) }
+  const issues = [issue("o/r#6", { pulls: [fix(11)] })]
+  const { host, publish, github } = world({ issues, refs })
+  publish({ stack: card("stack", { status: "paused", steps: [["ship", "in review", "o/r#18 on o/r#11 for o/r#6. Waits for O/r#11 to merge"]] }) })
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  assert.deepEqual(ids(oak.ready().ready), ["o/r#6"])
+  const pulls = [refs["o/r#11"]]
+  github({ issues, refs, pulls })
+  assert.deepEqual(ids(oak.ready().ready), ["o/r#6"])
+  github({ issues, refs, pulls, claims: { "o/r#6": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: elm -->" } } })
+  assert.deepEqual(oak.ready().ready, [])
+  refs["o/r#6"] = issue("o/r#6", { pulls: [fix(11), fix(12)], labels: ["waiting"], body: "Waits for #11 to merge and #12 to merge" })
+  github({ refs })
+  const recheck = await judgeAgain({ issue: "o/r#6", selectedPull: "o/r#12", branch: cardName("o/r#6"), env: oak.env })
+  assert.match(recheck.reason, /o\/r#12 for it has a conflict/u)
+  refs["o/r#11"].autoMergeRequest = { enabledAt: "x" }
+  refs["o/r#6"].body += " and #23 to close"
+  refs["o/r#23"] = issue("o/r#23")
+  github({ refs })
+  const again = () => judgeAgain({ issue: "o/r#6", selectedPull: "o/r#12", branch: cardName("o/r#6"), env: oak.env })
+  assert.match((await again()).waits, /o\/r#23/u)
+  refs["o/r#6"].closedByPullRequestsReferences.nodes.pop()
+  github({ refs })
+  assert.match((await again()).waits, /selected pull request/u)
+})
+
 test("asks of the same date take turns on all machines, and a newer one still goes first", { skip }, () => {
   const { host, publish } = world()
   const asked = (date, next = "Water it.") => card("x", { next, asked: `- [ ] A door (${date})` })
