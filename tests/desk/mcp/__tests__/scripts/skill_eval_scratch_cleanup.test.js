@@ -348,28 +348,49 @@ function deadScratch(root, name, isolated) {
 
 test("Windows startup retries a briefly busy runner record but leaves one it cannot read", { skip: process.platform !== "win32" }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-busy-record-"))
-  t.after(() => removeTreeSync(root))
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    removeTreeSync(root)
+  })
   const recovered = deadScratch(root, "recover", false)
-  const retained = deadScratch(root, "retain", false)
+  const readable = deadScratch(root, "readable", false)
+  const busy = [deadScratch(root, "retain-one", false), deadScratch(root, "retain-two", false)]
+  const live = deadScratch(root, "live", false)
+  const unrelated = path.join(root, "skill-eval-unrelated")
+  fs.mkdirSync(unrelated)
   const recoverRecord = path.join(recovered, ".skill-eval-runner.json")
-  const retainRecord = path.join(retained, ".skill-eval-runner.json")
-  const { readFileSync } = fs
+  const busyRecords = busy.map(directory => path.join(directory, ".skill-eval-runner.json"))
+  const livePid = process.pid + 1
+  fs.writeFileSync(path.join(live, ".skill-eval-runner.json"), JSON.stringify({ pid: livePid, start: deadStart, isolated: false }))
+  const { openSync } = fs
   let brieflyBusy = true
-  t.mock.method(fs, "readFileSync", (file, ...args) => {
-    if (file === retainRecord || (file === recoverRecord && brieflyBusy)) {
+  t.mock.method(fs, "openSync", (file, ...args) => {
+    if (busyRecords.includes(file) || (file === recoverRecord && brieflyBusy)) {
       if (file === recoverRecord) brieflyBusy = false
       throw Object.assign(new Error("sharing violation"), { code: "EBUSY", syscall: "open" })
     }
-    return readFileSync(file, ...args)
+    return openSync(file, ...args)
   })
+  const { spawnSync } = childProcesses
+  let ownershipProbes = 0
+  t.mock.method(childProcesses, "spawnSync", (file, args, options) => {
+    if (args.includes("-EncodedCommand")) ownershipProbes += 1
+    return spawnSync(file, args, options)
+  })
+  syncBuiltinESMExports()
   const stopped = []
   await removeAbandoned(root, {
-    kill: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }) },
+    kill: pid => {
+      if (pid !== livePid) throw Object.assign(new Error("gone"), { code: "ESRCH" })
+    },
+    startOf: () => deadStart,
     stop: directory => { stopped.push(directory) },
   })
-  assert.deepEqual(stopped, [recovered])
-  assert.deepEqual(fs.readdirSync(root), [path.basename(retained)])
-  assert.equal(readFileSync(path.join(retained, "case", "file.txt"), "utf8"), "x")
+  assert.deepEqual(new Set(stopped), new Set([readable, recovered]))
+  assert.equal(ownershipProbes, 3, "a busy record must not start more ownership checks")
+  assert.deepEqual(fs.readdirSync(root).sort(), [...busy, live, unrelated].map(directory => path.basename(directory)).sort())
+  for (const directory of [...busy, live]) assert.equal(fs.readFileSync(path.join(directory, "case", "file.txt"), "utf8"), "x")
 })
 
 const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1]).remove()`, checkout], { encoding: "utf8", env: tempEnv(temp) })

@@ -91,20 +91,35 @@ function ownedScratch(directory, folder, file) {
   }
 }
 
-async function readOwnedRecord(directory, keep) {
-  const recordPath = path.join(directory, marker);
+async function openWindowsRecord(recordPath) {
   for (let attempt = 0; ; attempt += 1) {
-    const folder = fs.lstatSync(directory);
-    const file = fs.lstatSync(recordPath);
-    if (!folder.isDirectory() || !file.isFile() || !ownedScratch(directory, folder, file)) return null;
-    if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
     try {
-      return { folder, record: JSON.parse(fs.readFileSync(recordPath, "utf8")) };
+      return fs.openSync(recordPath, "r");
     } catch (error) {
-      // A Windows sharing violation can end as soon as the other reader closes its handle. Recheck ownership before each retry.
-      if (process.platform !== "win32" || error.code !== "EBUSY" || attempt >= 2) throw error;
+      if (error.code !== "EBUSY" || attempt >= 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
     }
+  }
+}
+
+function sameEntry(a, b) {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+async function readOwnedRecord(directory, keep) {
+  const recordPath = path.join(directory, marker);
+  const folder = fs.lstatSync(directory);
+  const file = fs.lstatSync(recordPath);
+  if (!folder.isDirectory() || !file.isFile()) return null;
+  // Open once the sharing violation clears, but read only after checking ownership of the folder and the open record.
+  const fd = process.platform === "win32" ? await openWindowsRecord(recordPath) : null;
+  try {
+    if (!ownedScratch(directory, folder, file)) return null;
+    if (fd !== null && (!sameEntry(fs.fstatSync(fd), file) || !sameEntry(fs.lstatSync(recordPath), file) || !sameEntry(fs.lstatSync(directory), folder))) return null;
+    if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) return null;
+    return { folder, record: JSON.parse(fs.readFileSync(fd ?? recordPath, "utf8")) };
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
   }
 }
 
@@ -133,7 +148,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
       if (!dead) continue;
       await stop(directory, record.isolated);
       const current = fs.lstatSync(directory);
-      if (current.dev !== folder.dev || current.ino !== folder.ino) continue;
+      if (!sameEntry(current, folder)) continue;
       if (record.isolated) removeIsolated(directory);
       else suiteScratch(directory).removeSuite();
     } catch (error) {
