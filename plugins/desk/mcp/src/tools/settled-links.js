@@ -141,7 +141,10 @@ async function addedAt(file, id, waits, oldRepo) {
   try {
     const count = Math.max(1, Math.min(VERSIONS, Math.floor(VERSIONS_BYTES / (await fs.stat(file)).size)))
     // Only commits that changed the step's row are read. Each commit is compared with its own parent: after a merge, the next one in the log can be from another computer's line.
-    const { stdout } = await readInspectionGit(path.dirname(file), ["log", "--follow", "--since=7.days", "-n", String(count), `-G^[[:space:]]*\\|[[:space:]]*${id}[[:space:]]*\\|`, "--format=%x00%at", "--patch", "--unified=1000000", "--no-ext-diff", "--no-textconv", "--no-color", "--", path.basename(file)], { timeoutMs: TIMEOUT_MS })
+    const git = (args) => readInspectionGit(path.dirname(file), args, { timeoutMs: TIMEOUT_MS })
+    const [shallow, { stdout }] = await Promise.all([git(["rev-parse", "--is-shallow-repository"]), git(["log", "--follow", "--since=7.days", "-n", String(count), `-G^[[:space:]]*\\|[[:space:]]*${id}[[:space:]]*\\|`, "--format=%x00%at", "--patch", "--unified=1000000", "--no-ext-diff", "--no-textconv", "--no-color", "--", path.basename(file)])])
+    // Where a shallow copy's history starts, Git shows the whole card as new.
+    if (shallow.stdout !== "false") return added
     for (const version of stdout.split("\0").slice(1)) {
       const lines = version.split("\n")
       const start = lines.findIndex((line) => line.startsWith("@@"))

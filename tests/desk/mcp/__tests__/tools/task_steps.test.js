@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { promises as fs } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
@@ -216,7 +217,12 @@ test("it says when the wait was added in a long, busy card whose history was mer
   git(["merge", "-q", "--no-edit", "two"], 120)
   await save(waitsFor("Waits for o/widgets#12 and o/widgets#13"), 60)
   for (let size = 1; size <= 32; size++) await save((text) => `${text}\n${"A long card. ".repeat(size === 1 ? 5000 : 1)}\n`, 40 - size)
-  const [note] = (await updateWith(root, { id: "ship", evidence: "Waits for o/widgets#14" }, gitHubWith())).steps_notes
+  await save(waitsFor("Checked. Waits for o/widgets#12 and o/widgets#13"), 2)
+  const shallow = path.join(await mkTempDeskRoot(), "copy")
+  git(["clone", "-q", "--depth", "1", pathToFileURL(root).href, shallow])
+  const replaced = async (desk) => (await updateWith(desk, { id: "ship", evidence: "Waits for o/widgets#14" }, gitHubWith())).steps_notes[0]
+  assert.doesNotMatch(await replaced(shallow), /added .* ago/u, "a shallow copy can't tell")
+  const note = await replaced(root)
   assert.match(note, /o\/widgets#12 \(added 5 hours ago\)/u)
   assert.match(note, /o\/widgets#13 \(added 1 hour ago\)/u)
 })
